@@ -17,3 +17,46 @@ export const PRIVY_INTENT_MAX_TTL_MS = 72 * 60 * 60_000;
  * seconds over is within it.
  */
 export const PRIVY_INTENT_EXPIRY_SKEW_MS = 30_000;
+
+/**
+ * The longest wait the SDK reports from a Privy `Retry-After` (HTTP header or `retryAfterSeconds`): one hour. A longer
+ * or far-future value is reported as one hour, so a hostile or broken answer never parks a caller for days.
+ */
+export const PRIVY_RETRY_AFTER_MAX_MS = 60 * 60_000;
+
+/**
+ * A `Retry-After` value in milliseconds, bounded to {@link PRIVY_RETRY_AFTER_MAX_MS}: whole seconds (`"120"`, or a
+ * number of seconds) or an HTTP date in IMF-fixdate form (counted from `nowMs`, never below 0). Anything else is undefined.
+ */
+export function boundedRetryAfterMs(
+  value: unknown,
+  nowMs: number = Date.now(),
+): number | undefined {
+  let ms: number | undefined;
+  if (typeof value === "number") {
+    ms = Number.isFinite(value) && value >= 0 ? value * 1000 : undefined;
+  } else if (typeof value === "string") {
+    const text = value.trim();
+    if (/^\d{1,10}$/u.test(text)) {
+      ms = Number(text) * 1000;
+    } else if (
+      /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/u.test(
+        text,
+      )
+    ) {
+      // An HTTP date (IMF-fixdate, the form HTTP requires senders to use).
+      const at = Date.parse(text);
+      ms = Number.isFinite(at) ? Math.max(0, at - nowMs) : undefined;
+    }
+  }
+  return ms === undefined
+    ? undefined
+    : Math.min(Math.ceil(ms), PRIVY_RETRY_AFTER_MAX_MS);
+}
+
+/**
+ * How far an intent authorization signature's `timestamp` may be from Privy's clock: Privy refuses one more than 5
+ * minutes off. The SDK refuses a relayed signature outside this window before asking Privy, and gives a member this
+ * long to sign an approval request (`signBeforeMs`).
+ */
+export const PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS = 5 * 60_000;

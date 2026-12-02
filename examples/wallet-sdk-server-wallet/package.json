@@ -1,0 +1,21 @@
+{
+  "name": "canton-privy-example-wallet-sdk-server-wallet",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A Privy server wallet as DA's wallet SDK's external signer: party onboarding and a token transfer.",
+  "type": "module",
+  "scripts": {
+    "prestart": "npm --prefix ../.. run build",
+    "start": "node --experimental-strip-types index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@canton-network/wallet-sdk": "1.7.0",
+    "@fairmint/canton-privy-sdk": "file:../..",
+    "@privy-io/node": "0.42.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  }
+}

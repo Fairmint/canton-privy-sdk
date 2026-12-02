@@ -36,6 +36,8 @@ The server never holds a member's session or key, and a hash or intent the membe
    ```sh
    VITE_PRIVY_APP_ID=<your dev app id>
    VITE_ORG_API=http://localhost:3000/api/organization
+   VITE_ORG_WALLET_ID=<the organization's Privy wallet id>   # pinned here, never taken from the server
+   VITE_ORG_PARTY_ID=<the organization's party id>
    VITE_PARTICIPANT_UID=<participant::1220…>        # hosts a party being created: party proposals only
    ```
 
@@ -52,8 +54,6 @@ The server never holds a member's session or key, and a hash or intent the membe
 
 ## Typecheck
 
-`npm run examples:typecheck` at the repository root checks this folder with `../tsconfig.browser.json`.
-
-TODO(H3): `main.tsx` is excluded from that check until `signCantonPrivyOrganizationApproval` is in
-`src/browser`. The routes and field names in `verify.ts` and `main.tsx` follow handoff 03 and are marked `TODO(H3)`
-where `server.ts` must confirm them.
+`npm run examples:typecheck` at the repository root checks this folder with `../tsconfig.browser.json`. The page
+calls `../server.ts`'s `GET /proposals/:id/review` and `POST /proposals/:id/approve`, with the member's access token
+and identity token (the server's `verifyPrivyRequest` reads both).

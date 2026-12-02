@@ -39,7 +39,7 @@ the docs say so; each needs its doc line updated when it lands:
 - [ ] Token standard **V2** reads (D8): `supported-versions.md` lists V1 only; add V2 when the reader moves.
 - [ ] `amuletDevNetTapPack` and `allocationPack` (D10): not built. `supported-versions.md` (Amulet row) and
       `mainnet-checklist.md` (funding row) say the tap is not allowed.
-- [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.0 still verifies with `crypto.subtle`, so
+- [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.1 still verifies with `crypto.subtle`, so
       `installCantonPrivyExpoCrypto` keeps its Ed25519 half and `@noble/curves` stays a peer. When canton-protocol
       ships the `@noble/curves` path, drop both and the `@noble/curves` row of `supported-versions.md`.
 - [ ] `docs/prompts.md` (generated from the describer fixtures): not delivered. `docs/README.md` lists it as
@@ -48,43 +48,39 @@ the docs say so; each needs its doc line updated when it lands:
 
 ## H3: Privy capabilities
 
-- [ ] `verifyPrivyRequest({ client })` from `/privy-node` and its caller shape `{ subject, identity }`
-      (`README.md` entry table and "Security", `integration-guide.md` "Using the provider", `mainnet-checklist.md`):
-      not exported today. Its default identity-token header must be `privy-id-token`, which `useCantonPrivy` sends.
-      Once it lands, replace the inline `authenticate` (Privy identity token only, as `examples/devnet-reference`
-      does today) in README "The server" and the integration guide's "The app backend" with it.
-- [ ] `privyServerWallets(client, { authorizationKey })` (`README.md` entry table): not exported today;
-      `/privy-node` has `createPrivyNodeServerWalletAdapter`. Add the `privy` option to the server examples of
-      Flow 2 and the integration guide's server-wallet section once it lands.
-- [ ] `server.serverWallet({ resourceKey, policy })` (`integration-guide.md`): today the spec also requires
-      `kind: "server"`, `displayName` and `authorizationKey`. The example keeps today's `PrivyServerWalletPolicy`
-      shape (`id`, `privyPolicyIds`, `authorize` returning `{ allow, decisionId }`) and the `caller` option.
-- [ ] `server.organization(...)` with `propose`, `status`, `approvalRequest` and the status union
-      (`integration-guide.md`): today the facade has `proposeTransaction`, `openIntent`, `approveTransaction` and the
-      rest, one method per kind and step.
-- [ ] `signCantonPrivyOrganizationApproval({ request, verified, generateAuthorizationSignature })` from `/browser`
-      (`integration-guide.md`): not exported today.
+H3 merged into the H4 docs on the H3 branch (merge of `main` into PR 112). Done there:
+
+- [x] `verifyPrivyRequest({ client })` (`/privy-node`, caller `{ subject, identity }`, identity token from
+      `privy-id-token` by default) replaces the inline `authenticate` in README "The server" and the integration
+      guide's "The app backend".
+- [x] `privyServerWallets(client, { authorizationKey })` and the `privy` option: README Flow 2 and the integration guide.
+- [x] `server.serverWallet({ resourceKey, policy, auth })` (the spec needs `auth`, a function of the account or a
+      value; `kind` and `displayName` are optional and the authorization key comes from `privyServerWallets`): README
+      Flow 2 and the integration guide typecheck.
+- [x] `server.organization({ wallet, partyId, auth })` with `propose`, `status` (`state`), `approve`,
+      `approvalRequest`: README Flow 3 and the integration guide typecheck.
+- [x] `signCantonPrivyOrganizationApproval({ request, verified, userId, generateAuthorizationSignature })`: README,
+      integration guide, `docs/organizations.md`, and `examples/organization-approvals/browser/main.tsx` (no longer
+      excluded from `examples:typecheck`). The page reads `GET /proposals/:id/review` of `../server.ts` and sends both
+      Privy tokens.
+- [x] Docs `privy-setup.md`, `organizations.md`, `recovery.md` exist; their TypeScript blocks typecheck (one skip:
+      canton-node-sdk's unreleased `wallet.prepare`).
+- [x] Examples `wallet-sdk-server-wallet/` and `organization-approvals/server.ts` exist.
+- [x] `docs:typecheck` is blocking in CI.
 - [ ] The member's browser reads the Privy `intent` from Privy with its own access token (`GET /v1/intents/<id>`;
       `examples/organization-approvals/browser/privy-intent.ts`), never from the app's API. Confirm live on the DevNet
       app that Privy allows that call from a browser origin (CORS), and that it scopes a user token as `@privy-io/node`
-      0.42's `intents.get` documents (only intents the user created, must approve, or has signed; others 404). The
-      README of the example and `integration-guide.md` state the scope as documented, not observed. If either fails,
-      decide on an SDK helper or a documented alternative, and update `integration-guide.md` and the example together.
+      0.42's `intents.get` documents (only intents the user created, must approve, or has signed; others 404). If
+      either fails, decide on an SDK helper or a documented alternative, and update `integration-guide.md` and the
+      example together.
 - [ ] H3's minimum `@privy-io/node` for the peer range in `supported-versions.md` (still `>=0.42.0 <0.43.0`).
-- [ ] Docs linked that do not exist yet: `privy-setup.md`, `organizations.md`, `recovery.md`; `wallet-gateway.md`
-      stays "coming" (appendix A).
-- [ ] Example linked that does not exist yet: `examples/wallet-sdk-server-wallet/`, `examples/organization-approvals/`
-      (its server).
 - [ ] `useCantonPrivy` does not expose `grantCantonPrivyServerSigner` or `signCantonPrivyOrganizationApproval`.
-- [ ] `examples/organization-approvals/tsconfig.browser.json` excludes `browser/main.tsx` (the page that signs the
-      approval) until `signCantonPrivyOrganizationApproval` lands in `/browser`. Remove the exclude, run
-      `npm run examples:typecheck`, and drop the "checked once H3's ... lands" sentence from the CHANGELOG examples
-      line.
-- [ ] Ticket v1 and external-ID / default-hint golden vectors (H4 deliverable 4): when H3's `test/vectors/` ticket-v1
-      and derivation cases land, add them to `scripts/docs-vectors.mjs` (new `docs/vectors/organization-ticket.json`
-      and `docs/vectors/derivations.json`), list them in `wire-spec.md`'s vectors table, and remove its "land with H3"
-      sentence.
-- [ ] The `delegated` wallet kind: `versioning.md` says "the kinds 1.0 adds"; name it once it exists.
+- [ ] Ticket v1 and derivation golden vectors: `wire-spec.md` links `test/vectors/tickets/` and
+      `test/vectors/derivations/`; copy them into `docs/vectors/` through `scripts/docs-vectors.mjs` if the wire spec
+      should carry them.
+- [ ] The `delegated` wallet kind: `versioning.md` says "the kinds 1.0 adds"; name it.
+- [ ] `docs/README.md` lists the Wallet Gateway page as "coming": the driver (`privySigningDriverMethods`, `/privy-node`)
+      exists; write `wallet-gateway.md` or keep the row as is.
 
 ## H4: this handoff
 
@@ -112,47 +108,23 @@ the docs say so; each needs its doc line updated when it lands:
       of `@canton-network/core-provider-ledger`, a devDependency.)
 - [ ] dev-docs task doc: copy `differences-from-grant.md` into "Where we differ".
 
-## Link targets owned by H3 that do not exist yet
+## Link targets owned by H3
 
-Every other relative link in `README.md`, `docs/`, `demo/README.md` and `examples/` resolves. These are linked ahead
-of their handoff's merge. Run a link check after the merge.
-
-| Target                                                      | Owner | Linked from                                                                             |
-| ----------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------- |
-| `docs/privy-setup.md`                                       | H3    | `README.md`, `docs/README.md`, integration guide, supported versions, MainNet checklist |
-| `docs/organizations.md`                                     | H3    | `README.md`, `docs/README.md`, integration guide                                        |
-| `docs/recovery.md`                                          | H3    | `docs/README.md`, MainNet checklist                                                     |
-| `examples/wallet-sdk-server-wallet/`                        | H3    | `README.md`, `docs/README.md`                                                           |
-| `examples/organization-approvals/server.ts`, `package.json` | H3    | the browser page and its README assume its routes                                       |
+All exist since the H3 merge (`docs/privy-setup.md`, `docs/organizations.md`, `docs/recovery.md`,
+`examples/wallet-sdk-server-wallet/`, `examples/organization-approvals/server.ts` and `package.json`). Run a link check.
 
 ## README (from the README stream)
 
 ### Blocks skipped by `npm run docs:typecheck`
 
-Each block carries a `<!-- docs-typecheck: skip ... -->` marker. Remove the marker once its APIs are merged, run
-`npm run docs:typecheck`, then drop `continue-on-error: true` from the `docs-typecheck` job in
-`.github/workflows/ci.yml`.
-
-| Block (README section)                     | Waiting for                                                                                                                                          |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "Flow 2: a server wallet"                  | H3: `server.serverWallet({ resourceKey, policy })` (today the spec also needs `kind`, `displayName`, `authorizationKey`) and its signer policy type. |
-| "Flow 3: organization approvals" (server)  | H3: `server.organization({ wallet, partyId })` with `propose`, `approve`, `status`, `approvalRequest`.                                               |
-| "Flow 3: organization approvals" (browser) | H3: `signCantonPrivyOrganizationApproval` in `/browser`.                                                                                             |
-
-A skipped block also needs its free names declared once it is checked: add a
-`<!-- docs-typecheck: prelude ... -->` marker (as the browser quick start and "The server" do) for
-`authorizationKey`, `server`, `treasuryPolicy`,
-`payout`, `acme`, `action`, `submission`, `saveTicket`, `member`, `signature`, `timestamp`, `ticket`, `intent`,
-`walletId`, `partyId`, `showPrompt`, `request` and `generateAuthorizationSignature`.
+None in the README since the H3 merge; `docs/organizations.md` skips one block (canton-node-sdk's `wallet.prepare`).
 
 ### Names the README uses that are not verified
 
-- `verifyPrivyRequest`'s caller shape `{ subject, identity }`, and that `identity` fits
-  `assertPrivyIdentityLinkedCantonKey({ verifiedIdentity })` (H3).
-- The identity-token header `privy-id-token`, used by the browser quick start and by `useCantonPrivy` (H3's
-  `verifyPrivyRequest` default).
-- `org.status` states `pending`, `executed`, `rejected`, `expired`, `failed` (H3).
-- `useAuthorizationSignature` as the source of `generateAuthorizationSignature` (H3, Privy react-auth).
+Checked against the H3 code at the merge: `verifyPrivyRequest`'s caller `{ subject, identity }` fits
+`assertPrivyIdentityLinkedCantonKey({ verifiedIdentity })`; its default identity-token header is `privy-id-token`;
+`org.status` answers `state` `pending`, `executed`, `rejected`, `expired` or `failed` (and `claimed` from a concurrent
+resume). Still from Privy's docs only: `useAuthorizationSignature` as the source of `generateAuthorizationSignature`.
 
 ### Moved out of the README: make sure a doc covers it
 

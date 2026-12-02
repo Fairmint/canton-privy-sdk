@@ -1375,13 +1375,11 @@ describe("createCantonPrivyServer caller, call and serverWallet", () => {
 
   it("serverWallet needs the privy option and takes the spec without an adapter", async () => {
     const { server } = await setup();
-    const authorizationKey = await createAuthorizationKey();
     const spec = {
-      kind: "server" as const,
       resourceKey: "devnet/5n/user-1",
       displayName: "User 1 Canton wallet",
-      authorizationKey,
       policy: allowAllPolicy(),
+      auth: { subject: "user-1", identity: null, app: { tier: "gold" } },
     };
     expect(() => server.serverWallet(spec)).toThrow(
       expect.objectContaining({
@@ -1405,33 +1403,29 @@ describe("createCantonPrivyServer caller, call and serverWallet", () => {
       keys: [key],
       writes,
       account,
-      privy: adapter,
-    });
-    const wallet = server.serverWallet({
-      kind: "server",
-      resourceKey: "devnet/5n/treasury",
-      displayName: "Treasury",
-      authorizationKey,
-      policy: allowAllPolicy(),
+      // The adapter names the app's key (privyServerWallets does); the spec never carries it.
+      privy: { ...adapter, appAuthorizationKey: async () => authorizationKey },
     });
     const job: Caller = {
       subject: "treasury-job",
       identity: null,
       app: { tier: "gold" },
     };
+    const spec = {
+      resourceKey: "devnet/5n/treasury",
+      displayName: "Treasury",
+      policy: allowAllPolicy(),
+    };
+    const wallet = server.serverWallet({ ...spec, auth: job });
     const onboarded = await wallet.onboard({
-      caller: job,
-      allowCreate: true,
+      create: true,
       partyHint: "treasury",
     });
     expect(onboarded).toMatchObject({
       partyId: key.partyId.replace(/^[^:]+/u, "treasury"),
       outcome: "created",
     });
-    const provider = await wallet.provider({
-      caller: job,
-      partyId: onboarded.partyId,
-    });
+    const provider = await wallet.provider({ partyId: onboarded.partyId });
     await expect(
       provider.request({
         method: "prepareExecuteAndWait",
@@ -1450,12 +1444,9 @@ describe("createCantonPrivyServer caller, call and serverWallet", () => {
     );
 
     // A backend refusal reaches the app as the SDK's error.
-    const refused = await wallet
-      .onboard({
-        caller: { ...job, subject: "someone-else" },
-        allowCreate: false,
-        partyHint: "treasury",
-      })
+    const refused = await server
+      .serverWallet({ ...spec, auth: { ...job, subject: "someone-else" } })
+      .onboard({ partyHint: "treasury" })
       .catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(CantonPrivyError);
     expect(refused).toMatchObject({

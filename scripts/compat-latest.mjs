@@ -18,11 +18,38 @@ export function latest(name) {
   }).trim();
 }
 
-export function applyLatest(pkg, resolve = latest) {
+/** One published dependency of `name@version` (`npm view`), or undefined when it has none. */
+export function dependencyOf(name, version, dependency) {
+  const out = execFileSync(
+    "npm",
+    ["view", `${name}@${version}`, `dependencies.${dependency}`],
+    { encoding: "utf8" },
+  ).trim();
+  return out === "" ? undefined : out;
+}
+
+/**
+ * Pinned dev dependencies that must stay react-auth's own (test/unit/internal/privy-decline.test.ts checks this):
+ * each follows the chosen release's dependency, so a react-auth release that moves its js-sdk-core (and that one's
+ * api-base) does not fail the pin check instead of the SDK.
+ */
+const COMPANIONS = [
+  ["@privy-io/react-auth", "@privy-io/js-sdk-core"],
+  ["@privy-io/js-sdk-core", "@privy-io/api-base"],
+];
+
+export function applyLatest(pkg, resolve = latest, dependency = dependencyOf) {
   const chosen = {};
   for (const name of [...PRIVY, ...OVERRIDDEN]) {
     chosen[name] = resolve(name);
     pkg.devDependencies[name] = chosen[name];
+  }
+  for (const [parent, child] of COMPANIONS) {
+    if (pkg.devDependencies[child] === undefined) continue;
+    const version = dependency(parent, pkg.devDependencies[parent], child);
+    if (version === undefined) continue;
+    chosen[child] = version;
+    pkg.devDependencies[child] = version;
   }
   pkg.overrides = pkg.overrides ?? {};
   for (const name of OVERRIDDEN) {

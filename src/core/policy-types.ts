@@ -12,6 +12,11 @@ import type {
   Cip103Command,
   Cip103DisclosedContract,
 } from "./cip103-types.js";
+import type {
+  CantonPrivyOrganizationApprover,
+  CantonPrivyOrganizationChange,
+  CantonPrivyOrganizationSignerSet,
+} from "./organization-types.js";
 import type { CantonPrivyRpcOps } from "./wire.js";
 
 /** The backend operations a policy is asked about. */
@@ -43,20 +48,97 @@ export interface CantonPrivyAccount extends Cip103Account {
 export type CantonPrivyOrganizationAction =
   "propose" | "approve" | "reject" | "close" | "execute";
 
+/**
+ * What a caller does to a signers or change proposal (`kind: "signers"` or `"change"`), as `policy.organization.actor`
+ * is asked. Privy applies an approved one itself; `resume` reads (and adopts) it.
+ */
+export type CantonPrivyOrganizationChangeAction =
+  "propose" | "approve" | "reject" | "resume";
+
 /** Which organization operation `policy.organization.actor` is asked about: a `transaction` or the organization's `party`. */
 export type CantonPrivyOrganizationOperationKind = "transaction" | "party";
 
-/** What `policy.organization.actor` judges. */
-export interface CantonPrivyOrganizationActorInput<TCaller> {
+/**
+ * What `policy.organization.actor` judges, by `kind`: a transaction or the organization's party
+ * ({@link CantonPrivyOrganizationOperationActorInput}), a change of its signers
+ * ({@link CantonPrivyOrganizationSignersActorInput}), or a change of its wallet's owner, additional signers or policies
+ * ({@link CantonPrivyOrganizationChangeActorInput}). Deny by default: only exactly `true` allows.
+ *
+ * The app's own organization rules go here, and the SDK enforces none of them: who may propose, approve, reject or
+ * execute; for signers, a minimum threshold, a backup signer, whether a member may veto their own removal, and whether
+ * one member's reject is enough. A single signer (one user or one key at threshold 1) is discouraged: losing that signer
+ * loses the wallet, its party and everything it holds, with no recovery. Refuse it here unless the app accepts that
+ * disaster-recovery risk.
+ */
+export type CantonPrivyOrganizationActorInput<TCaller> =
+  | CantonPrivyOrganizationOperationActorInput<TCaller>
+  | CantonPrivyOrganizationSignersActorInput<TCaller>
+  | CantonPrivyOrganizationChangeActorInput<TCaller>;
+
+/** What every {@link CantonPrivyOrganizationActorInput} carries. */
+interface OrganizationActorInputBase<TCaller> {
   /** The caller, as the app authenticated it (for an approval, the approving member or delegate). */
   readonly caller: TCaller;
+  /** For `approve`: whose approval it is (never the token or signature). */
+  readonly approver?: CantonPrivyOrganizationApprover;
+}
+
+/** A transaction or the organization's party, at the backend's `prepare`, `organizationAction`, `execute` or `allocateParty`. */
+export interface CantonPrivyOrganizationOperationActorInput<
+  TCaller,
+> extends OrganizationActorInputBase<TCaller> {
+  readonly kind: CantonPrivyOrganizationOperationKind;
   /** The organization's party, as `policy.account` confirmed it (for a party proposal, the party to create). */
   readonly account: Cip103Account;
   readonly action: CantonPrivyOrganizationAction;
-  /** A transaction or the organization's party. */
-  readonly kind: CantonPrivyOrganizationOperationKind;
   /** The prepared operation, for `approve`, `reject`, `close` and `execute`. */
   readonly operationId?: string;
+}
+
+/**
+ * A change of the organization's signers (`propose({ kind: "signers" })`): from the signers now to `to`, the whole end
+ * state (users, keys and threshold). Asked before any Privy write.
+ */
+export interface CantonPrivyOrganizationSignersActorInput<
+  TCaller,
+> extends OrganizationActorInputBase<TCaller> {
+  readonly kind: "signers";
+  readonly action: CantonPrivyOrganizationChangeAction;
+  /** Privy's ID of the organization's wallet. */
+  readonly walletId: string;
+  /**
+   * The organization's party, when the spec names its `partyId` (signers may change before the party exists). Not asked
+   * of `policy.account`: a signers change is the wallet's, and judged here alone.
+   */
+  readonly account?: Cip103Account;
+  /** The signers now (for `propose`, the app's declaration). */
+  readonly from: CantonPrivyOrganizationSignerSet;
+  /** The signers proposed. A single signer is a disaster-recovery risk (see {@link CantonPrivyOrganizationActorInput}). */
+  readonly to: CantonPrivyOrganizationSignerSet;
+  /** Privy's intent, for every action but `propose`. */
+  readonly intentId?: string;
+}
+
+/**
+ * A change of the organization's wallet owner, additional signers, or policies and their rules
+ * (`propose({ kind: "change" })`), approved by `from`. Asked before any Privy write.
+ */
+export interface CantonPrivyOrganizationChangeActorInput<
+  TCaller,
+> extends OrganizationActorInputBase<TCaller> {
+  readonly kind: "change";
+  readonly action: CantonPrivyOrganizationChangeAction;
+  /** Privy's ID of the organization's wallet. */
+  readonly walletId: string;
+  /** The organization's party, when the spec names its `partyId`. Not asked of `policy.account`. */
+  readonly account?: Cip103Account;
+  /** The signers that approve the change (for `propose`, the app's declaration). */
+  readonly from: CantonPrivyOrganizationSignerSet;
+  readonly change: CantonPrivyOrganizationChange;
+  /** Privy's intent, for every action but `propose`. */
+  readonly intentId?: string;
+  /** The ticket came from `recoverChanges` and the app has not confirmed it as its own. */
+  readonly recovered?: true;
 }
 
 /** What `policy.party.allow` judges: may this caller create this party? */
@@ -111,7 +193,7 @@ export interface CantonPrivyCommandCheckInput<TCaller = unknown> {
   readonly operation: "prepare" | "execute" | "organization.execute";
   /** The account the commands act as; `organization: true` for an organization operation. */
   readonly account: CantonPrivyAccount;
-  /** The submission's commands, in order (one today; at most 8). */
+  /** The submission's commands, in order (1 to 8). */
   readonly commands: readonly Cip103Command[];
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
   /** A read-only view of the server's ledger (for example a preapproval coverage read). */
@@ -242,10 +324,14 @@ export interface CantonPrivyPolicy<TCaller> {
   /** Organization (key-quorum) wallets, with the server's `organization` option. */
   readonly organization?: {
     /**
-     * Deny by default: may `caller` take `action` for this organization party? Required with the server's
-     * `organization` option. Asked at `prepare` and `prepareParty` (`propose`), at `organizationAction` (`approve`,
-     * `reject`, `close`) and at `execute` and `allocateParty` (`execute`, before the replay claim). Check the app's own
-     * record of the organization's members and delegates: Privy checks only that each approval is a quorum member's.
+     * Deny by default: may `caller` take `action` for this organization? Required with the server's `organization`
+     * option. For a transaction or party (`kind` `transaction`, `party`): asked at `prepare` and `prepareParty`
+     * (`propose`), at `organizationAction` (`approve`, `reject`, `close`) and at `execute` and `allocateParty`
+     * (`execute`, before the replay claim). For a signers or change proposal (`kind` `signers`, `change`): asked by
+     * `server.organization(spec)` for `propose`, `approve`, `reject` and `resume`, with `from` and `to` (or the change),
+     * before any Privy write; a refusal or throw is `MANAGED_POLICY_DENIED`. Check the app's own record of the
+     * organization's members and delegates, and its signer policy (see {@link CantonPrivyOrganizationActorInput}):
+     * Privy checks only that each approval is a quorum member's.
      */
     actor?(
       input: CantonPrivyOrganizationActorInput<TCaller>,

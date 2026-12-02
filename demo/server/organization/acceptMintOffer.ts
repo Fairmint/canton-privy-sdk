@@ -1,8 +1,9 @@
 /**
  * An organization accepting a CNTN mint offer: the app builds the accept command (any Ledger API client's builder
- * would do; here the command a token wallet sends, with the simulated registry's empty choice context), prepares it as
- * a proposal, and opens its Privy intent. The members then approve it like any proposal. The server's command policy
- * and the wallet's policy (`ORG_ACTIONS`) check it is exactly a declared action for the organization's own party.
+ * would do; here the command a token wallet sends, with the simulated registry's empty choice context) and proposes it
+ * as its token action, which prepares it and opens its Privy intent. The members then approve it like any proposal.
+ * The server's command policy and the wallet's policy (`ORG_ACTIONS`) check it is exactly a declared action for the
+ * organization's own party.
  */
 import type { Cip103Command } from "@fairmint/canton-privy-sdk";
 import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
@@ -36,7 +37,7 @@ export function mintOfferAcceptCommand(contractId: string): Cip103Command {
   };
 }
 
-/** Proposes accepting `offer` for `proposer`, and opens the Privy intent. */
+/** Proposes accepting `offer` for `proposer`: the server prepares it and opens the Privy intent in one call. */
 export async function proposeAcceptMintOffer(input: {
   readonly app: OrganizationApp;
   readonly org: OrganizationRecord;
@@ -48,19 +49,19 @@ export async function proposeAcceptMintOffer(input: {
   readonly locks: readonly string[];
 }> {
   const { app, proposer, offer } = input;
-  // No Privy write yet: the server prepares the command and the wallet's policy checks it.
-  const draft = await app.organization(input.org).prepareTransaction({
-    caller: proposer,
-    command: mintOfferAcceptCommand(offer.contractId),
+  const summary = { title: "Accept mint offer", contractId: offer.contractId };
+  const locks = [`contract:${offer.contractId}`];
+  // The app says what it means (the action) and passes the one command its builder made: the SDK refuses a command
+  // that is not exactly that action for the organization's party, or an action the organization did not declare,
+  // before Privy is asked. The server prepares it, the wallet's policy checks it, and the Privy intent is opened.
+  const ticket = await app.organization(input.org, proposer).propose({
+    kind: "transaction",
+    action: { type: "mintOffer.accept", contractId: offer.contractId },
+    submission: { commands: [mintOfferAcceptCommand(offer.contractId)] },
     // Well inside the offer's own 24-hour deadline.
     ttlMs: 12 * HOUR,
   });
-  const summary = { title: "Accept mint offer", contractId: offer.contractId };
-  const locks = [`contract:${offer.contractId}`];
-  // A real app stores the draft, its summary and one lock row per key here, in one database transaction.
-  const opened = await app
-    .organization(input.org)
-    .openIntent({ caller: proposer, draft });
-  // Store the ticket with the proposal: plain JSON, no secret.
-  return { ticket: opened.ticket, summary, locks };
+  // Store the ticket with the proposal, its summary and one lock row per key, in one database transaction: plain JSON,
+  // no secret.
+  return { ticket, summary, locks };
 }

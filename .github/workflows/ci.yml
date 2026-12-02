@@ -129,10 +129,8 @@ jobs:
   docs-typecheck:
     name: README and docs TypeScript blocks
     runs-on: ubuntu-latest
-    # Non-blocking until the final pass: some blocks show H3 APIs that are not merged yet. They carry a
-    # `docs-typecheck: skip` marker (listed in docs/_todo-final-pass.md). Remove continue-on-error after the
-    # final pass removes those markers.
-    continue-on-error: true
+    # Blocking: a block that cannot typecheck yet (an API of another package not released) carries a
+    # `docs-typecheck: skip <reason>` marker.
 
     steps:
       - name: Checkout code
@@ -352,3 +350,74 @@ jobs:
           name: canton-privy-note-dar
           path: examples/daml/.daml/dist/canton-privy-note-0.1.0.dar
           if-no-files-found: error
+
+  # The user-wallet paths against Privy's dev app with a test account's email OTP and no app secret
+  # (scripts/live-privy-user-checks.mjs). Manual runs only: Privy's login rate-limits.
+  live-privy-user:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Live Privy user-wallet checks
+        env:
+          PRIVY_TEST_EMAIL: ${{ secrets.PRIVY_TEST_EMAIL }}
+          PRIVY_TEST_OTP: ${{ secrets.PRIVY_TEST_OTP }}
+        run: |
+          if [ -z "$PRIVY_TEST_EMAIL" ] || [ -z "$PRIVY_TEST_OTP" ]; then
+            echo "::error::Set PRIVY_TEST_EMAIL and PRIVY_TEST_OTP for the live user-wallet job."
+            exit 1
+          fi
+          npm run live:privy-user
+
+  # H3: live checks against Privy's dev app (test/live): managed wallet raw sign, quorum intent authorize and reject,
+  # webhook verification. Secrets never reach pull requests from forks: only pushes to main (skipped with a warning while
+  # the secrets are unset) and manual runs.
+  live-privy:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Live Privy checks
+        env:
+          PRIVY_APP_ID: ${{ secrets.PRIVY_APP_ID }}
+          PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
+          PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
+          PRIVY_WEBHOOK_SECRET: ${{ secrets.PRIVY_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "$PRIVY_APP_ID" ] || [ -z "$PRIVY_APP_SECRET" ] || [ -z "$PRIVY_AUTHORIZATION_KEY" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Set PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY for the live job."
+              exit 1
+            fi
+            echo "::warning::Live Privy checks skipped: PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY are not set."
+            exit 0
+          fi
+          npx vitest run test/live

@@ -12,7 +12,6 @@ import {
 } from "../integrations/tokenWallet.js";
 import { sdkChoiceHref } from "./sdkChoice";
 
-// TODO(H1,H2,H3): names below follow handoff-01..04 contracts; reconcile in the final pass.
 const BROWSER_CODE = `import { connectCantonPrivy, userWallet } from "@fairmint/canton-privy-sdk/browser";
 import { useCantonPrivy } from "@fairmint/canton-privy-sdk/react";
 import { useCreateWallet, useSignRawHash } from "@privy-io/react-auth/extended-chains";
@@ -65,17 +64,19 @@ import {
   createInMemoryCantonPrivyReplayStore,
   tokenStandardPolicy,
 } from "@fairmint/canton-privy-sdk/server";
+import { verifyPrivyRequest } from "@fairmint/canton-privy-sdk/privy-node"; // needs @privy-io/node
 
 const server = await createCantonPrivyServer({
   ${ledgerApi}
-  userId,
+  userId, // the participant user that prepares and executes
   audience,
   networkId: "canton:devnet",
   secret, // 32+ bytes, shared by every instance
   replayStore: createInMemoryCantonPrivyReplayStore(), // first line; the ledger refuses replays across instances
-  authenticate, // the verified Privy session: { subject, identity }
+  authenticate: verifyPrivyRequest({ client: privy }), // Privy's access and identity tokens: { subject, identity }
   policy: {
-    writes: (caller) => caller.signedIn, // deny by default
+    writes: () => true, // every caller authenticate verified may write; () => false serves reads only
+    // The verified Privy identity's linked key (assertPrivyIdentityLinkedCantonKey) and your key-to-party record.
     account: async (caller, claimed) => accountOf(caller, claimed),
     commands: tokenStandardPolicy({ rules: [noteRule] }),
     party: { allow: allowParty },

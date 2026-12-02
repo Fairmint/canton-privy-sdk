@@ -70,6 +70,7 @@
     "docs:sizes": "npm run build && node scripts/docs-sizes.mjs",
     "examples:typecheck": "npm run build && npm --prefix examples/react-user-wallet install --package-lock=false --silent && tsc -p examples/react-user-wallet/tsconfig.json && tsc -p examples/organization-approvals/tsconfig.browser.json",
     "fixtures:token-standard": "node scripts/generate-token-standard-fixtures.mjs",
+    "live:privy-user": "npm run build && node scripts/live-privy-user-checks.mjs",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
     "pack:check": "npm pack --dry-run --json",
@@ -87,7 +88,7 @@
   },
   "dependencies": {
     "@canton-network/core-ledger-proto": "1.17.0",
-    "@fairmint/canton-protocol": "0.2.0",
+    "@fairmint/canton-protocol": "0.2.1",
     "@noble/hashes": "2.4.0",
     "zod": "4.6.7"
   },
@@ -118,6 +119,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@canton-network/core-provider-ledger": "1.18.0",
+    "@canton-network/core-signing-lib": "1.18.0",
     "@canton-network/core-tx-hashing": "1.2.0",
     "@canton-network/core-tx-visualizer": "1.18.0",
     "@canton-network/core-wallet-dapp-rpc-client": "1.18.0",

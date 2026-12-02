@@ -3,6 +3,7 @@
 import type { IntentStatus } from "@privy-io/node/resources";
 import {
   CantonPrivyError,
+  type CantonPrivyErrorCode,
   type CantonPrivyErrorPhase,
   type CantonPrivySafeContext,
 } from "../core/errors.js";
@@ -14,7 +15,8 @@ import type {
   PrivyKeyQuorumRecord,
   PrivyKeyQuorumUpdateIntentRecord,
 } from "../server/managed/types.js";
-import { invalidQuorum } from "./organization-quorum.js";
+import { boundedRetryAfterMs } from "../core/privy-limits.js";
+import { readPrivyChangeRequest } from "../server/managed/change.js";
 
 /**
  * Privy's key quorum (`key-quorums.get` or `create`) as the core reads it, strictly: an ID equal to the one asked for,
@@ -70,36 +72,6 @@ export function ownerOf(record: PrivyKeyQuorumRecord): PrivyKeyQuorumOwner {
   });
 }
 
-/** The core's quorum approvals for a synchronous signature: at least one, each a non-empty string. */
-export function readQuorumApprovals(quorum: unknown): {
-  readonly userJwts: readonly string[];
-  readonly authorizationKeyRefs: readonly string[];
-} {
-  const userJwts: unknown = isRecord(quorum) ? quorum.userJwts : undefined;
-  const authorizationKeyRefs: unknown = isRecord(quorum)
-    ? quorum.authorizationKeyRefs
-    : undefined;
-  const nonEmptyStrings = (value: unknown): value is string[] =>
-    Array.isArray(value) &&
-    value.every((entry: unknown) => typeof entry === "string" && entry !== "");
-  if (!nonEmptyStrings(userJwts) || !nonEmptyStrings(authorizationKeyRefs)) {
-    // Never quote the values: they are access tokens.
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "quorum must list the members' access tokens and key references.",
-    );
-  }
-  if (userJwts.length === 0 && authorizationKeyRefs.length === 0) {
-    throw new CantonPrivyError(
-      "QUORUM_APPROVALS_INSUFFICIENT",
-      "authorization-key",
-      "A key-quorum signature needs its members' approvals; none were given.",
-    );
-  }
-  return { userJwts, authorizationKeyRefs };
-}
-
 /** The most intents `listIntents` reads for one resource. */
 export const MAX_LISTED_INTENTS = 1_000;
 
@@ -118,7 +90,9 @@ const INTENT_STATUSES: ReadonlySet<string> = new Set<IntentStatus>([
  * milliseconds since the epoch (Privy answers the requested `request_expiry` exactly). A `RAW_SIGN` intent's hash is at
  * `request_details.body.params.hash`, and an executed one's signature at `action_result.response_body.data.signature`,
  * the only place it was ever found. A `KEY_QUORUM` `PATCH` whose body holds only the fields an update sets, each well
- * formed, is a key-quorum update (an executed one needs a 2xx `action_result.status_code`); any other intent is `OTHER`.
+ * formed, is a key-quorum update (an executed one needs a 2xx `action_result.status_code`); a `WALLET`, `POLICY` or
+ * `RULE` intent whose request reads as exactly one resource change (`readPrivyChangeRequest`) is a `CHANGE` (the same
+ * status-code rule); any other intent is `OTHER`.
  * The core checks the resource, the hash or update, and every status's meaning.
  */
 export function toIntentRecord(raw: unknown): PrivyIntentRecord {
@@ -194,7 +168,16 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
   }
   const update =
     intentType === "KEY_QUORUM" ? keyQuorumUpdate(raw.request_details) : null;
-  if (update === null) {
+  const change =
+    intentType === "WALLET" || intentType === "POLICY" || intentType === "RULE"
+      ? readPrivyChangeRequest({
+          privyIntentType: intentType,
+          method: field(raw, "request_details", "method"),
+          url: field(raw, "request_details", "url"),
+          body: field(raw, "request_details", "body"),
+        })
+      : undefined;
+  if (update === null && change === undefined) {
     return {
       ...common,
       intentType: "OTHER",
@@ -222,6 +205,19 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
   ) {
     throw invalidIntent();
   }
+  if (change !== undefined) {
+    return {
+      ...common,
+      intentType: "CHANGE",
+      privyIntentType: intentType as "WALLET" | "POLICY" | "RULE",
+      resourceId,
+      change,
+      ...(statusCode !== undefined ? { actionStatusCode: statusCode } : {}),
+      ...(executedAtMs !== undefined ? { executedAtMs } : {}),
+      ...approvals(),
+    };
+  }
+  if (update === null) throw invalidIntent();
   return {
     ...common,
     intentType: "KEY_QUORUM",
@@ -363,10 +359,28 @@ function intentApprovals(details: unknown): PrivyIntentApproval[] {
     keyQuorumId?: string,
   ): PrivyIntentApproval => {
     const approvedMembers = members.filter(signed);
+    // Every member, signed or not, when all are users and keys (a nested quorum's members are not this entry's).
+    const flat = members.every(
+      (member) => member.type === "user" || member.type === "key",
+    );
     return Object.freeze({
       threshold: entryThreshold,
       approved: approvedMembers.length,
       ...(keyQuorumId !== undefined ? { keyQuorumId } : {}),
+      ...(flat
+        ? {
+            memberUserIds: Object.freeze(
+              members
+                .filter((member) => member.type === "user")
+                .map((member) => member.user_id as string),
+            ),
+            memberAuthorizationPublicKeysDer: Object.freeze(
+              members
+                .filter((member) => member.type === "key")
+                .map((member) => member.public_key as string),
+            ),
+          }
+        : {}),
       signedUserIds: Object.freeze(
         approvedMembers
           .filter((member) => member.type === "user")
@@ -425,34 +439,135 @@ export function privyErrorStatus(error: unknown): number | undefined {
 }
 
 /**
+ * The Privy error codes the SDK reads (Privy's `@privy-io/api-base` `PrivyErrorCode` values), and nothing else: a code
+ * outside this list is never reported or branched on.
+ */
+const PRIVY_ERROR_CODES = {
+  mfa_required: "PRIVY_MFA_REQUIRED",
+  missing_mfa_enrollment: "PRIVY_MFA_REQUIRED",
+  missing_or_invalid_mfa: "PRIVY_MFA_FAILED",
+  expired_or_invalid_mfa_token: "PRIVY_MFA_FAILED",
+  policy_violation: "PRIVY_POLICY_DENIED",
+  too_many_requests: "PRIVY_RATE_LIMITED",
+} as const satisfies Readonly<Record<string, CantonPrivyErrorCode>>;
+
+type PrivyErrorCodeName = keyof typeof PRIVY_ERROR_CODES;
+
+/**
+ * Privy's bounded error code (`code` in the JSON body of an `APIError`, `@privy-io/node`'s `error.error`), when it is
+ * one {@link PRIVY_ERROR_CODES} lists. Never the message or any other field of the body.
+ */
+export function privyErrorCode(error: unknown): PrivyErrorCodeName | undefined {
+  if (!isRecord(error) || !("headers" in error)) return undefined;
+  const body: unknown = error.error;
+  const code: unknown = isRecord(body) ? body.code : undefined;
+  return typeof code === "string" && Object.hasOwn(PRIVY_ERROR_CODES, code)
+    ? (code as PrivyErrorCodeName)
+    : undefined;
+}
+
+/** The `Retry-After` of a Privy API error's response headers, bounded; undefined without one. */
+export function privyRetryAfterMs(error: unknown): number | undefined {
+  if (!isRecord(error)) return undefined;
+  const headers: unknown = error.headers;
+  let value: unknown;
+  if (isRecord(headers) && typeof headers.get === "function") {
+    try {
+      value = (headers as { get(name: string): unknown }).get("retry-after");
+    } catch {
+      return undefined;
+    }
+  }
+  return boundedRetryAfterMs(value);
+}
+
+/**
  * A Privy failure, without Privy's error: its message echoes the response body, and it carries the response headers.
+ * Only Privy's HTTP status, its bounded error code ({@link privyErrorCode}) and `Retry-After` are read.
  *
  * - HTTP 415 (Unsupported Media Type) is a request whose shape Privy does not accept: an SDK bug or a version mismatch
  *   with Privy's API, never transient. `INVALID_SIGNING_REQUEST` with category `schema`, outcome `not-submitted` (Privy
  *   refused the request before acting on it), not retryable. Seen live on DevNet: `intents.reject` without a JSON body.
- * - Anything else is `PRIVY_UNAVAILABLE`, retryable for a connection failure, 408, 429 and 5xx.
+ * - Privy's code `mfa_required` or `missing_mfa_enrollment` is `PRIVY_MFA_REQUIRED`; `missing_or_invalid_mfa` or
+ *   `expired_or_invalid_mfa_token` is `PRIVY_MFA_FAILED`; `policy_violation` is `PRIVY_POLICY_DENIED`. None retryable,
+ *   outcome `not-submitted` (Privy refused before acting).
+ * - HTTP 429 or the code `too_many_requests` is `PRIVY_RATE_LIMITED`: retryable, outcome `not-submitted`, with
+ *   `retryAfterMs` from `Retry-After` (seconds or an HTTP date, at most one hour) when Privy sent it.
+ * - Any other 400 is `badRequest()` when the caller gives one (a refused raw signature, a refused intent creation).
+ * - Anything else is `PRIVY_UNAVAILABLE`, retryable for a connection failure, 408 and 5xx (with `retryAfterMs` when
+ *   Privy sent `Retry-After`).
+ *
+ * `safeContext` carries `privyStatus` and, for a listed code, `privyCode`.
  */
 export function privyFailure(
   error: unknown,
   phase: CantonPrivyErrorPhase,
   action: string,
   context: CantonPrivySafeContext = {},
+  badRequest?: () => CantonPrivyError,
 ): CantonPrivyError {
   if (error instanceof CantonPrivyError) return error;
   const isApiError = isRecord(error) && "status" in error && "headers" in error;
   const status = privyErrorStatus(error);
+  const privyCode = privyErrorCode(error);
+  const retryAfterMs = privyRetryAfterMs(error);
+  const safeContext: CantonPrivySafeContext = {
+    ...context,
+    ...(status === undefined ? {} : { privyStatus: status }),
+    ...(privyCode === undefined ? {} : { privyCode }),
+  };
   if (status === 415) {
     return new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       phase,
       `Privy refused the ${action} request's format (HTTP 415): a request-shape bug or a mismatch with Privy's API, not a transient failure.`,
-      {
-        category: "schema",
-        outcome: "not-submitted",
-        safeContext: { ...context, privyStatus: status },
-      },
+      { category: "schema", outcome: "not-submitted", safeContext },
     );
   }
+  const mapped =
+    privyCode !== undefined
+      ? PRIVY_ERROR_CODES[privyCode]
+      : status === 429
+        ? "PRIVY_RATE_LIMITED"
+        : undefined;
+  switch (mapped) {
+    case "PRIVY_MFA_REQUIRED":
+      return new CantonPrivyError(
+        mapped,
+        phase,
+        `Privy refused the ${action}: the member must complete MFA first.`,
+        { outcome: "not-submitted", safeContext },
+      );
+    case "PRIVY_MFA_FAILED":
+      return new CantonPrivyError(
+        mapped,
+        phase,
+        `Privy refused the ${action}: the member's MFA verification failed or expired.`,
+        { outcome: "not-submitted", safeContext },
+      );
+    case "PRIVY_POLICY_DENIED":
+      return new CantonPrivyError(
+        mapped,
+        phase,
+        `Privy's policy refused the ${action}.`,
+        { outcome: "not-submitted", safeContext },
+      );
+    case "PRIVY_RATE_LIMITED":
+      return new CantonPrivyError(
+        mapped,
+        phase,
+        `Privy rate-limited the ${action}; retry later.`,
+        {
+          retryable: true,
+          outcome: "not-submitted",
+          safeContext,
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        },
+      );
+    case undefined:
+      break;
+  }
+  if (status === 400 && badRequest !== undefined) return badRequest();
   const retryable =
     status === undefined
       ? isApiError // a connection failure or timeout; a local error is not retried
@@ -463,11 +578,17 @@ export function privyFailure(
     `Privy ${action} failed.`,
     {
       retryable,
-      safeContext: {
-        ...context,
-        ...(status === undefined ? {} : { privyStatus: status }),
-      },
+      safeContext,
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     },
+  );
+}
+
+export function invalidQuorum(): CantonPrivyError {
+  return new CantonPrivyError(
+    "PRIVY_INVALID_RESPONSE",
+    "wallet",
+    "Privy returned an invalid key quorum.",
   );
 }
 

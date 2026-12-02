@@ -1,0 +1,84 @@
+[
+  {
+    "name": "server wallet external_id",
+    "prefix": "canton_privy",
+    "parts": ["devnet/org/acme"],
+    "id": "canton_privy_YDYvpr3DywPJUkbPtn2jMwW-V6zQ479Uuls50F32SDc"
+  },
+  {
+    "name": "server wallet external_id",
+    "prefix": "canton_privy",
+    "parts": ["mainnet/treasury"],
+    "id": "canton_privy_IFclSDI2kFMX8MIcjwXAnMMVYNA_Z8Lxe_m3HvcAZ1c"
+  },
+  {
+    "name": "server wallet external_id",
+    "prefix": "canton_privy",
+    "parts": ["org:891c6e09-51ba-415a-b586-040870a59f50"],
+    "id": "canton_privy_ILFqYkX2snM2-y_Mwgq3sDKjgq5gAKrbf137JUib368"
+  },
+  {
+    "name": "server wallet external_id",
+    "prefix": "canton_privy",
+    "parts": ["ünïcode/キー"],
+    "id": "canton_privy_Wy5JiaEZlpdvsu5LcHRSrOz53GZQL3tLuMUZLfa0Q6k"
+  },
+  {
+    "name": "raw-sign intent idempotency key",
+    "prefix": "privy_raw_sign_intent",
+    "parts": [
+      "org-wallet",
+      "op-1",
+      "policy-1",
+      "abababababababababababababababababababababababababababababababab",
+      "2026-11-25T12:00:00.000Z"
+    ],
+    "id": "privy_raw_sign_inten_sGD0bwwdwE8FyAA_LETg7tBlROFVn5BCxTX1dBbzSQM"
+  },
+  {
+    "name": "party raw-sign intent idempotency key",
+    "prefix": "privy_raw_sign_party_intent",
+    "parts": [
+      "org-wallet",
+      "op-1",
+      "req-1",
+      "policy-1",
+      "abababababababababababababababababababababababababababababababab",
+      "2026-11-25T12:00:00.000Z"
+    ],
+    "id": "privy_raw_sign_party_PR6wfyEJTvWn3wdr5VcH_AkgVugVoL1thuX4tdYHvt8"
+  },
+  {
+    "name": "organization party proposal claim key",
+    "prefix": "organization_party_proposal",
+    "parts": ["op-1", "req-1", "2026-11-24T12:00:00.000Z"],
+    "id": "organization_party_p_mcumEL8hcG5f_rEBUEBzXdKHUaJzETQOb-HMXfxpV_4"
+  },
+  {
+    "name": "server wallet create idempotency key",
+    "prefix": "privy_wallet",
+    "parts": [
+      "devnet/org/acme",
+      "canton_privy_YDYvpr3DywPJUkbPtn2jMwW-V6zQ479Uuls50F32SDc"
+    ],
+    "id": "privy_wallet_ATRIEmvT5rZxYtLbFfGR-BweGJIywx2RbxmGRY2HU40"
+  },
+  {
+    "name": "organization quorum name suffix",
+    "prefix": "org",
+    "parts": ["891c6e09-51ba-415a-b586-040870a59f50"],
+    "id": "org_KFIwx3TR21f-Yme2QWL9TKCsD0SuRA4nzS_XFTuAu8Y"
+  },
+  {
+    "name": "wallet gateway driver key external_id",
+    "prefix": "canton_privy_driver",
+    "parts": ["cm1alice", "main"],
+    "id": "canton_privy_driver_3rpaJeeqNSmpjIqAvyYnYT242PZVNXs-BzNBtvBIDwI"
+  },
+  {
+    "name": "wallet gateway driver key external_id",
+    "prefix": "canton_privy_driver",
+    "parts": ["gateway-user-1", "treasury key"],
+    "id": "canton_privy_driver_f_b2MOwQOfZdtQamoEmtHydd6GJKeISNkZ8Ie_D2U9U"
+  }
+]

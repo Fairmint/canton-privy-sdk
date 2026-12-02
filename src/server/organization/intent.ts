@@ -1,21 +1,29 @@
 /** Privy intents of an organization wallet: read, list and check against the proposal. */
 
 import { CantonPrivyError } from "../../core/errors.js";
+import { canonicalPrivyUserId } from "../../core/privy-keys.js";
+import { PRIVY_INTENT_EXPIRY_SKEW_MS } from "../../core/privy-limits.js";
 import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
+import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
+import { readPrivyAuthorizationRequest } from "../../internal/organization-ticket.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { throwIfAborted } from "../../provider/seam.js";
 import type {
   ManagedSpec,
   PrivyIntentApproval,
+  PrivyKeyQuorumOwner,
   PrivyIntentRecord,
   PrivyIntentStatus,
+  PrivyListedIntentType,
   PrivyRawSignIntentRecord,
 } from "../managed/types.js";
 import {
+  canonicalP256Spki,
   MAX_QUORUM_MEMBERS,
   raceAbortSignal,
   wrapManagedError,
 } from "../managed/wallet.js";
+import { parseResourceChange, privyChangeRequest } from "../managed/change.js";
 import type { OrganizationContext } from "./wallet.js";
 
 /** The adapter's listing of one resource's intents, checked: each on that resource, at most 1,000. */
@@ -24,7 +32,7 @@ export async function listIntents(
   query: {
     readonly resourceId: string;
     readonly status?: PrivyIntentStatus;
-    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly intentType?: PrivyListedIntentType;
   },
   signal: AbortSignal | undefined,
 ): Promise<readonly PrivyIntentRecord[]> {
@@ -64,13 +72,252 @@ export async function listIntents(
   return records;
 }
 
+/**
+ * One page of the adapter's listing of one resource's intents (`listIntentPage`), checked: each on that resource and
+ * of that status, at most {@link MAX_LISTED_INTENTS}, and a cursor that is one bounded line.
+ */
+export async function listIntentPage(
+  spec: Pick<ManagedSpec, "privy">,
+  query: {
+    readonly resourceId: string;
+    readonly status?: PrivyIntentStatus;
+    readonly intentType?: PrivyListedIntentType;
+    readonly cursor?: string;
+  },
+  signal: AbortSignal | undefined,
+): Promise<{
+  readonly intents: readonly PrivyIntentRecord[];
+  readonly next?: string;
+}> {
+  const raw = await callIntentAdapterRaw(
+    () =>
+      spec.privy.listIntentPage!.call(spec.privy, {
+        ...query,
+        ...(signal ? { signal } : {}),
+      }),
+    signal,
+    "The Privy intents could not be listed.",
+    "wallet",
+  );
+  const invalid = () =>
+    new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "wallet",
+      "Privy returned an invalid intent listing.",
+    );
+  if (!isRecord(raw) || !hasOnlyKeys(raw, ["intents", "next"])) {
+    throw invalid();
+  }
+  const listed = raw["intents"];
+  const next = raw["next"];
+  if (
+    !Array.isArray(listed) ||
+    listed.length > MAX_LISTED_INTENTS ||
+    (next !== undefined &&
+      (typeof next !== "string" ||
+        next.length === 0 ||
+        next.length > 1_024 ||
+        /[\r\n]/u.test(next)))
+  ) {
+    throw invalid();
+  }
+  const intents = listed.map((entry: unknown) =>
+    parseIntentRecord(entry, "wallet"),
+  );
+  if (
+    intents.some(
+      (record) =>
+        intentResourceId(record) !== query.resourceId ||
+        (query.status !== undefined && record.status !== query.status) ||
+        (query.intentType !== undefined &&
+          listedIntentType(record, query.intentType) !== query.intentType),
+    )
+  ) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "wallet",
+      "Privy's intent listing names another resource, status or type.",
+    );
+  }
+  return Object.freeze({
+    intents: Object.freeze(intents),
+    ...(typeof next === "string" ? { next } : {}),
+  });
+}
+
+/** The most pages of an organization wallet's pending raw-sign intents read when looking for one to reuse. */
+const MAX_REUSE_PAGES = 5;
+
+/**
+ * A pending raw-sign intent already open for exactly this signature, to answer a retry with instead of a second intent
+ * (Privy offers no idempotency key for intents, and approvals split between two intents count for neither). Read with
+ * the adapter's `listIntentPage` (pending `RAW_SIGN` intents of the wallet, newest first, at most
+ * {@link MAX_REUSE_PAGES} pages). An intent is reused only when all of these hold:
+ *
+ * - it is a raw-sign intent on `walletId`, still `pending`, over exactly `payloadHex`;
+ * - its expiry is the requested one within {@link PRIVY_INTENT_EXPIRY_SKEW_MS} and still after `expiresAfterMs`
+ *   (now, or later for a caller that needs time left to approve);
+ * - it was opened under `quorum`: one of its approval entries has the quorum's threshold and exactly its members (user
+ *   IDs canonical, keys as canonical SPKI), as Privy lists them from when the intent was opened. An entry that does not
+ *   list its members never matches, and without a `quorum` nothing is reused.
+ *
+ * Of several, the one with the most approvals, then the newest. Undefined when none qualifies, when the adapter cannot
+ * list, or when the listing fails or reads as invalid: the caller then opens a new intent, as it always did before this
+ * lookup, so a listing outage costs a possible duplicate (harmless: both sign one operation, which executes at most
+ * once) and never blocks a signature. Only a cancellation throws.
+ */
+export async function findReusableRawSignIntent(
+  spec: Pick<ManagedSpec, "privy">,
+  request: {
+    readonly walletId: string;
+    readonly payloadHex: string;
+    readonly expiresAtMs: number;
+    readonly quorum: PrivyKeyQuorumOwner | undefined;
+    readonly expiresAfterMs: number;
+  },
+  signal: AbortSignal | undefined,
+): Promise<PrivyRawSignIntentRecord | undefined> {
+  const { quorum } = request;
+  if (typeof spec.privy.listIntentPage !== "function" || quorum === undefined) {
+    return undefined;
+  }
+  const hash = request.payloadHex.toLowerCase().replace(/^0x/u, "");
+  const matches: PrivyRawSignIntentRecord[] = [];
+  let cursor: string | undefined;
+  for (let pages = 0; pages < MAX_REUSE_PAGES; pages += 1) {
+    let page: Awaited<ReturnType<typeof listIntentPage>>;
+    try {
+      page = await listIntentPage(
+        spec,
+        {
+          resourceId: request.walletId,
+          status: "pending",
+          intentType: "RAW_SIGN",
+          ...(cursor !== undefined ? { cursor } : {}),
+        },
+        signal,
+      );
+    } catch {
+      throwIfAborted(signal, "raw-sign");
+      return undefined;
+    }
+    for (const record of page.intents) {
+      if (
+        record.intentType === "RAW_SIGN" &&
+        record.walletId === request.walletId &&
+        record.status === "pending" &&
+        record.hashHex.toLowerCase().replace(/^0x/u, "") === hash &&
+        Math.abs(record.expiresAtMs - request.expiresAtMs) <=
+          PRIVY_INTENT_EXPIRY_SKEW_MS &&
+        record.expiresAtMs > request.expiresAfterMs &&
+        record.approvals.some((entry) => openedUnder(entry, quorum))
+      ) {
+        matches.push(record);
+      }
+    }
+    if (page.next === undefined) break;
+    cursor = page.next;
+  }
+  const approved = (record: PrivyRawSignIntentRecord) =>
+    record.approvals.reduce((sum, entry) => sum + entry.approved, 0);
+  return matches.sort(
+    (a, b) => approved(b) - approved(a) || b.createdAtMs - a.createdAtMs,
+  )[0];
+}
+
+/** Was this approval entry the quorum's: the same threshold and exactly its members (users canonical, keys as SPKI)? */
+export function openedUnder(
+  entry: PrivyIntentApproval,
+  quorum: PrivyKeyQuorumOwner,
+): boolean {
+  if (
+    entry.memberUserIds === undefined ||
+    entry.memberAuthorizationPublicKeysDer === undefined ||
+    entry.threshold !== quorum.threshold
+  ) {
+    return false;
+  }
+  const same = (left: readonly string[], right: readonly string[]) => {
+    const a = new Set(left);
+    const b = new Set(right);
+    return a.size === b.size && [...a].every((item) => b.has(item));
+  };
+  const key = (value: string) => canonicalP256Spki(value) ?? value;
+  return (
+    same(
+      entry.memberUserIds.map(canonicalPrivyUserId),
+      quorum.userIds.map(canonicalPrivyUserId),
+    ) &&
+    same(
+      entry.memberAuthorizationPublicKeysDer.map(key),
+      quorum.authorizationPublicKeysDer.map(key),
+    )
+  );
+}
+
+/**
+ * The request a member signs to approve `intentId` (the adapter's `intentAuthorizationRequest`), with the intent it was
+ * built from, both checked: the request's shape (`readPrivyAuthorizationRequest`), its intent and timestamp the ones
+ * asked for, and the intent's own ID. The caller checks the intent against the proposal.
+ */
+export async function requestIntentAuthorization(
+  spec: ManagedSpec,
+  intentId: string,
+  timestamp: number,
+  signal: AbortSignal | undefined,
+): Promise<{
+  readonly intent: PrivyIntentRecord;
+  readonly request: PrivyAuthorizationRequest;
+}> {
+  const raw = await callIntentAdapterRaw(
+    () =>
+      spec.privy.intentAuthorizationRequest!.call(spec.privy, {
+        intentId,
+        timestamp,
+        ...(signal ? { signal } : {}),
+      }),
+    signal,
+    "The Privy intent's approval request could not be built.",
+    "raw-sign",
+  );
+  const invalid = () =>
+    new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "raw-sign",
+      "The adapter returned an invalid approval request.",
+    );
+  if (!isRecord(raw) || !hasOnlyKeys(raw, ["intent", "request"])) {
+    throw invalid();
+  }
+  const intent = parseIntentRecord(raw["intent"]);
+  let request: PrivyAuthorizationRequest;
+  try {
+    request = readPrivyAuthorizationRequest(raw["request"]);
+  } catch {
+    throw invalid();
+  }
+  if (
+    intent.intentId !== intentId ||
+    request.intentId !== intentId ||
+    request.input.timestamp !== timestamp
+  ) {
+    throw invalid();
+  }
+  return { intent, request };
+}
+
 export type IntentAdapterMethod =
   | "createRawSignIntent"
   | "createKeyQuorumUpdateIntent"
+  | "createChangeIntent"
+  | "getKeyQuorum"
+  | "getPolicy"
   | "getIntent"
   | "authorizeIntent"
   | "rejectIntent"
-  | "listIntents";
+  | "listIntents"
+  | "listIntentPage"
+  | "intentAuthorizationRequest";
 
 export async function readIntent(
   org: OrganizationContext,
@@ -151,7 +398,7 @@ function approvalOutcomeUnknown(error: unknown): unknown {
 }
 
 /** Calls one intent method of the adapter: its raw answer, or `PRIVY_UNAVAILABLE` with the cause. */
-async function callIntentAdapterRaw(
+export async function callIntentAdapterRaw(
   call: () => Promise<unknown>,
   signal: AbortSignal | undefined,
   message: string,
@@ -183,10 +430,10 @@ const INTENT_STATUSES: ReadonlySet<string> = new Set<PrivyIntentStatus>([
 const MAX_LISTED_INTENTS = 1_000;
 
 /**
- * An adapter's intent answer, checked: the fields every intent has, then the type's own (`RAW_SIGN`, `KEY_QUORUM` or
- * `OTHER`). `PRIVY_INVALID_RESPONSE` for anything else.
+ * An adapter's intent answer, checked: the fields every intent has, then the type's own (`RAW_SIGN`, `KEY_QUORUM`,
+ * `CHANGE` or `OTHER`). `PRIVY_INVALID_RESPONSE` for anything else.
  */
-function parseIntentRecord(
+export function parseIntentRecord(
   value: unknown,
   phase: "raw-sign" | "wallet" = "raw-sign",
 ): PrivyIntentRecord {
@@ -249,6 +496,12 @@ function parseIntentRecord(
           throw invalid();
         }
         const keyQuorumId = entry["keyQuorumId"];
+        const memberUserIds = entry["memberUserIds"];
+        const memberKeys = entry["memberAuthorizationPublicKeysDer"];
+        // Both or neither: one without the other cannot tell which signers the intent was opened under.
+        if ((memberUserIds === undefined) !== (memberKeys === undefined)) {
+          throw invalid();
+        }
         return Object.freeze({
           threshold: entry["threshold"] as number,
           approved: entry["approved"] as number,
@@ -259,6 +512,12 @@ function parseIntentRecord(
           signedAuthorizationPublicKeysDer: ids(
             entry["signedAuthorizationPublicKeysDer"],
           ),
+          ...(memberUserIds !== undefined
+            ? {
+                memberUserIds: ids(memberUserIds),
+                memberAuthorizationPublicKeysDer: ids(memberKeys),
+              }
+            : {}),
         });
       }),
     );
@@ -341,6 +600,36 @@ function parseIntentRecord(
         approvals: readApprovals(),
       });
     }
+    case "CHANGE": {
+      const privyIntentType = value["privyIntentType"];
+      const change = parseResourceChange(value["change"]);
+      const actionStatusCode = value["actionStatusCode"];
+      const executedAtMs = value["executedAtMs"];
+      if (
+        (privyIntentType !== "WALLET" &&
+          privyIntentType !== "POLICY" &&
+          privyIntentType !== "RULE") ||
+        change === undefined ||
+        privyChangeRequest(change).privyIntentType !== privyIntentType ||
+        (actionStatusCode !== undefined &&
+          (typeof actionStatusCode !== "number" ||
+            !Number.isSafeInteger(actionStatusCode)))
+      ) {
+        throw invalid();
+      }
+      return Object.freeze({
+        ...common,
+        intentType: "CHANGE",
+        privyIntentType,
+        resourceId: text(value["resourceId"]),
+        change,
+        ...(actionStatusCode !== undefined ? { actionStatusCode } : {}),
+        ...(executedAtMs !== undefined
+          ? { executedAtMs: time(executedAtMs) }
+          : {}),
+        approvals: readApprovals(),
+      });
+    }
     case "OTHER":
       return Object.freeze({
         ...common,
@@ -353,6 +642,22 @@ function parseIntentRecord(
   }
 }
 
+/**
+ * A listed record's type, as the query names types: a raw sign or key quorum listing holds only records of that type;
+ * a wallet, policy or rule listing holds changes and other intents of that Privy type (`privyIntentType`).
+ */
+function listedIntentType(
+  record: PrivyIntentRecord,
+  queried: PrivyListedIntentType,
+): string {
+  if (queried === "RAW_SIGN" || queried === "KEY_QUORUM") {
+    return record.intentType;
+  }
+  return record.intentType === "CHANGE" || record.intentType === "OTHER"
+    ? record.privyIntentType
+    : record.intentType;
+}
+
 /** The resource an intent acts on: the wallet, the key quorum, or whatever Privy names. */
 function intentResourceId(record: PrivyIntentRecord): string {
   switch (record.intentType) {
@@ -360,6 +665,7 @@ function intentResourceId(record: PrivyIntentRecord): string {
       return record.walletId;
     case "KEY_QUORUM":
       return record.keyQuorumId;
+    case "CHANGE":
     case "OTHER":
       return record.resourceId;
   }

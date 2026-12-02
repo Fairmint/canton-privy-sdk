@@ -7,7 +7,7 @@
  * unless the member's own browser checks it. This reads the ticket's binding token (it cannot check the token's HMAC,
  * which only the backend can, and does not need to: the hash is recomputed from the bytes the token carries), recomputes
  * the hash from the prepared transaction (or the party topology), compares it with the hash of the intent the member is
- * about to approve, confirms the wallet and the party, and reads the transaction back as the command it performs.
+ * about to approve, confirms the wallet and the party, and reads the transaction back as the commands it performs.
  */
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 
@@ -19,6 +19,10 @@ import {
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
 import type { CantonPrivyPreparedOperation } from "../core/wire.js";
+import type {
+  PrivyAuthorizationJson,
+  PrivyAuthorizationRequest,
+} from "../core/wire-organization.js";
 import { parseCantonTokenCommand } from "./token-wallet.js";
 import type { CantonTokenCommand } from "../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
@@ -38,7 +42,7 @@ import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
  * - `wallet`, `intent`, `party`: it names another wallet, Privy intent or party than the app expects.
  * - `hash`: the intent's hash, the ticket's payload and the hash recomputed from the transaction (or topology) differ.
  * - `transaction`: the prepared transaction cannot be verified (undecodable, too large, a platform without WebCrypto).
- * - `command`: the transaction is not one command that reads back (one root create or exercise, labelled values).
+ * - `command`: the transaction is not 1 to 8 commands that read back (root creates or exercises, labelled values).
  * - `topology`: the party topology is not this party's onboarding, hosted on `participantUid` alone with the wallet's
  *   key, or cannot be read.
  * - `expired`: the proposal expired (code `SIGNING_REQUEST_EXPIRED`).
@@ -86,9 +90,12 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly expiresAtMs: number;
       /** The ledger's own deadline for the transaction (hashing scheme V3 only), in Unix milliseconds. */
       readonly maxRecordTimeMs?: number;
-      /** The transaction's command, read back from its root node (Ledger JSON API encoding). */
-      readonly command: Cip103Command;
-      /** The command as a token-wallet action, or null for any other command. */
+      /**
+       * The transaction's commands, in order, read back from its root nodes (Ledger JSON API encoding): one for an
+       * action proposal, 1 to 8 for a raw submission. Approving signs all of them as one transaction.
+       */
+      readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+      /** The transaction as a token-wallet action when it is exactly one such command, else null. */
       readonly tokenWalletCommand: CantonTokenCommand | null;
       /** The approval prompt (`describeCantonPrivySigningIntent`), with the registry contracts the transaction consumes. */
       readonly description: CantonPrivyIntentDescription;
@@ -147,7 +154,7 @@ const mismatch = (
 /** The options of {@link verifyCantonPrivyOrganizationTicket}. */
 export interface VerifyCantonPrivyOrganizationTicketOptions {
   /**
-   * The ticket the proposal returned (`CantonPrivyOrganizationTicket` or `CantonPrivyOrganizationPartyTicket` from
+   * The ticket the proposal returned (a `CantonPrivyOrganizationTicket` of kind `transaction` or `party` from
    * `@fairmint/canton-privy-sdk/server`), as JSON from the app's server: untrusted, checked here.
    */
   readonly ticket: unknown;
@@ -164,8 +171,8 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
 
 /**
  * Checks an organization proposal's ticket against the Privy intent a member is about to approve, before the member
- * approves it, and returns what the approval signs: for a transaction ticket (`server.organization(spec).proposeTransaction()`)
- * the command and its approval prompt, for a party ticket (`server.organization(spec).proposeParty()`) the party. Never
+ * approves it, and returns what the approval signs: for a transaction ticket (`server.organization(spec).propose()`, kind
+ * `transaction`) its commands and approval prompt, for a party ticket (kind `party`) the party. Never
  * calls the network or Privy. Show `description` to the member, then let them approve the intent at Privy.
  *
  * In order, refusing at the first failure (`safeContext.reason`, see {@link CantonPrivyOrganizationTicketRefusal}):
@@ -178,9 +185,9 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
  *    hashing scheme) acting as `partyId` alone under the ticket's command ID on its synchronizer, or, for a party, the
  *    multi-hash of a topology that onboards exactly `partyId` with the wallet's key on `participantUid` alone.
  * 3. `SIGNING_REQUEST_EXPIRED` once the proposal expired (by `now`, default `Date.now`).
- * 4. `INVALID_SIGNING_REQUEST` (`command`) for a transaction that is not one command reading back: every proposal is.
+ * 4. `INVALID_SIGNING_REQUEST` (`command`) for a transaction that is not 1 to 8 commands reading back: every proposal is.
  *
- * What it proves: approving the intent signs exactly the returned command (or party) for this party, and nothing else.
+ * What it proves: approving the intent signs exactly the returned commands (or party) for this party, and nothing else.
  * What it does not: the transaction's consequences are computed by the packages the confirming participants vetted
  * (an interface's package is named by ID only, and recognised by its module and entity name); the binding token's HMAC
  * is the backend's to check; and disclosed or other input contracts are authenticated by their contract IDs, not
@@ -247,7 +254,7 @@ async function checkTransaction(
 ): Promise<CantonPrivyOrganizationTicketCheck> {
   const { preparedTransaction, hashingSchemeVersion, commandId } = state;
   if (
-    // The backend also keeps the command, disclosed contracts and the caller's synchronizer and package preference,
+    // The backend also keeps the commands, disclosed contracts and the caller's synchronizer and package preference,
     // which its execute checks again. They are not covered by the hash, so nothing shown here is read from them: the
     // prompt comes from the prepared transaction alone. A state without them could never execute. `signers` is the
     // digest of the signers it was prepared under, which the backend compares at execute.
@@ -257,14 +264,14 @@ async function checkTransaction(
       "commandId",
       "organization",
       "signers",
-      "command",
+      "commands",
       "disclosedContracts",
       "requestedSynchronizerId",
       "packageIdSelectionPreference",
     ]) ||
     state["organization"] !== true ||
     typeof state["signers"] !== "string" ||
-    !isRecord(state["command"]) ||
+    !Array.isArray(state["commands"]) ||
     !Array.isArray(state["disclosedContracts"]) ||
     typeof preparedTransaction !== "string" ||
     typeof commandId !== "string" ||
@@ -312,15 +319,16 @@ async function checkTransaction(
   }
   assertUnexpired(input, operation);
   const read = readPreparedCommands(preparedTransaction);
-  // An organization transaction carries exactly one command (an action proposal is one command); the reader reads up
-  // to 8 roots, so a transaction of several is refused here, never shortened to its first.
-  if (!read || read.commands.length !== 1) {
+  // Every root is read back and returned (1 to 8: the reader refuses more, and any root it cannot read), never
+  // shortened to the first.
+  const [first, ...rest] = read?.commands ?? [];
+  if (!read || first === undefined) {
     throw invalid(
       "command",
-      "The prepared transaction is not one command that can be shown.",
+      "The prepared transaction is not commands that can be shown.",
     );
   }
-  const [command] = read.commands;
+  const commands = Object.freeze([first, ...rest] as const);
   const { bindingToken: _bindingToken, ...shown } = operation;
   const description = describeCantonPrivySigningIntent(
     {
@@ -348,8 +356,9 @@ async function checkTransaction(
     ...(maxRecordTime !== undefined
       ? { maxRecordTimeMs: msOfMicros(maxRecordTime) }
       : {}),
-    command,
-    tokenWalletCommand: parseCantonTokenCommand(command),
+    commands,
+    tokenWalletCommand:
+      rest.length === 0 ? parseCantonTokenCommand(first) : null,
     description,
   });
 }
@@ -484,8 +493,7 @@ function readTicket(value: unknown): {
     readonly prepared: CantonPrivyPreparedOperation;
   };
 } {
-  const kind =
-    isRecord(value) && value["kind"] === "party" ? "party" : "transaction";
+  const kind = isRecord(value) ? value["kind"] : undefined;
   if (
     !isRecord(value) ||
     value["version"] !== 1 ||
@@ -497,7 +505,16 @@ function readTicket(value: unknown): {
           "intentId",
           "prepared",
         ])
-      : !hasOnlyKeys(value, ["version", "walletId", "intentId", "prepared"]))
+      : kind !== "transaction" ||
+        !hasOnlyKeys(value, [
+          "version",
+          "kind",
+          "walletId",
+          "intentId",
+          "action",
+          "prepared",
+        ]) ||
+        (value["action"] !== undefined && typeof value["action"] !== "string"))
   ) {
     throw invalid("ticket", "The ticket is not an organization ticket.");
   }
@@ -508,13 +525,28 @@ function readTicket(value: unknown): {
     throw invalid("ticket", "The ticket's prepared operation is invalid.");
   }
   return {
-    kind,
+    kind: kind === "party" ? "party" : "transaction",
     ticket: {
       walletId: value["walletId"],
       intentId: value["intentId"],
       prepared,
     },
   };
+}
+
+/**
+ * The state a prepared operation's binding token carries, unauthenticated (the backend checks its MAC), or null when
+ * the token does not read or its operation is not exactly `prepared`. The server reads it only for an operation the
+ * backend has just authenticated.
+ */
+export function bindingTokenState(
+  prepared: CantonPrivyPreparedOperation,
+): Readonly<Record<string, unknown>> | null {
+  try {
+    return readBindingToken(prepared).state;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -587,7 +619,7 @@ function msOfMicros(micros: bigint): number {
 }
 
 /** Deep equality of two JSON values, whatever their key order. */
-function sameJson(left: unknown, right: unknown): boolean {
+export function sameJson(left: unknown, right: unknown): boolean {
   if (Array.isArray(left) || Array.isArray(right)) {
     return (
       Array.isArray(left) &&
@@ -607,4 +639,113 @@ function sameJson(left: unknown, right: unknown): boolean {
     );
   }
   return Object.is(left, right);
+}
+
+/**
+ * A {@link PrivyAuthorizationRequest} read from untrusted JSON (an adapter's answer, or the app server's in a browser):
+ * its exact shape, an intent ID that is one bounded line and the input's own, a JSON body, an `https:` URL and a
+ * base64 payload. Never quotes a value. `INVALID_SIGNING_REQUEST` (`safeContext.reason: "input"`) otherwise.
+ */
+export function readPrivyAuthorizationRequest(
+  value: unknown,
+): PrivyAuthorizationRequest {
+  const bad = () =>
+    invalid(
+      "input",
+      "The approval request is not a Privy authorization request.",
+    );
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["intentId", "input", "payloadBase64", "signBeforeMs"])
+  ) {
+    throw bad();
+  }
+  const { intentId, input, payloadBase64, signBeforeMs } = value;
+  if (
+    typeof intentId !== "string" ||
+    intentId.length === 0 ||
+    intentId.length > MAX_IDENTIFIER_LENGTH ||
+    /\s/u.test(intentId) ||
+    typeof payloadBase64 !== "string" ||
+    !/^[A-Za-z0-9+/]{4,174764}={0,2}$/u.test(payloadBase64) ||
+    typeof signBeforeMs !== "number" ||
+    !Number.isSafeInteger(signBeforeMs) ||
+    !isRecord(input) ||
+    !hasOnlyKeys(input, [
+      "version",
+      "method",
+      "url",
+      "body",
+      "timestamp",
+      "intent_id",
+      "headers",
+    ])
+  ) {
+    throw bad();
+  }
+  const { method, url, body, timestamp, headers } = input;
+  if (
+    input["version"] !== 1 ||
+    (method !== "POST" &&
+      method !== "PUT" &&
+      method !== "PATCH" &&
+      method !== "DELETE") ||
+    typeof url !== "string" ||
+    url.length > 2_048 ||
+    !url.startsWith("https://") ||
+    !isRecord(body) ||
+    typeof timestamp !== "number" ||
+    !Number.isSafeInteger(timestamp) ||
+    input["intent_id"] !== intentId ||
+    !isRecord(headers) ||
+    !hasOnlyKeys(headers, ["privy-app-id", "privy-request-expiry"]) ||
+    typeof headers["privy-app-id"] !== "string" ||
+    headers["privy-app-id"].length === 0 ||
+    headers["privy-app-id"].length > 128 ||
+    (headers["privy-request-expiry"] !== undefined &&
+      (typeof headers["privy-request-expiry"] !== "string" ||
+        !/^\d{1,16}$/u.test(headers["privy-request-expiry"])))
+  ) {
+    throw bad();
+  }
+  let plainBody: PrivyAuthorizationJson;
+  try {
+    plainBody = JSON.parse(JSON.stringify(body)) as PrivyAuthorizationJson;
+  } catch {
+    throw bad();
+  }
+  const appId = headers["privy-app-id"];
+  const expiry = headers["privy-request-expiry"];
+  return Object.freeze({
+    intentId,
+    input: Object.freeze({
+      version: 1 as const,
+      method,
+      url,
+      body: plainBody,
+      timestamp,
+      intent_id: intentId,
+      headers: Object.freeze({
+        "privy-app-id": appId,
+        ...(typeof expiry === "string"
+          ? { "privy-request-expiry": expiry }
+          : {}),
+      }),
+    }),
+    payloadBase64,
+    signBeforeMs,
+  });
+}
+
+/** The hash a raw-sign request signs (`body.params.hash`), lowercase hex without `0x`, or undefined. */
+export function authorizationRequestHash(
+  request: PrivyAuthorizationRequest,
+): string | undefined {
+  const { body } = request.input;
+  const params =
+    isRecord(body) && isRecord(body["params"]) ? body["params"] : undefined;
+  const hash = params?.["hash"];
+  return typeof hash === "string" && INTENT_HASH_HEX.test(hash)
+    ? hash.toLowerCase().replace(/^0x/u, "")
+    : undefined;
 }

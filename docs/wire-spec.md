@@ -159,17 +159,17 @@ Failure is the HTTP status from the table in [Error codes on the wire](#error-co
 - `message`: one line, at most 300 characters, safe to show. Never a secret, a token, a signature or a key.
 - `data` (optional object). The fields a client reads:
 
-| Field           | Meaning                                                                                                                                                                                          |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `submitted`     | `false`: nothing reached the ledger; preparing again is safe. Never sent after the ledger was handed the operation, and never with `-32002`.                                                     |
-| `category`      | One of the categories in [errors.md](errors.md) (for example `not-allowed`, `integrity`, `ledger-rejected`).                                                                                     |
-| `backendCode`   | A finer reason: `MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `QUORUM_APPROVALS_INSUFFICIENT`, `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`, or (from a provider) the backend's numeric code. |
-| `cantonErrorId` | The Canton error ID the participant named (`[A-Z][A-Z0-9_]{2,79}`), for example `CONTRACT_NOT_FOUND`.                                                                                            |
-| `reason`        | The app's own reason for a refusal: one line, at most 300 characters.                                                                                                                            |
-| `retryAfterMs`  | How long to wait before retrying (0 to 86,400,000).                                                                                                                                              |
-| `commandId`     | The command a transaction failure is about.                                                                                                                                                      |
-| `superseded`    | `true` when an organization's signers changed after the operation was prepared (then `submitted: false`).                                                                                        |
-| `transport`     | Client side only: `network` or `timeout` (see [Retry and timeout](#retry-and-timeout)).                                                                                                          |
+| Field           | Meaning                                                                                                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `submitted`     | `false`: nothing reached the ledger; preparing again is safe. Never sent after the ledger was handed the operation, and never with `-32002`.                                                                                    |
+| `category`      | One of the categories in [errors.md](errors.md) (for example `not-allowed`, `integrity`, `ledger-rejected`).                                                                                                                    |
+| `backendCode`   | A finer reason: `MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, `PRIVY_RATE_LIMITED`, `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`, or (from a provider) the backend's numeric code. |
+| `cantonErrorId` | The Canton error ID the participant named (`[A-Z][A-Z0-9_]{2,79}`), for example `CONTRACT_NOT_FOUND`.                                                                                                                           |
+| `reason`        | The app's own reason for a refusal: one line, at most 300 characters.                                                                                                                                                           |
+| `retryAfterMs`  | How long to wait before retrying (0 to 86,400,000).                                                                                                                                                                             |
+| `commandId`     | The command a transaction failure is about.                                                                                                                                                                                     |
+| `superseded`    | `true` when an organization's signers changed after the operation was prepared (then `submitted: false`).                                                                                                                       |
+| `transport`     | Client side only: `network` or `timeout` (see [Retry and timeout](#retry-and-timeout)).                                                                                                                                         |
 
 What happened to the operation (the **outcome**) is read from the code and `submitted`:
 
@@ -592,7 +592,10 @@ with their outcome, category, wire code and retry rule, are in [errors.md](error
 | [`vectors/ledger-fixtures/conformance.json`](vectors/ledger-fixtures/conformance.json)                     | A participant's canned prepare, execute and read answers.                    |
 | [`vectors/rpc-codes.json`](vectors/rpc-codes.json), [`vectors/error-codes.json`](vectors/error-codes.json) | The code tables.                                                             |
 
-Organization ticket v1 and external-ID / default-hint derivation vectors land with H3 (`test/vectors/`).
+Organization ticket v1 vectors (one per kind: transaction, party, signers, each change) are in
+[`test/vectors/tickets/`](../test/vectors/tickets/), and the external-ID and idempotency-key derivations in
+[`test/vectors/derivations/stable-ids.json`](../test/vectors/derivations/stable-ids.json). They are not copied into
+`docs/vectors/` yet.
 
 **Conformance runner.** `node scripts/conformance.mjs <url>` drives the package's own browser provider and raw HTTP
 against a backend and prints each check with its basis: `real` (the server must compute it: configuration, envelope

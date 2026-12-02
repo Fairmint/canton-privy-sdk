@@ -140,6 +140,24 @@ describe("intentSummary", () => {
       )["Arguments"],
     ).toContain('"text": "Hello"');
   });
+
+  it("describes the grant of the app's server signer", () => {
+    expect(
+      intentSummary({
+        kind: "delegation",
+        address: "1220ab",
+        signerId: "kq-app",
+        policyIds: [],
+      }),
+    ).toStrictEqual({
+      title: "Let this app sign for you",
+      rows: [
+        ["Wallet", "1220ab"],
+        ["App signer", "kq-app"],
+        ["Privy policy", "The wallet's own policies"],
+      ],
+    });
+  });
 });
 
 describe("the app's confirmation", () => {

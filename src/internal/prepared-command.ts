@@ -88,14 +88,12 @@ class Unreadable extends Error {}
  * exercises whose values read: no root, more than {@link MAX_PREPARED_ROOTS}, a fetch or rollback root (no command
  * produces one), a root ID that names no node or more than one, a value it cannot write (a record field without its
  * label, a time out of Daml's range, deeper than {@link MAX_VALUE_DEPTH}, larger than a command the backend accepts).
- * Never throws: each caller maps null to its own refusal. Today the only caller is the organization ticket check,
- * which refuses null as `INVALID_SIGNING_REQUEST` (field `command`) and, its product allowing one command, checks
- * `commands.length` itself. The signer and Wallet Gateway driver (H3, not yet written) are to refuse null as
- * `UNSUPPORTED_TRANSACTION`. The frozen contract (handoff H2, deliverable 7b) has no null and raises
- * `UNSUPPORTED_TRANSACTION`; which of the two stays is an owner decision.
+ * Never throws: each caller maps null to its own refusal. The organization ticket check refuses null as
+ * `INVALID_SIGNING_REQUEST` (field `command`) and returns every command; the signers and the Wallet Gateway driver
+ * refuse it as `UNSUPPORTED_TRANSACTION`.
  *
- * TODO(canton-protocol 0.2.0): decode with canton-protocol's `decodePreparedTransaction` instead of
- * `@canton-network/core-ledger-proto` directly, once it is published.
+ * TODO(canton-protocol): decode through canton-protocol instead of `@canton-network/core-ledger-proto` directly once it
+ * exports a full prepared-transaction decode. The pinned 0.2.0 exports only `decodePreparedTransactionMetadata`.
  */
 export function readPreparedCommands(
   preparedTransaction: string,

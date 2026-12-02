@@ -125,15 +125,6 @@ export const ERROR_MEANINGS = {
     meaning:
       "The wallet kind (`user`, `server`) is not the one this function or entry takes.",
   },
-  QUORUM_APPROVALS_INSUFFICIENT: {
-    rpc: {
-      code: -32000,
-      data: { backendCode: "QUORUM_APPROVALS_INSUFFICIENT" },
-    },
-    retryable: "no",
-    meaning:
-      "The wallet's key quorum needs more approvals than were given; propose the operation for approval instead.",
-  },
   PRIVY_POLICY_DENIED: {
     rpc: {
       code: -32000,
@@ -145,15 +136,18 @@ export const ERROR_MEANINGS = {
   },
   PRIVY_MFA_REQUIRED: {
     retryable: "no",
-    meaning: "Reserved (H3): the wallet needs an MFA verification first.",
+    meaning:
+      "Privy needs an MFA verification before it signs (Privy's `mfa_required` or `missing_mfa_enrollment`): a user's `signRawHash`, or a raw sign on a delegated wallet. Nothing was signed, so the outcome is `not-submitted`. A provider rejects with -32000 and `data.backendCode`.",
   },
   PRIVY_MFA_FAILED: {
     retryable: "no",
-    meaning: "Reserved (H3): the MFA verification failed.",
+    meaning:
+      "The MFA verification failed or timed out (Privy's `missing_or_invalid_mfa` or `expired_or_invalid_mfa_token`); nothing was signed. `retryable` says whether a new verification may succeed.",
   },
   PRIVY_RATE_LIMITED: {
     retryable: "yes, after `retryAfterMs`",
-    meaning: "Reserved (H3): Privy rate-limited the request.",
+    meaning:
+      "Privy rate-limited the request (HTTP 429 or `too_many_requests`). `retryAfterMs` holds Privy's wait when it sent one.",
   },
   NO_CANTON_WALLET: {
     retryable: "no",
@@ -163,11 +157,12 @@ export const ERROR_MEANINGS = {
   SIGNER_NOT_GRANTED: {
     retryable: "no",
     meaning:
-      "Reserved (H3): the app's signer was not granted on the user's wallet.",
+      "A delegated wallet does not have the app's key quorum as a signer: the user grants it in the browser (`grantCantonPrivyServerSigner`) before the server signs for them.",
   },
   WEBHOOK_INVALID: {
     retryable: "no",
-    meaning: "Reserved (H3): a Privy webhook's signature or body is invalid.",
+    meaning:
+      "A Privy webhook's svix headers, signature, timestamp or body is invalid (`verifyPrivyWebhook`). The error carries no payload, header or secret.",
   },
   DISCLOSED_CONTRACT_REFUSED: {
     retryable: "no",
@@ -189,12 +184,12 @@ export const ERROR_MEANINGS = {
   SUBMISSION_MISMATCH: {
     retryable: "no",
     meaning:
-      "Reserved (H3): an organization action's submission is not that action.",
+      "An organization proposal's submission is not the action it names (`org.propose({ kind: \"transaction\", action, submission })`): the command is not exactly that action for the organization's party.",
   },
   UNSUPPORTED_TRANSACTION: {
     retryable: "no",
     meaning:
-      "Reserved (H2): a prepared transaction the SDK cannot read as commands; signers refuse it.",
+      "A prepared transaction the SDK cannot read as commands: the standalone signers (`createPrivyCantonSigner`, `createCantonPrivyBrowserSigner`) refuse to sign it.",
   },
   POLICY_DENIED: {
     rpc: { code: 4100, data: { category: "not-allowed" } },
@@ -221,5 +216,10 @@ export const ERROR_MEANINGS = {
     retryable: "no",
     meaning:
       "Any other backend refusal; `rpcCode` and `category` say which. The outcome is `unknown` unless `data.submitted` is false.",
+  },
+  APPROVAL_ATTRIBUTION_MISMATCH: {
+    retryable: "no: propose the action again",
+    meaning:
+      "Privy counted an organization member's signature approval as another member's (or more members') than the one it named. The proposal is refused: a pending intent is rejected at Privy, and a transaction or party operation never executes or allocates. The outcome is `not-submitted`, or `unknown` when an intent Privy already executed was a signers change.",
   },
 };

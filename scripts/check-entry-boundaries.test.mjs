@@ -104,16 +104,16 @@ test("refuses every @canton-network package but core-ledger-proto, and that one 
       /no @canton-network package but/u,
     );
   }
-  for (const entry of ["server", "browser"]) {
+  for (const entry of ["server", "browser", "privy-node"]) {
     for (const specifier of TRANSACTION_SPECIFIERS) {
       assert.equal(specifierRefusal(entry, specifier, allowed), null);
     }
   }
-  for (const entry of ["index", "privy-node"]) {
+  for (const entry of ["index"]) {
     for (const specifier of TRANSACTION_SPECIFIERS) {
       assert.match(
         specifierRefusal(entry, specifier, allowed),
-        /only the server and browser entries may import/u,
+        /only the server and browser and privy-node entries may import/u,
       );
     }
   }
@@ -205,20 +205,20 @@ test("a core entry never reaches an optional entry's modules", () => {
   );
 });
 
-test("the root and privy-node never reach the prepared-transaction stack; server and browser may", () => {
+test("the root never reaches the prepared-transaction stack; server, browser and privy-node may", () => {
   for (const specifier of TRANSACTION_SPECIFIERS) {
-    for (const entry of ["index", "privy-node"]) {
+    for (const entry of ["index"]) {
       withFixture(
         reaching(entry, `import { x } from "${specifier}";\nexport { x };`),
         (dir) => {
           assert.throws(
             () => graph(dir, entry),
-            /only the server and browser entries may import/u,
+            /only the server and browser and privy-node entries may import/u,
           );
         },
       );
     }
-    for (const entry of ["server", "browser"]) {
+    for (const entry of ["server", "browser", "privy-node"]) {
       withFixture(
         reaching(entry, `import { x } from "${specifier}";\nexport { x };`),
         (dir) => {

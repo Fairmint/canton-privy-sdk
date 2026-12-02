@@ -15,13 +15,17 @@ import {
 
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import type {
+  PrivyAuthorizationKeyRef,
   PrivyIntentApproval,
   PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
+  PrivyListedIntentType,
   CantonPrivyServerWalletAdapter,
   PrivyServerWalletRecord,
 } from "@fairmint/canton-privy-sdk/server";
+
+import { InMemoryAuthorizationKeyStore } from "../inMemoryPrivy.js";
 
 /** A non-empty list of strings (Privy policy IDs). */
 type NonEmptyStrings = readonly [string, ...string[]];
@@ -70,9 +74,16 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
   readonly #intents = new Map<string, StoredIntent>();
   /** Access token to Privy user ID. */
   readonly #sessions = new Map<string, string>();
+  /** The app's authorization key, as `privyServerWallets(client, { authorizationKey })` holds it. */
+  readonly #appKey = new InMemoryAuthorizationKeyStore().get();
 
   constructor(options: { readonly now?: () => number } = {}) {
     this.#now = options.now ?? Date.now;
+  }
+
+  /** The app's authorization key, as `privyServerWallets` names it to the server. */
+  async appAuthorizationKey(): Promise<PrivyAuthorizationKeyRef> {
+    return this.#appKey;
   }
 
   /** A member signs in: their Privy access token, which only they hold. */
@@ -150,29 +161,16 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
     return this.#record(stored);
   }
 
-  /** Synchronous quorum signing: the access tokens must meet the owner quorum's threshold now. */
+  /**
+   * Every demo wallet is owned by a key quorum, which signs only through a raw-sign intent its members approve: Privy
+   * refuses a direct raw sign, as here.
+   */
   async rawSign(input: {
     readonly walletId: string;
     readonly payloadHex: string;
-    readonly quorum?: {
-      readonly authorizationKeyRefs: readonly string[];
-      readonly userJwts: readonly string[];
-    };
   }): Promise<{ readonly signatureHex: string }> {
-    const wallet = this.#wallet(input.walletId);
-    const quorum = this.#quorum(wallet.ownerKeyQuorumId);
-    const approvers = new Set(
-      (input.quorum?.userJwts ?? [])
-        .map((jwt) => this.#sessions.get(jwt))
-        .filter(
-          (userId): userId is string =>
-            userId !== undefined && quorum.userIds.includes(userId),
-        ),
-    );
-    if (approvers.size < quorum.threshold) {
-      throw new Error("401 insufficient authorization signatures");
-    }
-    return { signatureHex: this.#sign(wallet, input.payloadHex) };
+    this.#wallet(input.walletId);
+    throw new Error("401 insufficient authorization signatures");
   }
 
   async createRawSignIntent(input: {
@@ -215,6 +213,18 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
     return this.#view(this.#intent(input.intentId));
   }
 
+  /**
+   * The user an access token names, as `privyServerWallets` verifies it locally (`utils().auth().verifyAccessToken`):
+   * the SDK binds a token approval to the member it names before Privy is asked.
+   */
+  async verifyUserJwt(input: {
+    readonly jwt: string;
+  }): Promise<{ readonly userId: string }> {
+    const userId = this.#sessions.get(input.jwt);
+    if (userId === undefined) throw new Error("invalid access token");
+    return { userId };
+  }
+
   /** One member's approval: Privy checks the token is a member's of the quorum the intent needs. */
   async authorizeIntent(input: {
     readonly intentId: string;
@@ -249,7 +259,7 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
   async listIntents(input: {
     readonly resourceId: string;
     readonly status?: PrivyIntentStatus;
-    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly intentType?: PrivyListedIntentType;
   }): Promise<readonly PrivyIntentRecord[]> {
     return [...this.#intents.values()]
       .map((intent) => this.#view(intent))

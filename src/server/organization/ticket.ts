@@ -9,24 +9,118 @@ import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { sameKey } from "../../internal/issuer.js";
 import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
+import { sameJson } from "../../internal/organization-ticket.js";
 import { ORGANIZATION_MAX_TTL_MS } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
+import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
 import { validateRequiredString } from "../ledger-shared.js";
+import { CNTN_TOKEN_ACTIONS } from "../../core/token-actions.js";
+import type { CantonPrivyOrganizationChangeTicket } from "./change.js";
+import type { CantonPrivyOrganizationPartyTicket } from "./party.js";
+import type { CantonPrivyOrganizationSignersTicket } from "./signers.js";
+import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
 import type { CantonPrivyOrganizationDraft } from "./transaction.js";
 import type { OrganizationContext } from "./wallet.js";
 
 /**
- * What a proposal leaves with the app, to store (in its own database, next to the proposal) and pass back to
- * `server.organization(spec).resumeTransaction()` from any instance. It holds no secret: the prepared operation is the
- * backend's signed binding token (which carries the prepared transaction), and every field is checked again on resume,
- * against the backend's secret, the wallet and Privy's intent.
+ * A transaction proposal's ticket: what the app stores (in its own database, next to the proposal) and passes back to
+ * `server.organization(spec).status()`, `approve()` or `reject()` from any instance. It holds no secret: the prepared
+ * operation is the backend's signed binding token (which carries the prepared transaction), and every field is
+ * checked again on every call, against the backend's secret, the wallet and Privy's intent.
  */
-export interface CantonPrivyOrganizationTicket {
+export interface CantonPrivyOrganizationTransactionTicket {
   readonly version: 1;
+  readonly kind: "transaction";
   readonly walletId: string;
   /** Privy's raw-sign intent for the prepared hash. */
   readonly intentId: string;
+  /**
+   * The token action it was proposed as (absent for a raw submission). Before it executes, the action must still be
+   * one of the organization's declared actions, and the command the binding token carries must still read as it.
+   */
+  readonly action?: CantonPrivyOrganizationTokenAction;
   readonly prepared: CantonPrivyPreparedOperation;
+}
+
+/**
+ * What `server.organization(spec).propose()` returns, to store next to the proposal: one `kind` per proposal (a
+ * transaction, the organization's party, a change of its signers, or a change of its wallet's owner, additional
+ * signers or policies), `version: 1`. Plain JSON: store it as
+ * `JSON.stringify(ticket)` and pass `JSON.parse` of it back. It holds no secret.
+ */
+export type CantonPrivyOrganizationTicket =
+  | CantonPrivyOrganizationTransactionTicket
+  | CantonPrivyOrganizationPartyTicket
+  | CantonPrivyOrganizationSignersTicket
+  | CantonPrivyOrganizationChangeTicket;
+
+/** The fields of each ticket kind, in the order the SDK writes them. */
+export const ORGANIZATION_TICKET_FIELDS = Object.freeze({
+  transaction: Object.freeze([
+    "version",
+    "kind",
+    "walletId",
+    "intentId",
+    "action",
+    "prepared",
+  ]),
+  party: Object.freeze(["version", "kind", "walletId", "intentId", "prepared"]),
+  signers: Object.freeze([
+    "version",
+    "kind",
+    "walletId",
+    "intentId",
+    "from",
+    "to",
+  ]),
+  change: Object.freeze([
+    "version",
+    "kind",
+    "walletId",
+    "intentId",
+    "from",
+    "change",
+    "recovered",
+  ]),
+} as const);
+
+/**
+ * A stored ticket's kind, read before anything else (`INVALID_SIGNING_REQUEST` for anything but a version 1 ticket of
+ * a known kind). Each kind's own parser checks the rest against the wallet.
+ */
+export function organizationTicketKind(
+  value: unknown,
+): CantonPrivyOrganizationTicket["kind"] {
+  const kind = isRecord(value) ? value["kind"] : undefined;
+  if (
+    !isRecord(value) ||
+    value["version"] !== 1 ||
+    (kind !== "transaction" &&
+      kind !== "party" &&
+      kind !== "signers" &&
+      kind !== "change")
+  ) {
+    throw invalidOrganizationRecord(
+      "The organization ticket is invalid: it must be a version 1 ticket of kind transaction, party, signers or change.",
+    );
+  }
+  return kind;
+}
+
+/** The ticket's action, when it names one: a CNTN action, or `INVALID_SIGNING_REQUEST`. */
+function readTicketAction(
+  value: unknown,
+): CantonPrivyOrganizationTokenAction | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "string" ||
+    !(CNTN_TOKEN_ACTIONS as readonly string[]).includes(value)
+  ) {
+    throw invalidOrganizationRecord(
+      "The organization ticket's action is invalid.",
+    );
+  }
+  return value as CantonPrivyOrganizationTokenAction;
 }
 
 /**
@@ -37,11 +131,12 @@ export interface CantonPrivyOrganizationTicket {
 export function parseOrganizationTicket(
   value: unknown,
   org: OrganizationContext,
-): CantonPrivyOrganizationTicket {
+): CantonPrivyOrganizationTransactionTicket {
   if (
     !isRecord(value) ||
-    !hasOnlyKeys(value, ["version", "walletId", "intentId", "prepared"]) ||
-    value["version"] !== 1
+    !hasOnlyKeys(value, ORGANIZATION_TICKET_FIELDS.transaction) ||
+    value["version"] !== 1 ||
+    value["kind"] !== "transaction"
   ) {
     throw invalidOrganizationRecord("The organization ticket is invalid.");
   }
@@ -51,10 +146,13 @@ export function parseOrganizationTicket(
     );
   }
   const intentId = validateRequiredString(value["intentId"], "ticket.intentId");
+  const action = readTicketAction(value["action"]);
   return Object.freeze({
     version: 1,
+    kind: "transaction",
     walletId: org.wallet.walletId,
     intentId,
+    ...(action !== undefined ? { action } : {}),
     prepared: parseOrganizationPrepared(value["prepared"], org, "ticket"),
   });
 }
@@ -138,6 +236,8 @@ export async function authenticateOrganizationTicket<
   action: "approve" | "reject" | "inspect",
   signal: AbortSignal | undefined,
   kind: CantonPrivyOrganizationOperationKind = "transaction",
+  /** For `approve`: whose approval it is, for `policy.organization.actor`. */
+  approver?: CantonPrivyOrganizationApprover,
 ): Promise<{
   readonly ticket: TTicket;
   /** The store's read-only check reported the operation already claimed (only a rejection gets this far with it). */
@@ -148,7 +248,8 @@ export async function authenticateOrganizationTicket<
     org.account,
     {
       action,
-      ...(kind === "party" ? { kind } : {}),
+      kind,
+      ...(approver !== undefined && action === "approve" ? { approver } : {}),
       operationId: ticket.prepared.operationId,
       requestId: ticket.prepared.requestId,
       bindingToken: ticket.prepared.bindingToken,
@@ -190,34 +291,21 @@ export async function authenticateOrganizationTicket<
   };
 }
 
+/** The -32002 errors {@link closedOrSubmitted} made: the replay store reported the operation claimed. */
+const CLAIMED = new WeakSet<object>();
+
 /** -32002 for an operation already closed or submitted: the replay store cannot tell which. */
 export function closedOrSubmitted(operationId: string): CantonProviderError {
-  return new CantonProviderError(
+  const error = new CantonProviderError(
     CODES.resourceUnavailable,
     "This operation was already closed or submitted; its outcome is unknown.",
     { operationId },
   );
+  CLAIMED.add(error);
+  return error;
 }
 
-/** Deep equality of two JSON values, whatever their object key order (a stored ticket may come back reordered). */
-function sameJson(left: unknown, right: unknown): boolean {
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((item, index) => sameJson(item, right[index]))
-    );
-  }
-  if (isRecord(left) || isRecord(right)) {
-    if (!isRecord(left) || !isRecord(right)) return false;
-    const keys = Object.keys(left);
-    return (
-      keys.length === Object.keys(right).length &&
-      keys.every(
-        (key) => Object.hasOwn(right, key) && sameJson(left[key], right[key]),
-      )
-    );
-  }
-  return Object.is(left, right);
+/** Whether the error says the replay store holds the operation's claim (closed or submitted by an earlier call). */
+export function isClaimedError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && CLAIMED.has(error);
 }

@@ -301,9 +301,9 @@ export interface CantonPrivyServer<TCaller> {
     options?: { readonly signal?: AbortSignal },
   ): Promise<CantonPrivyRpcResponse>;
   serverWallet(
-    spec: CantonPrivyServerWalletSpec,
+    spec: CantonPrivyServerWalletSpec<TCaller>,
   ): CantonPrivyServerWallet<TCaller>;
   organization(
-    spec: CantonPrivyOrganizationSpec,
+    spec: CantonPrivyOrganizationSpec<TCaller>,
   ): CantonPrivyOrganization<TCaller>;
 }

@@ -1,0 +1,38 @@
+{
+  "context": {
+    "walletId": "org-wallet",
+    "audience": "explorer",
+    "partyId": "acme::122028909034bc4ac66af5cb4c068f2d4a3374cc32851d5db929efb998a2dabf0f62",
+    "publicKeyDer": "MCowBQYDK2VwAyEAuYLvT1cMW/QYEh8yUSH+gMER95qKtnFAgNMw7TUdQfA=",
+    "keyQuorum": {
+      "keyQuorumId": "kq-acme",
+      "threshold": 2,
+      "userIds": ["did:privy:alice", "did:privy:bob", "did:privy:carol"],
+      "authorizationPublicKeysDer": []
+    },
+    "policyIds": ["policy-1"]
+  },
+  "ticket": {
+    "version": 1,
+    "kind": "change",
+    "walletId": "org-wallet",
+    "intentId": "intent-11",
+    "from": {
+      "keyQuorumId": "kq-acme",
+      "threshold": 2,
+      "userIds": ["did:privy:alice", "did:privy:bob", "did:privy:carol"],
+      "authorizationPublicKeysDer": []
+    },
+    "change": {
+      "type": "owner",
+      "to": {
+        "keyQuorumId": "kq-new",
+        "threshold": 2,
+        "userIds": ["did:privy:carol", "did:privy:dave"],
+        "authorizationPublicKeysDer": []
+      },
+      "confirmOwnerChange": true
+    },
+    "recovered": true
+  }
+}

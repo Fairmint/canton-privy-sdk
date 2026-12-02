@@ -34,9 +34,15 @@ export const TRANSACTION_SPECIFIERS = Object.freeze([
 
 /**
  * The entries that may reach the prepared-transaction stack: the server (the backend's own checks) and the browser (the
- * organization-ticket check a member's browser runs before approving). The root and `/privy-node` never do.
+ * organization-ticket check a member's browser runs before approving) and `/privy-node` (the standalone signer and the
+ * Wallet Gateway driver recompute hashes and read transactions back). The root never does.
  */
-export const TRANSACTION_ENTRIES = Object.freeze(["server", "browser"]);
+export const TRANSACTION_ENTRIES = Object.freeze([
+  "server",
+  "browser",
+  // H3: the standalone signer and Wallet Gateway driver recompute hashes and read transactions back.
+  "privy-node",
+]);
 
 /** The one `@canton-network/*` package any built module may import, and only from {@link TRANSACTION_ENTRIES}. */
 export const ALLOWED_CANTON_NETWORK_SPECIFIER =

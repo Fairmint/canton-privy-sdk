@@ -19,14 +19,25 @@ export interface FindPrivyIdentityLinkedCantonKeyOptions {
 
 /**
  * The verified identity's linked Privy `canton` embedded wallet whose address is the key's Canton fingerprint, or null:
- * a linked account of type `wallet`, chain type `canton` and wallet client `privy` (snake or camel case, as
- * `@privy-io/node` and `@privy-io/server-auth` return them) whose address is exactly
+ * one of `cantonWallets` (the identity `verifyPrivyRequest` in `/privy-node` returns), or a linked account of type `wallet`, chain type `canton` and wallet client `privy` (snake or camel case, as
+ * `@privy-io/node` and older Privy clients return them) whose address is exactly
  * `fingerprintEd25519PublicKey(publicKeyDer)` (`@fairmint/canton-protocol/party`).
  */
 export function findPrivyIdentityLinkedCantonKey(
   input: FindPrivyIdentityLinkedCantonKeyOptions,
 ): PrivyLinkedCantonWallet | null {
   const expectedAddress = cantonPublicKeyFingerprint(input.publicKeyDer);
+  // `verifyPrivyRequest`'s identity (`/privy-node`): its `cantonWallets` were read from verified Privy answers.
+  const verified: unknown = isRecord(input.verifiedIdentity)
+    ? input.verifiedIdentity.cantonWallets
+    : undefined;
+  if (Array.isArray(verified)) {
+    for (const wallet of verified as readonly unknown[]) {
+      if (isRecord(wallet) && wallet.address === expectedAddress) {
+        return { address: expectedAddress, raw: wallet };
+      }
+    }
+  }
   for (const account of readLinkedAccounts(input.verifiedIdentity)) {
     if (!isRecord(account)) continue;
     const type = readString(account, "type")?.toLowerCase();

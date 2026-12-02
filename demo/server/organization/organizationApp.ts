@@ -7,19 +7,19 @@
  * Server only.
  */
 import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
+import { canonicalPrivyUserId } from "@fairmint/canton-privy-sdk";
 import {
   cantonPrivyOrganizationTokenActions,
   createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
   type CantonPrivyOrganization,
   type CantonPrivyServer,
-  type CantonPrivyServerWalletSpec,
   type CantonPrivyOrganizationActorInput,
-  type CantonPrivyOrganizationSignersActorInput,
+  type CantonPrivyOrganizationWalletSpec,
+  type CantonPrivyOrganizationSignerSet,
   type PrivyKeyQuorumOwner,
 } from "@fairmint/canton-privy-sdk/server";
 
-import { InMemoryAuthorizationKeyStore } from "../inMemoryPrivy.js";
 import {
   SIMULATION_AUDIENCE,
   SIMULATION_NETWORK_ID,
@@ -68,8 +68,6 @@ export class OrganizationApp {
   readonly privy: InMemoryPrivyOrganizations;
   readonly ledger: SimulationLedger;
   readonly server: CantonPrivyServer<OrgAuth>;
-  /** The app's authorization key. It is not a member of these organizations' quorums, so it approves nothing. */
-  readonly #authorizationKey = new InMemoryAuthorizationKeyStore().get();
   readonly #organizations: Map<string, OrganizationRecord>;
 
   private constructor(input: {
@@ -108,7 +106,9 @@ export class OrganizationApp {
       ledger: ledger.transactions,
       parties: ledger.parties,
       synchronizerId: SIMULATION_SYNCHRONIZER_ID,
-      // Privy's server-wallet API (in memory here): `server.organization(...)` reaches it.
+      // Privy's server-wallet API (in memory here; a real app passes `privyServerWallets(client, { authorizationKey })`):
+      // `server.organization(...)` reaches it, and it names the app's authorization key. That key is not a member of
+      // these organizations' quorums, so it approves nothing.
       privy,
       policy: {
         // The demo serves its organizations in process only; no HTTP route writes.
@@ -135,16 +135,29 @@ export class OrganizationApp {
             byParty(account.partyId)?.partyHint === partyHint,
         },
         organization: {
-          // Deny by default. The members propose, approve and reject; the job only executes and closes.
-          actor: ({
-            caller,
-            account,
-            action,
-          }: CantonPrivyOrganizationActorInput<OrgAuth>) => {
-            const org = byParty(account.partyId);
+          // Deny by default. The members propose, approve and reject; the job only executes, closes and resumes. A
+          // signers change is held to the app's signer policy too, and this demo changes no wallet or policy.
+          actor: (input: CantonPrivyOrganizationActorInput<OrgAuth>) => {
+            const { caller, action } = input;
+            if (input.kind === "change") return false;
+            const org =
+              input.account === undefined
+                ? undefined
+                : byParty(input.account.partyId);
             if (!org) return false;
             if (caller.userId === RESUME_JOB.userId) {
-              return action === "execute" || action === "close";
+              return (
+                action === "execute" ||
+                action === "close" ||
+                action === "resume"
+              );
+            }
+            if (input.kind === "signers") {
+              return (
+                input.from.userIds.includes(
+                  canonicalPrivyUserId(caller.userId),
+                ) && keepsBackup(input.to)
+              );
             }
             return isMember(org, caller);
           },
@@ -196,34 +209,25 @@ export class OrganizationApp {
     return record;
   }
 
-  /** The organization's `server` wallet, with the signers the app declares now. */
-  wallet(org: OrganizationRecord): CantonPrivyServerWalletSpec {
+  /** The organization's wallet, with the signers the app declares now. */
+  wallet(org: OrganizationRecord): CantonPrivyOrganizationWalletSpec {
     return this.#wallet(org);
   }
 
-  /** The organization, bound to the server: every organization call goes through it. */
-  organization(org: OrganizationRecord): CantonPrivyOrganization<OrgAuth> {
+  /**
+   * The organization, bound to the server for the caller acting now (`auth`, from the app's verified session, never
+   * from the request body): every organization call goes through it.
+   */
+  organization(
+    org: OrganizationRecord,
+    auth: OrgAuth,
+  ): CantonPrivyOrganization<OrgAuth> {
     return this.server.organization({
       wallet: this.wallet(org),
       partyId: org.partyId,
+      actions: ORG_ACTIONS.actions,
+      auth,
     });
-  }
-
-  /**
-   * What a signers change takes, for the signed-in person. The policy is the app's: here, only current members act,
-   * and the new signers must keep a backup (more members than the threshold), since a single signer, or a threshold
-   * every member must meet, loses the wallet, its party and its holdings with one lost login. The SDK enforces none
-   * of this.
-   */
-  signersOptions(auth: OrgAuth) {
-    return {
-      authorizeActor: ({
-        from,
-        to,
-      }: CantonPrivyOrganizationSignersActorInput) =>
-        from.userIds.includes(auth.userId) &&
-        to.userIds.length + to.authorizationPublicKeysDer.length > to.threshold,
-    };
   }
 
   /** Adopts a signers change the SDK reported `executed`: from now on, the organization's declaration. */
@@ -243,12 +247,10 @@ export class OrganizationApp {
     readonly keyQuorum: PrivyKeyQuorumOwner;
     readonly policyId: string;
     readonly partyId: string | null;
-  }): CantonPrivyServerWalletSpec {
+  }): CantonPrivyOrganizationWalletSpec {
     return {
-      kind: "server",
       resourceKey: `demo/org/${org.organizationId}`,
       displayName: org.displayName,
-      authorizationKey: this.#authorizationKey,
       keyQuorum: org.keyQuorum,
       // The content check: the organization's party topology, then only the declared token actions for its party.
       policy: ORG_ACTIONS.walletPolicy({
@@ -259,4 +261,14 @@ export class OrganizationApp {
       }),
     };
   }
+}
+
+/**
+ * The app's signer policy for a signers change (asked through `policy.organization.actor`, `kind: "signers"`): only
+ * current members act, and the new signers must keep a backup (more members than the threshold), since a single
+ * signer, or a threshold every member must meet, loses the wallet, its party and its holdings with one lost login (a
+ * disaster-recovery risk). The SDK enforces none of this.
+ */
+function keepsBackup(to: CantonPrivyOrganizationSignerSet): boolean {
+  return to.userIds.length + to.publicKeysDer.length > to.threshold;
 }

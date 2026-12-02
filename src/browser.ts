@@ -25,6 +25,45 @@ export {
   type CantonPrivyOrganizationTicketCheck,
   type CantonPrivyOrganizationTicketRefusal,
 } from "./internal/organization-ticket.js";
+export {
+  signCantonPrivyOrganizationApproval,
+  type SignCantonPrivyOrganizationApprovalOptions,
+  type CantonPrivyOrganizationApprovalSignature,
+} from "./browser/organization-approval.js";
+export type {
+  PrivyAuthorizationRequest,
+  PrivyAuthorizationJson,
+} from "./core/wire-organization.js";
+export {
+  grantCantonPrivyServerSigner,
+  type GrantCantonPrivyServerSignerOptions,
+  revokeCantonPrivyServerSigner,
+  type RevokeCantonPrivyServerSignerOptions,
+  type PrivySignerInput,
+} from "./browser/server-signer.js";
+export {
+  exportCantonPrivyKey,
+  type ExportCantonPrivyKeyOptions,
+} from "./browser/export.js";
+export {
+  createCantonPrivyBrowserSigner,
+  type CreateCantonPrivyBrowserSignerOptions,
+} from "./browser/signer.js";
+export type {
+  CantonEd25519PayloadRequest,
+  CantonExternalSigner,
+  CantonPrivyPendingSignature,
+  CantonPrivyQuorumSignatureStatus,
+  CantonPrivyQuorumSigner,
+  CantonPrivySigner,
+  CantonPublicKey,
+  CantonSignOptions,
+  SignPreparedTransactionRequest,
+  SignTopologyRequest,
+  CantonWalletSdkPrepareOptions,
+  CantonWalletSdkPrepareResponse,
+  WalletSdkLike,
+} from "./internal/external-signer.js";
 
 // ---- H4: dx ----
 export {

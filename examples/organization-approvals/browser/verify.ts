@@ -19,20 +19,14 @@ import {
   type ApprovalRequest,
 } from "./privy-intent";
 
-/**
- * What the example's server (`server.ts`, owned by H3) answers for `GET <api>/proposals/<id>`. All of it is untrusted.
- * TODO(H3): confirm the route and these field names against `server.ts`.
- */
+/** What the example's server (`../server.ts`) answers for `GET <api>/proposals/<id>/review`. All of it is untrusted. */
 export interface ProposalView {
   /** The ticket `propose()` returned, as JSON. Its `intentId` names the Privy intent to read. */
   readonly ticket: unknown;
   /** The organization wallet's Privy id and its party, as the app knows them. */
   readonly walletId: string;
   readonly partyId: string;
-  /**
-   * What to sign: the output of `server.organization(spec).approvalRequest(ticket)`, as JSON.
-   * TODO(H3): confirm the method name and that the server returns it with the proposal.
-   */
+  /** What to sign: the output of `server.organization(spec).approvalRequest(ticket)`, as JSON. */
   readonly approvalRequest: unknown;
 }
 
@@ -42,16 +36,19 @@ export interface VerifiedProposal {
   readonly approvalRequest: ApprovalRequest;
 }
 
-/** Fetches a proposal with the member's Privy access token. */
+/**
+ * Fetches a proposal to review. `headers` carry the member's Privy access token (`authorization: Bearer`) and identity
+ * token (`privy-id-token`): the server's `verifyPrivyRequest` needs both.
+ */
 export async function loadProposal(
   api: string,
   proposalId: string,
-  accessToken: string,
+  headers: Readonly<Record<string, string>>,
   fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ): Promise<ProposalView> {
   const response = await fetchImpl(
-    `${api}/proposals/${encodeURIComponent(proposalId)}`,
-    { headers: { authorization: `Bearer ${accessToken}` } },
+    `${api}/proposals/${encodeURIComponent(proposalId)}/review`,
+    { headers },
   );
   if (!response.ok) {
     throw new Error(`The server refused the proposal (${response.status}).`);
@@ -70,6 +67,14 @@ export async function verifyProposal(
   options: {
     readonly appId: string;
     readonly accessToken: string;
+    /**
+     * The organization's wallet and party as the page is configured (never as the server says): the ticket is checked
+     * against these, and a proposal the server presents for another wallet or party is refused.
+     */
+    readonly organization: {
+      readonly walletId: string;
+      readonly partyId: string;
+    };
     /** The participant that must host a party being created (`name::1220…`), as the page is configured: party tickets. */
     readonly participantUid?: string;
     readonly fetchImpl?: typeof fetch;
@@ -77,6 +82,15 @@ export async function verifyProposal(
     readonly now?: () => number;
   },
 ): Promise<VerifiedProposal> {
+  const { organization } = options;
+  if (
+    proposal.walletId !== organization.walletId ||
+    proposal.partyId !== organization.partyId
+  ) {
+    throw new Error(
+      "The proposal is not for this organization's wallet and party.",
+    );
+  }
   const ticket: unknown = proposal.ticket;
   const intentId =
     typeof ticket === "object" && ticket !== null && "intentId" in ticket
@@ -95,8 +109,8 @@ export async function verifyProposal(
   const check = await verifyCantonPrivyOrganizationTicket({
     ticket,
     intent: fromPrivy.intent,
-    walletId: proposal.walletId,
-    partyId: proposal.partyId,
+    walletId: organization.walletId,
+    partyId: organization.partyId,
     ...(options.participantUid === undefined
       ? {}
       : { participantUid: options.participantUid }),

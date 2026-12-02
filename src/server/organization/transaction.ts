@@ -1,8 +1,9 @@
 /** Organization transactions: proposed, approved by the quorum's members over time through a Privy intent, executed. */
 
-import type {
-  Cip103Command,
-  Cip103DisclosedContract,
+import {
+  type Cip103Command,
+  type Cip103DisclosedContract,
+  MAX_COMMANDS_PER_SUBMISSION,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
@@ -12,11 +13,9 @@ import {
 } from "../../core/rpc-errors.js";
 import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import {
-  hasOnlyKeys,
   isBoundedIdentifier,
   isCip103CommandId,
-  isRecord,
-  parseCip103Command,
+  parseCip103Commands,
   parseCip103DisclosedContracts,
   validatePreparedOperation,
 } from "../../internal/cip103.js";
@@ -26,29 +25,44 @@ import {
   type CantonPrivyBackend,
 } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
+import { authorizeManagedIntent } from "../managed/seam.js";
 import {
-  authorizeManagedIntent,
-  validateQuorumApprovalUsers,
-} from "../managed/seam.js";
+  approvalAttribution,
+  newlySigned,
+  assertApproverSigned,
+  assertApproverUnsigned,
+  bindApprovalCredential,
+  type CantonPrivyOrganizationApproval,
+  type CheckedApproval,
+  readOrganizationApproval,
+  serializeApproval,
+} from "./approval.js";
+
+export type { CantonPrivyOrganizationApproval } from "./approval.js";
 import type {
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
   PrivyRawSignIntentRecord,
 } from "../managed/types.js";
 import {
   assertIntentMatches,
+  findReusableRawSignIntent,
   authorizeAtPrivy,
   callIntentAdapter,
   readIntent,
 } from "./intent.js";
 import {
-  type CantonPrivyOrganizationStatus,
+  type OrganizationTransactionStatus,
   closeOrganizationOperation,
   organizationStatus,
+  holdSignatureApproval,
+  refuseMisattributedApproval,
+  releaseHeldApproval,
 } from "./status.js";
+import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
 import {
   authenticateOrganizationTicket,
-  type CantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationTransactionTicket,
   closedOrSubmitted,
   parseOrganizationDraft,
   parseOrganizationTicket,
@@ -58,7 +72,7 @@ import { openOrganization, type OrganizationContext } from "./wallet.js";
 /** What every organization call takes: the wallet (with `keyQuorum`), the party and the backend, and the caller. */
 export interface CantonPrivyOrganizationOptions<TAuth> {
   /** A `server` wallet with `keyQuorum`, and an adapter with the intent methods. */
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   readonly audience: string;
   /** The organization's party: its namespace must be the wallet key's fingerprint. */
   readonly partyId: string;
@@ -76,8 +90,8 @@ export interface CantonPrivyOrganizationOptions<TAuth> {
 export const MIN_ORGANIZATION_TTL_MS = 60_000;
 
 /**
- * A prepared organization transaction with no Privy intent yet: what `server.organization(spec).prepareTransaction()`
- * returns, to persist (with the app's own proposal row and locks) before `server.organization(spec).openIntent()`
+ * A prepared organization transaction with no Privy intent yet: what {@link prepareCantonPrivyOrganizationTransaction}
+ * returns, to persist (with the app's own proposal row and locks) before {@link openCantonPrivyOrganizationIntent}
  * creates the intent. It holds no secret: the prepared operation is the backend's signed binding token, checked again
  * when the intent is opened. A draft that is never opened can never execute.
  */
@@ -87,13 +101,13 @@ export interface CantonPrivyOrganizationDraft {
   readonly prepared: CantonPrivyPreparedOperation;
 }
 
-/** What `server.organization(spec).prepareTransaction()` (and so `server.organization(spec).proposeTransaction()`) takes. */
+/** What a transaction proposal (`server.organization(spec).propose({ kind: "transaction" })`) takes. */
 export type CantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     /** How long the members have to approve: the prepared operation's lifetime and the intent's expiry. */
     readonly ttlMs: number;
-    /** Exactly one Ledger API command, acting as the organization's party. */
-    readonly command: Cip103Command;
+    /** 1 to 8 Ledger API commands, in order, acting as the organization's party. */
+    readonly commands: readonly Cip103Command[];
     /** Defaults to a random ID. */
     readonly commandId?: string;
     readonly disclosedContracts?: readonly Cip103DisclosedContract[];
@@ -102,25 +116,11 @@ export type CantonPrivyOrganizationTransactionOptions<TAuth> =
   };
 
 /**
- * Proposes a transaction for an organization wallet's party: `server.organization(spec).prepareTransaction()`, then
- * `server.organization(spec).openIntent()`. Server only.
- *
- * Returns `pending` with the ticket to store. Nothing is signed or submitted yet. To store the proposal (and take the
- * app's own locks) before any Privy intent exists, call the two steps yourself.
- */
-export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
-  options: CantonPrivyOrganizationTransactionOptions<TAuth>,
-): Promise<CantonPrivyOrganizationStatus> {
-  const draft = await prepareCantonPrivyOrganizationTransaction(options);
-  return openCantonPrivyOrganizationIntent({ ...options, draft });
-}
-
-/**
  * Prepares a transaction for an organization wallet's party, with no Privy write (Privy is only read, to check the wallet): backend
  * `prepare` (as an organization operation, asking `policy.organization.actor` for `propose`, with the command policy
  * as always) with a lifetime of `ttlMs`, then the wallet's policy over the exact prepared operation. Server only.
  *
- * Returns the draft to persist before `server.organization(spec).openIntent()`. `ttlMs` is required (from 1 minute to
+ * Returns the draft to persist before {@link openCantonPrivyOrganizationIntent}. `ttlMs` is required (from 1 minute to
  * the backend's `organization.maxTtlMs`, at most 24 hours; a token-wallet command's `executeBefore` shortens it), and
  * is also the intent's expiry.
  */
@@ -138,9 +138,12 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
   ) {
     throw invalid("ttlMs must be an integer from 1 minute to 24 hours.");
   }
-  const command = parseCip103Command(options.command);
-  if (!command)
-    throw invalid("command must be exactly one Ledger API command.");
+  const commands = parseCip103Commands(options.commands);
+  if (!commands) {
+    throw invalid(
+      `commands must hold 1 to ${String(MAX_COMMANDS_PER_SUBMISSION)} Ledger API commands.`,
+    );
+  }
   const disclosedContracts =
     options.disclosedContracts === undefined
       ? []
@@ -176,7 +179,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
     org.account,
     {
       commandId,
-      commands: [command],
+      commands,
       ...(disclosedContracts.length > 0 ? { disclosedContracts } : {}),
       ...(synchronizerId !== undefined ? { synchronizerId } : {}),
       ...(preference !== undefined
@@ -207,14 +210,14 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
     );
   }
   const { bindingToken: _bindingToken, ...shown } = prepared;
-  // The wallet's policy judges the exact prepared operation, as for a synchronous signature.
+  // The wallet's policy judges the exact prepared operation, as for a server wallet's signature.
   await authorizeManagedIntent(
     org.spec,
     Object.freeze({
       kind: "transaction",
       partyId: org.account.partyId,
       commandId,
-      commands: [command],
+      commands,
       disclosedContracts,
       ...(synchronizerId !== undefined ? { synchronizerId } : {}),
       ...(preference !== undefined
@@ -231,16 +234,18 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
   });
 }
 
-/** The options of `server.organization(spec).openIntent()`. */
+/** The options of {@link openCantonPrivyOrganizationIntent}. */
 export type OpenCantonPrivyOrganizationIntentOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     readonly draft: CantonPrivyOrganizationDraft;
+    /** The token action the draft was proposed as, written into the ticket (see its `action`). */
+    readonly action?: CantonPrivyOrganizationTokenAction;
   };
 
 /**
- * Opens the Privy raw-sign intent for a stored draft (from `server.organization(spec).prepareTransaction()`), which
+ * Opens the Privy raw-sign intent for a stored draft (from {@link prepareCantonPrivyOrganizationTransaction}), which
  * the quorum's members then approve in their own time (Privy's dashboard, or
- * `server.organization(spec).approveTransaction()`). Server only; any instance holding the backend's secret can open
+ * `server.organization(spec).approve()`). Server only; any instance holding the backend's secret can open
  * any draft.
  *
  * The draft is checked first, as a ticket is: its wallet, party, key and audience, then the backend authenticates its
@@ -248,13 +253,15 @@ export type OpenCantonPrivyOrganizationIntentOptions<TAuth> =
  * already expired is `SIGNING_REQUEST_EXPIRED`, and one already closed or submitted -32002, both before Privy is asked.
  * Returns `pending` with the ticket to store (or `executed`, should the intent come back signed).
  *
- * Privy offers no idempotency key for intents: opening the same draft twice opens two intents over the same hash. Both
- * sign the same operation, which executes at most once, but approvals may be split between them, so open a draft once
- * and store the ticket.
+ * Privy offers no idempotency key for intents. Opening the same draft again answers with the intent already open for it
+ * when the adapter can list intents (`listIntentPage`) and Privy lists one still pending, over exactly the prepared hash,
+ * with the same expiry (within 30 seconds) and opened under the organization's current signers; otherwise a second
+ * intent is opened. Both would sign the same operation, which executes at most once, but approvals may be split between
+ * them, so open a draft once and store the ticket.
  */
 export async function openCantonPrivyOrganizationIntent<TAuth>(
   options: OpenCantonPrivyOrganizationIntentOptions<TAuth>,
-): Promise<CantonPrivyOrganizationStatus> {
+): Promise<OrganizationTransactionStatus> {
   const org = await openOrganization(options, [
     "createRawSignIntent",
     "getIntent",
@@ -276,37 +283,54 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
       "The organization's draft expired before its intent was opened; nothing was submitted, and it can no longer be.",
     );
   }
-  const record = await callIntentAdapter(
-    () =>
-      org.adapter.createRawSignIntent!.call(org.spec.privy, {
-        walletId: org.wallet.walletId,
-        payloadHex: prepared.payloadHex,
-        expiresAtMs: Date.parse(prepared.expiresAt),
-        idempotencyKey: deriveCantonPrivyStableId("privy_raw_sign_intent", [
-          org.wallet.walletId,
-          prepared.operationId,
-          org.spec.policyId,
-          prepared.payloadHex,
-          prepared.expiresAt,
-        ]),
-        ...(options.signal ? { signal: options.signal } : {}),
-      }),
+  // A retry answers with the intent already open for this exact signature, under the current signers, when Privy
+  // lists one (see findReusableRawSignIntent); otherwise a new intent, as before.
+  const reused = await findReusableRawSignIntent(
+    org.spec,
+    {
+      walletId: org.wallet.walletId,
+      payloadHex: prepared.payloadHex,
+      expiresAtMs: Date.parse(prepared.expiresAt),
+      quorum: org.spec.keyQuorum,
+      expiresAfterMs: org.now(),
+    },
     options.signal,
-    "The Privy intent could not be created.",
   );
-  const ticket: CantonPrivyOrganizationTicket = Object.freeze({
+  const record =
+    reused ??
+    (await callIntentAdapter(
+      () =>
+        org.adapter.createRawSignIntent!.call(org.spec.privy, {
+          walletId: org.wallet.walletId,
+          payloadHex: prepared.payloadHex,
+          expiresAtMs: Date.parse(prepared.expiresAt),
+          idempotencyKey: deriveCantonPrivyStableId("privy_raw_sign_intent", [
+            org.wallet.walletId,
+            prepared.operationId,
+            org.spec.policyId,
+            prepared.payloadHex,
+            prepared.expiresAt,
+          ]),
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      options.signal,
+      "The Privy intent could not be created.",
+    ));
+  const ticket: CantonPrivyOrganizationTransactionTicket = Object.freeze({
     version: 1,
+    kind: "transaction",
     walletId: org.wallet.walletId,
     intentId: record.intentId,
+    ...(options.action !== undefined ? { action: options.action } : {}),
     prepared,
   });
   return organizationStatus(org, ticket, record, options.signal);
 }
 
-/** The options of `server.organization(spec).resumeTransaction()`. */
+/** The options of {@link resumeCantonPrivyOrganizationTransaction} (`server.organization(spec).status()`). */
 export type ResumeCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
+    readonly ticket: CantonPrivyOrganizationTransactionTicket;
   };
 
 /**
@@ -331,7 +355,7 @@ export type ResumeCantonPrivyOrganizationTransactionOptions<TAuth> =
  */
 export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   options: ResumeCantonPrivyOrganizationTransactionOptions<TAuth>,
-): Promise<CantonPrivyOrganizationStatus> {
+): Promise<OrganizationTransactionStatus> {
   const org = await openOrganization(options, ["getIntent"]);
   // The operation as the binding token authenticates it (expired or not): every later decision reads it, never the
   // ticket's own fields.
@@ -345,109 +369,159 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   return organizationStatus(org, ticket, record, options.signal);
 }
 
-/** The options of `server.organization(spec).approveTransaction()`. */
+/** The options of {@link approveCantonPrivyOrganizationTransaction} (`server.organization(spec).approve()`). */
 export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
+    readonly ticket: CantonPrivyOrganizationTransactionTicket;
     readonly approval: CantonPrivyOrganizationApproval;
   };
 
 /**
- * One member's approval of a proposed transaction, then `server.organization(spec).resumeTransaction()`'s answer (so
+ * One member's approval of a proposed transaction, then {@link resumeCantonPrivyOrganizationTransaction}'s answer (so
  * the approval that meets the threshold also executes it). The backend's `policy.organization.actor` must allow
  * `approve` for `auth` first, and returns the operation the ticket's binding token authenticates: the ticket must hold
  * exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked against it (wallet and
  * exact hash) before Privy is asked to count the approval. An intent that ended unsigned closes the operation, which
  * asks the hook for `close` while the operation has not expired. Server only.
  *
- * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member) or a member's Privy
- * access token (`{ userId, jwt }`; Privy checks the token is that member's). The token goes to the adapter only.
+ * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member), a member's Privy
+ * access token (`{ userId, jwt, mfaToken? }`, verified locally to name `userId` before the actor hook or Privy is asked:
+ * `INVALID_SIGNING_REQUEST`, outcome `not-submitted`, otherwise) or a member's signature of `approvalRequest(ticket)`
+ * (`{ userId, signature, timestamp }`). Privy checks the token or signature is a member's; for a token the SDK also
+ * requires Privy's answer to show the named member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`). A signature
+ * cannot be attributed before it is relayed, so the backend holds the operation first (no execute anywhere until the
+ * SDK decided), and after Privy counted it the SDK requires that exactly the named member newly signed; otherwise the
+ * intent is rejected while pending, the mismatch recorded, the operation closed and `APPROVAL_ATTRIBUTION_MISMATCH`
+ * thrown, and the transaction is never executed through the SDK, even when that approval met the threshold. The actor
+ * hook is told whose approval it is (`approver`: `authorization-key`, or `user` with its `userId` and `credential`).
+ * Tokens and signatures go to the adapter only.
  */
 export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   options: ApproveCantonPrivyOrganizationTransactionOptions<TAuth>,
-): Promise<CantonPrivyOrganizationStatus> {
+): Promise<OrganizationTransactionStatus> {
   const org = await openOrganization(options, ["getIntent", "authorizeIntent"]);
   const stored = parseOrganizationTicket(options.ticket, org);
   const approver = readApprover(org, options.approval);
+  await bindApprovalCredential(
+    org.adapter,
+    org.spec.privy,
+    approver,
+    options.signal,
+  );
   const { ticket } = await authenticateOrganizationTicket(
     org,
     stored,
     "approve",
     options.signal,
+    "transaction",
+    approver.approver,
   );
   // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
-  const current = await readIntent(org, ticket, options.signal);
-  if (current.status !== "pending") {
-    return organizationStatus(org, ticket, current, options.signal);
-  }
-  const record = await authorizeIntentFor(
-    org,
-    ticket,
-    approver,
-    options.signal,
-  );
+  // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
+  const record = await serializeApproval(ticket.intentId, async () => {
+    const current = await readIntent(org, ticket, options.signal);
+    if (current.status !== "pending") return current;
+    assertApproverUnsigned(current, approver.approver);
+    return authorizeIntentFor(
+      org,
+      ticket,
+      approver,
+      current,
+      "transaction",
+      options.signal,
+    );
+  });
   return organizationStatus(org, ticket, record, options.signal);
 }
 
-/** One member's approval: the app's key (only when it is a quorum member) or a member's Privy access token. */
-export type CantonPrivyOrganizationApproval =
-  | { readonly authorizationKey: true }
-  | { readonly userId: string; readonly jwt: string };
-
-/** Checks an approval before anything is asked: the app's key must be a member, a user a distinct member. */
+/** Checks an approval of the organization's proposal before anything is asked (see {@link readOrganizationApproval}). */
 export function readApprover(
   org: OrganizationContext,
   value: unknown,
-): { readonly authorizationKeyRef: string } | { readonly userJwt: string } {
-  if (
-    isRecord(value) &&
-    hasOnlyKeys(value, ["authorizationKey"]) &&
-    value["authorizationKey"] === true
-  ) {
-    if (!org.appKeyIsQuorumMember) {
-      throw new CantonPrivyError(
-        "INVALID_SIGNING_REQUEST",
-        "input",
-        "The app's authorization key is not a member of the wallet's key quorum.",
-      );
-    }
-    // The validated (trimmed) reference, as raw signing uses it.
-    return { authorizationKeyRef: org.authorizationKeyRef };
-  }
-  const users = validateQuorumApprovalUsers(org.spec, [value]);
-  return { userJwt: users.userJwts[0] as string };
+): CheckedApproval {
+  return readOrganizationApproval(
+    org.spec.keyQuorum,
+    value,
+    { isMember: org.appKeyIsQuorumMember, keyRef: org.authorizationKeyRef },
+    org.now(),
+  );
 }
 
-/** Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with. */
+/**
+ * Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with: a token approval's
+ * member must show as signed (`SIGNER_PARTY_MISMATCH`). A signature approval is held at the backend first
+ * ({@link holdSignatureApproval}: the operation cannot execute or allocate anywhere meanwhile), and its member must be
+ * exactly who Privy newly counted against `before`, the intent as read just before. Then the hold is released; else
+ * the proposal is refused and closed ({@link refuseMisattributedApproval}, `APPROVAL_ATTRIBUTION_MISMATCH`), and the
+ * operation never executes through the SDK. When Privy's answer is lost (a failure, or the caller's abort once the
+ * request may have left), the intent is read again, detached from the caller's signal, and decided the same way
+ * (nobody new counted releases the hold too) before the failure is thrown; if it cannot be read, the hold stays and the
+ * operation cannot execute until it expires.
+ */
 export async function authorizeIntentFor(
   org: OrganizationContext,
   ticket: {
     readonly intentId: string;
     readonly prepared: CantonPrivyPreparedOperation;
   },
-  approver: ReturnType<typeof readApprover>,
+  approval: CheckedApproval,
+  before: PrivyRawSignIntentRecord,
+  kind: CantonPrivyOrganizationOperationKind,
   signal: AbortSignal | undefined,
 ): Promise<PrivyRawSignIntentRecord> {
-  return authorizeAtPrivy(signal, "raw-sign", async () => {
-    const record = await callIntentAdapter(
-      () =>
-        org.adapter.authorizeIntent!.call(org.spec.privy, {
-          intentId: ticket.intentId,
-          ...approver,
-          ...(signal ? { signal } : {}),
-        }),
-      signal,
-      "Privy could not record the approval.",
-    );
-    assertIntentMatches(record, org, ticket);
-    return record;
-  });
+  const { approver } = approval;
+  const held =
+    approver.kind === "user" && approver.credential === "signature"
+      ? await holdSignatureApproval(org, ticket, approver.userId, kind, signal)
+      : undefined;
+  let record: PrivyRawSignIntentRecord;
+  try {
+    record = await authorizeAtPrivy(signal, "raw-sign", async () => {
+      const record = await callIntentAdapter(
+        () =>
+          org.adapter.authorizeIntent!.call(org.spec.privy, {
+            intentId: ticket.intentId,
+            ...approval.adapter,
+            ...(signal ? { signal } : {}),
+          }),
+        signal,
+        "Privy could not record the approval.",
+      );
+      assertIntentMatches(record, org, ticket);
+      assertApproverSigned(record, approver, "raw-sign");
+      return record;
+    });
+  } catch (error) {
+    if (held === undefined) throw error;
+    let after: PrivyRawSignIntentRecord;
+    try {
+      after = await readIntent(org, ticket, undefined);
+    } catch {
+      // Undecided: the hold stays, so the operation cannot execute until it expires.
+      throw error;
+    }
+    const added = newlySigned(before, after);
+    if (
+      added.length === 0 ||
+      approvalAttribution(before, after, approver) === "ok"
+    ) {
+      await releaseHeldApproval(org, ticket, held, kind);
+      throw error;
+    }
+    return refuseMisattributedApproval(org, ticket, after, held, kind);
+  }
+  if (held === undefined) return record;
+  if (approvalAttribution(before, record, approver) === "mismatch") {
+    return refuseMisattributedApproval(org, ticket, record, held, kind);
+  }
+  await releaseHeldApproval(org, ticket, held, kind);
+  return record;
 }
 
-/** The options of `server.organization(spec).rejectTransaction()`. */
+/** The options of `server.organization(spec).reject()`. */
 export type RejectCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
+    readonly ticket: CantonPrivyOrganizationTransactionTicket;
   };
 
 /**
@@ -478,7 +552,7 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
 
 /**
  * Rejects an authenticated ticket's intent at Privy and closes its operation at the backend (see
- * `server.organization(spec).rejectTransaction()`).
+ * `server.organization(spec).reject()`).
  */
 export async function rejectAuthenticated(
   org: OrganizationContext,

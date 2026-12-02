@@ -18,7 +18,9 @@ export interface CantonPrivyReplayStore {
    * organization functions ask it before reporting a proposal `pending` and before recording an approval, so an
    * operation another intent's close or an execute already claimed is -32002 at once instead of `pending`. It must
    * never claim. Without it, those answers can stay `pending` until the operation's own close or execute, which stay
-   * authoritative either way.
+   * authoritative either way. Signature approvals of an organization's transaction or party need it: the SDK holds the
+   * operation under keys of its own (`<claim key>:attribution:...`) before relaying one, and `execute` and
+   * `allocateParty` read those holds; without `isClaimed` such approvals are refused before relay.
    */
   readonly isClaimed?: (input: {
     readonly operationId: string;

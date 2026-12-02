@@ -247,7 +247,7 @@ export function createCip103ProviderCore<TContext>(options: {
   );
   const now = options.now ?? Date.now;
   const abortPhase: CantonPrivyErrorPhase =
-    seam.kind === "server" ? "raw-sign" : "browser-sign";
+    seam.kind === "user" ? "browser-sign" : "raw-sign";
 
   const account: Cip103Wallet = Object.freeze({
     primary: true,

@@ -25,16 +25,17 @@ import {
 import { readPreparedCommands } from "../../../../src/internal/prepared-command.js";
 import {
   type CantonPrivyOrganizationPartyTicket,
-  type CantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationTransactionTicket,
 } from "../../../../src/server.js";
 import { proposeCantonPrivyOrganizationParty } from "../../../../src/server/organization/party.js";
-import { proposeCantonPrivyOrganizationTransaction } from "../../../../src/server/organization/transaction.js";
+
 import {
   ALICE,
   HOUR,
   NOW,
   setup,
   type OrganizationEnv,
+  proposeOrganizationTransaction,
 } from "../../../support/privy-organization.js";
 import { CAPTURED_PREPARED_TRANSACTIONS } from "../../../vectors/prepared-transactions.js";
 import { SYNCHRONIZER, createEd25519Key } from "../../../support/index.js";
@@ -316,17 +317,17 @@ function prepareRoots(
 }
 
 async function proposeTransaction(env: OrganizationEnv) {
-  const status = await proposeCantonPrivyOrganizationTransaction({
+  const status = await proposeOrganizationTransaction({
     ...env.base(ALICE),
     ttlMs: 4 * HOUR,
-    command: mintOfferCommand(),
+    commands: [mintOfferCommand()],
     commandId: "org-accept-1",
   });
   if (status.status !== "pending") throw new Error("not pending");
   // Stored by the app server and sent to the member's browser as JSON.
   return JSON.parse(
     JSON.stringify(status.ticket),
-  ) as CantonPrivyOrganizationTicket;
+  ) as CantonPrivyOrganizationTransactionTicket;
 }
 
 async function proposeParty(env: OrganizationEnv) {
@@ -373,7 +374,7 @@ function tokenBody(token: string): {
 
 /** A ticket whose binding token carries `edit`'s body (keeping the old MAC, which the browser cannot check). */
 function forge<
-  T extends { prepared: CantonPrivyOrganizationTicket["prepared"] },
+  T extends { prepared: CantonPrivyOrganizationTransactionTicket["prepared"] },
 >(
   ticket: T,
   edit: (body: ReturnType<typeof tokenBody>) => void,
@@ -483,26 +484,28 @@ describe("transaction tickets", () => {
       hashHex: ticket.prepared.payloadHex,
       hashingScheme: "HASHING_SCHEME_VERSION_V2",
       expiresAtMs: Date.parse(ticket.prepared.expiresAt),
-      command: {
-        ExerciseCommand: {
-          templateId: MINT_OFFER,
-          contractId: OFFER_CID,
-          choice: "MintOffer_Accept",
-          choiceArgument: {
-            extraArgs: {
-              context: {
-                values: {
-                  "utility.digitalasset.com/instrument-configuration": {
-                    tag: "AV_ContractId",
-                    value: `00${"a5".repeat(33)}`,
+      commands: [
+        {
+          ExerciseCommand: {
+            templateId: MINT_OFFER,
+            contractId: OFFER_CID,
+            choice: "MintOffer_Accept",
+            choiceArgument: {
+              extraArgs: {
+                context: {
+                  values: {
+                    "utility.digitalasset.com/instrument-configuration": {
+                      tag: "AV_ContractId",
+                      value: `00${"a5".repeat(33)}`,
+                    },
                   },
                 },
+                meta: { values: {} },
               },
-              meta: { values: {} },
             },
           },
         },
-      },
+      ],
       tokenWalletCommand: { action: "mintOffer.accept", contractId: OFFER_CID },
     });
     if (checked.kind !== "transaction") throw new Error("not a transaction");
@@ -691,16 +694,59 @@ describe("transaction tickets", () => {
       now: env.now,
     });
     if (checked.kind !== "transaction") throw new Error("not a transaction");
-    expect(checked.command).toEqual({
-      CreateCommand: {
-        templateId: "#test:Test:Note",
-        createArguments: { owner: env.partyId, note: "1" },
+    expect(checked.commands).toEqual([
+      {
+        CreateCommand: {
+          templateId: "#test:Test:Note",
+          createArguments: { owner: env.partyId, note: "1" },
+        },
       },
-    });
+    ]);
     expect(checked.tokenWalletCommand).toBeNull();
     expect(checked.description.title).toBe("Approve Canton transaction");
     expect(checked.description.description).toContain("#test:Test:Note");
     expectNothingWritten(env);
+  });
+
+  it("returns every command of a raw submission of several, in order, and no token action", async () => {
+    for (const count of [2, 8]) {
+      const env = await setup({ appKeyMember: false });
+      const notes = Array.from(
+        { length: count },
+        (_, index) => `n${String(index)}`,
+      );
+      prepareRoots(
+        env,
+        notes.map((note) => ({
+          create: {
+            template: "#test:Test:Note",
+            argument: v.record({
+              owner: v.party(env.partyId),
+              note: v.text(note),
+            }),
+          },
+        })),
+      );
+      const ticket = await proposeTransaction(env);
+      const checked = await verifyCantonPrivyOrganizationTicket({
+        ticket,
+        intent: intentOf(env, ticket),
+        walletId: "org-wallet",
+        partyId: env.partyId,
+        now: env.now,
+      });
+      if (checked.kind !== "transaction") throw new Error("not a transaction");
+      expect(checked.commands).toEqual(
+        notes.map((note) => ({
+          CreateCommand: {
+            templateId: "#test:Test:Note",
+            createArguments: { owner: env.partyId, note },
+          },
+        })),
+      );
+      expect(checked.tokenWalletCommand).toBeNull();
+      expectNothingWritten(env);
+    }
   });
 
   it("accepts the intent's hash in either case, with or without 0x", async () => {
@@ -857,9 +903,9 @@ describe("transaction tickets", () => {
       );
     });
 
-    it("refuses a token whose state lost the command its execute checks again, or the signers it was prepared under", async () => {
+    it("refuses a token whose state lost the commands its execute checks again, or the signers it was prepared under", async () => {
       const { env, ticket, check } = await proposed();
-      for (const key of ["command", "disclosedContracts", "signers"]) {
+      for (const key of ["commands", "disclosedContracts", "signers"]) {
         const forged = forge(ticket, (body) => {
           delete body.state[key];
         });
@@ -1099,27 +1145,18 @@ describe("transaction tickets", () => {
       );
     });
 
-    it("refuses a transaction that is not one readable command", async () => {
+    it("refuses a transaction that is not 1 to 8 readable commands", async () => {
+      const exercise: NodeSpec = {
+        exercise: {
+          template: MINT_OFFER,
+          contractId: OFFER_CID,
+          choice: "MintOffer_Accept",
+          argument: extraArgs(),
+        },
+      };
       for (const roots of [
-        // Two roots: no proposal prepares this.
-        [
-          {
-            exercise: {
-              template: MINT_OFFER,
-              contractId: OFFER_CID,
-              choice: "MintOffer_Accept",
-              argument: extraArgs(),
-            },
-          },
-          {
-            exercise: {
-              template: MINT_OFFER,
-              contractId: OFFER_CID,
-              choice: "MintOffer_Accept",
-              argument: extraArgs(),
-            },
-          },
-        ],
+        // Nine roots: more than any submission carries.
+        Array.from({ length: 9 }, () => exercise),
         // A record without its labels.
         [
           {

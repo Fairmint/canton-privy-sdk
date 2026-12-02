@@ -35,6 +35,30 @@ export function intentSummary(intent: CantonPrivySigningIntent): IntentSummary {
       ],
     };
   }
+  if (intent.kind === "delegation") {
+    return {
+      title: "Let this app sign for you",
+      rows: [
+        ["Wallet", intent.address],
+        ["App signer", intent.signerId],
+        [
+          "Privy policy",
+          intent.policyIds.length === 0
+            ? "The wallet's own policies"
+            : intent.policyIds.join(", "),
+        ],
+      ],
+    };
+  }
+  if (intent.kind === "export") {
+    return {
+      title: "Export your private key",
+      rows: [
+        ["Wallet", intent.address],
+        ["After export", "Treat this wallet as exposed: move your assets"],
+      ],
+    };
+  }
   const [command, ...more] = intent.commands;
   if (more.length > 0) {
     return {

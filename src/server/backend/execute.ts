@@ -13,7 +13,7 @@ import type {
 import {
   isBoundedIdentifier,
   isRecord,
-  parseCip103Command,
+  parseCip103Commands,
   parseCip103DisclosedContracts,
 } from "../../internal/cip103.js";
 import type { VerifiedCantonPrivySubmission } from "../../internal/issuer.js";
@@ -32,6 +32,7 @@ import {
   assertActor,
   organizationTarget,
   signersChanged,
+  assertAttributed,
   supersededOperation,
 } from "./organization-op.js";
 import { assertCommandAllowed, type CommandCheck } from "./prepare.js";
@@ -153,9 +154,10 @@ export async function transactionMismatch<TAuth>(
 }
 
 /**
- * What an organization operation's execute asks the command policy again: the command, disclosed contracts and the
- * caller's synchronizer and package preference, as its prepare kept them in the binding token's state. A state
- * without a readable command is refused (4100, `submitted: false`): nothing is executed unchecked.
+ * What an organization operation's execute asks the command policy again: every command (1 to 8, in order), the
+ * disclosed contracts and the caller's synchronizer and package preference, as its prepare kept them in the binding
+ * token's state. A state without readable commands is refused (4100, `submitted: false`): nothing is executed
+ * unchecked.
  */
 export function organizationCommandInput<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -164,14 +166,14 @@ export function organizationCommandInput<TAuth>(
   state: Cip103SubmissionState,
 ): CommandCheck<TAuth> {
   const { fail } = ctx;
-  const command = parseCip103Command(state["command"]);
+  const commands = parseCip103Commands(state["commands"]);
   const disclosedContracts = parseCip103DisclosedContracts(
     state["disclosedContracts"],
   );
   const requested = state["requestedSynchronizerId"];
   const preference = state["packageIdSelectionPreference"];
   if (
-    !command ||
+    !commands ||
     !disclosedContracts ||
     (requested !== undefined && !isBoundedIdentifier(requested)) ||
     (preference !== undefined &&
@@ -179,7 +181,7 @@ export function organizationCommandInput<TAuth>(
   ) {
     throw fail(
       CODES.unauthorized,
-      "The organization operation carries no command to check again.",
+      "The organization operation carries no commands to check again.",
       { submitted: false },
     );
   }
@@ -188,7 +190,7 @@ export function organizationCommandInput<TAuth>(
     caller: auth,
     account,
     organization: true,
-    commands: [command],
+    commands,
     disclosedContracts,
     ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
     ...(preference !== undefined
@@ -290,6 +292,15 @@ export async function execute<TAuth>(
             throw superseded;
           }
           try {
+            // A signature approval the SDK relayed and has not attributed yet, or found misattributed, holds it.
+            await assertAttributed(
+              ctx,
+              organization,
+              auth,
+              account,
+              "transaction",
+              operation,
+            );
             await tracedStep(ctx, "organization.actor", () =>
               assertActor(ctx, organization, {
                 caller: auth,

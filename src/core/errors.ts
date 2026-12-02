@@ -37,6 +37,9 @@ export type CantonPrivyErrorPhase = (typeof CANTON_PRIVY_ERROR_PHASES)[number];
  * - `BACKEND_REFUSED`: any other backend refusal; `rpcCode` and `category` say which.
  * - `SUBMISSION_MISMATCH`: an organization action's submission is not that action.
  * - `UNSUPPORTED_TRANSACTION`: a prepared transaction the SDK cannot read as commands; signers refuse it.
+ * - `APPROVAL_ATTRIBUTION_MISMATCH`: Privy counted a signature approval as another member's (or more members') than the
+ *   one it named, so the SDK refused the proposal: a pending intent is rejected, and a transaction or party operation
+ *   (held in the backend's replay store before the signature was relayed) never executes or allocates.
  */
 export const CANTON_PRIVY_ERROR_CODES = [
   "INVALID_SIGNING_REQUEST",
@@ -62,7 +65,6 @@ export const CANTON_PRIVY_ERROR_CODES = [
   "TRANSPORT_FAILED",
   "TRANSPORT_INVALID_RESPONSE",
   "WALLET_KIND_UNSUPPORTED",
-  "QUORUM_APPROVALS_INSUFFICIENT",
   "PRIVY_POLICY_DENIED",
   "PRIVY_MFA_REQUIRED",
   "PRIVY_MFA_FAILED",
@@ -79,6 +81,7 @@ export const CANTON_PRIVY_ERROR_CODES = [
   "LEDGER_REJECTED",
   "RATE_LIMITED",
   "BACKEND_REFUSED",
+  "APPROVAL_ATTRIBUTION_MISMATCH",
 ] as const;
 
 export type CantonPrivyErrorCode = (typeof CANTON_PRIVY_ERROR_CODES)[number];
@@ -179,7 +182,6 @@ const DEFAULT_CATEGORY: Readonly<
   TRANSPORT_FAILED: "unavailable",
   TRANSPORT_INVALID_RESPONSE: "schema",
   WALLET_KIND_UNSUPPORTED: "invalid-input",
-  QUORUM_APPROVALS_INSUFFICIENT: "not-allowed",
   PRIVY_POLICY_DENIED: "not-allowed",
   PRIVY_MFA_REQUIRED: "identity",
   PRIVY_MFA_FAILED: "identity",
@@ -196,6 +198,7 @@ const DEFAULT_CATEGORY: Readonly<
   LEDGER_REJECTED: "ledger-rejected",
   RATE_LIMITED: "rate-limited",
   BACKEND_REFUSED: "unknown",
+  APPROVAL_ATTRIBUTION_MISMATCH: "not-allowed",
 };
 
 /**

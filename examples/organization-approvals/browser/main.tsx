@@ -8,9 +8,10 @@
 import {
   PrivyProvider,
   useAuthorizationSignature,
+  useIdentityToken,
   usePrivy,
 } from "@privy-io/react-auth";
-import { signCantonPrivyOrganizationApproval } from "@fairmint/canton-privy-sdk/browser"; // TODO(H3): helper not in src yet
+import { signCantonPrivyOrganizationApproval } from "@fairmint/canton-privy-sdk/browser";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -19,11 +20,23 @@ import { loadProposal, verifyProposal, type VerifiedProposal } from "./verify";
 const API = import.meta.env.VITE_ORG_API ?? "/api/organization";
 const APP_ID = import.meta.env.VITE_PRIVY_APP_ID ?? "";
 const PARTICIPANT_UID = import.meta.env.VITE_PARTICIPANT_UID;
+// The organization this page approves for, from the page's own configuration: the server's word is never trusted.
+const ORG_WALLET_ID = import.meta.env.VITE_ORG_WALLET_ID ?? "";
+const ORG_PARTY_ID = import.meta.env.VITE_ORG_PARTY_ID ?? "";
 const proposalId = new URLSearchParams(location.search).get("proposal") ?? "";
 
 function Approval() {
-  const { ready, authenticated, login, getAccessToken } = usePrivy();
+  const { ready, authenticated, login, getAccessToken, user } = usePrivy();
+  const { identityToken } = useIdentityToken();
   const { generateAuthorizationSignature } = useAuthorizationSignature();
+
+  /** The server's `verifyPrivyRequest` reads both of Privy's tokens. */
+  async function headers(token: string): Promise<Record<string, string>> {
+    return {
+      authorization: `Bearer ${token}`,
+      ...(identityToken ? { "privy-id-token": identityToken } : {}),
+    };
+  }
   const [lines, setLines] = useState<readonly (readonly [string, string])[]>(
     [],
   );
@@ -33,12 +46,16 @@ function Approval() {
   async function review() {
     try {
       const token = (await getAccessToken()) ?? "";
-      const loaded = await loadProposal(API, proposalId, token);
+      const loaded = await loadProposal(API, proposalId, await headers(token));
       // Reads the intent from Privy with the member's own token, then throws when the ticket is not what that intent
       // signs or the approval request is not that intent's. Nothing is shown then, and nothing can be signed.
+      if (ORG_WALLET_ID === "" || ORG_PARTY_ID === "") {
+        throw new Error("Set VITE_ORG_WALLET_ID and VITE_ORG_PARTY_ID.");
+      }
       const verified = await verifyProposal(loaded, {
         appId: APP_ID,
         accessToken: token,
+        organization: { walletId: ORG_WALLET_ID, partyId: ORG_PARTY_ID },
         ...(PARTICIPANT_UID ? { participantUid: PARTICIPANT_UID } : {}),
       });
       setProposal(verified);
@@ -53,12 +70,15 @@ function Approval() {
   }
 
   async function approve() {
-    if (!proposal) return;
+    if (!proposal || !user) return;
     // Signs only the request verifyProposal accepted (the intent read from Privy, over the verified hash), with the
-    // member's own key. The helper checks it against `verified` again. The server relays only { signature, timestamp }.
+    // member's own key. The helper checks it against `verified` again. The server takes the member from the verified
+    // session, never the body, and the SDK checks Privy counted exactly that member, so only { signature, timestamp }
+    // is sent.
     const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
       request: proposal.approvalRequest,
       verified: proposal.check,
+      userId: user.id,
       generateAuthorizationSignature,
     });
     const response = await fetch(
@@ -67,11 +87,11 @@ function Approval() {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          authorization: `Bearer ${(await getAccessToken()) ?? ""}`,
+          ...(await headers((await getAccessToken()) ?? "")),
         },
         body: JSON.stringify({ signature, timestamp }),
       },
-    ); // TODO(H3): confirm this route and body against server.ts
+    );
     setStatus(
       response.ok ? "Approved." : `Server answered ${response.status}.`,
     );

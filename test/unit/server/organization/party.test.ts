@@ -24,7 +24,7 @@ import {
   resumeCantonPrivyOrganizationParty,
 } from "../../../../src/server/organization/party.js";
 import { createCantonPrivyOrganizationWallet } from "../../../../src/server/organization/wallet.js";
-import { proposeCantonPrivyOrganizationTransaction } from "../../../../src/server/organization/transaction.js";
+
 import {
   AUDIENCE,
   SECRET,
@@ -47,6 +47,7 @@ import {
   setup,
   type Auth,
   type OrganizationEnv,
+  proposeOrganizationTransaction,
 } from "../../../support/privy-organization.js";
 import {
   TEST_PARTICIPANT_UID,
@@ -431,6 +432,36 @@ describe("organization party: unsigned ends", () => {
 });
 
 describe("organization party: refusals", () => {
+  it("refuses a relay under the name of a member who already approved, before Privy counts it", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await proposeParty(env);
+    await expect(approve(env, ticket, BOB)).resolves.toMatchObject({
+      status: "pending",
+    });
+    env.privy.adapter.authorizeIntent.mockClear();
+    // Bob approved already: his own token again is refused (a member approves once).
+    await expect(
+      approveCantonPrivyOrganizationParty({
+        ...env.partyBase(BOB),
+        ticket,
+        approval: { userId: BOB, jwt: JWTS[BOB] as string },
+      }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    // Carol's token under Bob's name is refused before that: the token is not Bob's.
+    await expect(
+      approveCantonPrivyOrganizationParty({
+        ...env.partyBase(BOB),
+        ticket,
+        approval: { userId: BOB, jwt: JWTS[CAROL] as string },
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
   it("refuses a caller who is not a member to propose, approve or allocate", async () => {
     const env = await setup({
       appKeyMember: false,
@@ -567,20 +598,22 @@ describe("organization party: refusals", () => {
         },
       }),
     ).rejects.toMatchObject({ code: "WALLET_PUBLIC_KEY_MISMATCH" });
-    const transaction = await proposeCantonPrivyOrganizationTransaction({
+    const transaction = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: {
-        ExerciseCommand: {
-          templateId:
-            "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
-          contractId: "00d1",
-          choice: "MintOffer_Accept",
-          choiceArgument: {
-            extraArgs: { context: { values: {} }, meta: { values: {} } },
+      commands: [
+        {
+          ExerciseCommand: {
+            templateId:
+              "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
+            contractId: "00d1",
+            choice: "MintOffer_Accept",
+            choiceArgument: {
+              extraArgs: { context: { values: {} }, meta: { values: {} } },
+            },
           },
         },
-      },
+      ],
     });
     await expect(
       call({ ...transaction.ticket, kind: "party" }),

@@ -68,20 +68,21 @@ brings Digital Asset's `@canton-network/core-tx-hashing` and `@canton-network/co
 on no Canton client.
 
 The prepared-transaction stack (core-tx-hashing and core-ledger-proto) loads on the **server** entry, to recompute
-every hash, and on the **browser** entry, for the organization member's ticket check (the member reads back the
-transaction they approve). The root, `/privy-node`, `/react` and `/expo` entries do not load it.
+every hash, on the **browser** entry, for the organization member's ticket check (the member reads back the
+transaction they approve), and on the **`/privy-node`** entry, whose signers and signing driver recompute the hash of
+every prepared transaction before Privy signs it. The root, `/react` and `/expo` entries do not load it.
 
 Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown 1.3.4, gzip level 9,
-canton-protocol 0.2.0, measured on this branch after H2's merge):
+canton-protocol 0.2.1, measured on this branch after H3's merge):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
-| `.` (root)    | 34.3 kB  | none                                    |
-| `/browser`    | 109.0 kB | about 43 kB                             |
-| `/server`     | 135.3 kB | about 50 kB                             |
-| `/privy-node` | 30.9 kB  | none                                    |
-| `/react`      | 59.6 kB  | none                                    |
-| `/expo`       | 60.3 kB  | none                                    |
+| `.` (root)    | 35.8 kB  | none                                    |
+| `/browser`    | 115.1 kB | about 43 kB                             |
+| `/server`     | 160.9 kB | about 50 kB                             |
+| `/privy-node` | 107.8 kB | about 50 kB                             |
+| `/react`      | 60.5 kB  | none                                    |
+| `/expo`       | 61.2 kB  | none                                    |
 
 `zod` accounts for about 20 to 25 kB of every entry. The "of which" column is the entry's size minus its size with
 core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction` left out.

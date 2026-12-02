@@ -1,3 +1,6 @@
+import { CantonPrivyError } from "../core/errors.js";
+import { boundedRetryAfterMs } from "../core/privy-limits.js";
+
 /**
  * Why Privy's `signRawHash` rejected: the user declining, reported as 4001, where they declined (`privy-mfa`: Privy's
  * MFA step; `app-sign-wrapper`: the app's own prompt around `signRawHash`), or anything else (a failure, reported as not
@@ -49,4 +52,119 @@ export function classifyPrivySignRejection(error: unknown): PrivySignRejection {
   } catch {
     return "failure";
   }
+}
+
+/**
+ * Privy's failures around `signRawHash` that the SDK names, by the codes and types Privy sets (never a message):
+ *
+ * - `@privy-io/react-auth`'s MFA errors (`errorIndicatesMfaVerificationFailed`, `errorIndicatesMaxMfaRetries`,
+ *   `errorIndicatesMfaTimeout`: `type` `missing_or_invalid_mfa`, `mfa_verification_max_attempts_reached`,
+ *   `mfa_timeout`) are `PRIVY_MFA_FAILED`; a timeout or a wrong code may be retried, the maximum attempts may not.
+ * - `@privy-io/js-sdk-core`'s `PrivyApiError` with `code` `mfa_required` or `missing_mfa_enrollment` is
+ *   `PRIVY_MFA_REQUIRED`; `missing_or_invalid_mfa` or `expired_or_invalid_mfa_token` is `PRIVY_MFA_FAILED`;
+ *   `policy_violation` is `PRIVY_POLICY_DENIED`; `too_many_requests` or status 429 is `PRIVY_RATE_LIMITED`, with its
+ *   `retryAfterSeconds` (bounded to an hour) as `retryAfterMs`.
+ * - Anything else is `PRIVY_SIGNING_FAILED`, retryable.
+ *
+ * Every one is `outcome: "not-submitted"`: Privy did not sign, so nothing reached the ledger. A decline (see
+ * {@link classifyPrivySignRejection}) is never a failure; classify it first.
+ */
+export interface PrivySignFailure {
+  readonly code:
+    | "PRIVY_MFA_REQUIRED"
+    | "PRIVY_MFA_FAILED"
+    | "PRIVY_POLICY_DENIED"
+    | "PRIVY_RATE_LIMITED"
+    | "PRIVY_SIGNING_FAILED";
+  readonly retryable: boolean;
+  readonly retryAfterMs?: number;
+}
+
+const MFA_FAILED_TYPES: Readonly<Record<string, boolean>> = {
+  missing_or_invalid_mfa: true,
+  mfa_timeout: true,
+  mfa_verification_max_attempts_reached: false,
+};
+
+const API_CODES: Readonly<
+  Record<string, Exclude<PrivySignFailure["code"], "PRIVY_SIGNING_FAILED">>
+> = {
+  mfa_required: "PRIVY_MFA_REQUIRED",
+  missing_mfa_enrollment: "PRIVY_MFA_REQUIRED",
+  missing_or_invalid_mfa: "PRIVY_MFA_FAILED",
+  expired_or_invalid_mfa_token: "PRIVY_MFA_FAILED",
+  policy_violation: "PRIVY_POLICY_DENIED",
+  too_many_requests: "PRIVY_RATE_LIMITED",
+};
+
+/** Classifies a `signRawHash` failure (see {@link PrivySignFailure}); reads fields with `Reflect.get` inside a try. */
+export function classifyPrivySignFailure(error: unknown): PrivySignFailure {
+  const generic: PrivySignFailure = {
+    code: "PRIVY_SIGNING_FAILED",
+    retryable: true,
+  };
+  if (
+    (typeof error !== "object" && typeof error !== "function") ||
+    error === null
+  ) {
+    return generic;
+  }
+  try {
+    const type: unknown = Reflect.get(error, "type");
+    if (typeof type === "string" && Object.hasOwn(MFA_FAILED_TYPES, type)) {
+      return {
+        code: "PRIVY_MFA_FAILED",
+        retryable: MFA_FAILED_TYPES[type] === true,
+      };
+    }
+    const code: unknown = Reflect.get(error, "code");
+    const status: unknown = Reflect.get(error, "status");
+    const mapped =
+      typeof code === "string" && Object.hasOwn(API_CODES, code)
+        ? API_CODES[code]
+        : status === 429
+          ? "PRIVY_RATE_LIMITED"
+          : undefined;
+    if (mapped === undefined) return generic;
+    if (mapped !== "PRIVY_RATE_LIMITED") {
+      return { code: mapped, retryable: false };
+    }
+    const retryAfterMs = boundedRetryAfterMs(
+      Reflect.get(error, "retryAfterSeconds"),
+    );
+    return {
+      code: mapped,
+      retryable: true,
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    };
+  } catch {
+    return generic;
+  }
+}
+
+/** The {@link CantonPrivyError} of a `signRawHash` failure ({@link classifyPrivySignFailure}), with `cause`. */
+export function privySignFailureError(error: unknown): CantonPrivyError {
+  const failure = classifyPrivySignFailure(error);
+  const message: Readonly<Record<PrivySignFailure["code"], string>> = {
+    PRIVY_MFA_REQUIRED:
+      "Privy needs the user to complete MFA before it signs; nothing was signed.",
+    PRIVY_MFA_FAILED:
+      "The user's Privy MFA verification failed or timed out; nothing was signed.",
+    PRIVY_POLICY_DENIED: "Privy's policy refused the signature.",
+    PRIVY_RATE_LIMITED: "Privy rate-limited the signature; retry later.",
+    PRIVY_SIGNING_FAILED: "Privy could not sign the Canton request.",
+  };
+  return new CantonPrivyError(
+    failure.code,
+    "browser-sign",
+    message[failure.code],
+    {
+      retryable: failure.retryable,
+      outcome: "not-submitted",
+      cause: error,
+      ...(failure.retryAfterMs === undefined
+        ? {}
+        : { retryAfterMs: failure.retryAfterMs }),
+    },
+  );
 }

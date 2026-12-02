@@ -64,19 +64,17 @@ import {
   tokenStandardPolicy,
   assertPrivyIdentityLinkedCantonKey,
 } from "@fairmint/canton-privy-sdk/server";
+import {
+  verifyPrivyRequest,
+  type PrivyVerifiedCaller,
+} from "@fairmint/canton-privy-sdk/privy-node";
 
 const privy = new PrivyClient({
   appId: process.env.PRIVY_APP_ID!,
   appSecret: process.env.PRIVY_APP_SECRET!,
 });
 
-/** Who `authenticate` says is calling: every policy hook receives it. */
-interface Caller {
-  readonly subject: string; // the Privy user ID: the rate-limit key
-  readonly identity: object; // the verified Privy identity, with the user's linked wallets
-}
-
-export const server = await createCantonPrivyServer<Caller>({
+export const server = await createCantonPrivyServer<PrivyVerifiedCaller>({
   ledgerApi: new LedgerProvider({
     baseUrl: process.env.LEDGER_API_URL!,
     accessTokenProvider,
@@ -85,16 +83,8 @@ export const server = await createCantonPrivyServer<Caller>({
   secret: process.env.CANTON_PRIVY_SECRET!, // 32+ random bytes, the same on every instance
   audience: "https://app.example.com",
   networkId: "canton:devnet",
-  authenticate: async (request) => {
-    const token = request.headers.get("privy-id-token");
-    if (!token) return null;
-    try {
-      const identity = await privy.utils().auth().verifyIdentityToken(token);
-      return { subject: identity.id, identity };
-    } catch {
-      return null;
-    }
-  },
+  // The caller every policy hook receives: { subject (the Privy user ID, the rate-limit key), identity }.
+  authenticate: verifyPrivyRequest({ client: privy }),
   policy: {
     writes: (caller) => isAllowedToTrade(caller.subject),
     account: async (caller, claimed) => {
@@ -121,8 +111,10 @@ What each option does:
   Switching clients changes only this line. See [ledger-clients.md](ledger-clients.md).
 - `userId` is the participant user that prepares and executes: it needs `actAs` for the parties the app hosts, and
   each party the server allocates grants it `CanActAs`.
-- `authenticate` turns the request into a caller, or `null` (401). Here it verifies Privy's identity token, which
-  `useCantonPrivy` sends in the `privy-id-token` header and which carries the user's linked wallets.
+- `authenticate` turns the request into a caller, or `null` (401). `verifyPrivyRequest` (`/privy-node`) verifies
+  Privy's access token (`Authorization: Bearer`) and identity token (`privy-id-token`), as `useCantonPrivy` sends
+  them, and requires both to name one user. The caller is `{ subject, identity }`: the identity carries the user's
+  linked `canton` wallets (listed from Privy when the token lists none). Tokens are never logged or put in an error.
 - `policy.writes` decides who may write at all. It is deny by default: anything but `true` refuses.
 - `policy.account` proves the caller owns the key they claim: the key must be a `canton` wallet linked to their
   verified Privy identity. Add your own check that the party is theirs.
@@ -251,8 +243,9 @@ const result = await provider.request({
 ```
 
 Build `transferCommand` with any builder: `@canton-network/wallet-sdk`'s token-standard helpers, or
-node-sdk's token wallet for the CNTN registry actions (pure builders, `buildCntnRegistryCommand`, follow in
-canton-protocol; see [token-standard.md](token-standard.md#fetching-a-registrys-choice-context)). The SDK sets `actAs` to the user's party and `readAs` to
+node-sdk's token wallet for the CNTN registry actions, or `buildCntnRegistryCommand` (root entry, browser-safe, no I/O)
+over the registry's choice context (see [token-standard.md](token-standard.md#fetching-a-registrys-choice-context);
+it may move to canton-protocol with the token-standard reader). The SDK sets `actAs` to the user's party and `readAs` to
 `[]`; the browser cannot change either.
 
 ## Policy-managed server wallet
@@ -260,7 +253,12 @@ canton-protocol; see [token-standard.md](token-standard.md#fetching-a-registrys-
 A server wallet is a Privy `canton` wallet held for your server. Your policy approves each signature; no user sees a
 prompt. Use it for unattended flows: an issuer's treasury, scheduled payouts, a bot.
 
-<!-- docs-typecheck: skip H3 server.serverWallet({ resourceKey, policy }) is not merged -->
+<!-- docs-typecheck: prelude
+import type { CantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivySigningIntent, Cip103Command } from "@fairmint/canton-privy-sdk";
+declare const server: CantonPrivyServer<{ readonly subject: string; readonly publicKeyDer?: string }>;
+declare const payout: Cip103Command;
+declare function isTreasuryPayout(intent: CantonPrivySigningIntent): boolean; -->
 
 ```ts
 const treasury = server.serverWallet({
@@ -273,11 +271,19 @@ const treasury = server.serverWallet({
         ? { allow: true, decisionId: crypto.randomUUID() }
         : { allow: false, reason: "Not a treasury payout." },
   },
+  // What your server policy sees for this wallet: the app's own caller, never request input.
+  auth: (account) => ({
+    subject: "treasury-job",
+    publicKeyDer: account.publicKeyDer,
+  }),
 });
 
-const caller = { subject: "treasury-job" }; // what your server policy sees for this wallet
-const { partyId } = await treasury.onboard({ caller });
-const provider = await treasury.provider({ partyId, caller });
+// Once, and safe to repeat: create: true only for a new wallet's lifecycle.
+const { partyId } = await treasury.onboard({
+  partyHint: "treasury",
+  create: true,
+});
+const provider = await treasury.provider({ partyId });
 await provider.request({
   method: "prepareExecuteAndWait",
   params: { commands: [payout] },
@@ -289,8 +295,17 @@ await provider.request({
 - The wallet's `policy` is asked with the same signing intent a user's dialog would show, before every signature. It
   runs after the server's own `policy.commands`. Deny by default.
 - The provider calls the server in process, so it passes the same prepare, verify and execute checks as a browser.
-- The Privy wallet is owned by your authorization key. Attach a Privy policy to it as a second guard
-  ([privy-setup.md](privy-setup.md)); Privy enforces `policy_ids` on canton raw signing.
+- The Privy wallet is owned by your authorization key (the server's `privy` option:
+  `privyServerWallets(client, { authorizationKey })` from `/privy-node`). `privyPolicyIds` are exactly the Privy
+  policies the wallet carries (`createPrivyCantonPolicy`), a second guard Privy enforces on canton raw signing
+  ([privy-setup.md](privy-setup.md)).
+- The wallet is checked exactly before every signature: its address is its key's fingerprint, the app's key alone owns
+  it, its policies and additional signers are the spec's. Without `create`, a missing wallet is
+  `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced.
+- `treasury.signer()` is the same wallet as a standalone `CantonExternalSigner` for DA's wallet SDK or node-sdk, behind
+  the server's policy too ([example](../examples/wallet-sdk-server-wallet/)). A user's own wallet the user delegated to
+  your server (`grantCantonPrivyServerSigner` in the browser) is `server.serverWallet({ kind: "delegated", userId,
+address, signer, policy, auth })` ([privy-setup.md](privy-setup.md#delegated-wallets)).
 
 ## Organization approvals
 
@@ -299,10 +314,20 @@ must approve each signature. The backend proposes; each member's browser checks 
 
 ### Backend
 
-<!-- docs-typecheck: skip H3 server.organization propose/status/approvalRequest is not merged -->
+<!-- docs-typecheck: prelude
+import type { Cip103Command } from "@fairmint/canton-privy-sdk";
+import type { CantonPrivyServer, CantonPrivyOrganizationTicket, CantonPrivyOrganizationWalletSpec } from "@fairmint/canton-privy-sdk/server";
+declare const server: CantonPrivyServer<{ readonly userId: string }>;
+declare const wallet: CantonPrivyOrganizationWalletSpec, partyId: string, userId: string, contractId: string;
+declare const acceptCommand: Cip103Command;
+declare function saveTicket(ticket: CantonPrivyOrganizationTicket): Promise<void>; -->
 
 ```ts
-const org = server.organization({ wallet: { walletId, keyQuorum }, partyId });
+const org = server.organization({
+  wallet, // { resourceKey, keyQuorum, policy }: keyQuorum is your current record of the signers
+  partyId,
+  auth: { userId }, // the caller acting now, from your verified session, never from the request body
+});
 
 // Propose: the app builds the command; the SDK checks it is the declared action for this party.
 const ticket = await org.propose({
@@ -310,11 +335,12 @@ const ticket = await org.propose({
   action: { type: "mintOffer.accept", contractId },
   submission: { commands: [acceptCommand] },
 });
-await saveTicket(ticket); // your database
+await saveTicket(ticket); // your database: plain JSON, no secret
 
-// Later, after members approved at Privy:
+// Later, after members approved at Privy (or from your webhook route: org.resumeByIntent):
 const status = await org.status(ticket);
-// { state: "pending", approvals, required } | { state: "executed", updateId } | { state: "rejected" | "expired" | "failed", code }
+// { state: "pending", approvals, required, expiresAtMs } | { state: "executed", kind, ... }
+// | { state: "rejected" | "expired" | "failed", code }
 ```
 
 - An organization accepts only the token actions you declare (default: every CNTN action).
@@ -331,7 +357,14 @@ intents that user created, must approve, or has signed, which is still to be con
 your server, which built the proposal and is the party being checked. It checks the ticket against
 that intent, and signs your server's approval request only if it is that intent's request over the verified hash:
 
-<!-- docs-typecheck: skip H3 signCantonPrivyOrganizationApproval is not merged -->
+<!-- docs-typecheck: prelude
+import type { CantonPrivyOrganizationIntent, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+import type { useAuthorizationSignature } from "@privy-io/react-auth";
+declare const ticket: CantonPrivyOrganizationTicket, ticketId: string, walletId: string, partyId: string, accessToken: string;
+declare const approvalRequest: PrivyAuthorizationRequest, user: { readonly id: string };
+declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"];
+declare function readIntentFromPrivy(intentId: string, accessToken: string): Promise<CantonPrivyOrganizationIntent>; -->
 
 ```ts
 import {
@@ -351,8 +384,10 @@ const check = await verifyCantonPrivyOrganizationTicket({
 const approval = await signCantonPrivyOrganizationApproval({
   request: approvalRequest, // from org.approvalRequest(ticket), via your API: refused unless it is check's intent and hash
   verified: check,
-  generateAuthorizationSignature,
+  userId: user.id, // usePrivy().user: the signed-in member
+  generateAuthorizationSignature, // Privy's useAuthorizationSignature
 });
+// approval is { userId, signature, timestamp }: relay it, never the member's access token.
 await fetch("/api/org/approve", {
   method: "POST",
   body: JSON.stringify({ ticketId, approval }),

@@ -43,8 +43,8 @@ export interface PrivyIntentAsRead {
 
 /**
  * The approval request the app's server relays (`server.organization(spec).approvalRequest(ticket)`): Privy's
- * authorization signature input for the intent. Untrusted until {@link checkApprovalRequest} accepts it.
- * TODO(H3): this is `PrivyAuthorizationRequest` from `@fairmint/canton-privy-sdk/browser` once H3 exports it.
+ * authorization signature input for the intent. Untrusted until {@link checkApprovalRequest} accepts it. It is
+ * `PrivyAuthorizationRequest` from `@fairmint/canton-privy-sdk/browser` narrowed to a raw-sign intent's (`POST`).
  */
 export interface ApprovalRequest {
   readonly intentId: string;

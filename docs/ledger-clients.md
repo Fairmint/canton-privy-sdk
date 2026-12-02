@@ -108,8 +108,10 @@ V2 and an empty deduplication period (`{ Empty: {} }`), which drops the replay g
 ## Building an organization action
 
 An organization wallet's transaction is built by the application with any client, then proposed to the organization's
-members. Today `org.proposeTransaction({ caller, command, disclosedContracts, ttlMs })` takes exactly one command acting
-as the organization's party; the command policy judges it, as it judges any write.
+members with `org.propose({ kind: "transaction", action?, submission: { commands, disclosedContracts } })`, acting as
+the organization's party. A token action (`action`, a `CantonTokenActionRequest`) is exactly one command, bound to that
+action; a raw submission (no `action`) carries 1 to 8 commands of the app's own templates. The command policy judges
+every command, as it judges any write, at prepare and again at execute.
 
 - **wallet-sdk:** the token namespace builds without submitting and returns `[command, disclosedContracts]`:
 
@@ -129,7 +131,11 @@ as the organization's party; the command policy judges it, as it judges any writ
     transferInstructionCid,
     registryUrl,
   });
-  await org.proposeTransaction({ caller, command, disclosedContracts, ttlMs });
+  await org.propose({
+    kind: "transaction",
+    action: { type: "transfer.accept", contractId: transferInstructionCid },
+    submission: { commands: [command], disclosedContracts },
+  });
   ```
 
   `sdk.token.v1.transfer.create(...)` and `.reject(...)` return the same pair (`examples/devnet-reference/commands.ts`
@@ -137,8 +143,10 @@ as the organization's party; the command policy judges it, as it judges any writ
 
 - **canton-node-sdk:** pending. A `wallet.prepare(action, options)` that returns the submission without sending it is
   proposed upstream. Until it is published, build the command with node-sdk's command builders.
-- **DA Utility Registry actions** (mint offers, burns) that wallet-sdk does not build: a builder in this package is
-  planned. Until then, build the `ExerciseCommand` from the registry's choice context.
+- **DA Utility Registry actions** (mint offers, burns, preapprovals) that wallet-sdk does not build:
+  `buildCntnRegistryCommand({ action, contractId, choiceContext })` (root entry, browser-safe, no I/O) builds the
+  command and its disclosed contracts from the registry's choice-context answer. See
+  [Organizations](organizations.md#token-actions-over-client-built-submissions).
 
 A transfer's or burn request's `executeBefore` must leave at least 60 minutes after the members' approval window. The
 proposal's window is shortened (down to 1 minute) to keep it; a deadline that leaves less is refused.

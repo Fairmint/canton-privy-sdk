@@ -24,11 +24,11 @@ Privy SDKs, Node.js): [docs/supported-versions.md](docs/supported-versions.md).
 | Entry                                   | Use it for                                                            | Optional peers                             |
 | --------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------ |
 | `@fairmint/canton-privy-sdk`            | Shared types, errors, signing-intent descriptions                     | none                                       |
-| `@fairmint/canton-privy-sdk/browser`    | User wallets without a framework; the organization ticket check       | none                                       |
+| `@fairmint/canton-privy-sdk/browser`    | User wallets without a framework; member approvals, grants, export    | none                                       |
 | `@fairmint/canton-privy-sdk/react`      | `useCantonPrivy` and `useConfirmQueue`                                | `react`, `@privy-io/react-auth`            |
 | `@fairmint/canton-privy-sdk/expo`       | The same hooks on React Native; `installCantonPrivyExpoCrypto`        | `react`, `@privy-io/expo`, `@noble/curves` |
 | `@fairmint/canton-privy-sdk/server`     | `createCantonPrivyServer`: the backend, server wallets, organizations | none                                       |
-| `@fairmint/canton-privy-sdk/privy-node` | `verifyPrivyRequest` and `privyServerWallets` over `@privy-io/node`   | `@privy-io/node`                           |
+| `@fairmint/canton-privy-sdk/privy-node` | `verifyPrivyRequest`, `privyServerWallets`, webhooks, Privy setup     | `@privy-io/node`                           |
 
 ## Browser quick start
 
@@ -122,8 +122,9 @@ import {
   assertPrivyIdentityLinkedCantonKey,
   createCantonPrivyServer,
 } from "@fairmint/canton-privy-sdk/server";
+import { verifyPrivyRequest } from "@fairmint/canton-privy-sdk/privy-node";
 
-const privy = new PrivyClient({ appId, appSecret });
+const privy = new PrivyClient({ appId, appSecret }); // keep logLevel below "debug"
 
 export const server = await createCantonPrivyServer({
   ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider }),
@@ -131,17 +132,9 @@ export const server = await createCantonPrivyServer({
   audience: "my-app",
   networkId: "canton:devnet",
   secret: process.env.CANTON_BINDING_SECRET!, // 32+ random bytes, same on every instance
-  // The Privy identity token the browser sends in `privy-id-token` (useCantonPrivy does); null answers 401.
-  authenticate: async (request) => {
-    const token = request.headers.get("privy-id-token");
-    if (!token) return null;
-    try {
-      const identity = await privy.utils().auth().verifyIdentityToken(token);
-      return { subject: identity.id, identity };
-    } catch {
-      return null;
-    }
-  },
+  // Privy's access token (Authorization: Bearer) and identity token (privy-id-token), as useCantonPrivy sends them:
+  // both verified and naming one user, else 401. The caller is { subject, identity }.
+  authenticate: verifyPrivyRequest({ client: privy }),
   policy: {
     writes: (caller) => isAllowedToTrade(caller),
     account: async (caller, claimed) => {
@@ -162,7 +155,8 @@ export const POST = GET;
 `createLedgerApiFetch({ url, token })` from `/server` is the zero-dependency alternative to DA's `LedgerProvider`.
 Switching clients changes only the `ledgerApi` line: `examples/devnet-reference` runs the same server with
 wallet-sdk or canton-node-sdk, and CI checks that the two calls differ in that line alone. Server wallets and
-organizations also need the `privy` option (Flow 2). The default command policy, `tokenStandardPolicy()`, allows only
+organizations also need the `privy` option (Flow 2). `onError` receives the real cause of every refusal, for your
+logs; the browser never sees it. The default command policy, `tokenStandardPolicy()`, allows only
 the token-standard and CNTN actions; anything else needs a rule in `policy.commands`.
 
 ### Ledger clients
@@ -181,15 +175,38 @@ Details, retries and error mapping: [docs/ledger-clients.md](docs/ledger-clients
 A server wallet is a `canton` wallet Privy holds for your server, under your policy and authorization key. No user is
 in the loop: the wallet's policy approves each signature. Setup: [docs/privy-setup.md](docs/privy-setup.md).
 
-<!-- docs-typecheck: skip H3 server.serverWallet({ resourceKey, policy }) and its signer policy type are not merged -->
+<!-- docs-typecheck: prelude
+import type { CantonPrivyServerOptions } from "@fairmint/canton-privy-sdk/server";
+import type { Cip103Command } from "@fairmint/canton-privy-sdk";
+declare const appId: string, appSecret: string, options: CantonPrivyServerOptions<{ readonly subject: string; readonly publicKeyDer?: string }>;
+declare const treasuryPolicy: { readonly id: string; readonly privyPolicyIds: readonly [string]; readonly authorize: (intent: import("@fairmint/canton-privy-sdk").CantonPrivySigningIntent) => Promise<{ allow: true; decisionId: string } | { allow: false; reason: string }> };
+declare const payout: Cip103Command; -->
 
 ```ts
+import { PrivyClient } from "@privy-io/node";
+import { privyServerWallets } from "@fairmint/canton-privy-sdk/privy-node";
+import { createCantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
+
+// The app's P-256 authorization key, passed once: base64 PKCS#8, or { sign(payload), publicKeyDer } for a KMS key.
+const privy = privyServerWallets(new PrivyClient({ appId, appSecret }), {
+  authorizationKey: process.env.PRIVY_AUTHORIZATION_KEY!,
+});
+const server = await createCantonPrivyServer({ ...options, privy });
+
 const treasury = server.serverWallet({
   resourceKey: "treasury", // one Privy wallet per key; the SDK derives its external id
-  policy: treasuryPolicy, // asked with the signing intent before every signature
+  policy: treasuryPolicy, // { id, privyPolicyIds, authorize }: asked with the signing intent before every signature
+  // The caller your server policy sees for this wallet: the app's own, never from request input.
+  auth: (account) => ({
+    subject: "treasury",
+    publicKeyDer: account.publicKeyDer,
+  }),
 });
 
-const { partyId } = await treasury.onboard({ partyHint: "treasury" });
+const { partyId } = await treasury.onboard({
+  partyHint: "treasury",
+  create: true,
+});
 const provider = await treasury.provider({ partyId });
 
 await provider.request({
@@ -198,6 +215,29 @@ await provider.request({
 });
 ```
 
+- The wallet is checked exactly before every signature: a Privy `canton` wallet whose address is its key's fingerprint
+  (`WALLET_PUBLIC_KEY_MISMATCH`), owned by the app's key alone, with exactly the configured Privy policies and
+  additional signers (`WALLET_OWNERSHIP_MISMATCH`, `WALLET_POLICY_MISMATCH`). An archived, exported, imported or
+  derived wallet is refused, never replaced. Without `create`, a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`.
+- `onboard` and `provider` act in process: the server's `policy.writes` is not asked; its `account`, `party` and
+  `commands` are, as the spec's `auth`. Then the wallet's `authorize`, then Privy's raw sign, and the signature is
+  verified against the wallet's key before it is used. A denial is `MANAGED_POLICY_DENIED`; Privy's own policy refusing
+  is `PRIVY_POLICY_DENIED`. Neither is ever 4001.
+- **Delegated wallets.** A user lets your server sign with their own wallet: `grantCantonPrivyServerSigner` in the
+  browser (after your `confirm`), then `server.serverWallet({ kind: "delegated", userId, address, signer, policy, auth
+})`, checked exactly the same way. `revokeCantonPrivyServerSigner` removes the grant;
+  `pregenerateCantonPrivyUserWallet({ delegatedSigner })` (`/privy-node`) creates a user's wallet with it in place.
+- **Standalone signers.** The same wallets as a `CantonExternalSigner` for any Canton client, with no backend route:
+  `treasury.signer()` (behind the server's policy), `createPrivyCantonSigner` (`/privy-node`),
+  `createCantonPrivyBrowserSigner` (`/browser`, every signature through `confirm`) and `privySigningDriverMethods`
+  (`/privy-node`, the Wallet Gateway signing driver). Each recomputes the hash from the prepared bytes, checks it acts
+  as exactly the signer's party, reads 1 to 8 commands (a transaction it cannot read is `UNSUPPORTED_TRANSACTION`, never
+  blind-signed), asks the policy and verifies the signature.
+- **Key export and archive** are security events and the last resort: `createPrivyCantonPolicy` always denies
+  `exportPrivateKey`. `exportCantonPrivyKey` (`/browser`) opens Privy's export modal after `confirm`;
+  `exportPrivyCantonKey` (`/privy-node`) returns a server wallet's key HPKE-encrypted to your recipient key;
+  `archivePrivyCantonWallet` retires a wallet. See [Recovery](docs/recovery.md).
+
 ## Flow 3: organization approvals
 
 An organization wallet is a server wallet owned by a Privy key quorum: m of n members approve each signature. Privy
@@ -205,23 +245,43 @@ enforces who approves. Your command policy, and each member's own browser, check
 
 The server proposes an action. Apps name the action, never a template ID:
 
-<!-- docs-typecheck: skip H3 server.organization propose/approve/status contract is not merged -->
+<!-- docs-typecheck: prelude
+import type { CantonPrivyServer, CantonPrivyOrganizationTicket, CantonPrivyOrganizationWalletSpec, CantonTokenActionRequest } from "@fairmint/canton-privy-sdk/server";
+import type { Cip103Command } from "@fairmint/canton-privy-sdk";
+declare const server: CantonPrivyServer<{ readonly userId: string }>;
+declare const acme: { readonly wallet: CantonPrivyOrganizationWalletSpec; readonly partyId: string };
+declare const caller: { readonly userId: string }, action: CantonTokenActionRequest;
+declare const submission: { readonly commands: readonly [Cip103Command] };
+declare const member: { readonly userId: string }, signature: string, timestamp: number;
+declare function saveTicket(ticket: CantonPrivyOrganizationTicket): Promise<void>; -->
 
 ```ts
-const org = server.organization({ wallet: acme.wallet, partyId: acme.partyId });
+const org = server.organization({
+  wallet: acme.wallet, // { resourceKey, keyQuorum, policy }
+  partyId: acme.partyId,
+  auth: caller, // the caller acting now, from your verified session, never from the request body
+});
 
-// action: e.g. { action: "mintOffer.accept", ... }; submission: the command your client built.
+// action: e.g. { type: "mintOffer.accept", contractId }; submission: the command your client built.
 const ticket = await org.propose({ kind: "transaction", action, submission });
-await saveTicket(ticket); // then show it to each member
+await saveTicket(ticket); // plain JSON; then show it to each member
 
 // Later, with a member's signed approval relayed from their browser:
 await org.approve(ticket, { userId: member.userId, signature, timestamp });
-const status = await org.status(ticket); // pending, executed (updateId), rejected, expired or failed
+const status = await org.status(ticket); // state: pending, executed, rejected, expired or failed
 ```
 
 Each member's browser checks the ticket against the intent it reads from Privy, then signs only the approval:
 
-<!-- docs-typecheck: skip H3 signCantonPrivyOrganizationApproval is not merged -->
+<!-- docs-typecheck: prelude
+import type { CantonPrivyOrganizationIntent, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+import type { useAuthorizationSignature } from "@privy-io/react-auth";
+declare const ticket: CantonPrivyOrganizationTicket, walletId: string, partyId: string, accessToken: string;
+declare const request: PrivyAuthorizationRequest, user: { readonly id: string };
+declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"];
+declare function readIntentFromPrivy(intentId: string, accessToken: string): Promise<CantonPrivyOrganizationIntent>;
+declare function showPrompt(description: import("@fairmint/canton-privy-sdk").CantonPrivyIntentDescription): void; -->
 
 ```ts
 import {
@@ -241,14 +301,33 @@ showPrompt(checked.description); // what the hash means, recomputed locally
 const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
   request, // org.approvalRequest(ticket), from your server: refused unless it is that intent's
   verified: checked,
+  userId: user.id, // usePrivy().user: the signed-in member
   generateAuthorizationSignature, // Privy's useAuthorizationSignature
 });
 ```
 
+Relay `{ userId, signature, timestamp }`, never the member's access token: a token lets whoever holds it raw-sign with
+all of that member's Canton wallets. Privy counts a signature before anyone can attribute it, so the SDK checks Privy's
+answer afterwards: if Privy counted another member, the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH`, a
+pending intent is rejected, and a transaction or party never executes (the operation is held in the replay store until
+the attribution is decided).
+
+- `policy.organization.actor` decides, deny by default, who may `propose`, `approve`, `reject`, change the signers
+  (`propose({ kind: "signers", to })`) or change the wallet and its policies (`propose({ kind: "change", change })`).
+  It receives canonical user IDs (no `did:privy:`): compare yours with `canonicalPrivyUserId` (root entry). A hook that
+  does not branch on `kind` also allows signers and wallet changes.
+- A raw `propose({ kind: "transaction", submission })` takes 1 to 8 commands of your own templates (one transaction);
+  a token action is exactly one command, checked to be that action for the organization's party
+  (`SUBMISSION_MISMATCH`). `buildCntnRegistryCommand` (root entry, no I/O) builds every CNTN action from the registry's
+  choice context, for clients with no Utility Registry builder.
+- Wire a webhook route (`verifyPrivyWebhook` from `/privy-node`, then `org.resumeByIntent`) and a sweep over
+  `org.listIntents` (Privy sends no event when an intent expires). Both are idempotent: a proposal executes once.
+
 Verified end to end on DevNet on 30 November 2026: party allocation, 1-of-n and 2-of-2 transactions, a CNTN mint-offer
 accept and a signers change on the same party ([evidence](docs/devnet-evidence.md#organizations-30-november-2026)).
-Party and signers proposals live at most 72 hours (Privy's intent cap), transactions at most 24 hours. Setup, quorums
-and recovery: [docs/organizations.md](docs/organizations.md). Member page: [example](examples/organization-approvals).
+Party and signers proposals live at most 72 hours (Privy's intent cap), transactions at most 24 hours. Setup, quorums,
+webhooks and recovery: [docs/organizations.md](docs/organizations.md); the Privy dashboard and keys:
+[docs/privy-setup.md](docs/privy-setup.md). Member page and backend: [example](examples/organization-approvals).
 
 ## Security model
 
@@ -281,12 +360,17 @@ operation may have executed: look it up before retrying. Every code: [docs/error
   simulated Privy wallet and participant. It contacts no Privy account and no Canton network, so it proves nothing
   about either. Run it locally: [demo/README.md](demo/README.md).
 - [**DevNet evidence**](docs/devnet-evidence.md): update IDs of transactions run on Canton DevNet, per wallet kind.
+- **Live Privy checks**: `npm run live:privy-user` runs the user-wallet paths against Privy's dev app with a test
+  account's email OTP and no app secret ([how](docs/privy-setup.md#live-checks-without-the-app-secret)); `test/live`
+  checks server-wallet raw signing, key-quorum intents and webhooks with the app's secrets. CI runs both on demand.
 
 ## Documentation and examples
 
 All docs live in [docs/](docs/README.md), in this repository: the [integration guide](docs/integration-guide.md)
 (every wallet kind end to end), the [wire spec](docs/wire-spec.md) (the `canton-privy-rpc` v1 protocol, test vectors
 and a conformance runner, enough to write the backend in another language), [ledger clients](docs/ledger-clients.md),
+[Privy setup](docs/privy-setup.md) (dashboard, authorization key, policies, quorums, webhooks, delegated wallets),
+[organizations](docs/organizations.md), [recovery](docs/recovery.md) (lost logins, departed signers, key export),
 [errors](docs/errors.md), [supported versions](docs/supported-versions.md), [versioning](docs/versioning.md), the
 [MainNet checklist](docs/mainnet-checklist.md) and [differences from the grant](docs/differences-from-grant.md).
 

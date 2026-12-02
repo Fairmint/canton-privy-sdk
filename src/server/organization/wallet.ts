@@ -14,7 +14,7 @@ import type { CantonPrivyBackend } from "../backend/options.js";
 import { createInProcessTransport } from "../managed/provider.js";
 import type {
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
   ManagedSpec,
   PrivyKeyQuorumOwner,
   CantonPrivyServerWalletAdapter,
@@ -43,7 +43,7 @@ export interface CantonPrivyOrganizationWallet {
 /** The options of `server.organization(spec).createWallet()`. */
 export interface CantonPrivyOrganizationWalletOptions {
   /** A `server` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   readonly signal?: AbortSignal;
 }
 
@@ -52,7 +52,7 @@ export interface CantonPrivyOrganizationWalletOptions {
  * `additionalSignerIds` and the policy's Privy policies (the adapter's `createKeyQuorumWallet`). Server only. Call it
  * once the app decided to create the organization (its members, threshold, signers and policies come from the app's
  * server configuration, never from request input), then store the result and propose the party
- * (`server.organization(spec).proposeParty()`), which never creates a wallet.
+ * (`server.organization(spec).propose({ kind: "party" })`), which never creates a wallet.
  *
  * Safe to repeat: the wallet is found by the external ID the SDK derives from `resourceKey` (never derive it yourself),
  * and a create carries an idempotency key derived from it, so a retry after a lost answer or a crash finds or gets the
@@ -125,7 +125,7 @@ interface OrganizationWallet<TAuth> {
  */
 export async function openOrganizationWallet<TAuth>(
   options: {
-    readonly wallet: ServerWalletConfig;
+    readonly wallet: ManagedWalletConfig;
     readonly audience: string;
     readonly backend: CantonPrivyBackend<TAuth>;
     readonly now?: () => number;
@@ -177,6 +177,7 @@ export function organizationContext<TAuth>(
     partyId,
     publicKeyDer: opened.publicKeyDer,
   });
+  const caller = resolveManagedAuth(auth, account);
   return {
     spec: opened.spec,
     adapter: opened.spec.privy,
@@ -185,10 +186,7 @@ export function organizationContext<TAuth>(
     appKeyIsQuorumMember: opened.appKeyIsQuorumMember,
     audience: opened.audience,
     account,
-    client: createInProcessTransport(
-      opened.backend,
-      resolveManagedAuth(auth, account),
-    ),
+    client: createInProcessTransport(opened.backend, () => caller),
     now: opened.now,
   };
 }

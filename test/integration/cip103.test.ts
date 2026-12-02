@@ -38,6 +38,8 @@ import {
 import { createCantonPrivyOperationIssuer } from "../../src/internal/issuer.js";
 import { readFileSync } from "node:fs";
 import { isCantonPrivyUserRejection } from "../../src/index.js";
+import { toCantonPrivyError } from "../../src/core/rpc-errors.js";
+import { classifyPrivySignFailure } from "../../src/internal/privy-decline.js";
 import {
   PRIVY_DECLINES,
   PRIVY_FAILURES,
@@ -619,8 +621,8 @@ describe("CIP-0103 provider", () => {
     );
 
     it.each(PRIVY_FAILURES)(
-      "%s: a transaction is -32000 not submitted, not the user declining",
-      async (_name, make) => {
+      "%s: a transaction is -32000 not submitted with its Privy code, not the user declining",
+      async (_name, make, code) => {
         const { provider, ledger, privy } = await setup();
         privy.signRawHash.mockRejectedValueOnce(make());
         const error: unknown = await provider
@@ -628,8 +630,28 @@ describe("CIP-0103 provider", () => {
           .catch((caught: unknown) => caught);
         expect(error).toMatchObject({
           code: -32000,
-          data: { commandId: "cmd-fail", submitted: false },
+          data: {
+            commandId: "cmd-fail",
+            submitted: false,
+            ...(code === "PRIVY_SIGNING_FAILED" ? {} : { backendCode: code }),
+          },
         });
+        if (code === "PRIVY_RATE_LIMITED") {
+          expect(error).toMatchObject({
+            category: "rate-limited",
+            retryAfterMs: 20_000,
+          });
+        }
+        expect(toCantonPrivyError(error)).toMatchObject(
+          code === "PRIVY_SIGNING_FAILED"
+            ? { code: "BACKEND_REFUSED" }
+            : {
+                code,
+                outcome: "not-submitted",
+                // The source's retryability survives the wire (a timed-out MFA may be retried, max attempts not).
+                retryable: classifyPrivySignFailure(make()).retryable,
+              },
+        );
         expect(isCantonPrivyUserRejection(error)).toBe(false);
         expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
         expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
@@ -650,8 +672,8 @@ describe("CIP-0103 provider", () => {
     });
 
     it.each(PRIVY_FAILURES)(
-      "%s: a message is -32603, not the user declining",
-      async (_name, make) => {
+      "%s: a message is -32603 (or -32000 with its Privy code), not the user declining",
+      async (_name, make, code) => {
         const { key, provider, privy } = await setup();
         privy.signRawHash.mockRejectedValueOnce(make());
         const error: unknown = await provider
@@ -660,10 +682,94 @@ describe("CIP-0103 provider", () => {
             params: { message: ownershipMessage(key.partyId) },
           })
           .catch((caught: unknown) => caught);
-        expect(error).toMatchObject({ code: -32603 });
+        expect(error).toMatchObject(
+          code === "PRIVY_SIGNING_FAILED"
+            ? { code: -32603 }
+            : { code: -32000, data: { backendCode: code } },
+        );
+        if (code === "PRIVY_RATE_LIMITED") {
+          expect(error).toMatchObject({
+            category: "rate-limited",
+            retryAfterMs: 20_000,
+          });
+        }
+        expect(toCantonPrivyError(error)).toMatchObject(
+          code === "PRIVY_SIGNING_FAILED"
+            ? { code: "BACKEND_REFUSED", retryable: false }
+            : {
+                code,
+                outcome: "not-submitted",
+                retryable: classifyPrivySignFailure(make()).retryable,
+              },
+        );
         expect(isCantonPrivyUserRejection(error)).toBe(false);
       },
     );
+
+    it.each([
+      ["mfa_timeout", true],
+      ["missing_or_invalid_mfa", true],
+      ["mfa_verification_max_attempts_reached", false],
+    ] as const)(
+      "%s keeps retryable %s through the provider and toCantonPrivyError",
+      async (type, retryable) => {
+        const { key, provider, privy } = await setup();
+        for (const request of [
+          prepareExecute({ commandId: `cmd-${type}` }),
+          {
+            method: "signMessage",
+            params: { message: ownershipMessage(key.partyId) },
+          },
+        ] as const) {
+          privy.signRawHash.mockRejectedValueOnce(
+            Object.assign(new Error("MFA"), { type }),
+          );
+          const error: unknown = await provider
+            .request(request)
+            .catch((caught: unknown) => caught);
+          expect(toCantonPrivyError(error)).toMatchObject({
+            code: "PRIVY_MFA_FAILED",
+            retryable,
+          });
+        }
+      },
+    );
+
+    it("returns a message signature only when canton-protocol verifies it against the wallet key", async () => {
+      const other = await createKey("mallory");
+      const { key, provider, privy } = await setup();
+      const message = ownershipMessage(key.partyId);
+      const bytes = new TextEncoder().encode(message);
+      // Another key's signature over the same bytes.
+      privy.signRawHash.mockResolvedValueOnce({
+        signature: `0x${Buffer.from(await other.sign(bytes)).toString("hex")}`,
+      });
+      await expect(
+        provider.request({ method: "signMessage", params: { message } }),
+      ).rejects.toMatchObject({
+        code: -32603,
+        message: "Privy returned a signature that does not match the wallet.",
+      });
+      // A platform that cannot verify Ed25519, or a verify that answers something other than true, is never valid.
+      const subtle = globalThis.crypto.subtle;
+      for (const failure of [
+        () =>
+          Promise.reject(new DOMException("no Ed25519", "NotSupportedError")),
+        () => Promise.resolve(1 as unknown as boolean),
+      ]) {
+        const spy = vi.spyOn(subtle, "verify").mockImplementation(failure);
+        try {
+          await expect(
+            provider.request({ method: "signMessage", params: { message } }),
+          ).rejects.toMatchObject({ code: -32603 });
+        } finally {
+          spy.mockRestore();
+        }
+      }
+      await expect(
+        provider.request({ method: "signMessage", params: { message } }),
+      ).resolves.toMatchObject({ signature: expect.any(String) as unknown });
+    });
 
     it("never copies Privy's error message onto the wire", async () => {
       const { provider, privy } = await setup();
@@ -2021,14 +2127,17 @@ describe("CIP-0103 backend", () => {
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
   });
 
-  it("prepares an organization operation with exactly one command, before asking anyone", async () => {
+  it("prepares an organization operation of several commands, asking the command policy about all of them; nine are refused before anyone", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
     const check = vi.fn(async () => ({ allow: true as const }));
     const actor = vi.fn(() => true);
-    const keyQuorum = vi.fn(() => {
-      throw new Error("not reached");
-    });
+    const keyQuorum = vi.fn(() => ({
+      keyQuorumId: "kq-org",
+      threshold: 1,
+      userIds: ["did:privy:alice", "did:privy:bob"],
+      authorizationPublicKeysDer: [],
+    }));
     const backend = await backendFor<string>({
       networkId: NETWORK_ID,
       audience: AUDIENCE,
@@ -2047,25 +2156,37 @@ describe("CIP-0103 backend", () => {
     await expect(
       backend.handle(
         envelope("prepare", alice, {
-          commandId: "cmd-org-two",
-          commands: [mintOfferCommand("00a"), mintOfferCommand("00b")],
+          commandId: "cmd-org-nine",
+          commands: Array.from({ length: 9 }, () => mintOfferCommand("00a")),
           organization: { ttlMs: 60_000 },
         }),
         SESSION,
       ),
     ).resolves.toMatchObject({
-      body: {
-        error: {
-          code: -32602,
-          message: "An organization operation carries exactly one command.",
-          data: { submitted: false },
-        },
-      },
+      body: { error: { code: -32602, data: { submitted: false } } },
     });
     expect(actor).not.toHaveBeenCalled();
     expect(keyQuorum).not.toHaveBeenCalled();
     expect(check).not.toHaveBeenCalled();
     expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+
+    const commands = [mintOfferCommand("00a"), mintOfferCommand("00b")];
+    const prepared = await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd-org-two",
+        commands,
+        organization: { ttlMs: 60_000 },
+      }),
+      SESSION,
+    );
+    expect(prepared).toMatchObject({ status: 200 });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "prepare", commands }),
+    );
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ commands }),
+    );
   });
 
   it("refuses callers that do not own the claimed account", async () => {

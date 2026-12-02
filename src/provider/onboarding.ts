@@ -361,7 +361,7 @@ async function runOnboarding<TContext>(options: {
 }): Promise<CantonPrivyPartyResult> {
   const { seam } = options;
   const abortPhase: CantonPrivyErrorPhase =
-    seam.kind === "server" ? "raw-sign" : "browser-sign";
+    seam.kind === "user" ? "browser-sign" : "raw-sign";
   throwIfAborted(options.signal, abortPhase);
   const audience = validateIdentifier(options.audience, "audience");
   const client = validateClient(options.client);

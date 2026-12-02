@@ -32,10 +32,16 @@ import { readManagedPartyHint } from "../managed/onboarding.js";
 import { authorizeManagedIntent } from "../managed/seam.js";
 import type {
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
 } from "../managed/types.js";
 import {
+  assertApproverUnsigned,
+  bindApprovalCredential,
+  serializeApproval,
+} from "./approval.js";
+import {
   callIntentAdapter,
+  findReusableRawSignIntent,
   type IntentAdapterMethod,
   readIntent,
 } from "./intent.js";
@@ -56,8 +62,8 @@ import {
 
 /**
  * What a party proposal leaves with the app, to store next to the proposal and pass back to
- * `server.organization(spec).approveParty()`, `server.organization(spec).resumeParty()` or
- * `server.organization(spec).rejectParty()` from any instance. It holds no secret: the prepared topology is the
+ * `server.organization(spec).approve()`, `server.organization(spec).status()` or
+ * `server.organization(spec).reject()` from any instance. It holds no secret: the prepared topology is the
  * backend's signed binding token, and every field is checked again on every call, against the backend's secret, the
  * wallet and Privy's intent. The party is `ticket.prepared.partyId`.
  */
@@ -86,6 +92,10 @@ export type CantonPrivyOrganizationPartyStatus =
         readonly threshold: number;
         readonly approved: number;
       }[];
+      /** How many of the wallet's current members signed, counted canonically. */
+      readonly signed: number;
+      /** The current quorum's threshold. */
+      readonly required: number;
     }
   | {
       readonly status: "allocated";
@@ -107,7 +117,7 @@ export type CantonPrivyOrganizationPartyStatus =
 /** What every organization party call takes: the wallet (with `keyQuorum`), the backend, and the caller. */
 export interface CantonPrivyOrganizationPartyOptions<TAuth> {
   /** A `server` wallet with `keyQuorum`, and an adapter with the intent methods. */
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   readonly audience: string;
   /** A server with `parties` and `organization`. */
   readonly backend: CantonPrivyBackend<TAuth>;
@@ -121,7 +131,7 @@ export interface CantonPrivyOrganizationPartyOptions<TAuth> {
   readonly signal?: AbortSignal;
 }
 
-/** The options of `server.organization(spec).proposeParty()`. */
+/** The options of `server.organization(spec).propose({ kind: "party" })`. */
 export type ProposeCantonPrivyOrganizationPartyOptions<TAuth> =
   CantonPrivyOrganizationPartyOptions<TAuth> & {
     /** How long the members have to approve: the proposal's lifetime and the intent's expiry. */
@@ -141,7 +151,7 @@ export type ProposeCantonPrivyOrganizationPartyOptions<TAuth> =
  * `prepareParty` as an organization's proposal (asking `policy.organization.actor` for `propose`, kind `party`, and
  * `policy.party.allow`) with a lifetime of `ttlMs`, the wallet's policy (a `party` intent), and a Privy raw-sign
  * intent for the topology's exact multi-hash. Members approve it in their own time
- * (`server.organization(spec).approveParty()`, or Privy's dashboard); the approval that meets the threshold also
+ * (`server.organization(spec).approve()`, or Privy's dashboard); the approval that meets the threshold also
  * allocates the party. Server only.
  *
  * Returns `pending` with the ticket to store. `ttlMs` is required, from 1 minute to the backend's
@@ -234,28 +244,43 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
     } as const),
     options.signal,
   );
-  const record = await callIntentAdapter(
-    () =>
-      org.adapter.createRawSignIntent!.call(org.spec.privy, {
-        walletId: org.wallet.walletId,
-        payloadHex: prepared.payloadHex,
-        expiresAtMs: Date.parse(prepared.expiresAt),
-        idempotencyKey: deriveCantonPrivyStableId(
-          "privy_raw_sign_party_intent",
-          [
-            org.wallet.walletId,
-            prepared.operationId,
-            prepared.requestId,
-            org.spec.policyId,
-            prepared.payloadHex,
-            prepared.expiresAt,
-          ],
-        ),
-        ...(options.signal ? { signal: options.signal } : {}),
-      }),
+  // A retry answers with the intent already open for this exact signature, under the current signers, when Privy
+  // lists one (see findReusableRawSignIntent); otherwise a new intent, as before.
+  const reused = await findReusableRawSignIntent(
+    org.spec,
+    {
+      walletId: org.wallet.walletId,
+      payloadHex: prepared.payloadHex,
+      expiresAtMs: Date.parse(prepared.expiresAt),
+      quorum: org.spec.keyQuorum,
+      expiresAfterMs: org.now(),
+    },
     options.signal,
-    "The Privy intent could not be created.",
   );
+  const record =
+    reused ??
+    (await callIntentAdapter(
+      () =>
+        org.adapter.createRawSignIntent!.call(org.spec.privy, {
+          walletId: org.wallet.walletId,
+          payloadHex: prepared.payloadHex,
+          expiresAtMs: Date.parse(prepared.expiresAt),
+          idempotencyKey: deriveCantonPrivyStableId(
+            "privy_raw_sign_party_intent",
+            [
+              org.wallet.walletId,
+              prepared.operationId,
+              prepared.requestId,
+              org.spec.policyId,
+              prepared.payloadHex,
+              prepared.expiresAt,
+            ],
+          ),
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      options.signal,
+      "The Privy intent could not be created.",
+    ));
   const ticket: CantonPrivyOrganizationPartyTicket = Object.freeze({
     version: 1,
     kind: "party",
@@ -266,7 +291,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
   return organizationPartyStatus(org, ticket, record, options.signal);
 }
 
-/** The options of `server.organization(spec).resumeParty()`. */
+/** The options of `server.organization(spec).status()`. */
 export type ResumeCantonPrivyOrganizationPartyOptions<TAuth> =
   CantonPrivyOrganizationPartyOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationPartyTicket;
@@ -280,7 +305,7 @@ export type ResumeCantonPrivyOrganizationPartyOptions<TAuth> =
  * secret can resume any ticket.
  *
  * Returns `pending` until then, or `allocated`. Throws `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED`,
- * `PRIVY_POLICY_DENIED` or `PRIVY_SIGNING_FAILED` as `server.organization(spec).resumeTransaction()` does: nothing was allocated by this
+ * `PRIVY_POLICY_DENIED` or `PRIVY_SIGNING_FAILED` as a transaction's resume does: nothing was allocated by this
  * proposal, and it can no longer be, so the organization may propose again. A resume after the allocation never
  * allocates again: the proposal is already claimed, so it is `allocated` with outcome `recovered` when the backend's
  * `findParty` finds the party on the participant, and -32002 (outcome unknown) when the lookup fails or does not find
@@ -305,7 +330,7 @@ export async function resumeCantonPrivyOrganizationParty<TAuth>(
   });
 }
 
-/** The options of `server.organization(spec).approveParty()`. */
+/** The options of `server.organization(spec).approve()`. */
 export type ApproveCantonPrivyOrganizationPartyOptions<TAuth> =
   CantonPrivyOrganizationPartyOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationPartyTicket;
@@ -313,11 +338,14 @@ export type ApproveCantonPrivyOrganizationPartyOptions<TAuth> =
   };
 
 /**
- * One member's approval of a party proposal, then `server.organization(spec).resumeParty()`'s answer (so the
+ * One member's approval of a party proposal, then `server.organization(spec).status()`'s answer (so the
  * approval that meets the threshold also allocates the party). The backend's `policy.organization.actor` must allow
  * `approve` (kind `party`) for `auth` first, and returns the topology the ticket's binding token authenticates: the
  * ticket must hold exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked
- * against it (wallet and exact multi-hash) before Privy is asked to count the approval. Server only.
+ * against it (wallet and exact multi-hash) before Privy is asked to count the approval. A signature approval Privy
+ * counts as another member's than the one it named is refused as a transaction's is (`APPROVAL_ATTRIBUTION_MISMATCH`):
+ * the operation held at the backend before relay, the intent rejected while pending, the proposal closed, and the
+ * party never allocated through the SDK. Server only.
  */
 export async function approveCantonPrivyOrganizationParty<TAuth>(
   options: ApproveCantonPrivyOrganizationPartyOptions<TAuth>,
@@ -327,6 +355,12 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
     "authorizeIntent",
   ]);
   const approver = readApprover(org, options.approval);
+  await bindApprovalCredential(
+    org.adapter,
+    org.spec.privy,
+    approver,
+    options.signal,
+  );
   return recoverOrganizationParty(org, stored, options.signal, async () => {
     const { ticket } = await authenticateOrganizationTicket(
       org,
@@ -334,23 +368,28 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
       "approve",
       options.signal,
       "party",
+      approver.approver,
     );
     // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
-    const current = await readIntent(org, ticket, options.signal);
-    if (current.status !== "pending") {
-      return organizationPartyStatus(org, ticket, current, options.signal);
-    }
-    const record = await authorizeIntentFor(
-      org,
-      ticket,
-      approver,
-      options.signal,
-    );
+    // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
+    const record = await serializeApproval(ticket.intentId, async () => {
+      const current = await readIntent(org, ticket, options.signal);
+      if (current.status !== "pending") return current;
+      assertApproverUnsigned(current, approver.approver);
+      return authorizeIntentFor(
+        org,
+        ticket,
+        approver,
+        current,
+        "party",
+        options.signal,
+      );
+    });
     return organizationPartyStatus(org, ticket, record, options.signal);
   });
 }
 
-/** The options of `server.organization(spec).rejectParty()`. */
+/** The options of `server.organization(spec).reject()`. */
 export type RejectCantonPrivyOrganizationPartyOptions<TAuth> =
   CantonPrivyOrganizationPartyOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationPartyTicket;
@@ -358,7 +397,7 @@ export type RejectCantonPrivyOrganizationPartyOptions<TAuth> =
 
 /**
  * Rejects a party proposal at Privy, so it can never be signed, and closes it at the backend, so it can never be
- * allocated either. As `server.organization(spec).rejectTransaction()`: -32002 when the intent was already signed or
+ * allocated either. As a transaction's reject: -32002 when the intent was already signed or
  * the proposal was already closed or allocated (a dangling `pending` intent is still rejected at Privy first). The
  * backend's `policy.organization.actor` must allow `reject` (kind `party`) for `auth` first. Server only.
  */
@@ -380,7 +419,7 @@ export async function rejectCantonPrivyOrganizationParty<TAuth>(
 }
 
 /** Opens the wallet and the party a stored party ticket names, and checks the ticket against them. */
-async function openOrganizationParty<TAuth>(
+export async function openOrganizationParty<TAuth>(
   options: CantonPrivyOrganizationPartyOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationPartyTicket;
   },
@@ -407,7 +446,7 @@ async function openOrganizationParty<TAuth>(
  * party's and key's topology within the longest party proposal lifetime. Its expiry is judged with the intent's
  * status, and its binding token by the backend.
  */
-function parseOrganizationPartyTicket(
+export function parseOrganizationPartyTicket(
   value: unknown,
   org: OrganizationContext,
 ): CantonPrivyOrganizationPartyTicket {

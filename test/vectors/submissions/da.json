@@ -1,0 +1,259 @@
+{
+  "source": "Hand-built in the shape DA's wallet SDK writes its token-standard transfer and transfer-instruction choices, with the registry's choice context and disclosed contracts. The DA Utility Registry actions it does not build come from buildCntnRegistryCommand (test/integration/organization-submission.test.ts).",
+  "organization": "organization::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "now": "2026-11-24T12:00:00.000Z",
+  "fixtures": [
+    {
+      "name": "transfer",
+      "action": {
+        "type": "transfer",
+        "receiver": "receiver::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "amount": "125.0000000000",
+        "instrumentId": {
+          "admin": "cntn-admin::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "id": "CNTN"
+        },
+        "executeBefore": "2026-11-25T18:00:00.000Z",
+        "memo": "Invoice 2026-114"
+      },
+      "submission": {
+        "commands": [
+          {
+            "ExerciseCommand": {
+              "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
+              "contractId": "00222222222222222222222222222222222222222222222222222222222222222222",
+              "choice": "TransferFactory_Transfer",
+              "choiceArgument": {
+                "expectedAdmin": "cntn-admin::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "transfer": {
+                  "sender": "organization::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "receiver": "receiver::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "amount": "125.0",
+                  "instrumentId": {
+                    "admin": "cntn-admin::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "id": "CNTN"
+                  },
+                  "requestedAt": "2026-11-24T11:58:30.000Z",
+                  "executeBefore": "2026-11-25T18:00:00.000Z",
+                  "inputHoldingCids": [
+                    "00333333333333333333333333333333333333333333333333333333333333333333",
+                    "00343434343434343434343434343434343434343434343434343434343434343434"
+                  ],
+                  "meta": {
+                    "values": {
+                      "splice.lfdecentralizedtrust.org/reason": "Invoice 2026-114"
+                    }
+                  }
+                },
+                "extraArgs": {
+                  "context": {
+                    "values": {
+                      "utility.digitalasset.com/instrument-configuration": {
+                        "tag": "AV_ContractId",
+                        "value": "00121212121212121212121212121212121212121212121212121212121212121212"
+                      },
+                      "utility.digitalasset.com/sender-credentials": {
+                        "tag": "AV_List",
+                        "value": [
+                          {
+                            "tag": "AV_ContractId",
+                            "value": "00131313131313131313131313131313131313131313131313131313131313131313"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "meta": {
+                    "values": {}
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "disclosedContracts": [
+          {
+            "contractId": "00121212121212121212121212121212121212121212121212121212121212121212",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
+            "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5GgRkYXRh",
+            "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          {
+            "contractId": "00131313131313131313131313131313131313131313131313131313131313131313",
+            "templateId": "#utility-credential-v0:Utility.Credential.V0.Credential:Credential",
+            "createdEventBlob": "CgMyLjESCmNyZWRlbnRpYWw=",
+            "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        ]
+      }
+    },
+    {
+      "name": "transfer.accept",
+      "action": {
+        "type": "transfer.accept",
+        "contractId": "00424242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "submission": {
+        "commands": [
+          {
+            "ExerciseCommand": {
+              "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+              "contractId": "00424242424242424242424242424242424242424242424242424242424242424242",
+              "choice": "TransferInstruction_Accept",
+              "choiceArgument": {
+                "extraArgs": {
+                  "context": {
+                    "values": {
+                      "utility.digitalasset.com/instrument-configuration": {
+                        "tag": "AV_ContractId",
+                        "value": "00121212121212121212121212121212121212121212121212121212121212121212"
+                      },
+                      "utility.digitalasset.com/sender-credentials": {
+                        "tag": "AV_List",
+                        "value": [
+                          {
+                            "tag": "AV_ContractId",
+                            "value": "00131313131313131313131313131313131313131313131313131313131313131313"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "meta": {
+                    "values": {}
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "disclosedContracts": [
+          {
+            "contractId": "00121212121212121212121212121212121212121212121212121212121212121212",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
+            "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5GgRkYXRh",
+            "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          {
+            "contractId": "00131313131313131313131313131313131313131313131313131313131313131313",
+            "templateId": "#utility-credential-v0:Utility.Credential.V0.Credential:Credential",
+            "createdEventBlob": "CgMyLjESCmNyZWRlbnRpYWw=",
+            "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        ]
+      }
+    },
+    {
+      "name": "transfer.reject",
+      "action": {
+        "type": "transfer.reject",
+        "contractId": "00424242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "submission": {
+        "commands": [
+          {
+            "ExerciseCommand": {
+              "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+              "contractId": "00424242424242424242424242424242424242424242424242424242424242424242",
+              "choice": "TransferInstruction_Reject",
+              "choiceArgument": {
+                "extraArgs": {
+                  "context": {
+                    "values": {
+                      "utility.digitalasset.com/instrument-configuration": {
+                        "tag": "AV_ContractId",
+                        "value": "00121212121212121212121212121212121212121212121212121212121212121212"
+                      },
+                      "utility.digitalasset.com/sender-credentials": {
+                        "tag": "AV_List",
+                        "value": [
+                          {
+                            "tag": "AV_ContractId",
+                            "value": "00131313131313131313131313131313131313131313131313131313131313131313"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "meta": {
+                    "values": {}
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "disclosedContracts": [
+          {
+            "contractId": "00121212121212121212121212121212121212121212121212121212121212121212",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
+            "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5GgRkYXRh",
+            "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          {
+            "contractId": "00131313131313131313131313131313131313131313131313131313131313131313",
+            "templateId": "#utility-credential-v0:Utility.Credential.V0.Credential:Credential",
+            "createdEventBlob": "CgMyLjESCmNyZWRlbnRpYWw=",
+            "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        ]
+      }
+    },
+    {
+      "name": "transfer.withdraw",
+      "action": {
+        "type": "transfer.withdraw",
+        "contractId": "00424242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "submission": {
+        "commands": [
+          {
+            "ExerciseCommand": {
+              "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+              "contractId": "00424242424242424242424242424242424242424242424242424242424242424242",
+              "choice": "TransferInstruction_Withdraw",
+              "choiceArgument": {
+                "extraArgs": {
+                  "context": {
+                    "values": {
+                      "utility.digitalasset.com/instrument-configuration": {
+                        "tag": "AV_ContractId",
+                        "value": "00121212121212121212121212121212121212121212121212121212121212121212"
+                      },
+                      "utility.digitalasset.com/sender-credentials": {
+                        "tag": "AV_List",
+                        "value": [
+                          {
+                            "tag": "AV_ContractId",
+                            "value": "00131313131313131313131313131313131313131313131313131313131313131313"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "meta": {
+                    "values": {}
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "disclosedContracts": [
+          {
+            "contractId": "00121212121212121212121212121212121212121212121212121212121212121212",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
+            "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5GgRkYXRh",
+            "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          {
+            "contractId": "00131313131313131313131313131313131313131313131313131313131313131313",
+            "templateId": "#utility-credential-v0:Utility.Credential.V0.Credential:Credential",
+            "createdEventBlob": "CgMyLjESCmNyZWRlbnRpYWw=",
+            "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        ]
+      }
+    }
+  ]
+}

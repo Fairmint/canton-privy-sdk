@@ -273,6 +273,6 @@ A transfer is the same against `POST .../registry/transfer-instruction/v1/transf
 `{ choiceArguments: { expectedAdmin, transfer, extraArgs }, excludeDebugFields: true }`, which answers `factoryId` and
 `choiceContext: { choiceContextData, disclosedContracts }`. The DA Utility Registry's own actions use DA's endpoints
 (for example `POST /api/utilities/v0/registry/mint/v0/offer/{cid}/choice-contexts/accept` and
-`POST /api/utilities/v0/registry/burn/v0/request`). Pure builders for the registry actions
-(`buildCntnRegistryCommand`) land with D8/D9 in canton-protocol's `./token-standard` entry, not in this package; until
-then node-sdk's wallet builds them.
+`POST /api/utilities/v0/registry/burn/v0/request`). Pass their answer to `buildCntnRegistryCommand` (root entry,
+browser-safe), which builds every CNTN action's one command exactly as node-sdk 0.0.301 does: see
+[organizations](organizations.md#token-actions-over-client-built-submissions).

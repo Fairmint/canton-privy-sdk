@@ -10,11 +10,7 @@ import { proposeCantonPrivyOrganizationParty } from "../../../src/server/organiz
 import { ALICE, HOUR, setup } from "../../support/privy-organization.js";
 import { TEST_PARTICIPANT_UID } from "../../support/topology.js";
 
-// The page imports the published entry point; the test runs it against this checkout's source.
-vi.mock(
-  "@fairmint/canton-privy-sdk/browser",
-  () => import("../../../src/browser.js"),
-);
+// The page imports the published entry point; vitest.config.ts resolves it to this checkout's source.
 
 const { loadProposal, verifyProposal } =
   await import("../../../examples/organization-approvals/browser/verify.js");
@@ -96,6 +92,7 @@ async function proposal() {
     verifyProposal(view(request), {
       appId: APP_ID,
       accessToken: "member-token",
+      organization: { walletId: "org-wallet", partyId: env.partyId },
       participantUid: TEST_PARTICIPANT_UID,
       fetchImpl: fetchImpl as unknown as typeof fetch,
       now: env.now,
@@ -119,9 +116,11 @@ describe("verifyProposal (organization-approvals example)", () => {
     });
     try {
       await expect(
-        loadProposal("https://org.example/api", "p 1", "member-token"),
+        loadProposal("https://org.example/api", "p 1", {
+          authorization: "Bearer member-token",
+        }),
       ).resolves.toEqual({ id: "p 1" });
-      expect(urls).toEqual(["https://org.example/api/proposals/p%201"]);
+      expect(urls).toEqual(["https://org.example/api/proposals/p%201/review"]);
       expect(receivers).toEqual([globalThis]);
     } finally {
       vi.unstubAllGlobals();
@@ -175,5 +174,31 @@ describe("verifyProposal (organization-approvals example)", () => {
         }),
       ),
     ).rejects.toThrow(/not the request of the intent/u);
+  });
+
+  it("refuses a proposal the server presents for another wallet or party than the page is configured for, before Privy is read", async () => {
+    const { env, approvalRequest, fetchImpl } = await proposal();
+    const request = approvalRequest({});
+    for (const claimed of [
+      { walletId: "other-wallet", partyId: env.partyId },
+      {
+        walletId: "org-wallet",
+        partyId: `other::${env.partyId.split("::")[1]}`,
+      },
+    ]) {
+      fetchImpl.mockClear();
+      await expect(
+        verifyProposal(
+          { ticket: {}, approvalRequest: request, ...claimed },
+          {
+            appId: APP_ID,
+            accessToken: "member-token",
+            organization: { walletId: "org-wallet", partyId: env.partyId },
+            fetchImpl: fetchImpl as unknown as typeof fetch,
+          },
+        ),
+      ).rejects.toThrow(/not for this organization/u);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
   });
 });

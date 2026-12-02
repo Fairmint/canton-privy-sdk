@@ -42,8 +42,20 @@ export const PRIVY_DECLINES: readonly (readonly [
   ],
 ];
 
-/** Shapes that are failures, not the user: never 4001. */
-export const PRIVY_FAILURES: readonly (readonly [string, () => unknown])[] = [
+/** The SDK code each failure surfaces as (`privySignFailureError`). */
+export type PrivyFailureCode =
+  | "PRIVY_MFA_REQUIRED"
+  | "PRIVY_MFA_FAILED"
+  | "PRIVY_POLICY_DENIED"
+  | "PRIVY_RATE_LIMITED"
+  | "PRIVY_SIGNING_FAILED";
+
+/** Shapes that are failures, not the user: never 4001. Each with the SDK code it surfaces as. */
+export const PRIVY_FAILURES: readonly (readonly [
+  string,
+  () => unknown,
+  PrivyFailureCode,
+])[] = [
   [
     "PrivyApiError mfa_required",
     () =>
@@ -52,6 +64,7 @@ export const PRIVY_FAILURES: readonly (readonly [string, () => unknown])[] = [
         code: PrivyErrorCode.MFA_REQUIRED,
         status: 403,
       }),
+    "PRIVY_MFA_REQUIRED",
   ],
   [
     "PrivyApiError policy_violation whose message reads 'rejected'",
@@ -61,6 +74,18 @@ export const PRIVY_FAILURES: readonly (readonly [string, () => unknown])[] = [
         code: PrivyErrorCode.POLICY_VIOLATION,
         status: 400,
       }),
+    "PRIVY_POLICY_DENIED",
+  ],
+  [
+    "PrivyApiError too_many_requests",
+    () =>
+      new PrivyApiError({
+        error: "Too many requests",
+        code: PrivyErrorCode.TOO_MANY_REQUESTS,
+        status: 429,
+        retryAfterSeconds: 20,
+      }),
+    "PRIVY_RATE_LIMITED",
   ],
   [
     "PrivyApiError allowlist_rejected",
@@ -70,10 +95,12 @@ export const PRIVY_FAILURES: readonly (readonly [string, () => unknown])[] = [
         code: PrivyErrorCode.ALLOWLIST_REJECTED,
         status: 403,
       }),
+    "PRIVY_SIGNING_FAILED",
   ],
   [
     "react-auth MFA timeout",
     () => Object.assign(new Error("MFA timed out"), { type: "mfa_timeout" }),
+    "PRIVY_MFA_FAILED",
   ],
   [
     "react-auth failed MFA verification",
@@ -81,6 +108,7 @@ export const PRIVY_FAILURES: readonly (readonly [string, () => unknown])[] = [
       Object.assign(new Error("Invalid MFA code"), {
         type: "missing_or_invalid_mfa",
       }),
+    "PRIVY_MFA_FAILED",
   ],
   [
     "react-auth MFA max attempts",
@@ -88,25 +116,38 @@ export const PRIVY_FAILURES: readonly (readonly [string, () => unknown])[] = [
       Object.assign(new Error("Too many attempts"), {
         type: "mfa_verification_max_attempts_reached",
       }),
+    "PRIVY_MFA_FAILED",
   ],
-  ["Wallet not found", () => new Error("Wallet not found")],
-  ["Failed to sign", () => new Error("Failed to sign")],
+  [
+    "Wallet not found",
+    () => new Error("Wallet not found"),
+    "PRIVY_SIGNING_FAILED",
+  ],
+  ["Failed to sign", () => new Error("Failed to sign"), "PRIVY_SIGNING_FAILED"],
   [
     "unauthenticated",
     () => new Error("User must be authenticated before signing"),
+    "PRIVY_SIGNING_FAILED",
   ],
-  ["no wallet proxy", () => new Error("Wallet proxy not initialized")],
+  [
+    "no wallet proxy",
+    () => new Error("Wallet proxy not initialized"),
+    "PRIVY_SIGNING_FAILED",
+  ],
   [
     "a message that only reads like a decline",
     () => new Error("User rejected the request"),
+    "PRIVY_SIGNING_FAILED",
   ],
   [
     "a name that only reads like a decline",
     () => Object.assign(new Error("x"), { name: "UserCancelledError" }),
+    "PRIVY_SIGNING_FAILED",
   ],
   [
     "a client error with another message",
     () => ({ type: "client_error", message: "MFA canceled." }),
+    "PRIVY_SIGNING_FAILED",
   ],
-  ["a string 4001", () => ({ code: "4001" })],
+  ["a string 4001", () => ({ code: "4001" }), "PRIVY_SIGNING_FAILED"],
 ];

@@ -4,14 +4,18 @@
  */
 
 import { CantonPrivyError } from "../../core/errors.js";
+import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
+import type { CantonPrivyOrganizationChangeAction } from "../../core/policy-types.js";
 import { PRIVY_INTENT_MAX_TTL_MS } from "../../core/privy-limits.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { requireWalletKind } from "../../provider/seam.js";
 import { assertManagedWallet } from "../managed/records.js";
 import type {
-  ServerWalletConfig,
+  ManagedWalletConfig,
+  PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
+  PrivyKeyQuorumUpdateIntentRecord,
 } from "../managed/types.js";
 import {
   findManagedWallet,
@@ -26,13 +30,25 @@ import {
   openSigners,
   organizationSpec,
   parseSignersTicket,
+  hookApprover,
   readSignersApproval,
   readSignersIntent,
+  attributeLostWalletApproval,
+  refuseMisattributedWalletApproval,
+  refuseUncheckedApproval,
   requireFoundWallet,
   sameQuorum,
   signersStatus,
   updateTarget,
 } from "./signers-intent.js";
+import {
+  type AdapterApproval,
+  approvalAttribution,
+  assertApproverSigned,
+  assertApproverUnsigned,
+  bindApprovalCredential,
+  serializeApproval,
+} from "./approval.js";
 import {
   type CantonPrivyOrganizationApproval,
   MIN_ORGANIZATION_TTL_MS,
@@ -82,6 +98,10 @@ export type CantonPrivyOrganizationSignersStatus =
         readonly threshold: number;
         readonly approved: number;
       }[];
+      /** How many members of `ticket.from` signed, counted canonically. */
+      readonly signed: number;
+      /** `ticket.from`'s threshold. */
+      readonly required: number;
     }
   | {
       readonly status: "executed";
@@ -99,13 +119,9 @@ export type CantonPrivyOrganizationSignersStatus =
       readonly supersededIntentIds: readonly string[];
     };
 
-/** What a caller does to an organization's signers change, as `authorizeActor` is asked. */
-export type CantonPrivyOrganizationSignersAction =
-  "propose" | "approve" | "reject" | "resume";
-
 /** What a signers change's `authorizeActor` judges. */
-export interface CantonPrivyOrganizationSignersActorInput {
-  readonly action: CantonPrivyOrganizationSignersAction;
+export interface OrganizationSignersHookInput {
+  readonly action: CantonPrivyOrganizationChangeAction;
   readonly walletId: string;
   /** The signers now (for `propose`, the app's declaration). */
   readonly from: PrivyKeyQuorumOwner;
@@ -113,9 +129,8 @@ export interface CantonPrivyOrganizationSignersActorInput {
   readonly to: PrivyKeyQuorumOwner;
   /** Privy's intent, for every action but `propose`. */
   readonly intentId?: string;
-  /** For `approve`: whose approval it is, a member of `from` (never the token). */
-  readonly approval?:
-    { readonly userId: string } | { readonly authorizationKey: true };
+  /** For `approve`: whose approval it is (never the token or signature). */
+  readonly approver?: CantonPrivyOrganizationApprover;
 }
 
 /** What every signers call takes. */
@@ -125,7 +140,7 @@ export interface CantonPrivyOrganizationSignersOptions {
    * adapter with the intent methods (`createKeyQuorumUpdateIntent`, `getIntent`, `authorizeIntent`, `rejectIntent`,
    * `listIntents`, as each call needs them).
    */
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   /**
    * Required, deny by default: may the caller acting now take `action`? The app's own signer policy goes here (who may
    * propose, approve or reject, a minimum threshold, a backup signer, whether a member may veto their own removal).
@@ -133,7 +148,7 @@ export interface CantonPrivyOrganizationSignersOptions {
    * checks only that each approval is a member's.
    */
   readonly authorizeActor: (
-    input: CantonPrivyOrganizationSignersActorInput,
+    input: OrganizationSignersHookInput,
     options: { readonly signal?: AbortSignal },
   ) => boolean | Promise<boolean>;
   readonly now?: () => number;
@@ -146,7 +161,7 @@ export interface CantonPrivyOrganizationSignersOptions {
  */
 export const ORGANIZATION_SIGNERS_MAX_TTL_MS = PRIVY_INTENT_MAX_TTL_MS;
 
-/** The options of `server.organization(spec).proposeSigners()`. */
+/** The options of `server.organization(spec).propose({ kind: "signers" })`. */
 export type ProposeCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly to: CantonPrivyOrganizationSigners;
@@ -157,7 +172,7 @@ export type ProposeCantonPrivyOrganizationSignersOptions =
  * Proposes a change of an organization wallet's signers (users, keys and threshold): checks Privy holds the app's
  * declaration (`wallet.keyQuorum`) now, asks `authorizeActor` for `propose`, then creates Privy's key-quorum update
  * intent with the whole end state, which the current signers approve in their own time (Privy's dashboard, or
- * `server.organization(spec).approveSigners()`). Server only.
+ * `server.organization(spec).approve()`). Server only.
  *
  * `ttlMs` (from 1 minute to 72 hours) is the intent's expiry. Refused before Privy is asked: a `to` equal to the current
  * signers, invalid members or threshold, and a quorum of exactly one key and no users at threshold 1 (Privy's wallet
@@ -263,7 +278,7 @@ export async function proposeCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
-/** The options of `server.organization(spec).approveSigners()`. */
+/** The options of `server.organization(spec).approve()`. */
 export type ApproveCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;
@@ -271,10 +286,12 @@ export type ApproveCantonPrivyOrganizationSignersOptions =
   };
 
 /**
- * One current signer's approval of a signers change, then `server.organization(spec).resumeSigners()`'s answer (so the
+ * One current signer's approval of a signers change, then `server.organization(spec).status()`'s answer (so the
  * approval that meets the threshold also adopts the change). `approval` is a member of `ticket.from`: a user's Privy
- * access token (`{ userId, jwt }`; a member being added cannot approve their own addition) or the app's key
- * (`{ authorizationKey: true }`, only when it is a member). `authorizeActor` is asked for `approve` before Privy is
+ * access token (`{ userId, jwt }`; a member being added cannot approve their own addition), a user's signature
+ * (`{ userId, signature, timestamp }`) or the app's key (`{ authorizationKey: true }`, only when it is a member). A
+ * signature Privy counts as another member's than `userId` is refused (`APPROVAL_ATTRIBUTION_MISMATCH`, the intent
+ * rejected while pending); one that met the threshold was already applied by Privy, which the SDK cannot undo. `authorizeActor` is asked for `approve` before Privy is
  * asked anything; the intent is read and must be exactly the ticket's change (`SIGNER_PARTY_MISMATCH` otherwise)
  * before the approval is counted. The token goes to the adapter only. Server only.
  */
@@ -290,6 +307,9 @@ export async function approveCantonPrivyOrganizationSigners(
   const ticket = parseSignersTicket(options.ticket, ctx, true);
   const approval = readSignersApproval(ctx, ticket.from, options.approval);
   const { signal } = options;
+  if (!("authorizationKey" in approval)) {
+    await bindApprovalCredential(ctx.adapter, ctx.spec.privy, approval, signal);
+  }
   await authorizeSignersActor(
     ctx,
     {
@@ -298,16 +318,30 @@ export async function approveCantonPrivyOrganizationSigners(
       from: ticket.from,
       to: ticket.to,
       intentId: ticket.intentId,
-      approval:
-        "userId" in approval
-          ? { userId: approval.userId }
-          : { authorizationKey: true },
+      approver: hookApprover(approval),
     },
     signal,
   );
-  const current = await readSignersIntent(ctx, ticket, signal);
-  if (current.status !== "pending") {
-    return signersStatus(ctx, ticket, current, signal);
+  // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
+  const record = await serializeApproval(ticket.intentId, async () => {
+    const current = await readSignersIntent(ctx, ticket, signal);
+    if (current.status !== "pending") return current;
+    await refuseUncheckedApproval(ctx, current, "signers change");
+    return countSignersApproval(ctx, ticket, approval, current, signal);
+  });
+  return signersStatus(ctx, ticket, record, signal);
+}
+
+/** Counts one approval of a pending signers change at Privy (see {@link approveCantonPrivyOrganizationSigners}). */
+async function countSignersApproval(
+  ctx: Parameters<typeof readSignersIntent>[0],
+  ticket: CantonPrivyOrganizationSignersTicket,
+  approval: ReturnType<typeof readSignersApproval>,
+  current: PrivyKeyQuorumUpdateIntentRecord,
+  signal: AbortSignal | undefined,
+): Promise<PrivyKeyQuorumUpdateIntentRecord> {
+  if (!("authorizationKey" in approval)) {
+    assertApproverUnsigned(current, approval.approver);
   }
   if (!sameQuorum(ctx.spec.keyQuorum, ticket.from)) {
     throw new CantonPrivyError(
@@ -323,10 +357,9 @@ export async function approveCantonPrivyOrganizationSigners(
     ...(signal ? { signal } : {}),
   });
   assertSignersWallet(resolved.wallet, ticket);
-  let approver:
-    { readonly authorizationKeyRef: string } | { readonly userJwt: string };
-  if ("userId" in approval) {
-    approver = { userJwt: approval.jwt };
+  let approver: AdapterApproval;
+  if (!("authorizationKey" in approval)) {
+    approver = approval.adapter;
   } else {
     if (!resolved.appKeyIsQuorumMember) {
       throw new CantonPrivyError(
@@ -337,23 +370,54 @@ export async function approveCantonPrivyOrganizationSigners(
     }
     approver = { authorizationKeyRef: resolved.authorizationKeyRef };
   }
-  const record = await authorizeAtPrivy(signal, "wallet", () =>
-    callIntentAdapter(
-      () =>
-        ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
-          intentId: ticket.intentId,
-          ...approver,
-          ...(signal ? { signal } : {}),
-        }),
-      signal,
-      "Privy could not record the approval.",
-      "wallet",
-    ),
-  );
-  return signersStatus(ctx, ticket, record, signal);
+  let record: PrivyIntentRecord;
+  try {
+    record = await authorizeAtPrivy(signal, "wallet", async () => {
+      const answer = await callIntentAdapter(
+        () =>
+          ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
+            intentId: ticket.intentId,
+            ...approver,
+            ...(signal ? { signal } : {}),
+          }),
+        signal,
+        "Privy could not record the approval.",
+        "wallet",
+      );
+      if (!("authorizationKey" in approval)) {
+        assertApproverSigned(answer, approval.approver, "wallet");
+      }
+      return answer;
+    });
+  } catch (error) {
+    // The answer is lost: Privy may have counted the approval all the same. Attributed from a fresh read.
+    if ("authorizationKey" in approval) throw error;
+    return attributeLostWalletApproval(
+      ctx,
+      ticket.intentId,
+      current,
+      approval.approver,
+      () => readSignersIntent(ctx, ticket, undefined),
+      error,
+      "signers change",
+    );
+  }
+  if (
+    !("authorizationKey" in approval) &&
+    approvalAttribution(current, record, approval.approver) === "mismatch"
+  ) {
+    return refuseMisattributedWalletApproval(
+      ctx,
+      ticket.intentId,
+      record,
+      "signers change",
+    );
+  }
+  assertSignersIntentMatches(record, ticket);
+  return record;
 }
 
-/** The options of `server.organization(spec).resumeSigners()`. */
+/** The options of `server.organization(spec).status()`. */
 export type ResumeCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;
@@ -400,7 +464,7 @@ export async function resumeCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
-/** The options of `server.organization(spec).rejectSigners()`. */
+/** The options of `server.organization(spec).reject()`. */
 export type RejectCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;
@@ -457,7 +521,7 @@ export async function rejectCantonPrivyOrganizationSigners(
 
 /** The options of `server.organization(spec).recoverSigners()`. */
 export interface RecoverCantonPrivyOrganizationSignersOptions {
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   readonly signal?: AbortSignal;
 }
 

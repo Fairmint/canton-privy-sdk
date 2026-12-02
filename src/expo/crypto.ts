@@ -192,7 +192,8 @@ export function installCantonPrivyExpoCrypto(): CantonPrivyExpoCryptoStatus {
     digestStatus = "installed";
   }
 
-  // TODO(H2): drop the Ed25519 part once @fairmint/canton-protocol 0.2.0 verifies Ed25519 without WebCrypto (D2).
+  // TODO(H2): drop the Ed25519 part once @fairmint/canton-protocol verifies Ed25519 without WebCrypto (D2; 0.2.1 still
+  // uses crypto.subtle).
   const hasImport = typeof target["importKey"] === "function";
   const hasVerify = typeof target["verify"] === "function";
   let ed25519Status: CantonPrivyExpoCryptoStatus["ed25519"] = "present";

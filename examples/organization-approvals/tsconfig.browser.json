@@ -1,6 +1,6 @@
 {
   // Typechecks the member's page against the built package (npm run build, then npm run examples:typecheck).
-  // This folder has no package.json of its own (server.ts and its package.json are H3's), so React and Privy
+  // The browser page has no package.json of its own (the example's is the server's), so React and Privy
   // resolve from the react-user-wallet example's install.
   "compilerOptions": {
     "exactOptionalPropertyTypes": true,
@@ -31,8 +31,5 @@
     "typeRoots": ["../react-user-wallet/node_modules/@types"],
     "verbatimModuleSyntax": true
   },
-  "include": ["browser"],
-  // TODO(H3): main.tsx imports signCantonPrivyOrganizationApproval, which is not in src/browser yet. Drop this
-  // exclude when H3 lands it, so the whole page is checked.
-  "exclude": ["browser/main.tsx"]
+  "include": ["browser"]
 }

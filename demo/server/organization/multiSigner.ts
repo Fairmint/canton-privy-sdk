@@ -23,7 +23,7 @@ const DAVE: OrgAuth = { userId: "did:privy:dave" };
 
 export interface MultiSignerResult {
   readonly partyId: string;
-  /** Privy's approvals after the first member approved the party: 1 of 2. */
+  /** The current members' approvals after the first member approved the party, against the threshold: 1 of 2. */
   readonly partyApprovalsAfterFirst: {
     readonly approved: number;
     readonly threshold: number;
@@ -56,13 +56,12 @@ export async function runMultiSignerOrganization(
   log(`Created wallet ${org.walletId}, owned by a 2-of-3 key quorum.`);
 
   // 2. Alice proposes the organization's party. Store the ticket: it is plain JSON with no secret.
-  const proposal = await app.organization(org).proposeParty({
-    caller: ALICE,
+  const partyTicket = await app.organization(org, ALICE).propose({
+    kind: "party",
     partyHint: org.partyHint,
     ttlMs: 72 * HOUR,
   });
-  if (proposal.status !== "pending") throw new Error("Expected a proposal.");
-  const { ticket: partyTicket } = proposal;
+  if (partyTicket.kind !== "party") throw new Error("Expected a party ticket.");
 
   // 3. Alice approves (her browser checks the ticket first): pending, 1 of 2.
   await checkPartyTicketInBrowser({
@@ -70,16 +69,13 @@ export async function runMultiSignerOrganization(
     org,
     ticket: partyTicket,
   });
-  const first = await app.organization(org).approveParty({
-    caller: ALICE,
-    ticket: partyTicket,
-    approval: { userId: ALICE.userId, jwt: accessTokens.alice },
+  const first = await app.organization(org, ALICE).approve(partyTicket, {
+    userId: ALICE.userId,
+    jwt: accessTokens.alice,
   });
-  if (first.status !== "pending") throw new Error("Expected pending.");
-  const [partyApprovals] = first.approvals;
-  if (!partyApprovals) throw new Error("Expected Privy's approvals.");
+  if (first.state !== "pending") throw new Error("Expected pending.");
   log(
-    `Alice approved the party: ${String(partyApprovals.approved)} of ${String(partyApprovals.threshold)}.`,
+    `Alice approved the party: ${String(first.approvals)} of ${String(first.required)}.`,
   );
 
   // 4. Later, Bob signs in and approves: the threshold is met, so his call allocates the party.
@@ -88,36 +84,33 @@ export async function runMultiSignerOrganization(
     org,
     ticket: partyTicket,
   });
-  const party = await app.organization(org).approveParty({
-    caller: BOB,
-    ticket: partyTicket,
-    approval: { userId: BOB.userId, jwt: accessTokens.bob },
+  const party = await app.organization(org, BOB).approve(partyTicket, {
+    userId: BOB.userId,
+    jwt: accessTokens.bob,
   });
-  if (party.status !== "allocated") throw new Error("Expected the party.");
+  if (party.state !== "executed" || party.kind !== "party") {
+    throw new Error("Expected the party.");
+  }
   log(`Bob approved: allocated ${party.partyId}.`);
 
   // 5. Carol leaves: Alice proposes Dave in her place (the whole end state), and two current signers approve. The
   //    wallet, its key and its party stay the same; the app adopts the new signers only once the change executed.
-  const change = await app.organization(org).proposeSigners({
-    ...app.signersOptions(ALICE),
-    to: {
-      threshold: 2,
-      userIds: [ALICE.userId, BOB.userId, DAVE.userId],
-      authorizationPublicKeysDer: [],
-    },
+  const change = await app.organization(org, ALICE).propose({
+    kind: "signers",
+    to: { threshold: 2, userIds: [ALICE.userId, BOB.userId, DAVE.userId] },
     ttlMs: 72 * HOUR,
   });
-  await app.organization(org).approveSigners({
-    ...app.signersOptions(ALICE),
-    ticket: change.ticket,
-    approval: { userId: ALICE.userId, jwt: accessTokens.alice },
+  await app.organization(org, ALICE).approve(change, {
+    userId: ALICE.userId,
+    jwt: accessTokens.alice,
   });
-  const changed = await app.organization(org).approveSigners({
-    ...app.signersOptions(BOB),
-    ticket: change.ticket,
-    approval: { userId: BOB.userId, jwt: accessTokens.bob },
+  const changed = await app.organization(org, BOB).approve(change, {
+    userId: BOB.userId,
+    jwt: accessTokens.bob,
   });
-  if (changed.status !== "executed") throw new Error("Expected the change.");
+  if (changed.state !== "executed" || changed.kind !== "signers") {
+    throw new Error("Expected the change.");
+  }
   app.adoptSigners(org, changed.keyQuorum);
   log(
     `Signers are now ${changed.keyQuorum.userIds.join(", ")}; the party is still ${org.partyId}.`,
@@ -135,29 +128,26 @@ export async function runMultiSignerOrganization(
   log(
     `Dave proposed: ${mint.summary.title} (locks: ${mint.locks.join(", ")}).`,
   );
-  await app.organization(org).approveTransaction({
-    caller: ALICE,
-    ticket: mint.ticket,
-    approval: { userId: ALICE.userId, jwt: accessTokens.alice },
+  await app.organization(org, ALICE).approve(mint.ticket, {
+    userId: ALICE.userId,
+    jwt: accessTokens.alice,
   });
-  const waiting = await app.organization(org).resumeTransaction({
-    caller: RESUME_JOB,
-    ticket: mint.ticket,
+  const waiting = await app.organization(org, RESUME_JOB).status(mint.ticket);
+  log(`The resume job sees it ${waiting.state}.`);
+  const accepted = await app.organization(org, DAVE).approve(mint.ticket, {
+    userId: DAVE.userId,
+    jwt: accessTokens.dave,
   });
-  log(`The resume job sees it ${waiting.status}.`);
-  const accepted = await app.organization(org).approveTransaction({
-    caller: DAVE,
-    ticket: mint.ticket,
-    approval: { userId: DAVE.userId, jwt: accessTokens.dave },
-  });
-  if (accepted.status !== "executed") throw new Error("Expected execution.");
+  if (accepted.state !== "executed" || accepted.kind !== "transaction") {
+    throw new Error("Expected execution.");
+  }
   log(`Dave approved: executed as ${accepted.updateId}.`);
 
   return {
     partyId: party.partyId,
     partyApprovalsAfterFirst: {
-      approved: partyApprovals.approved,
-      threshold: partyApprovals.threshold,
+      approved: first.approvals,
+      threshold: first.required,
     },
     signersAfter: changed.keyQuorum.userIds,
     partyIdAfterSignerChange: org.partyId,

@@ -323,6 +323,8 @@ export type OrganizationTokenActionRequest =
   | {
       readonly type: "mintOffer.accept" | "mintOffer.reject";
       readonly mintOfferCid: string;
+      /** A rejection's reason, when the app named it: the command must carry exactly it. */
+      readonly reason?: string;
     }
   | {
       readonly type: "preapproval.create";
@@ -454,7 +456,11 @@ export function bindingMatches(
     case "mintOffer.accept":
     case "mintOffer.reject":
       return (
-        "contractId" in command && command.contractId === request.mintOfferCid
+        "contractId" in command &&
+        command.contractId === request.mintOfferCid &&
+        (request.reason === undefined ||
+          (command.action === "mintOffer.reject" &&
+            command.reason === request.reason))
       );
     case "burn.cancel":
       return (

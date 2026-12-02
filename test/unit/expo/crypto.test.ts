@@ -13,11 +13,11 @@ import {
 } from "../../../src/browser.js";
 import { installCantonPrivyExpoCrypto } from "../../../src/expo/crypto.js";
 import type { CantonPrivyOrganizationTicket } from "../../../src/server.js";
-import { proposeCantonPrivyOrganizationTransaction } from "../../../src/server/organization/transaction.js";
 import { createEd25519Key } from "../../support/index.js";
 import {
   ALICE,
   HOUR,
+  proposeOrganizationTransaction,
   setup,
   type OrganizationEnv,
 } from "../../support/privy-organization.js";
@@ -37,21 +37,23 @@ let golden: Golden;
 
 beforeAll(async () => {
   const env = await setup({ appKeyMember: false });
-  const status = await proposeCantonPrivyOrganizationTransaction({
+  const status = await proposeOrganizationTransaction({
     ...env.base(ALICE),
     ttlMs: 4 * HOUR,
     // A mint offer accept, as the ticket tests propose; the test participant prepares its own transaction.
-    command: {
-      ExerciseCommand: {
-        templateId:
-          "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
-        contractId: `00${"d1".repeat(33)}`,
-        choice: "MintOffer_Accept",
-        choiceArgument: {
-          extraArgs: { context: { values: {} }, meta: { values: {} } },
+    commands: [
+      {
+        ExerciseCommand: {
+          templateId:
+            "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
+          contractId: `00${"d1".repeat(33)}`,
+          choice: "MintOffer_Accept",
+          choiceArgument: {
+            extraArgs: { context: { values: {} }, meta: { values: {} } },
+          },
         },
       },
-    },
+    ],
     commandId: "expo-smoke-1",
   });
   if (status.status !== "pending") throw new Error("not pending");
