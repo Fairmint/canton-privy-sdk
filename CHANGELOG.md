@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed: a new user's canton wallet is pregenerated after the user is created
+
+- **`pregenerateCantonPrivyUserWallet` creates an unknown email's user without `wallets`**, then pregenerates the canton
+  wallet (`users().pregenerateWallets`), as for an existing user without one. Privy refuses `wallets` on user creation
+  (400 `invalid_data`, seen live on DevNet; its TEE wallet migration guide), so no new user got a wallet. The test fake
+  Privy refuses them the same way.
+
 ### Fixed: archive and key-only key quorums against live Privy
 
 - **`archivePrivyCantonWallet` sends an empty JSON body**: without one Privy answers 415 (seen live on DevNet, as for

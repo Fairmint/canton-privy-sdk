@@ -594,6 +594,13 @@ export function createFakePrivyApi(key: TestKey) {
       if (emails.length !== 1 || typeof emails[0] !== "string") {
         return json(400, { error: "Invalid user request" });
       }
+      // As on DevNet: wallets on user creation are refused (Privy's TEE migration guide); pregenerate them instead.
+      if (body?.wallets !== undefined) {
+        return json(400, {
+          error: "Invalid parameter(s) passed: wallets.",
+          code: "invalid_data",
+        });
+      }
       const taken = [...accounts.values()].some((account) =>
         account.linked_accounts.some(
           (entry) =>
@@ -619,13 +626,6 @@ export function createFakePrivyApi(key: TestKey) {
         ],
       };
       accounts.set(account.id, account);
-      const requested = body?.wallets;
-      if (Array.isArray(requested)) {
-        for (const input of requested as Record<string, unknown>[]) {
-          const refused = pregenerate(account, input);
-          if (refused) return refused;
-        }
-      }
       return json(200, account);
     }
     const userMatch = /^\/v1\/users\/([^/]+)(\/wallets)?$/u.exec(request.path);

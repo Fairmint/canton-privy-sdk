@@ -438,7 +438,7 @@ describe("createPrivyCantonPolicy", () => {
 });
 
 describe("pregenerateCantonPrivyUserWallet", () => {
-  it("creates an unknown email's user with one canton wallet, and returns that wallet again", async () => {
+  it("creates an unknown email's user without wallets, pregenerates one canton wallet, and returns it again", async () => {
     const s = await setup();
     const first = await pregenerateCantonPrivyUserWallet({
       client: s.client,
@@ -451,10 +451,13 @@ describe("pregenerateCantonPrivyUserWallet", () => {
       // The raw Ed25519 key behind Ed25519's 12-byte SPKI prefix (16 base64 characters).
       publicKeyDer: `MCowBQYDK2VwAyEA${s.key.publicKeyDer}`,
     });
+    // Privy refuses wallets on user creation (DevNet): the user is created bare, then the wallet pregenerated.
     expect(s.api.calls("POST", /^\/v1\/users$/u)[0]?.body).toEqual({
       linked_accounts: [{ type: "email", address: "ada@example.com" }],
-      wallets: [{ chain_type: "canton" }],
     });
+    expect(
+      s.api.calls("POST", /^\/v1\/users\/[^/]+\/wallets$/u)[0]?.body,
+    ).toEqual({ wallets: [{ chain_type: "canton" }] });
     for (const user of [
       { email: "ada@example.com" },
       { userId: "user1" },
@@ -467,7 +470,7 @@ describe("pregenerateCantonPrivyUserWallet", () => {
     expect(s.api.wallets).toHaveLength(1);
     expect(s.api.calls("POST", /^\/v1\/users$/u)).toHaveLength(1);
     expect(s.api.calls("POST", /^\/v1\/users\/[^/]+\/wallets$/u)).toHaveLength(
-      0,
+      1,
     );
   });
 

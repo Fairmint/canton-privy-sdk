@@ -60,8 +60,9 @@ export interface PrivyUserCantonWallet {
 
 /**
  * The user's Privy `canton` embedded wallet, created before the user ever signs in when it does not exist yet:
- * `users().getByEmailAddress` or `users()._get` finds the user, `users().create({ linked_accounts: [email], wallets })`
- * creates one for an unknown email, and `users().pregenerateWallets` adds the wallet to a user without one.
+ * `users().getByEmailAddress` or `users()._get` finds the user, `users().create({ linked_accounts: [email] })` creates
+ * one for an unknown email (without wallets, which Privy refuses there), and `users().pregenerateWallets` adds the
+ * wallet to a user without one.
  *
  * Idempotent: a user who already has a `canton` wallet (in their linked accounts or in `wallets().list({ user_id,
  * chain_type: "canton" })`) gets that wallet back, never a second; two are `STATE_CONFLICT`. Calls for one user must not
@@ -115,9 +116,10 @@ export async function pregenerateCantonPrivyUserWallet(
       user = found;
     } else {
       try {
+        // Without `wallets`: Privy refuses them on user creation (400 invalid_data, seen live on DevNet; its TEE
+        // migration guide). The wallet is pregenerated below, as for any user without one.
         user = await client.users().create({
           linked_accounts: [{ type: "email", address: reference.email }],
-          wallets: [walletInput],
         });
       } catch (error) {
         // Another call created the user first: read it.
