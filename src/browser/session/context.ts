@@ -53,6 +53,21 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
   readonly storageKey: string;
   readonly storage: CantonPrivyStorageLike | null;
   readonly latch: CantonPrivyWriteLatch;
+  /**
+   * The hint this session last remembered per wallet address, with the sequence number of its write (see
+   * `rememberHint`): read back before the storage, and used to write the newest again after a late write.
+   */
+  readonly rememberedHints: Map<
+    string,
+    { readonly seq: number; readonly hint: string }
+  >;
+  /** The sequence number of this session's last `rememberHint`. */
+  hintWrites: number;
+  /**
+   * `connect()`'s and `restore()`'s waiters, called each time a restore's load settles (see `syncRestore`) and once at
+   * `dispose()`.
+   */
+  readonly restoreSettled: Set<() => void>;
   disposed: boolean;
   hook: ResolvedHookState<TWallet> | null;
   selectedAddress: string | null;

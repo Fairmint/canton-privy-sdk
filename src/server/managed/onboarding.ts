@@ -3,6 +3,10 @@
 import { assertPartyHint } from "@fairmint/canton-protocol/party";
 import { CantonPrivyError } from "../../core/errors.js";
 import type { CantonPrivyPartyResult } from "../../core/party.js";
+import {
+  hasSurroundingWhitespace,
+  PARTY_HINT_WHITESPACE_MESSAGE,
+} from "../../internal/identifier.js";
 import { withInputErrors } from "../../internal/keys.js";
 import type { Cip103SigningSeam } from "../../provider/core.js";
 import { runOnboardingCore } from "../../provider/onboarding.js";
@@ -152,6 +156,13 @@ export function readManagedPartyHint(value: unknown): string {
       "INVALID_SIGNING_REQUEST",
       "input",
       "partyHint is required: the managed party's hint, the part of its party ID before ::.",
+    );
+  }
+  if (hasSurroundingWhitespace(value)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      PARTY_HINT_WHITESPACE_MESSAGE,
     );
   }
   const partyHint = validateIdentifier(value, "partyHint");

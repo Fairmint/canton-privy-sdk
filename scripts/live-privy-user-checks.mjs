@@ -571,20 +571,25 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
 
 // ---- b) The browser user wallet ----
 {
-  const wallets = browser.privyCantonEmbeddedWallets(privyUser);
-  const picked = browser.pickPrivyCantonWallet(wallets);
-  result(
-    "b. linked-account helpers over the live user",
-    browser.hasLinkedPrivyCantonEmbeddedWallet(privyUser) &&
-      wallets.length === linkedCanton.length &&
-      picked?.address === linkedCanton[0].address,
-    `canton wallets ${String(wallets.length)}, picked ${picked?.id ?? "none"}`,
-  );
-  const userWallet = browser.createCantonPrivyUserWallet({
-    privyWallet: wallets.find((wallet) => wallet.id === walletId),
+  // userWallet finds the user's canton wallet in usePrivy().user's linked accounts (the first, or the one at `address`).
+  const first = browser.userWallet({
+    user: privyUser,
     signRawHash,
-    appConfirm: async () => true,
+    confirm: async () => true,
   });
+  const userWallet = browser.userWallet({
+    user: privyUser,
+    address: linked.address,
+    signRawHash,
+    confirm: async () => true,
+  });
+  result(
+    "b. userWallet over the live user",
+    first.privyWallet.address === linkedCanton[0].address &&
+      userWallet.privyWallet.address === linked.address &&
+      userWallet.walletId === walletId,
+    `first ${String(first.walletId)}, chosen ${String(userWallet.walletId)}`,
+  );
   let transportCalls = 0;
   const provider = await browser.createCantonPrivyProvider({
     wallet: userWallet,

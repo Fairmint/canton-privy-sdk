@@ -1,18 +1,37 @@
 /**
- * The app server's side of node-sdk's wallet ownership proof, minus the verification itself: it issues a challenge
- * (a random, single-use nonce that expires in 5 minutes) and takes it back exactly once. The local server verifies a
- * proof with node-sdk's `verifyWalletOwnership` (Node only, `runtime.ts`); the static build checks it in the page
- * (`src/ownership.ts`), which proves nothing to anyone but the simulation. Browser-safe.
+ * A hand-written challenge store: it issues a challenge (a random, single-use nonce that expires in 5 minutes) and
+ * takes it back exactly once. The wallet-sdk path uses it, because wallet-sdk has no ownership proof
+ * (`integrations/wallet-sdk/server.ts`), and so does the node-sdk path's static-build stand-in
+ * (`integrations/node-sdk/pageVerifier.ts`). The node-sdk path's server does not: node-sdk ships its own challenger
+ * (`createWalletOwnershipChallenger`). Browser-safe, and imports neither SDK.
  */
-import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/wallets";
+
+/**
+ * What the store issues. Structurally node-sdk's `WalletOwnershipChallenge`, so the node-sdk stand-in can hand it to
+ * `proveWalletOwnership`; the wallet-sdk path signs its own message over the same fields.
+ */
+export interface OwnershipChallenge {
+  readonly domain: string;
+  readonly nonce: string;
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly network?: string;
+}
 
 /** The host the user proves ownership to. A real server names its own host from its configuration. */
 export const OWNERSHIP_DOMAIN = "canton-privy-demo.localhost";
 export const OWNERSHIP_TTL_MS = 5 * 60_000;
 
 export interface IssuedChallenge {
-  readonly challenge: WalletOwnershipChallenge;
+  readonly challenge: OwnershipChallenge;
   readonly partyId: string;
+}
+
+/** What an app server needs from the store: issue a challenge for a party, and take it back once. */
+export interface ChallengeStore {
+  /** `network` defaults to the simulation's own CIP-0103 network id. */
+  issue(partyId: string, network?: string): OwnershipChallenge;
+  take(nonce: string): IssuedChallenge | null;
 }
 
 export class OwnershipChallenges {
@@ -23,7 +42,7 @@ export class OwnershipChallenges {
     this.#now = options.now ?? Date.now;
   }
 
-  issue(partyId: string, network: string): WalletOwnershipChallenge {
+  issue(partyId: string, network: string): OwnershipChallenge {
     const now = this.#now();
     for (const [nonce, issued] of this.#issued) {
       if (Date.parse(issued.challenge.expiresAt) <= now) {
@@ -34,7 +53,7 @@ export class OwnershipChallenges {
       globalThis.crypto.getRandomValues(new Uint8Array(24)),
       (byte) => byte.toString(16).padStart(2, "0"),
     ).join("");
-    const challenge: WalletOwnershipChallenge = {
+    const challenge: OwnershipChallenge = {
       domain: OWNERSHIP_DOMAIN,
       nonce,
       issuedAt: new Date(now).toISOString(),
@@ -58,16 +77,14 @@ export class OwnershipChallenges {
   }
 }
 
-/** What the page shows for a proof: verified, or why not, and who checked it. */
+/**
+ * What the page shows for a proof: verified, or why not. node-sdk's `WalletOwnershipVerdict` is a structural subtype,
+ * so the node-sdk path returns the SDK's verdict as is.
+ */
 export type OwnershipVerdict =
-  | {
-      readonly verified: true;
-      readonly verifiedBy: "server" | "page";
-      readonly partyId: string;
-    }
+  | { readonly verified: true; readonly partyId: string }
   | {
       readonly verified: false;
-      readonly verifiedBy: "server" | "page";
       readonly reason: string;
       readonly message: string;
     };

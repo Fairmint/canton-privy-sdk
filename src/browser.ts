@@ -9,7 +9,7 @@ export type { Cip103Provider } from "./provider/core.js";
 export {
   createCantonPrivyProviderAdapter,
   type CantonPrivyProviderAdapterOptions,
-  type CantonPrivySessionLike,
+  type CantonPrivyAdapterSession,
   type Cip103AdapterProvider,
   type Cip103ProviderAdapter,
   type Cip103ProviderAdapterInfo,
@@ -67,18 +67,24 @@ export type {
 
 // ---- H4: dx ----
 export {
+  connectCantonPrivy,
+  type ConnectCantonPrivyOptions,
+  type CantonPrivyConnection,
+  type CantonPrivyServerConfig,
+  type CantonPrivyConfigOptions,
+  type CantonPrivyListPartiesOptions,
+  type CantonPrivyOnboardOptions,
+  type CantonPrivyConnectOptions,
+} from "./browser/connection.js";
+export {
+  userWallet,
+  type CantonPrivyUserWalletOptions,
   type CantonPrivyAppConfirm,
   type PrivyCantonBrowserWallet,
   type PrivyCantonSignRawHashInput,
-  isPrivyCantonEmbeddedWallet,
   type CantonPrivyUserWallet,
   type PrivyLinkedAccountLike,
   type PrivyUserLike,
-  privyCantonEmbeddedWallets,
-  hasLinkedPrivyCantonEmbeddedWallet,
-  pickPrivyCantonWallet,
-  createCantonPrivyUserWallet,
-  type CantonPrivyUserWalletOptions,
   createCantonPrivyProvider,
   type CantonPrivyProviderOptions,
   listCantonPrivyParties,
@@ -94,7 +100,10 @@ export { createCantonPrivySession } from "./browser/session/create.js";
 export {
   type CantonPrivyTransportPurpose,
   type CantonPrivyHookState,
+  type CantonPrivyLiveProvider,
   type CantonPrivySession,
+  type CantonPrivySessionLike,
+  type CantonPrivySessionConnectOptions,
   type CantonPrivySessionChoice,
   type CantonPrivySessionContext,
   type CantonPrivySessionErrorPhase,
@@ -105,7 +114,6 @@ export {
   type CantonPrivySessionResult,
   type CantonPrivySessionSnapshot,
   type CantonPrivySessionStep,
-  type CantonPrivyWalletOption,
   type CantonPrivyWalletStep,
   type CantonPrivyWriteLatch,
 } from "./browser/session/types.js";

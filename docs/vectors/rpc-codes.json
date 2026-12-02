@@ -1,0 +1,133 @@
+{
+  "description": "Every wire error code (CIP-0103): the HTTP status a backend answers it with, and the outcome, category and CantonPrivyError code a client reads from it when data names no category, no backendCode and no submitted flag.",
+  "codes": [
+    {
+      "name": "userRejected",
+      "code": 4001,
+      "httpStatus": 500,
+      "outcome": "not-submitted",
+      "category": "user-rejected",
+      "sdkCode": "USER_REJECTED"
+    },
+    {
+      "name": "unauthorized",
+      "code": 4100,
+      "httpStatus": 401,
+      "outcome": "not-submitted",
+      "category": "not-allowed",
+      "sdkCode": "POLICY_DENIED"
+    },
+    {
+      "name": "unsupportedMethod",
+      "code": 4200,
+      "httpStatus": 500,
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "disconnected",
+      "code": 4900,
+      "httpStatus": 500,
+      "outcome": "not-submitted",
+      "category": "aborted",
+      "sdkCode": "SIGNING_ABORTED"
+    },
+    {
+      "name": "chainDisconnected",
+      "code": 4901,
+      "httpStatus": 500,
+      "outcome": "not-submitted",
+      "category": "aborted",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "parseError",
+      "code": -32700,
+      "httpStatus": 400,
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "invalidRequest",
+      "code": -32600,
+      "httpStatus": 400,
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "methodNotFound",
+      "code": -32601,
+      "httpStatus": 404,
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "invalidParams",
+      "code": -32602,
+      "httpStatus": 400,
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "sdkCode": "INVALID_SIGNING_REQUEST"
+    },
+    {
+      "name": "internalError",
+      "code": -32603,
+      "httpStatus": 500,
+      "outcome": "unknown",
+      "category": "unknown",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "invalidInput",
+      "code": -32000,
+      "httpStatus": 400,
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "resourceNotFound",
+      "code": -32001,
+      "httpStatus": 500,
+      "outcome": "not-submitted",
+      "category": "unknown",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "resourceUnavailable",
+      "code": -32002,
+      "httpStatus": 500,
+      "outcome": "unknown",
+      "category": "unknown",
+      "sdkCode": "LEDGER_OUTCOME_UNKNOWN"
+    },
+    {
+      "name": "transactionRejected",
+      "code": -32003,
+      "httpStatus": 500,
+      "outcome": "rejected",
+      "category": "ledger-rejected",
+      "sdkCode": "LEDGER_REJECTED"
+    },
+    {
+      "name": "methodNotSupported",
+      "code": -32004,
+      "httpStatus": 500,
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "sdkCode": "BACKEND_REFUSED"
+    },
+    {
+      "name": "limitExceeded",
+      "code": -32005,
+      "httpStatus": 429,
+      "outcome": "not-submitted",
+      "category": "rate-limited",
+      "sdkCode": "RATE_LIMITED"
+    }
+  ]
+}

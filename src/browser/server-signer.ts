@@ -13,7 +13,7 @@ import {
 } from "../internal/privy-decline.js";
 import {
   type CantonPrivyAppConfirm,
-  isPrivyCantonEmbeddedWallet,
+  isCantonEmbeddedWallet,
   type PrivyCantonBrowserWallet,
 } from "./user-wallet.js";
 
@@ -185,7 +185,7 @@ export async function revokeCantonPrivyServerSigner(
 /** The wallet's Canton address, when it is a Privy `canton` embedded wallet. */
 function readAddress(wallet: unknown): string {
   if (
-    !isPrivyCantonEmbeddedWallet(wallet as PrivyCantonBrowserWallet) ||
+    !isCantonEmbeddedWallet(wallet as PrivyCantonBrowserWallet) ||
     !/^1220[0-9a-f]{64}$/u.test((wallet as PrivyCantonBrowserWallet).address)
   ) {
     throw invalid("wallet must be the user's Privy canton embedded wallet.");

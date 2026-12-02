@@ -23,6 +23,13 @@ The server needs the `organization` option (`keyQuorum`: your current record of 
 (deny by default: who may propose, approve, reject, close, execute or resume, for every kind of proposal, signers and
 changes included) and a durable `replayStore` shared by every instance. `examples/organization-approvals/server.ts` wires all of it.
 
+<!-- docs-typecheck: prelude
+import type { CantonPrivyServer, CantonPrivyOrganizationWalletSpec } from "@fairmint/canton-privy-sdk/server";
+declare const server: CantonPrivyServer<{ readonly userId: string }>;
+declare const id: string, userId: string, partyId: string;
+declare const keyQuorum: CantonPrivyOrganizationWalletSpec["keyQuorum"], policy: CantonPrivyOrganizationWalletSpec["policy"];
+declare const db: { proposals: { insert(row: { id: string; ticket: string }): Promise<void> } }; -->
+
 ```ts
 const org = server.organization({
   wallet: { resourceKey: `org/${id}`, keyQuorum, policy }, // policy: actions.walletPolicy({ ... })
@@ -55,6 +62,8 @@ its action, on its own (an action proposal is always exactly one command). The m
 
 Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
 
+<!-- docs-typecheck: skip canton-node-sdk's wallet.prepare is not released yet -->
+
 ```ts
 // @fairmint/canton-node-sdk: `provider` reads as the organization's party; prepare never signs or submits.
 const wallet = createWallet({ provider, partyId, network: "devnet" });
@@ -69,6 +78,12 @@ const ticket = await org.propose({
 With DA's wallet SDK, which has no Utility Registry builder, use `buildCntnRegistryCommand` (root entry,
 browser-safe; every CNTN action, the same JSON as node-sdk 0.0.301). It does no I/O: the app passes the registry's
 choice-context answer, which carries the disclosed contracts:
+
+<!-- docs-typecheck: prelude
+import { buildCntnRegistryCommand } from "@fairmint/canton-privy-sdk";
+import type { CantonPrivyOrganization } from "@fairmint/canton-privy-sdk/server";
+declare const org: CantonPrivyOrganization;
+declare const registryUrl: string, mintOfferCid: string; -->
 
 ```ts
 const url = `${registryUrl}/api/utilities/v0/registry/mint/v0/offer/${encodeURIComponent(mintOfferCid)}/choice-contexts/accept`;
@@ -97,6 +112,13 @@ Transfers from DA's wallet SDK pass `sdk.token.transfer.create(...)`'s `[command
 
 A transfer or burn request carries an `executeBefore` that must outlast the approval window:
 
+<!-- docs-typecheck: prelude
+import type { CantonPrivyOrganization, CantonTokenActionRequest } from "@fairmint/canton-privy-sdk/server";
+import type { Cip103Command } from "@fairmint/canton-privy-sdk";
+declare const org: CantonPrivyOrganization;
+declare const receiver: string, amount: string, instrumentId: Extract<CantonTokenActionRequest, { type: "transfer" }>["instrumentId"];
+declare const submission: { readonly commands: readonly [Cip103Command] }; -->
+
 ```ts
 const { executeBefore, ttlMs } = org.deadline({ type: "transfer" }); // default: window end + 24 hours
 // build the command with executeBefore, then:
@@ -124,6 +146,13 @@ someone opens the page.
 
 Subscribe to Privy's `intent.authorized`, `intent.executed`, `intent.failed` and `intent.rejected` events, and verify
 every delivery before reading it:
+
+<!-- docs-typecheck: prelude
+import type { PrivyClient } from "@privy-io/node";
+import type { CantonPrivyOrganization, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+declare const privy: PrivyClient;
+declare const org: CantonPrivyOrganization;
+declare const db: { proposals: { ticketByIntent(intentId: string): Promise<CantonPrivyOrganizationTicket | null> } }; -->
 
 ```ts
 import { verifyPrivyWebhook } from "@fairmint/canton-privy-sdk/privy-node";
@@ -160,6 +189,11 @@ and the others answer `{ state: "claimed" }`. Store the first terminal answer yo
 ### A sweep (cron)
 
 Privy sends no webhook when an intent expires, and deliveries can be lost. Run a sweep every few minutes:
+
+<!-- docs-typecheck: prelude
+import type { CantonPrivyOrganization, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+declare const org: CantonPrivyOrganization;
+declare function loadTicket(intentId: string): Promise<CantonPrivyOrganizationTicket | null>; -->
 
 ```ts
 let cursor: string | undefined;
@@ -212,6 +246,12 @@ recovered? }`: `kind` keeps a signers or transaction answer from allowing a chan
 | `{ type: "rule.create", policyId, rule }`                   | `createPolicyRule(policyId, rule)`                 | nothing (read the policy for the rule ID)            |
 | `{ type: "rule.update", policyId, ruleId, rule }`           | `updatePolicyRule(ruleId, { policy_id, ...rule })` | nothing                                              |
 | `{ type: "rule.delete", policyId, ruleId }`                 | `deletePolicyRule(ruleId, { policy_id })`          | nothing                                              |
+
+<!-- docs-typecheck: prelude
+import type { CantonPrivyServer, CantonPrivyOrganizationWalletSpec, PrivyKeyQuorumOwner } from "@fairmint/canton-privy-sdk/server";
+declare const server: CantonPrivyServer<{ readonly userId: string }>;
+declare const spec: CantonPrivyOrganizationWalletSpec, userId: string, partyId: string;
+declare const backupQuorum: PrivyKeyQuorumOwner; -->
 
 ```ts
 const org = server.organization({
@@ -308,19 +348,29 @@ rotated. If the only member loses their Privy login, the organization loses its 
 party holds. Keep at least two members, or a backup member that is a key in your custody, and refuse a `signers` `to`
 that leaves fewer in your actor hook (the SDK allows it). See [Recovery](recovery.md).
 
+<!-- docs-typecheck: prelude
+import { canonicalPrivyUserId } from "@fairmint/canton-privy-sdk";
+import type { CantonPrivyPolicy } from "@fairmint/canton-privy-sdk/server";
+type Caller = { readonly userId: string };
+declare function isAdmin(userId: string): boolean;
+declare function isMember(partyId: string, userId: string): boolean; -->
+
 ```ts
-organization: {
+const organization: CantonPrivyPolicy<Caller>["organization"] = {
   actor: (input) => {
     if (input.kind === "signers") {
       return (
-        input.from.userIds.includes(canonicalPrivyUserId(input.caller.userId)) &&
-        input.to.userIds.length + input.to.publicKeysDer.length > input.to.threshold // keeps a backup
+        input.from.userIds.includes(
+          canonicalPrivyUserId(input.caller.userId),
+        ) &&
+        input.to.userIds.length + input.to.publicKeysDer.length >
+          input.to.threshold // keeps a backup
       );
     }
     if (input.kind === "change") return isAdmin(input.caller.userId);
     return isMember(input.account.partyId, input.caller.userId);
   },
-},
+}; // policy: { ..., organization }
 ```
 
 ## Security alerts
@@ -349,6 +399,14 @@ minutes.
 By signature: the server hands the browser `org.approvalRequest(ticket)`; the browser checks the ticket against the
 intent it reads from Privy, shows what it does, signs, and relays only the member's user ID, the signature and its
 timestamp:
+
+<!-- docs-typecheck: prelude
+import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivyOrganizationIntent, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
+declare const ticket: CantonPrivyOrganizationTicket, intent: CantonPrivyOrganizationIntent, walletId: string, partyId: string;
+declare const request: PrivyAuthorizationRequest;
+declare const user: { readonly id: string };
+declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"]; -->
 
 ```ts
 import {

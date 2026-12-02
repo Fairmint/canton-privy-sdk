@@ -161,6 +161,7 @@ describe("user wallet through the simulated backend", () => {
     await expect(
       runtime.ledger.parties.allocate({
         partyId: created.partyId,
+        partyHint: "recovered-party",
         publicKeyDer: created.publicKeyDer,
         publicKeyFingerprint: created.partyId.split("::")[1] ?? "",
         synchronizerId: "sync",

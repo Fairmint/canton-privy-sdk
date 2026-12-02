@@ -2,11 +2,20 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
+import { versionSource } from "./write-version.mjs";
+
 export function prepareRelease() {
   const packageJson = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   );
   const version = packageJson.version;
+  // src/core/version.ts is generated from package.json at build; a release never edits it by hand.
+  const versionFile = new URL("../src/core/version.ts", import.meta.url);
+  if (readFileSync(versionFile, "utf8") !== versionSource(version)) {
+    throw new Error(
+      "src/core/version.ts does not match package.json: run `node scripts/write-version.mjs`.",
+    );
+  }
   const confirmedPublishedVersion =
     process.env.CONFIRM_PUBLISHED_VERSION?.trim() || undefined;
   const taggedVersions = getTaggedVersions();

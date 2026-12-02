@@ -1,15 +1,16 @@
 /**
- * The structural seams with `@fairmint/canton-node-sdk/wallets` (wave-2 contract, section 3) and with
- * `@privy-io/react-auth/extended-chains`: privy-sdk depends on neither, so these are verbatim local copies of their
- * shapes. `asWalletOption()` must stay assignable to node-sdk's `LiveWalletOption`, node-sdk's `WriteLatch` to
- * `CantonPrivyWriteLatch`, and Privy's hooks and linked wallet to the session's hook state and the user wallet.
+ * The session's structural seams: a session is a `CantonPrivySessionLike` (what a wallet connector such as
+ * `createCantonPrivyProviderAdapter` takes), web storage and React Native's `AsyncStorage` are `CantonPrivyStorageLike`,
+ * a write latch shaped like a wallet library's is a `CantonPrivyWriteLatch`, and Privy's hooks and linked wallet
+ * (verbatim local copies of `@privy-io/react-auth/extended-chains`' shapes) fit the hook state and the user wallet.
  */
 import { describe, expect, it } from "vitest";
 
 import {
   createCantonPrivySession,
-  privyCantonEmbeddedWallets,
+  userWallet,
   type CantonPrivyHookState,
+  type CantonPrivySessionLike,
   type CantonPrivyUserWallet,
   type CantonPrivyWriteLatch,
   type PrivyCantonBrowserWallet,
@@ -63,51 +64,8 @@ interface PrivyWalletWithMetadata {
   delegated: boolean;
 }
 
-// --- node-sdk copies (src/wallets/cip103.ts, options.ts, latch.ts) ---
+// --- A wallet library's write latch and React Native's AsyncStorage, as shapes ---
 
-type DaNetwork = "devnet" | "mainnet";
-type Cip103Request =
-  | { method: "connect" }
-  | { method: "disconnect" }
-  | { method: "isConnected" }
-  | { method: "getPrimaryAccount" }
-  | { method: "ledgerApi"; params: unknown }
-  | { method: "prepareExecuteAndWait"; params: unknown }
-  | { method: "signMessage"; params: unknown };
-type Cip103EventListener = (...args: unknown[]) => void;
-interface Cip103Provider {
-  request(
-    args: Cip103Request,
-    options?: { readonly signal?: AbortSignal | undefined },
-  ): Promise<unknown>;
-  on(event: string, listener: Cip103EventListener): unknown;
-  removeListener(event: string, listener: Cip103EventListener): unknown;
-}
-type WalletAvailability =
-  | { readonly available: true }
-  | { readonly available: false; readonly reason: "unsupported-network" }
-  | {
-      readonly available: false;
-      readonly reason: "reload-required";
-      readonly setUpFor: DaNetwork;
-    }
-  | { readonly available: false; readonly reason: "not-configured" };
-interface WalletOptionInfo {
-  readonly key: string;
-  readonly kind: string;
-  readonly name: string;
-  readonly icon?: string;
-}
-interface LiveWalletOption extends WalletOptionInfo {
-  readonly mode: "live";
-  availability(network: DaNetwork): WalletAvailability;
-  readonly live: {
-    subscribe(listener: () => void): () => void;
-    getProvider(): Cip103Provider | null;
-    getRetainKey(): string | null;
-    restore(): void;
-  };
-}
 interface WriteLatchHolder {
   readonly id: number;
   readonly label: string;
@@ -141,34 +99,39 @@ interface WriteLatch {
   bump(): void;
   dispose(): void;
 }
-type NodeStorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+type WebStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+/** `@react-native-async-storage/async-storage`'s methods the session uses. */
+interface AsyncStorageStatic {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
+}
 
-describe("the node-sdk seam", () => {
-  it("asWalletOption() is a node-sdk live wallet option", () => {
+describe("the session's seams", () => {
+  it("a session is a CantonPrivySessionLike with a live provider", () => {
     const session = createCantonPrivySession<PrivyCantonBrowserWallet>({
       transport: () => ({ call: async () => ({}) as never }),
       loadContext: async () => ({ audience: "a", networkId: "canton:devnet" }),
       confirm: async () => false,
       storage: null,
     });
-    const option: LiveWalletOption = session.asWalletOption();
-    expect(option).toMatchObject({ mode: "live", key: "privy", kind: "privy" });
-    expect(option.availability("devnet")).toEqual({ available: true });
-    expect(option.live.getProvider()).toBeNull();
-    expect(option.live.getRetainKey()).toBeNull();
+    const like: CantonPrivySessionLike = session;
+    expect(like.live.getProvider()).toBeNull();
+    expect(like.live.getRetainKey()).toBeNull();
+    expect(typeof like.live.subscribe(() => {})).toBe("function");
     session.dispose();
   });
 
-  it("node-sdk's latch and storage satisfy privy-sdk's", () => {
+  it("a wallet library's latch, web storage and AsyncStorage satisfy the session's", () => {
     const accept = (
       latch: CantonPrivyWriteLatch,
       storage: CantonPrivyStorageLike,
     ) => [latch, storage];
     const latch = null as unknown as WriteLatch;
-    const storage = null as unknown as NodeStorageLike;
-    const reverse: NodeStorageLike = null as unknown as CantonPrivyStorageLike;
-    expect(accept(latch, storage)).toHaveLength(2);
-    expect(reverse).toBeNull();
+    expect(accept(latch, null as unknown as WebStorage)).toHaveLength(2);
+    expect(accept(latch, null as unknown as AsyncStorageStatic)).toHaveLength(
+      2,
+    );
   });
 
   it("Privy's extended-chains hooks and linked wallet fit the session and the user wallet", () => {
@@ -199,6 +162,12 @@ describe("the node-sdk seam", () => {
       createWallet: null as unknown as CreateWallet<CurveSigningChainType027>,
     };
     expect(withList.wallets).toHaveLength(1);
-    expect(privyCantonEmbeddedWallets(state.user)).toEqual([]);
+    expect(() =>
+      userWallet({
+        user: state.user,
+        signRawHash: state.signRawHash,
+        confirm: async () => true,
+      }),
+    ).toThrow(/no canton embedded wallet/u);
   });
 });

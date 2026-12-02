@@ -4,9 +4,9 @@
  * the static build runs the same simulation in the page.
  *
  * It keeps active contracts with explicit stakeholders, so a party reads only what it is a stakeholder of, and it
- * runs the commands the demo's command rules allow: the note `CreateCommand`, and the exact token-wallet choices
- * node-sdk's `createWallet` sends (`MintOffer_Accept`, `TransferFactory_Transfer`, `TransferInstruction_Accept`,
- * `_Reject` and `_Withdraw`). It is not Canton: no locks, no authorization model beyond "the acting party is the
+ * runs the commands the demo's command rules allow: the note `CreateCommand`, and the token-wallet choices both
+ * SDK paths send (`MintOffer_Accept`, `TransferFactory_Transfer`, `TransferInstruction_Accept`, `_Reject` and
+ * `_Withdraw`). It is not Canton: no locks, no authorization model beyond "the acting party is the
  * controller", no topology beyond what onboarding generates (`partyTopology.ts`).
  */
 import {
@@ -18,10 +18,7 @@ import type {
   CantonLedgerRead,
   CantonPartyPort,
 } from "@fairmint/canton-privy-sdk/server";
-import {
-  formatDecimalUnits,
-  parseDecimalUnits,
-} from "@fairmint/canton-node-sdk/wallets";
+import { formatUnits, parseUnits } from "./decimal.js";
 
 import {
   DA_TEMPLATES,
@@ -445,11 +442,11 @@ export class SimulationLedger {
         `amount must be greater than 0 and at most ${String(MAX_FAUCET_AMOUNT)}.`,
       );
     }
-    const units = parseDecimalUnits(String(amount));
+    const units = parseUnits(String(amount));
     if (units === null) {
       throw new SimulationHttpError(400, "amount must be a decimal.");
     }
-    return formatDecimalUnits(units);
+    return formatUnits(units);
   }
 
   #create(
@@ -696,7 +693,7 @@ export class SimulationLedger {
     const receiver = transfer["receiver"];
     const amount =
       typeof transfer["amount"] === "string"
-        ? parseDecimalUnits(transfer["amount"])
+        ? parseUnits(transfer["amount"])
         : null;
     const inputs = transfer["inputHoldingCids"];
     if (
@@ -730,8 +727,7 @@ export class SimulationLedger {
       if (holding.createArgument["owner"] !== partyId) {
         refuse(phase, "Only your own holdings can be spent.");
       }
-      total +=
-        parseDecimalUnits(String(holding.createArgument["amount"])) ?? 0n;
+      total += parseUnits(String(holding.createArgument["amount"])) ?? 0n;
     }
     if (total < amount) {
       refuse(phase, "The input holdings do not cover the amount.");
@@ -742,7 +738,7 @@ export class SimulationLedger {
     return {
       type: "transfer",
       receiver,
-      amount: formatDecimalUnits(amount),
+      amount: formatUnits(amount),
       inputs: inputs as string[],
       requestedAt: transfer["requestedAt"],
       executeBefore: transfer["executeBefore"],
@@ -772,14 +768,14 @@ export class SimulationLedger {
         let total = 0n;
         for (const cid of plan.inputs) {
           total +=
-            parseDecimalUnits(
+            parseUnits(
               String(this.#contracts.get(cid)?.createArgument["amount"]),
             ) ?? 0n;
           this.#contracts.delete(cid);
         }
-        const change = total - (parseDecimalUnits(plan.amount) ?? 0n);
+        const change = total - (parseUnits(plan.amount) ?? 0n);
         if (change > 0n) {
-          this.#createHolding(partyId, formatDecimalUnits(change));
+          this.#createHolding(partyId, formatUnits(change));
         }
         this.#createInstruction({
           sender: partyId,

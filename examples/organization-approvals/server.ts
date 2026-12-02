@@ -8,6 +8,7 @@
  *   POST /proposals                         { action, submission }  propose a token action (client-built command)
  *   GET  /proposals/:id                                             its status (and executes it once approved)
  *   GET  /proposals/:id/approval-request                            the exact request the member's browser signs
+ *   GET  /proposals/:id/review                                      { ticket, walletId, partyId, approvalRequest }
  *   POST /proposals/:id/approve             { signature, timestamp } the caller's own approval, by signature
  *   POST /proposals/:id/reject                                      reject it at Privy; it never executes
  *   GET  /intents/mine                                              the proposals waiting for this member
@@ -199,6 +200,16 @@ async function route(request: Request, caller: Caller): Promise<Response> {
   }
   if (request.method === "GET" && verb === "approval-request") {
     return Response.json(await members.approvalRequest(ticket));
+  }
+  if (request.method === "GET" && verb === "review") {
+    // What the member's page (browser/) checks: it trusts none of it, reads the intent from Privy itself and refuses a
+    // ticket or request that is not that intent's.
+    return Response.json({
+      ticket,
+      walletId: ticket.walletId,
+      partyId: organization.partyId,
+      approvalRequest: await members.approvalRequest(ticket),
+    });
   }
   if (request.method === "POST" && verb === "approve") {
     const { signature, timestamp } = (await request.json()) as {

@@ -34,6 +34,12 @@ The default is an in-memory store, which covers one process only.
 `cantonPrivyReplayStoreContract(makeStore, { describe, it, expect })` (`/server`) registers the contract as test cases
 in your test framework. Vitest's and Jest's `describe`, `it` and `expect` fit as they are.
 
+<!-- docs-typecheck: prelude
+import type { CantonPrivyReplayStore } from "@fairmint/canton-privy-sdk/server";
+declare class Pool {}
+declare function createPostgresReplayStore(pool: Pool): CantonPrivyReplayStore;
+-->
+
 ```ts
 import { cantonPrivyReplayStoreContract } from "@fairmint/canton-privy-sdk/server";
 import { describe, expect, it } from "vitest";

@@ -1,4 +1,4 @@
-name: Deploy demo to GitHub Pages
+name: Deploy playground (simulation) to GitHub Pages
 
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
 
       # Custom domain (privy.canton.fairmint.com) serves at the site root, so
       # leave DEMO_BASE_PATH unset — vite.config.ts defaults to `/`.
-      - name: Build static demo
+      - name: Build static playground (simulation)
         run: npm --prefix demo run build
 
       - name: Upload Pages artifact

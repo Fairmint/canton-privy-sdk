@@ -25,7 +25,10 @@ import {
 } from "../../../src/browser.js";
 import type { CantonPrivySessionDeps } from "../../../src/browser/session/context.js";
 import { createCantonPrivySessionCore } from "../../../src/browser/session/create.js";
-import { SUPERSEDED_CREATE_HOLD_MS } from "../../../src/browser/session/helpers.js";
+import {
+  CONNECT_WALLET_WAIT_MS,
+  SUPERSEDED_CREATE_HOLD_MS,
+} from "../../../src/browser/session/helpers.js";
 import {
   createCantonPrivyProvider,
   listCantonPrivyParties,
@@ -1076,7 +1079,9 @@ describe("session controller", () => {
       retry: { name: "retry", length: 0 },
       clearError: { name: "clearError", length: 0 },
       createBlocker: { name: "createBlocker", length: 1 },
-      asWalletOption: { name: "asWalletOption", length: 0 },
+      connect: { name: "connect", length: 1 },
+      restore: { name: "restore", length: 0 },
+      live: "object",
       dispose: { name: "dispose", length: 0 },
     });
   });
@@ -1115,7 +1120,7 @@ describe("load and the returning visit", () => {
   it("recovers the app's stored party first, then the hint this wallet used last", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
-      "app.party-prefix": JSON.stringify({ [key.address]: "bob" }),
+      [`app.party-prefix:${key.address}`]: "bob",
     });
     const stored = await setup({
       keys: [key],
@@ -1147,6 +1152,23 @@ describe("load and the returning visit", () => {
     expect(remembered.session.getSnapshot().partyId).toBe(
       `bob::${key.fingerprint}`,
     );
+  });
+
+  it("does not restore a stored party whose hint has surrounding whitespace: the load succeeds at choose-party", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`spaced ::${k.fingerprint}`],
+      partyPolicy: { storedPartyId: `spaced ::${key.fingerprint}` },
+    });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "choose-party",
+      partyId: null,
+      error: null,
+    });
+    expect(t.purposes).not.toContain("recover-party");
   });
 
   it("waits for the user when nothing is preferred, and without recoverPreferred", async () => {
@@ -1335,25 +1357,25 @@ describe("load and the returning visit", () => {
     expect(latch.submitted).toEqual(["privy"]);
   });
 
-  it("restores through the wallet option once logged in, once per session", async () => {
+  it("restores through restore() once logged in, once per session", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
-      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+      [`canton-privy.party-prefix:${key.address}`]: "alice",
     });
     const t = await setup({
       keys: [key],
       existing: (k) => [`alice::${k.fingerprint}`],
       storage,
     });
-    const option = t.session.asWalletOption();
-    option.live.restore();
+    const option = t.session;
+    void option.restore();
     await flush();
     expect(t.loadContext).not.toHaveBeenCalled();
     t.session.update(t.hook());
     await waitForPhase(t.session, "ready");
     expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
     expect(option.live.getProvider()).toBe(t.session.getSnapshot().provider);
-    option.live.restore();
+    void option.restore();
     t.session.update(t.hook({ wallets: [embedded(key)] }));
     await flush();
     expect(t.loadContext).toHaveBeenCalledTimes(1);
@@ -1362,10 +1384,8 @@ describe("load and the returning visit", () => {
   it("restores the new wallet's parties after a switch, though the backend context is kept", async () => {
     const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
     const storage = memoryStorage({
-      "canton-privy.party-prefix": JSON.stringify({
-        [a!.address]: "alice",
-        [b!.address]: "bob",
-      }),
+      [`canton-privy.party-prefix:${a!.address}`]: "alice",
+      [`canton-privy.party-prefix:${b!.address}`]: "bob",
     });
     const t = await setup({
       keys: [a!, b!],
@@ -1373,8 +1393,8 @@ describe("load and the returning visit", () => {
         k === a ? [`alice::${k.fingerprint}`] : [`bob::${k.fingerprint}`],
       storage,
     });
-    const option = t.session.asWalletOption();
-    option.live.restore();
+    const option = t.session;
+    void option.restore();
     t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
     await waitForPhase(t.session, "ready");
     t.session.setWallet(b!.address);
@@ -1387,7 +1407,7 @@ describe("load and the returning visit", () => {
   it("restores for a new login when a logout superseded the pending restore", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
-      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+      [`canton-privy.party-prefix:${key.address}`]: "alice",
     });
     const gate = deferred<CantonPrivySessionContext>();
     const t = await setup({
@@ -1396,8 +1416,8 @@ describe("load and the returning visit", () => {
       storage,
     });
     t.loadContext.mockImplementationOnce(() => gate.promise);
-    const option = t.session.asWalletOption();
-    option.live.restore();
+    const option = t.session;
+    void option.restore();
     t.session.update(t.hook());
     await vi.waitFor(() => {
       expect(t.session.getSnapshot().operation).toBe("load");
@@ -1415,15 +1435,15 @@ describe("load and the returning visit", () => {
   it("restores again after a logout and a new login, and when asked again after a failure", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
-      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+      [`canton-privy.party-prefix:${key.address}`]: "alice",
     });
     const t = await setup({
       keys: [key],
       existing: (k) => [`alice::${k.fingerprint}`],
       storage,
     });
-    const option = t.session.asWalletOption();
-    option.live.restore();
+    const option = t.session;
+    void option.restore();
     t.session.update(t.hook());
     await waitForPhase(t.session, "ready");
     t.session.update(t.hook({ authenticated: false }));
@@ -1442,13 +1462,13 @@ describe("load and the returning visit", () => {
       storage,
     });
     failing.loadContext.mockRejectedValueOnce(new Error("offline"));
-    const again = failing.session.asWalletOption();
-    again.live.restore();
+    const again = failing.session;
+    void again.restore();
     failing.session.update(failing.hook());
     await vi.waitFor(() => {
       expect(failing.session.getSnapshot().error?.phase).toBe("load");
     });
-    again.live.restore();
+    void again.restore();
     await waitForPhase(failing.session, "ready");
     expect(failing.loadContext).toHaveBeenCalledTimes(2);
   });
@@ -1606,6 +1626,20 @@ describe("load and the returning visit", () => {
 });
 
 describe("the party step", () => {
+  it("refuses, without throwing, to choose a listed party whose hint has surrounding whitespace", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`spaced ::${k.fingerprint}`],
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await expect(t.session.choose("spaced ")).resolves.toEqual({
+      status: "refused",
+      reason: "unsupported-hint",
+    });
+  });
+
   it("uses an existing party by its old hint without validating it, and remembers it", async () => {
     const key = await createEd25519Key();
     const oldHint = `fairmint-${"x".repeat(44)}`;
@@ -1621,7 +1655,12 @@ describe("the party step", () => {
       status: "refused",
       reason: "unknown-party",
     });
+    // A hint is never trimmed: the listed hint exactly.
     await expect(t.session.choose(` ${oldHint} `)).resolves.toEqual({
+      status: "refused",
+      reason: "unknown-party",
+    });
+    await expect(t.session.choose(oldHint)).resolves.toEqual({
       status: "done",
     });
     expect(t.session.getSnapshot()).toMatchObject({
@@ -1633,9 +1672,9 @@ describe("the party step", () => {
       },
     });
     expect(t.purposes).toContain("choose-party");
-    expect(JSON.parse(storage.data.get("canton-privy.party-prefix")!)).toEqual({
-      [key.address]: oldHint,
-    });
+    expect(storage.data.get(`canton-privy.party-prefix:${key.address}`)).toBe(
+      oldHint,
+    );
     await waitForPhase(t.session, "ready");
     expect(t.session.getSnapshot().parties?.[0]?.current).toBe(true);
   });
@@ -2390,7 +2429,7 @@ describe("the provider", () => {
     await t.session.load();
     await t.session.choose("alice");
     await waitForPhase(t.session, "ready");
-    const option = t.session.asWalletOption();
+    const option = t.session;
     const alice = t.session.getSnapshot().provider!;
     await alice.request({ method: "connect" });
     gated = true;
@@ -2630,7 +2669,7 @@ describe("the write latch", () => {
     for (const latch of [disposedLatch, busyLatch]) {
       const loadContext = vi.fn<CantonPrivySessionOptions["loadContext"]>();
       const t = await setup({ session: { latch, loadContext } });
-      t.session.asWalletOption().live.restore();
+      void t.session.restore();
       t.session.update(t.hook());
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(loadContext).not.toHaveBeenCalled();
@@ -2650,7 +2689,7 @@ describe("the write latch", () => {
     });
     const write = deferred<void>();
     const writing = latch.run("token", () => write.promise);
-    t.session.asWalletOption().live.restore();
+    void t.session.restore();
     t.session.update(t.hook());
     await flush();
     expect(t.loadContext).not.toHaveBeenCalled();
@@ -3702,6 +3741,108 @@ describe("embedded wallets across logins", () => {
       }),
     );
     expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+  });
+});
+
+describe("connect() while Privy's list lags a logout or user switch", () => {
+  /** A logged in, then B: Privy's list still shows only A's wallet, so nothing is selected. */
+  async function switchedToB(
+    createWallet?: () => Promise<{ readonly address: string }>,
+  ) {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    const extra = createWallet ? { createWallet } : {};
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], user: { id: "A" }, ...extra }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], user: { id: "B" }, ...extra }),
+    );
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "select",
+    });
+    return { t, a: a!, b: b!, extra };
+  }
+
+  it("creates the new user's wallet when nothing holds the create, and finishes the setup", async () => {
+    const created: { address: string }[] = [];
+    const { t, b } = await switchedToB(async () => {
+      created.push({ address: "b" });
+      return { address: b.address };
+    });
+    const connecting = t.session.connect();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    // Privy lists the created wallet on its next render (until then it is not selected over A's listed wallet).
+    t.session.update(
+      t.hook({
+        wallets: [embedded(b)],
+        user: { id: "B" },
+        createWallet: async () => ({ address: b.address }),
+      }),
+    );
+    const provider = await connecting;
+    expect(created).toHaveLength(1);
+    expect(t.session.getSnapshot().wallet?.address).toBe(b.address);
+    expect(provider).toBe(t.session.getSnapshot().provider);
+    t.session.dispose();
+  });
+
+  it("waits for Privy's list to catch up when no create can run, then selects the new user's wallet", async () => {
+    const { t, b, extra } = await switchedToB();
+    const connecting = t.session.connect();
+    let settled = false;
+    connecting.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    await flush();
+    expect(settled).toBe(false);
+    t.session.update(
+      t.hook({ wallets: [embedded(b)], user: { id: "B" }, ...extra }),
+    );
+    const provider = await connecting;
+    expect(provider).toBe(t.session.getSnapshot().provider);
+    expect(t.session.getSnapshot().wallet?.address).toBe(b.address);
+    t.session.dispose();
+  });
+
+  it("rejects NO_CANTON_WALLET only once the bounded wait for the list passes, and honours the signal", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { t } = await switchedToB();
+      const connecting = t.session.connect();
+      let outcome: unknown = "pending";
+      connecting.catch((caught: unknown) => (outcome = caught));
+      await vi.advanceTimersByTimeAsync(CONNECT_WALLET_WAIT_MS - 1);
+      expect(outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toMatchObject({ code: "NO_CANTON_WALLET" });
+
+      const controller = new AbortController();
+      const aborted = t.session.connect({ signal: controller.signal });
+      await flush();
+      controller.abort();
+      await expect(aborted).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+      t.session.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still rejects NO_CANTON_WALLET at once when the listed wallets are the user's own and none can sign", async () => {
+    const [key] = [await createEd25519Key()];
+    const t = await setup({ keys: [key!] });
+    t.session.update(t.hook({ wallets: [external(key!)], user: { id: "A" } }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "select",
+    });
+    await expect(t.session.connect()).rejects.toMatchObject({
+      code: "NO_CANTON_WALLET",
+    });
+    t.session.dispose();
   });
 });
 

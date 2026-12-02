@@ -59,11 +59,13 @@ export function validateNewPartyHint(
   hint: string,
   taken: readonly string[] = [],
 ): NewPartyHintError | null {
-  const trimmed = typeof hint === "string" ? hint.trim() : "";
-  if (trimmed === "") return "empty";
-  if (trimmed.length > MAX_NEW_PARTY_HINT_LENGTH) return "too-long";
-  if (!NEW_PARTY_HINT_PATTERN.test(trimmed)) return "charset";
-  if (taken.includes(trimmed)) return "taken";
+  // Not trimmed: the SDK refuses a hint with surrounding whitespace rather than trimming it, so a typed hint with a
+  // stray space fails here ("charset") and the app's form trims it. Whitespace alone is "empty".
+  const value = typeof hint === "string" ? hint : "";
+  if (value.trim() === "") return "empty";
+  if (value.length > MAX_NEW_PARTY_HINT_LENGTH) return "too-long";
+  if (!NEW_PARTY_HINT_PATTERN.test(value)) return "charset";
+  if (taken.includes(value)) return "taken";
   return null;
 }
 

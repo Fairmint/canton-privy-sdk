@@ -21,7 +21,8 @@ import type { CantonPrivyKnownParty } from "../core/wire.js";
 export type CantonPrivyPartyHintError = NewPartyHintError;
 
 /**
- * Checks a hint the user typed for a **new** party, after trimming it: null when it is fine, else why not. `taken` is
+ * Checks a hint the user typed for a **new** party, exactly as given (never trimmed: a stray space is `charset`, so
+ * trim the input in your form first): null when it is fine, else why not. `taken` is
  * the hints the key's parties already have (`listParties`' `partyHint`s, or {@link cantonPrivyPartyChoices}' rows).
  *
  * Only for new names: an existing party keeps its hint, which may be longer or use other characters (for example one

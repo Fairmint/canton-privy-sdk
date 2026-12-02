@@ -7,7 +7,7 @@ import {
 } from "../../../src/index.js";
 import {
   createCantonPrivyProviderAdapter,
-  type CantonPrivySessionLike,
+  type CantonPrivyAdapterSession,
   type Cip103Provider,
 } from "../../../src/browser.js";
 
@@ -63,8 +63,8 @@ function fakeProvider(name = "p") {
 }
 
 function fakeSession(
-  overrides: Partial<CantonPrivySessionLike> = {},
-): CantonPrivySessionLike & { readonly calls: string[] } {
+  overrides: Partial<CantonPrivyAdapterSession> = {},
+): CantonPrivyAdapterSession & { readonly calls: string[] } {
   const calls: string[] = [];
   const provider = fakeProvider();
   return {
@@ -120,7 +120,7 @@ describe("createCantonPrivyProviderAdapter", () => {
       null,
       {},
       { connect: async () => fakeProvider() },
-    ] as unknown as CantonPrivySessionLike[]) {
+    ] as unknown as CantonPrivyAdapterSession[]) {
       expect(() => createCantonPrivyProviderAdapter({ session })).toThrow(
         CantonPrivyError,
       );

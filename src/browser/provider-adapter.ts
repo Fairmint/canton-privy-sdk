@@ -12,21 +12,22 @@ import {
 } from "../core/rpc-errors.js";
 import type { Cip103Provider } from "../provider/core.js";
 import { validateIdentifier } from "../provider/seam.js";
+import type { CantonPrivySessionLike } from "./session/types.js";
 
 /**
- * What the adapter needs from a Privy session: `connect()` resolves the provider for the party the user chose (the
- * session runs login, wallet and party steps as it needs), `restore()` the provider of a returning visit without
- * asking the user anything, or null. The page owns the session: the adapter never calls `dispose()`.
+ * What the adapter needs from a Privy session (a {@link CantonPrivySessionLike}, such as `createCantonPrivySession`
+ * returns): `connect()` resolves the provider for the party the user chose (the session runs login, wallet and party
+ * steps as it needs), `restore()` the provider of a returning visit without asking the user anything, or null. The page
+ * owns the session: the adapter never calls `dispose()`.
  */
-export interface CantonPrivySessionLike {
-  connect(): Promise<Cip103Provider>;
-  restore(): Promise<Cip103Provider | null>;
-  dispose(): void;
-}
+export type CantonPrivyAdapterSession = Pick<
+  CantonPrivySessionLike,
+  "connect" | "restore" | "dispose"
+>;
 
 /** What {@link createCantonPrivyProviderAdapter} takes. */
 export interface CantonPrivyProviderAdapterOptions {
-  readonly session: CantonPrivySessionLike;
+  readonly session: CantonPrivyAdapterSession;
   /** The wallet picker's id for this wallet. Defaults to `privy`. */
   readonly providerId?: string;
   /** The name the wallet picker shows. Defaults to `Privy`. */

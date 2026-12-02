@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -10,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { STUBBED_PEERS, stubSource } from "./api-snapshot.mjs";
 import {
   ALLOWED_CORE_DEPENDENCIES,
   OPTIONAL_ENTRY_PEERS,
@@ -43,7 +45,57 @@ const OPTIONAL_ENTRY_EXPORTS = {
     "createPrivyCantonSigner",
     "privyNodeAuthorizationKey",
   ],
+  react: ["useCantonPrivy", "useConfirmQueue"],
+  expo: ["useCantonPrivy", "useConfirmQueue", "installCantonPrivyExpoCrypto"],
 };
+/** Extra checks an optional entry's smoke script runs once it loaded. */
+const OPTIONAL_ENTRY_CHECKS = {
+  expo: [
+    "// React Native: crypto without subtle. The installer fills SHA-256 and Ed25519 and is idempotent.",
+    "const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);",
+    'Object.defineProperty(globalThis, "crypto", { value: { getRandomValues }, configurable: true, writable: true });',
+    "const first = module.installCantonPrivyExpoCrypto();",
+    'if (first.digest !== "installed" || first.ed25519 !== "installed") throw new Error(`installCantonPrivyExpoCrypto: ${JSON.stringify(first)}`);',
+    "const second = module.installCantonPrivyExpoCrypto();",
+    'if (second.digest !== "present" || second.ed25519 !== "present") throw new Error("installCantonPrivyExpoCrypto is not idempotent.");',
+    'const abc = Buffer.from(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"))).toString("hex");',
+    'if (abc !== "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") throw new Error("SHA-256 is wrong.");',
+  ],
+};
+/**
+ * The runtime exports each JavaScript entry must have, exactly: the names in `api/<entry>.api.md` (written by
+ * `npm run api:update`). A new, renamed or missing export fails the smoke test until the snapshot says so.
+ */
+function snapshotRuntimeExports() {
+  const result = {};
+  for (const [subpath, target] of Object.entries(pkg.exports)) {
+    if (typeof target === "string" || !target.import) continue;
+    const entry = subpath === "." ? "index" : subpath.replace(/^\.\//, "");
+    const file = join(packageRoot, "api", `${entry}.api.md`);
+    if (!existsSync(file)) {
+      throw new Error(`No API snapshot for ${subpath}: expected ${file}.`);
+    }
+    const section = /## Runtime exports \(\d+\)\n([\s\S]*?)(?:\n## |$)/.exec(
+      readFileSync(file, "utf8"),
+    );
+    result[entry] = [...(section?.[1] ?? "").matchAll(/^- `([^`]+)` \(/gm)]
+      .map((match) => match[1])
+      .sort();
+  }
+  return result;
+}
+const SNAPSHOT_EXPORTS = snapshotRuntimeExports();
+/** Source of a check that `module`'s own export names equal the snapshot's, naming what differs. */
+const EXACT_EXPORTS_CHECK = [
+  "function assertExactExports(entry, module, snapshot) {",
+  "  const actual = Object.keys(module).sort();",
+  "  const missing = snapshot.filter((name) => !actual.includes(name));",
+  "  const extra = actual.filter((name) => !snapshot.includes(name));",
+  "  if (missing.length > 0 || extra.length > 0) {",
+  "    throw new Error(`/${entry} exports differ from api/: missing [${missing.join(', ')}], unexpected [${extra.join(', ')}]. Run npm run api:update if the change is intended.`);",
+  "  }",
+  "}",
+];
 const packOutput = execFileSync("npm", ["pack", "--json", "--silent"], {
   cwd: packageRoot,
   encoding: "utf8",
@@ -155,14 +207,12 @@ try {
       '    "privyCantonWalletPublicKeyDer",',
       "  ],",
       "  browser: [",
+      '    "connectCantonPrivy",',
+      '    "userWallet",',
       '    "createCantonPrivyProvider",',
       '    "createCantonPrivyFetchTransport",',
+      '    "listCantonPrivyParties",',
       '    "onboardCantonPrivyParty",',
-      '    "isPrivyCantonEmbeddedWallet",',
-      '    "pickPrivyCantonWallet",',
-      '    "privyCantonEmbeddedWallets",',
-      '    "hasLinkedPrivyCantonEmbeddedWallet",',
-      '    "createCantonPrivyUserWallet",',
       '    "createCantonPrivySession",',
       '    "createCantonPrivyConfirmQueue",',
       '    "createPrivyIdentityTokenReader",',
@@ -239,6 +289,12 @@ try {
       '    "pickPrivySolanaWallet",',
       '    "hasLinkedSolanaEmbeddedWallet",',
       '    "cantonPrivyApprovalState",',
+      "    // One way to find and build the user wallet in 1.0: userWallet.",
+      '    "isPrivyCantonEmbeddedWallet",',
+      '    "pickPrivyCantonWallet",',
+      '    "privyCantonEmbeddedWallets",',
+      '    "hasLinkedPrivyCantonEmbeddedWallet",',
+      '    "createCantonPrivyUserWallet",',
       "  ],",
       "  server: [",
       '    "ensurePrivyManagedCantonSigner",',
@@ -275,6 +331,11 @@ try {
       '    "createNodeSdkPartyPort",',
       "  ],",
       "};",
+      ...EXACT_EXPORTS_CHECK,
+      `const snapshots = ${JSON.stringify(SNAPSHOT_EXPORTS)};`,
+      "assertExactExports('index', root, snapshots.index);",
+      "assertExactExports('browser', browser, snapshots.browser);",
+      "assertExactExports('server', server, snapshots.server);",
       "const modules = { root, browser, server };",
       "for (const [entry, names] of Object.entries(expected)) {",
       "  for (const name of names) {",
@@ -345,18 +406,26 @@ try {
         "--package-lock=false",
         "--no-save",
         tarballPath,
-        ...peers.map((peer) => `${peer}@${pkg.devDependencies[peer]}`),
+        ...peers
+          .filter((peer) => !(peer in STUBBED_PEERS))
+          .map((peer) => `${peer}@${pkg.devDependencies[peer]}`),
       ],
       { cwd: smokeDir, stdio: "inherit" },
     );
+    for (const peer of peers.filter((name) => name in STUBBED_PEERS)) {
+      writeStubPackage(smokeDir, peer, STUBBED_PEERS[peer]);
+    }
     const script = `smoke-${entry}.mjs`;
     writeFileSync(
       join(smokeDir, script),
       [
+        ...EXACT_EXPORTS_CHECK,
         `const module = await import("@fairmint/canton-privy-sdk/${entry}");`,
+        `assertExactExports(${JSON.stringify(entry)}, module, ${JSON.stringify(SNAPSHOT_EXPORTS[entry])});`,
         `for (const name of ${JSON.stringify(OPTIONAL_ENTRY_EXPORTS[entry] ?? [])}) {`,
         `  if (typeof module[name] !== "function") throw new Error(\`Missing ${entry} export \${name}.\`);`,
         "}",
+        ...(OPTIONAL_ENTRY_CHECKS[entry] ?? []),
         "",
       ].join("\n"),
     );
@@ -367,6 +436,26 @@ try {
 } finally {
   rmSync(smokeDir, { force: true, recursive: true });
   rmSync(tarballPath, { force: true });
+}
+
+/** Writes a stub of `name` into `cwd`'s node_modules: each subpath an ES module of {@link stubSource}. */
+function writeStubPackage(cwd, name, subpaths) {
+  const dir = join(cwd, "node_modules", ...name.split("/"));
+  rmSync(dir, { force: true, recursive: true });
+  mkdirSync(dir, { recursive: true });
+  const exports = {};
+  for (const subpath of Object.keys(subpaths)) {
+    const file = `${subpath === "." ? "index" : subpath.slice(2)}.js`;
+    exports[subpath] = `./${file}`;
+    writeFileSync(
+      join(dir, file),
+      stubSource(subpath === "." ? name : `${name}${subpath.slice(1)}`),
+    );
+  }
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name, version: "0.0.0-stub", type: "module", exports }),
+  );
 }
 
 /** `npm ls --omit=dev --all --json` of `cwd`; npm exits non-zero on tree problems but still prints the tree. */

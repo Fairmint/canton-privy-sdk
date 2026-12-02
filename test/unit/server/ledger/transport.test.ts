@@ -162,6 +162,41 @@ describe("createLedgerApiFetch", () => {
     }
   });
 
+  it("without an app fetch, looks up the global fetch at each call and calls it with globalThis", async () => {
+    const execute = {
+      method: "ledgerApi" as const,
+      params: {
+        requestMethod: "post",
+        resource: "/v2/interactive-submission/executeAndWait",
+        body: {},
+      },
+    };
+    const api = createLedgerApiFetch({
+      url: "https://participant.example",
+      token: async () => TOKEN,
+    });
+    const receivers: unknown[] = [];
+    // Installed after the API was built: a fetch resolved at construction would miss it.
+    vi.stubGlobal("fetch", function (this: unknown) {
+      receivers.push(this);
+      return Promise.resolve(json({ ok: true }));
+    });
+    try {
+      await expect(api.request(execute)).resolves.toEqual({ ok: true });
+      expect(receivers).toEqual([globalThis]);
+      vi.stubGlobal("fetch", undefined);
+      const missing = await api
+        .request(execute)
+        .catch((caught: unknown) => caught);
+      expect(isCantonLedgerPortError(missing)).toBe(true);
+      // Nothing was sent, even for a mutation.
+      expect(missing).not.toHaveProperty("outcomeUnknown");
+      expect(String((missing as Error).message)).toMatch(/no global fetch/u);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("makes a mutation's lost or 5xx answer an unknown outcome, but not a read's", async () => {
     const lost = createLedgerApiFetch({
       url: "https://participant.example",

@@ -30,6 +30,10 @@ owner must first attach a policy that allows `exportPrivateKey`, deliberately, a
 `describeCantonPrivySigningIntent`), then opens Privy's export modal. The key is shown in Privy's iframe on Privy's
 domain: neither the app nor the SDK ever sees it.
 
+<!-- docs-typecheck: prelude
+import type { ExportCantonPrivyKeyOptions } from "@fairmint/canton-privy-sdk/browser";
+declare const wallet: ExportCantonPrivyKeyOptions["wallet"], confirm: ExportCantonPrivyKeyOptions["confirm"]; -->
+
 ```ts
 import { useExportWallet } from "@privy-io/react-auth/extended-chains";
 import { exportCantonPrivyKey } from "@fairmint/canton-privy-sdk/browser";
@@ -43,6 +47,10 @@ await exportCantonPrivyKey({ wallet, exportWallet, confirm });
 and no AAD) to a recipient key you supply. The SDK signs the request with the owner's authorization key, sends it
 itself and returns only Privy's ciphertext: it never decrypts the key, so the key is never in the server's memory in the
 clear. Keep the recipient's private key where you will decrypt (a KMS, an offline machine), never next to the server.
+
+<!-- docs-typecheck: prelude
+import { PrivyClient } from "@privy-io/node";
+declare const client: PrivyClient, walletId: string, recipientSpkiBase64: string; -->
 
 ```ts
 import { exportPrivyCantonKey } from "@fairmint/canton-privy-sdk/privy-node";
@@ -65,6 +73,13 @@ an export.
 
 Decrypt where the recipient key lives, for example with `@hpke/core` and `@hpke/chacha20poly1305` (the SDK does not
 ship a decrypt helper, so it needs neither at runtime):
+
+<!-- docs-typecheck: prelude
+import { CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core";
+import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
+import type { PrivyCantonKeyExport } from "@fairmint/canton-privy-sdk/privy-node";
+declare const recipientKey: CryptoKey, exported: PrivyCantonKeyExport;
+declare function base64ToBytes(base64: string): Uint8Array<ArrayBuffer>; -->
 
 ```ts
 const suite = new CipherSuite({

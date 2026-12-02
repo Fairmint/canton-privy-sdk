@@ -138,6 +138,17 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
 
 ### Protocol and semantics
 
+- **A party hint with leading or trailing whitespace is refused, never trimmed** (`INVALID_SIGNING_REQUEST`, "partyHint
+  must not start or end with whitespace"): in user and managed onboarding and `deriveCantonPrivyPartyId`, which trimmed
+  it before. Trim what the user typed in your form. canton-protocol keeps a hint as given, so the SDK and canton-protocol
+  now derive the same party ID from the same hint, or the SDK refuses it. `validateCantonPrivyPartyHint` no longer trims
+  either (a stray space is `charset`), and the browser session's `create` and `choose` take a hint exactly as given.
+  Whitespace alone is still "partyHint is invalid". Spaces inside a hint are unchanged. A party made elsewhere whose
+  hint has surrounding whitespace is still listed, but the session's `choose` refuses it with the new reason
+  `unsupported-hint` (it does not throw), and `load({ recoverPreferred: true })` does not restore it (the session stays
+  at the party picker).
+- `docs/token-standard.md` no longer names particular registries beyond the two the SDK ships rules for.
+
 - **`@fairmint/canton-protocol` 0.2.0** (was 0.1.0), and the SDK's own copies of what it now provides are gone:
   - no placeholder hashes: a malformed participant hash or multi-hash is left out of canton-protocol's check (its
     `hash` and `multiHash` are optional), so the transaction or topology is still read and bound to the request, then
@@ -443,6 +454,98 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   `verifyMessageSignature` wrapper is gone.
 
 ### Developer experience
+
+Summary of H4 (developer experience, docs and release):
+
+- **Breaking**: the four wallet finders and `createCantonPrivyUserWallet` are removed; use `userWallet`. The session's
+  `asWalletOption()` and `CantonPrivyWalletOption` are removed; a session is a `CantonPrivySessionLike`. Storage may
+  be async. No aliases are kept.
+- **Added**: the browser facade (`connectCantonPrivy`, `userWallet`), the `/react` and `/expo` entries,
+  `installCantonPrivyExpoCrypto()` and the `./package.json` export.
+- **Peers**: new optional `react`, `@privy-io/expo` and `@noble/curves`. `@privy-io/react-auth` stays >=3.51.4 <4 and
+  `@privy-io/node` stays >=0.42.0 <0.43.0.
+- **Docs**: a shorter README with typechecked blocks, a public `docs/` index that replaces the wiki, the wire spec,
+  error table and vectors, and the integration guide, supported versions, MainNet checklist, versioning,
+  differences from the grant and DevNet evidence.
+- **Tooling**: a conformance runner with a Python reference server, the examples typecheck, the docs typecheck,
+  attw, publint, typedoc, a generated version constant, a gated publish workflow and a weekly Privy compatibility job.
+- **Demo**: relabelled "Playground (simulation)", with two token-wallet paths to compare: canton-node-sdk and DA's
+  wallet-sdk. The shared simulation and page use neither SDK.
+
+Details:
+
+- **Browser facade** (`/browser`): `connectCantonPrivy({ url, getHeaders?, fetch? })` reads the route's `GET` config
+  (protocol, version, audience, network; cached) and gives `listParties`, `onboard` and `connect` from one URL.
+  `userWallet({ user, signRawHash, confirm })` finds the user's Privy `canton` wallet (react-auth or Expo user), keeps
+  its `walletId`, and throws `NO_CANTON_WALLET` when there is none.
+- **Breaking**: removed `isPrivyCantonEmbeddedWallet`, `privyCantonEmbeddedWallets`,
+  `hasLinkedPrivyCantonEmbeddedWallet`, `pickPrivyCantonWallet` and `createCantonPrivyUserWallet`: use `userWallet`.
+- **Breaking**: the session's `asWalletOption()` and `CantonPrivyWalletOption` are gone. A session is a
+  `CantonPrivySessionLike`: `connect()` (login, wallet, party, provider in one call), `restore()` (silent recovery,
+  resolves the provider or null), `dispose()` and `live` (`subscribe`, `getProvider`, `getRetainKey`). The hook state
+  takes an optional `login`. `createCantonPrivyProviderAdapter` takes the session as it is (its `session` option is a
+  `CantonPrivyAdapterSession`: `connect`, `restore` and `dispose` of a `CantonPrivySessionLike`), so
+  `examples/dapp-sdk-browser` no longer needs a shim.
+- **Breaking**: `CantonPrivyStorageLike` methods may answer with a promise, so React Native's `AsyncStorage` plugs in. A
+  read that throws, rejects or takes over 2 seconds is empty.
+- **Breaking**: the session remembers each wallet's hint in its own storage entry, key
+  `${storageKey}.party-prefix:${address}` holding the hint as a plain string (was one JSON map under
+  `${storageKey}.party-prefix`, which is no longer read). A write never reads or merges another wallet's entry, so a
+  late write can never overwrite another wallet's hint, and writes are never awaited: a storage that never answers
+  blocks nothing. When a session's earlier write for a wallet lands after its newer one, the newest is written again.
+- **`/react`**: `useCantonPrivy({ url, confirm?, storageKey? })` returns `{ snapshot, connect, onboard, provider, error }`
+  over `@privy-io/react-auth` 3.52; `useConfirmQueue()` returns `{ current, approve(id), reject(id) }`: each answer
+  names the request it answers, so a click from a dialog whose request closed (an abort opened another in its place)
+  does nothing. `connect` and `onboard` are stable and may be called from a mount effect (they wait for the session,
+  through StrictMode's remount); `getHeaders`, `fetch` and `confirm` are read at each call, so a refreshed credential
+  is the one sent. New optional peers
+  `react` (>=18 <20). `@privy-io/react-auth` stays >=3.51.4 <4: the suite and the hook type tests pass on 3.51.4.
+- **`/expo`**: the same hooks over `@privy-io/expo` 0.80, and `installCantonPrivyExpoCrypto()`, which fills a missing
+  `crypto.subtle.digest` (SHA-256 only) and Ed25519 `importKey`/`verify`, never replacing an existing implementation.
+  New optional peers `@privy-io/expo` (>=0.80.0 <0.81.0) and `@noble/curves` (>=1.9.7 <2).
+- `package.json` exports `./package.json`.
+- **Wire spec** (`docs/wire-spec.md`): the `canton-privy-rpc` v1 protocol, so a backend in another language can
+  implement the server side. `docs/errors.md` lists every error code and wire code. `docs/vectors/` holds vectors
+  generated from the built package (`npm run docs:vectors`; `docs:vectors:check` fails on drift).
+- **Public docs** in `docs/` replace the project wiki: an index (`docs/README.md`), the integration guide, supported
+  versions, the MainNet checklist, versioning and support, the differences from the grant, and DevNet evidence.
+  `npm run docs:sizes` prints each entry's gzip size.
+- **Conformance runner**: `npm run conformance -- <url>` checks a server against the spec (31 checks).
+  `npm run conformance:ts` runs it against this package's server; `examples/conformance-python/` is a standard-library
+  Python server that passes it.
+- **Demo** is now "Playground (simulation)", with two token-wallet paths (owner decision, 1 December 2026): one
+  built with `@fairmint/canton-node-sdk` (`demo/integrations/node-sdk/`), one with DA's `@canton-network/wallet-sdk`
+  1.7.0 (`demo/integrations/wallet-sdk/`). A header switch and `?sdk=node-sdk|wallet-sdk` pick the path; both read
+  the same simulated ledger and have the same features. Each path's folder holds its page half and its app server
+  half (node-sdk's ownership challenger; wallet-sdk's server, routes and client), and the code panel shows both. The shared
+  simulation (`demo/server`) and page (`demo/src`) import neither SDK, and the demo's tests run once per path. Both
+  SDKs are the demo's own dependencies, never this package's. The demo's `/node-sdk` aliases are gone with the entry.
+- **Package metadata for the public release**: a new description and keywords, `homepage` pointing at the README,
+  `publishConfig` `access: public` with `provenance: true`. `tsconfig` writes `declarationMap` and `sourceMap`, and the
+  package ships `src` so the maps resolve.
+- **`CANTON_PRIVY_SDK_VERSION` is generated** from `package.json` by `npm run build` (`scripts/write-version.mjs`).
+  `npm run check:version` and `prepare-release` fail when `src/core/version.ts` is out of date.
+- **Publishing**: `latest` for a stable version, `next` for a prerelease, always with provenance. Nothing publishes
+  until the repository variable `PUBLIC_RELEASE_APPROVED` is `true` and the `npm-public` environment approves.
+- **Freeze checks in CI**: `check:attw` (Are the types wrong, ESM-only profile), `check:publint`, `check:docs-dts`
+  (typedoc), each its own job. `smoke:package` now compares each entry's exact runtime exports with `api/`.
+- **Privy compatibility workflow** (weekly and on pull requests): the suite against the latest `@privy-io/node`,
+  `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing`, with the reject-intent JSON body
+  test run on its own.
+- `SECURITY.md` and `CONTRIBUTING.md`.
+- **README rewritten** (about 300 lines, was 2,009): the browser quick start, three flows (a user wallet with `/react`,
+  a server wallet, organization approvals), the server setup over DA's `LedgerProvider`, a ledger-clients table, the
+  security model and links to `docs/` and `examples/`. It no longer mentions `@privy-io/server-auth`, the `/node-sdk`
+  entry or the private wiki.
+- **`npm run docs:typecheck`** typechecks every `ts` and `tsx` block of `README.md` and `docs/**/*.md` against the
+  built package. A `<!-- docs-typecheck: skip ... -->` marker leaves a block out; a `prelude` marker declares the
+  names a block takes as given. Its CI job blocks: every block typechecks but one that waits for canton-node-sdk's
+  `wallet.prepare`.
+- **Examples**: `examples/react-user-wallet/` (real `@privy-io/react-auth`, `useCantonPrivy` and `useConfirmQueue`, one
+  page) and the member's browser page of `examples/organization-approvals/`. `npm run examples:typecheck` and a CI job
+  check the React example and the whole member page (`verify.ts` and `main.tsx`, which signs with
+  `signCantonPrivyOrganizationApproval` and reads `GET /proposals/:id/review` of the example's `server.ts`, sending
+  both Privy tokens) against the built package.
 
 ## 0.2.0-rc.0
 

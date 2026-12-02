@@ -2,18 +2,24 @@
  * The Privy wallet's whole setup in the browser as one framework-free controller: Privy login and `canton` wallet, the
  * app's backend context, the key's parties (list, recover, choose, create) and the user CIP-0103 provider. The
  * page pushes Privy's hook outputs in with `update()` and renders `getSnapshot()`; every result and snapshot field is a
- * code, never English. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
+ * code, never English. `connect()` runs the whole setup in one call and `restore()` a returning visit's silent
+ * recovery; `live` hands the provider to a wallet connector. Browser-safe; re-exported from
+ * `@fairmint/canton-privy-sdk/browser`.
  */
 
-import { defaultLocalStorage } from "../../internal/observable.js";
+import {
+  defaultLocalStorage,
+  notifyListeners,
+} from "../../internal/observable.js";
 import { lookUpPartyCore } from "../../provider/onboarding.js";
 import {
   createCantonPrivyProvider,
-  isPrivyCantonEmbeddedWallet,
+  isCantonEmbeddedWallet,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
   type PrivyCantonBrowserWallet,
 } from "../user-wallet.js";
+import { connectSession, restoreSession } from "./connect.js";
 import type { CantonPrivySessionDeps, SessionContext } from "./context.js";
 import {
   autoSelect,
@@ -97,6 +103,9 @@ export function createCantonPrivySessionCore<
     storageKey,
     storage,
     latch,
+    rememberedHints: new Map(),
+    hintWrites: 0,
+    restoreSettled: new Set(),
     disposed: false,
     hook: null,
     selectedAddress: null,
@@ -187,7 +196,7 @@ export function createCantonPrivySessionCore<
       if (!authenticatedNow || switched) logOut(session);
       if (authenticatedNow && session.hook.walletsReady) {
         for (const wallet of session.hook.wallets) {
-          if (isPrivyCantonEmbeddedWallet(wallet))
+          if (isCantonEmbeddedWallet(wallet))
             recordOwnWallet(session, wallet.address);
         }
       }
@@ -230,29 +239,13 @@ export function createCantonPrivySessionCore<
       publish(session);
     },
     createBlocker: (hint) => createBlocker(session, hint),
-    asWalletOption(options = {}) {
-      const available = Object.freeze({ available: true as const });
-      return Object.freeze({
-        mode: "live" as const,
-        key: options.key ?? "privy",
-        kind: "privy" as const,
-        name: options.name ?? "Privy",
-        ...(options.icon !== undefined ? { icon: options.icon } : {}),
-        availability: () => available,
-        live: Object.freeze({
-          subscribe: (listener: () => void) => controller.subscribe(listener),
-          getProvider: () => controller.getSnapshot().provider,
-          getRetainKey: () => controller.getSnapshot().partyId,
-          restore: () => {
-            if (session.disposed) return;
-            session.restoreWanted = true;
-            // Asked again: runs again when nothing is loaded (after a logout, a failure or a superseded restore).
-            if (!session.restoreInFlight) session.restoreStarted = false;
-            sync(session);
-          },
-        }),
-      });
-    },
+    connect: (options) => connectSession(session, controller, options),
+    restore: () => restoreSession(session, controller),
+    live: Object.freeze({
+      subscribe: (listener: () => void) => controller.subscribe(listener),
+      getProvider: () => controller.getSnapshot().provider,
+      getRetainKey: () => controller.getSnapshot().partyId,
+    }),
     dispose() {
       if (session.disposed) return;
       session.disposed = true;
@@ -260,6 +253,9 @@ export function createCantonPrivySessionCore<
       tearDownProvider(session);
       unsubscribeLatch?.();
       publish(session);
+      // `connect()` and `restore()` waiters settle now, even when the snapshot did not change.
+      notifyListeners(session.restoreSettled);
+      session.restoreSettled.clear();
       session.listeners.clear();
     },
   };

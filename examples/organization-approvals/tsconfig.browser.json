@@ -1,0 +1,35 @@
+{
+  // Typechecks the member's page against the built package (npm run build, then npm run examples:typecheck).
+  // The browser page has no package.json of its own (the example's is the server's), so React and Privy
+  // resolve from the react-user-wallet example's install.
+  "compilerOptions": {
+    "exactOptionalPropertyTypes": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@fairmint/canton-privy-sdk/browser": ["../../dist/browser.d.ts"],
+      "@privy-io/react-auth": [
+        "../react-user-wallet/node_modules/@privy-io/react-auth"
+      ],
+      "react": ["../react-user-wallet/node_modules/@types/react"],
+      "react/jsx-runtime": [
+        "../react-user-wallet/node_modules/@types/react/jsx-runtime"
+      ],
+      "react-dom/client": [
+        "../react-user-wallet/node_modules/@types/react-dom/client"
+      ]
+    },
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ES2022",
+    "types": [],
+    "typeRoots": ["../react-user-wallet/node_modules/@types"],
+    "verbatimModuleSyntax": true
+  },
+  "include": ["browser"]
+}

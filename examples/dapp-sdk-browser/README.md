@@ -35,6 +35,6 @@ the binding audience and network from its `GET /api/config`.
 The page imports the SDK from this repository's `src/` (a `paths` alias in `tsconfig.json` and a Vite alias), so the
 repository root needs its own `npm install`. `npm --prefix examples/dapp-sdk-browser run typecheck` checks the page.
 
-`src/session-shim.ts` turns today's `createCantonPrivySession` into the `{ connect, restore, dispose }` session the
-adapter takes (TODO(H4): removed once the session has those methods). The sample command is a placeholder until the
+The adapter takes the `createCantonPrivySession` session as it is: its `connect()` runs the login, wallet and party
+steps and its `restore()` recovers a returning visit's party silently. The sample command is a placeholder until the
 `examples/daml` Note package lands (TODO(H2)).

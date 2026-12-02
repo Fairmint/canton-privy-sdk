@@ -44,8 +44,8 @@ export interface CantonPrivyHookState<
   /** Whether `wallets` is Privy's settled list. Defaults to `ready`. */
   readonly walletsReady?: boolean;
   /**
-   * The user's Privy `canton` wallets. Defaults to `privyCantonEmbeddedWallets(user)` (Privy has no wallet-list hook
-   * for extended chains, so its linked accounts are the list). Each must carry its `publicKey`.
+   * The user's Privy `canton` wallets. Defaults to the user's linked `canton` embedded wallets (Privy has no
+   * wallet-list hook for extended chains, so its linked accounts are the list). Each must carry its `publicKey`.
    */
   readonly wallets?: readonly TWallet[];
   /**
@@ -58,6 +58,17 @@ export interface CantonPrivyHookState<
    * it with `{ chainType: "canton" }`. Leave it out to disable that step.
    */
   createWallet?(input: { readonly chainType: string }): Promise<unknown>;
+  /**
+   * Privy's login (`/react` passes `useLogin().login` as a promise that rejects when the user closes the modal, so
+   * `connect()` fails at once), or the app's own login flow: `connect()` calls it once when the user
+   * is logged out, then waits for `update()` to report the login. Leave it out and `connect()` refuses a logged-out
+   * user with `PRIVY_IDENTITY_REQUIRED`. The wait is bounded, and past it `connect()` rejects
+   * `PRIVY_IDENTITY_REQUIRED`: 5 minutes when `login` returns no promise or its
+   * promise never settles, 10 seconds after a returned promise settles (the flow ended
+   * without a session), at once when it rejects. A login `update()` reports ends the wait even while the promise is
+   * pending, and the connect `signal` or `dispose()` ends it too.
+   */
+  login?(): unknown;
 }
 
 /** The hook state with its wallet list resolved. */
@@ -89,9 +100,9 @@ export type CantonPrivyTransportPurpose =
   | "provider";
 
 /**
- * The page's write latch, structurally (node-sdk's `WriteLatch` from `@fairmint/canton-node-sdk/wallets` satisfies
- * it). Each setup step runs inside `run`, so a step never overlaps the page's other writes. `getSnapshot` and
- * `subscribe`, when present, let the session report `busy` while anyone holds the latch, hold the provider build
+ * The page's write latch, structurally: any object with this `run` (a wallet library's latch, or the app's own).
+ * Each setup step runs inside `run`, so a step never overlaps the page's other writes. `getSnapshot` and `subscribe`,
+ * when present, let the session report `busy` while anyone holds the latch, hold the provider build
  * until it is free, and retry a returning visit's restore when it frees.
  *
  * `run` resolves with `status` `done` or `failed` (the run ended in its own context), `dropped` or `unknown-outcome`
@@ -137,8 +148,11 @@ export interface CantonPrivySessionOptions {
   /** The base of `listParties`' suggested hint. Defaults to `wallet`. Public and permanent: never personal data. */
   readonly hintBase?: string;
   /**
-   * Where the hint last used per wallet address is remembered (a JSON map under `${storageKey}.party-prefix`; public
-   * data). Defaults to `globalThis.localStorage`; null disables it. A storage that throws behaves as empty.
+   * Where the hint last used per wallet address is remembered: one entry per wallet, key
+   * `${storageKey}.party-prefix:${address}`, value the hint as a plain string (public data). Recovery only preselects a
+   * listed, hosted party of the wallet's own key with that hint. Defaults to `globalThis.localStorage`; null disables
+   * it. Pass React Native's `AsyncStorage` as is: each method may answer with a promise. A read that throws, rejects or
+   * takes over 2 seconds behaves as empty; writes are never awaited.
    */
   readonly storage?: CantonPrivyStorageLike | null;
   /** Defaults to `canton-privy`. */
@@ -305,6 +319,11 @@ export type CantonPrivySessionRefusal =
   | "not-loaded"
   /** `choose(hint)` for a hint none of `parties` has. */
   | "unknown-party"
+  /**
+   * `choose(hint)` for a listed party whose hint starts or ends with whitespace (made by another tool): the SDK never
+   * trims a hint and refuses one with surrounding whitespace, so it does not use that party.
+   */
+  | "unsupported-hint"
   /** `choose(hint)`: the backend answered that the participant does not have the party. Choosing never creates one. */
   | "missing-party"
   /**
@@ -343,37 +362,58 @@ export type CantonPrivySessionResult =
   | { readonly status: "superseded" };
 
 /**
- * The session as a live wallet option, structurally `LiveWalletOption` from `@fairmint/canton-node-sdk/wallets`
- * (privy-sdk does not depend on node-sdk). Keep it in step with node-sdk's shape: widen it only compatibly.
+ * The session's live provider, for a wallet connector (`createCantonPrivyProviderAdapter`, dapp-sdk) or an app's own
+ * store: `subscribe` hears every change, `getProvider` is `snapshot.provider` (phase `ready`) or null, and
+ * `getRetainKey` is `snapshot.partyId`, so a provider rebuilt for the same party keeps the page's connection.
  */
-export interface CantonPrivyWalletOption {
-  readonly mode: "live";
-  /** Defaults to `privy`. */
-  readonly key: string;
-  readonly kind: "privy";
-  /** Defaults to `Privy`. */
-  readonly name: string;
-  readonly icon?: string;
-  availability(network: "devnet" | "mainnet"): { readonly available: true };
-  readonly live: {
-    subscribe(listener: () => void): () => void;
-    /** `snapshot.provider` (phase `ready`), else null. */
-    getProvider(): Cip103Provider | null;
-    /** `snapshot.partyId`: a rebuilt provider for the same party keeps the page's connection. */
-    getRetainKey(): string | null;
-    /**
-     * A returning visit: once logged in with a wallet selected and nothing loaded, the session runs
-     * `load({ recoverPreferred: true })` once. A logout or another wallet arms it again, and so does calling
-     * `restore()` again while nothing is loaded (after a failed or superseded restore).
-     */
-    restore(): void;
-  };
+export interface CantonPrivyLiveProvider {
+  subscribe(listener: () => void): () => void;
+  getProvider(): Cip103Provider | null;
+  getRetainKey(): string | null;
+}
+
+/** The options of {@link CantonPrivySessionLike.connect}. */
+export interface CantonPrivySessionConnectOptions {
+  /** Aborts the wait (for the login, Privy's wallet or the provider): `connect` rejects with `SIGNING_ABORTED`. */
+  readonly signal?: AbortSignal;
+  /**
+   * The party to use, by hint (trimmed). After the login and the wallet steps, the key's party with this hint is chosen
+   * when this participant hosts it (a lookup: nothing signed), else a new party is created under it (the user approves
+   * its topology). Left out, the remembered or stored party is recovered, as described on `connect`.
+   */
+  readonly partyHint?: string;
+}
+
+/**
+ * What a wallet connector needs from a browser session, and nothing more. `createCantonPrivySession` returns one;
+ * so can an app's own session.
+ */
+export interface CantonPrivySessionLike {
+  /**
+   * Runs the whole setup and resolves with the provider: Privy login (the hook state's `login`) when logged out, the
+   * user's `canton` wallet (created when the user has none), the key's party (the remembered or stored one recovered,
+   * else the first hosted one chosen, else a new one created under the suggested hint: the user approves its
+   * topology), then the provider. Rejects with a `CantonPrivyError` when a step fails or is refused. While Privy's
+   * list still shows only another login's wallet (it lags a logout or a user switch), the user's wallet is created
+   * when nothing holds the create, else the list is waited for; a wallet that does not arrive within 30 seconds
+   * rejects `NO_CANTON_WALLET`. The login's wait is bounded too (see the hook state's `login`).
+   */
+  connect(options?: CantonPrivySessionConnectOptions): Promise<Cip103Provider>;
+  /**
+   * A returning visit, silently: recovers the remembered or stored party (a lookup only: no approval, no signature)
+   * and resolves with its provider, or null when there is nothing to recover without the user (logged out, no wallet,
+   * no known party, or a failure, which `snapshot.error` shows).
+   */
+  restore(): Promise<Cip103Provider | null>;
+  /** Aborts every call and disconnects the built provider (cancelling its pending approvals). Idempotent. */
+  dispose(): void;
+  readonly live: CantonPrivyLiveProvider;
 }
 
 /** The Privy setup controller. Observable with `subscribe` and `getSnapshot` (`useSyncExternalStore`). */
 export interface CantonPrivySession<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
-> {
+> extends CantonPrivySessionLike {
   subscribe(listener: () => void): () => void;
   getSnapshot(): CantonPrivySessionSnapshot<TWallet>;
   /** Pushes Privy's hook outputs. Cheap and idempotent: it publishes only when something it uses changed. */
@@ -431,12 +471,6 @@ export interface CantonPrivySession<
    * `taken`; every other row's is, since creating it could sign a topology for a party that already exists.
    */
   createBlocker(hint: string): CantonPrivyPartyHintError | "policy" | null;
-  /** The session as a live wallet option for node-sdk's connector. */
-  asWalletOption(options?: {
-    readonly key?: string;
-    readonly name?: string;
-    readonly icon?: string;
-  }): CantonPrivyWalletOption;
   /** Aborts every call and disconnects the built provider (cancelling its pending approvals). Idempotent. */
   dispose(): void;
 }

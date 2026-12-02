@@ -19,7 +19,8 @@ describe("party hint policy: new hints", () => {
   it("validates new hints as node-sdk 0.0.298 did", () => {
     for (const [hint, taken, expected] of [
       ["wallet", [], null],
-      ["  wallet  ", ["wallet"], "taken"],
+      // Never trimmed: a stray space is a character the hint may not hold.
+      ["  wallet  ", ["wallet"], "charset"],
       ["", [], "empty"],
       ["   ", [], "empty"],
       ["x".repeat(40), [], null],

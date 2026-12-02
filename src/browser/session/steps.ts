@@ -11,6 +11,7 @@ import {
   type CantonPrivyPartyPolicy,
   preferredCantonPrivyParty,
 } from "../../internal/party-choice.js";
+import { hasSurroundingWhitespace } from "../../internal/identifier.js";
 import type { CantonPrivyPartyLookup } from "../../provider/onboarding.js";
 import type { PrivyCantonBrowserWallet } from "../user-wallet.js";
 import type { SessionContext } from "./context.js";
@@ -349,13 +350,19 @@ export function load<TWallet extends PrivyCantonBrowserWallet>(
     );
     scope.commit();
     if (!options.recoverPreferred || session.partyId !== null) return;
+    const remembered = scope.resumed(
+      await rememberedHint(session, wallet.address),
+    );
     const preferred = preferredCantonPrivyParty({
       parties: listed.parties,
       publicKeyFingerprint: fingerprint,
-      rememberedHint: rememberedHint(session, wallet.address),
+      rememberedHint: remembered,
       ...(ctx.partyPolicy ? { partyPolicy: ctx.partyPolicy } : {}),
     });
     if (!preferred) return;
+    // A preferred party made elsewhere whose hint has surrounding whitespace is not restored: the SDK refuses such a hint
+    // (as choose answers unsupported-hint), so the session stays at choose-party instead of failing the load.
+    if (hasSurroundingWhitespace(preferred.partyHint)) return;
     // A miss (the stored party is gone) leaves the session at choose-party: creating one is the user's action.
     const listedPreferred = listed.parties.find(
       (party) => party.partyId === preferred.partyId,
@@ -461,9 +468,14 @@ export function choose<TWallet extends PrivyCantonBrowserWallet>(
   if (session.context === null || rows === null) {
     return Promise.resolve(refused("not-loaded"));
   }
-  const trimmed = typeof hint === "string" ? hint.trim() : "";
-  const row = rows.find((candidate) => candidate.partyHint === trimmed);
+  // The listed hint exactly: a hint is never trimmed.
+  const row = rows.find((candidate) => candidate.partyHint === hint);
   if (!row) return Promise.resolve(refused("unknown-party"));
+  // A party made elsewhere with surrounding whitespace in its hint: listed, but the SDK refuses such a hint (onboarding
+  // and the backend's lookup would), so choosing it is refused here rather than thrown later.
+  if (hasSurroundingWhitespace(row.partyHint)) {
+    return Promise.resolve(refused("unsupported-hint"));
+  }
   // A `missing` row is looked up again, not refused up front: the party may have appeared since.
   return runStep(session, "choose-party", async (scope) => {
     const wallet = selectedWallet(session);
@@ -473,14 +485,14 @@ export function choose<TWallet extends PrivyCantonBrowserWallet>(
       session,
       row,
       scope.resumed(
-        await lookUpHint(session, wallet, trimmed, "choose-party", scope),
+        await lookUpHint(session, wallet, hint, "choose-party", scope),
       ),
     );
     if (resolved === "missing-party") return resolved;
     await settleChoice(
       session,
       wallet,
-      trimmed,
+      hint,
       { partyId: resolved, recovered: true },
       false,
       scope,
@@ -515,14 +527,15 @@ export function create<TWallet extends PrivyCantonBrowserWallet>(
   }
   const blocker = createBlocker(session, hint);
   if (blocker !== null) return Promise.resolve(refused(blocker));
-  const trimmed = hint.trim();
+  // createBlocker refused a hint with surrounding whitespace: the hint is used exactly as given.
+  const partyHint = hint;
   return runStep(session, "create-party", async (scope) => {
     const wallet = selectedWallet(session);
     const ctx = session.context;
     if (!wallet || !ctx) throw new Superseded();
     const onboarded = scope.resumed(
-      await onboardHint(session, wallet, ctx, trimmed, scope),
+      await onboardHint(session, wallet, ctx, partyHint, scope),
     );
-    await settleChoice(session, wallet, trimmed, onboarded, true, scope);
+    await settleChoice(session, wallet, partyHint, onboarded, true, scope);
   });
 }
