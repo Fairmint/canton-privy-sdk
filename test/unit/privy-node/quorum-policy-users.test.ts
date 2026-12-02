@@ -519,6 +519,59 @@ describe("pregenerateCantonPrivyUserWallet", () => {
     expect(new Set(keys).size).toBe(2);
   });
 
+  it("replays a creation whose response was lost: the retry sends the same key and returns the one wallet", async () => {
+    const s = await setup();
+    await resolvePrivyUserIds({
+      client: s.client,
+      emails: ["bob@example.com"],
+      createMissing: true,
+    });
+    const options = {
+      client: s.client,
+      user: { userId: "user1" },
+      delegatedSigner: { signerId: "kq-app", policyIds: ["policy-x"] },
+    };
+    // The creation takes effect, but its answer is lost.
+    s.api.state.replaceResponse = (request) =>
+      request.method === "POST" && request.path === "/v1/wallets"
+        ? json(503, { error: "Service unavailable" })
+        : undefined;
+    await expect(pregenerateCantonPrivyUserWallet(options)).rejects.toThrow(
+      CantonPrivyError,
+    );
+    expect(s.api.wallets).toHaveLength(1);
+    const original = s.api.wallets[0]!;
+    delete s.api.state.replaceResponse;
+    // Privy's reads do not show the new wallet yet: the user's linked accounts and the listing both omit it.
+    s.api.state.override = (request) => {
+      if (request.method === "GET" && request.path === "/v1/wallets") {
+        return json(200, { data: [], next_cursor: null });
+      }
+      if (
+        request.method === "GET" &&
+        decodeURIComponent(request.path) === "/v1/users/did:privy:user1"
+      ) {
+        const account = s.api.accounts.get("did:privy:user1")!;
+        return json(200, {
+          ...account,
+          linked_accounts: account.linked_accounts.filter(
+            (entry) => entry["type"] !== "wallet",
+          ),
+        });
+      }
+      return undefined;
+    };
+    const wallet = await pregenerateCantonPrivyUserWallet(options);
+    expect(wallet.walletId).toBe(original.id);
+    expect(s.api.wallets).toHaveLength(1);
+    const keys = s.api
+      .calls("POST", /^\/v1\/wallets$/u)
+      .map((request) => request.headers.get("privy-idempotency-key"));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^privy_user_wallet_[A-Za-z0-9_-]{43}$/u);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
   it("creates a replacement for an archived wallet at once, under a new idempotency key", async () => {
     const s = await setup();
     const first = await pregenerateCantonPrivyUserWallet({
