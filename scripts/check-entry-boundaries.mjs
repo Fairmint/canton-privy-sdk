@@ -6,30 +6,26 @@
  *   node scripts/check-entry-boundaries.mjs   (after `npm run build`; `npm run check:boundaries` does both)
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
  * The packages the core entries may depend on at runtime: `@fairmint/canton-protocol` (Canton's formats, hashes and
- * cryptography), `@noble/hashes` (synchronous SHA-256), zod, and `@canton-network/core-ledger-proto` (the
- * prepared-transaction messages the server and the browser's organization-ticket check read back; pinned to the version
- * canton-protocol pins, see {@link assertLedgerProtoPin}).
+ * cryptography, and the prepared-transaction decoder the server and the browser's organization-ticket check read
+ * transactions back with), `@noble/hashes` (synchronous SHA-256) and zod.
  */
 export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
-  "@canton-network/core-ledger-proto",
   "@fairmint/canton-protocol",
   "@noble/hashes",
   "zod",
 ]);
 
 /**
- * The prepared-transaction stack: canton-protocol's `/transaction` entry (which loads `@canton-network/core-tx-hashing`
- * and its protobuf runtime) and `@canton-network/core-ledger-proto`. Only {@link TRANSACTION_ENTRIES} may reach them.
+ * The prepared-transaction stack: canton-protocol's `/transaction` entry (which loads `@canton-network/core-tx-hashing`,
+ * `@canton-network/core-ledger-proto` and their protobuf runtime). Only {@link TRANSACTION_ENTRIES} may reach it.
  */
 export const TRANSACTION_SPECIFIERS = Object.freeze([
   "@fairmint/canton-protocol/transaction",
-  "@canton-network/core-ledger-proto",
 ]);
 
 /**
@@ -43,10 +39,6 @@ export const TRANSACTION_ENTRIES = Object.freeze([
   // H3: the standalone signer and Wallet Gateway driver recompute hashes and read transactions back.
   "privy-node",
 ]);
-
-/** The one `@canton-network/*` package any built module may import, and only from {@link TRANSACTION_ENTRIES}. */
-export const ALLOWED_CANTON_NETWORK_SPECIFIER =
-  "@canton-network/core-ledger-proto";
 
 /**
  * Packages no built module may name at all: this SDK depends on no Canton client. Fairmint's node SDK is spelled from
@@ -121,7 +113,7 @@ export function collectSpecifiers(source) {
 
 /**
  * The refusal (a message) for one bare `specifier` a module of `entry` imports, or null. Applies everywhere:
- * {@link REFUSED_PACKAGES}; any `@canton-network/*` but {@link ALLOWED_CANTON_NETWORK_SPECIFIER}; the
+ * {@link REFUSED_PACKAGES}; any `@canton-network/*` package (canton-protocol is the one that loads them); the
  * prepared-transaction stack outside {@link TRANSACTION_ENTRIES}; and a package outside `allowedPackages`.
  */
 export function specifierRefusal(entry, specifier, allowedPackages) {
@@ -129,11 +121,8 @@ export function specifierRefusal(entry, specifier, allowedPackages) {
   if (REFUSED_PACKAGES.includes(name)) {
     return `imports ${specifier}: this package depends on no Canton client`;
   }
-  if (
-    name.startsWith("@canton-network/") &&
-    !isUnder(specifier, ALLOWED_CANTON_NETWORK_SPECIFIER)
-  ) {
-    return `imports ${specifier}: no @canton-network package but ${ALLOWED_CANTON_NETWORK_SPECIFIER} at runtime`;
+  if (name.startsWith("@canton-network/")) {
+    return `imports ${specifier}: no @canton-network package at runtime (canton-protocol loads them)`;
   }
   if (
     isTransactionSpecifier(specifier) &&
@@ -228,8 +217,8 @@ export function checkEntryImportGraph({
 }
 
 /**
- * Every built module, reached from an entry or not: none may import a {@link REFUSED_PACKAGES} package or a
- * `@canton-network/*` package other than {@link ALLOWED_CANTON_NETWORK_SPECIFIER}.
+ * Every built module, reached from an entry or not: none may import a {@link REFUSED_PACKAGES} package or any
+ * `@canton-network/*` package.
  */
 export function checkAllModules(distDir) {
   const files = readdirSync(distDir, { recursive: true })
@@ -244,8 +233,7 @@ export function checkAllModules(distDir) {
       const name = packageNameOf(specifier);
       if (
         REFUSED_PACKAGES.includes(name) ||
-        (name.startsWith("@canton-network/") &&
-          !isUnder(specifier, ALLOWED_CANTON_NETWORK_SPECIFIER))
+        name.startsWith("@canton-network/")
       ) {
         throw new Error(`${path} imports ${specifier}.`);
       }
@@ -327,21 +315,6 @@ export function assertDependencyPolicy(pkg) {
   }
 }
 
-/**
- * `@canton-network/core-ledger-proto` is pinned to exactly the version `@fairmint/canton-protocol` pins: the browser
- * reads back the messages canton-protocol's hashing library hashed, so both must be one copy of one version.
- */
-export function assertLedgerProtoPin(pkg, cantonProtocolPkg) {
-  const name = "@canton-network/core-ledger-proto";
-  const ours = pkg.dependencies?.[name];
-  const theirs = cantonProtocolPkg.dependencies?.[name];
-  if (typeof ours !== "string" || ours !== theirs) {
-    throw new Error(
-      `${name} must be pinned to ${String(theirs)}, the version @fairmint/canton-protocol pins; found ${String(ours)}.`,
-    );
-  }
-}
-
 /** Every check, on this package's `dist/` and `package.json`. */
 export function checkBuiltEntryBoundaries() {
   const distDir = fileURLToPath(new URL("../dist/", import.meta.url));
@@ -349,17 +322,6 @@ export function checkBuiltEntryBoundaries() {
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   );
   assertDependencyPolicy(pkg);
-  assertLedgerProtoPin(
-    pkg,
-    JSON.parse(
-      readFileSync(
-        createRequire(import.meta.url).resolve(
-          "@fairmint/canton-protocol/package.json",
-        ),
-        "utf8",
-      ),
-    ),
-  );
   checkAllModules(distDir);
   const core = Object.keys(pkg.dependencies ?? {});
   const results = {};

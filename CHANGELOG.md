@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Changed: transactions read back through canton-protocol 0.3.1
+
+- **Prepared transactions are read back with `@fairmint/canton-protocol` 0.3.1's `decodePreparedTransaction`** (was
+  this SDK's own protobuf reader). The organization-ticket check, the signers and the Wallet Gateway driver read the same
+  commands, registry contracts and metadata as before, with the same refusals (1 to 8 root creates and exercises; a
+  fetch or rollback root, a value that cannot be read or a command deeper than the backend accepts is refused).
+- **Numerics are shown and returned exactly as the transaction writes them** (`100.0000000000`, was `100`): in a
+  ticket's and a signing intent's commands, in token-wallet amounts and in descriptions (`Amount: 100.0000000000`).
+  The same number; the Ledger JSON API writes them the same way.
+- **`@canton-network/core-ledger-proto` is no longer a runtime dependency**: canton-protocol brings it, at the
+  version it pins. No built module imports a `@canton-network` package
+  (`scripts/check-entry-boundaries.mjs` refuses every one).
+- **Hashing schemes stay V2 and V3.** canton-protocol 0.3.0 also hashes V4 (Canton 3.6), whose transactions can carry
+  external calls the SDK does not yet show; the server, the signers and the ticket check keep refusing it, now from
+  one list (`src/internal/hashing-schemes.ts`).
+- `@fairmint/canton-protocol` 0.3.1 (was 0.2.1) also brings 0.3.0's changes to the hashes the SDK recomputes:
+  core-tx-hashing 2.0.0 (V2 and V3 hashes unchanged) and `computeTopologyMultiHash` without a 64-transaction cap
+  (Canton has none).
+
 ### Fixed: live checks on DevNet (30 November 2026)
 
 Organization wallets ran end to end on Privy's dev app and Canton DevNet through apiv2's organizations (preview 1871):

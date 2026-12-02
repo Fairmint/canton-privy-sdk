@@ -63,8 +63,9 @@ This gap was closed in code before 1.0 (the "Protocol and semantics" work in the
 ship a Canton client and does not depend on one."
 
 **1.0:** runtime dependencies are `@fairmint/canton-protocol` (Canton's formats, hashes and cryptography), `zod` (the
-schema validator), `@noble/hashes` (synchronous SHA-256) and `@canton-network/core-ledger-proto`. canton-protocol
-brings Digital Asset's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`. The SDK still depends
+schema validator) and `@noble/hashes` (synchronous SHA-256). canton-protocol brings Digital Asset's
+`@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`, and decodes the transactions the SDK reads
+back (its `decodePreparedTransaction`), so the SDK imports no `@canton-network` package itself. The SDK still depends
 on no Canton client.
 
 The prepared-transaction stack (core-tx-hashing and core-ledger-proto) loads on the **server** entry, to recompute
@@ -73,14 +74,14 @@ transaction they approve), and on the **`/privy-node`** entry, whose signers and
 every prepared transaction before Privy signs it. The root, `/react` and `/expo` entries do not load it.
 
 Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown 1.3.4, gzip level 9,
-canton-protocol 0.2.1, measured on this branch after H3's merge):
+canton-protocol 0.3.1, measured after it replaced the SDK's own transaction reader):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
 | `.` (root)    | 35.8 kB  | none                                    |
-| `/browser`    | 115.1 kB | about 43 kB                             |
-| `/server`     | 160.9 kB | about 50 kB                             |
-| `/privy-node` | 107.8 kB | about 50 kB                             |
+| `/browser`    | 117.4 kB | about 46 kB                             |
+| `/server`     | 162.8 kB | about 53 kB                             |
+| `/privy-node` | 109.4 kB | about 52 kB                             |
 | `/react`      | 60.5 kB  | none                                    |
 | `/expo`       | 61.2 kB  | none                                    |
 

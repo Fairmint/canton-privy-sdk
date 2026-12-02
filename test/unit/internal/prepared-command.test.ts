@@ -254,7 +254,7 @@ describe("readPreparedCommands: multi-root transactions", () => {
       {
         CreateCommand: {
           templateId: "#pkg:Mod:Note",
-          createArguments: { owner: PARTY, amount: "1.5" },
+          createArguments: { owner: PARTY, amount: "1.50" },
         },
       },
       exerciseCommand(2),

@@ -37,11 +37,12 @@ import {
 } from "@fairmint/canton-protocol/signature";
 import {
   decodePreparedTransactionMetadata,
-  HASHING_SCHEMES,
   verifyPreparedTransaction,
   type HashingScheme,
   type PreparedTransactionSubject,
 } from "@fairmint/canton-protocol/transaction";
+
+import { isPrivyHashingScheme } from "./hashing-schemes.js";
 
 import { base64ToBytes, bytesToBase64 } from "../core/encoding.js";
 import {
@@ -291,8 +292,9 @@ export function cantonPublicKeyOf(publicKey: string): CantonPublicKey {
   });
 }
 
+/** One of the SDK's hashing schemes (V2 or V3; see `PRIVY_HASHING_SCHEMES`), each one canton-protocol hashes. */
 export function isHashingScheme(value: unknown): value is HashingScheme {
-  return (HASHING_SCHEMES as readonly unknown[]).includes(value);
+  return isPrivyHashingScheme(value);
 }
 
 function boundedString(value: unknown, max: number): value is string {

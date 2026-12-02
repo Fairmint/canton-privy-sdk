@@ -19,7 +19,6 @@ import {
   STRUCTURAL_PEERS,
   TRANSACTION_SPECIFIERS,
   assertDependencyPolicy,
-  assertLedgerProtoPin,
   checkAllModules,
   checkBuiltEntryBoundaries,
   checkEntryImportGraph,
@@ -89,19 +88,20 @@ test("refuses the Canton client from every entry, whatever is allowed", () => {
   }
 });
 
-test("refuses every @canton-network package but core-ledger-proto, and that one outside the server and browser", () => {
+test("refuses every @canton-network package, and canton-protocol's /transaction outside the server, browser and privy-node", () => {
   const allowed = [
     ...ALLOWED_CORE_DEPENDENCIES,
     "@canton-network/core-tx-hashing",
   ];
   for (const specifier of [
     "@canton-network/core-tx-hashing",
+    "@canton-network/core-ledger-proto",
     "@canton-network/wallet-sdk",
     "@canton-network/core-provider-ledger",
   ]) {
     assert.match(
       specifierRefusal("server", specifier, allowed),
-      /no @canton-network package but/u,
+      /no @canton-network package at runtime/u,
     );
   }
   for (const entry of ["server", "browser", "privy-node"]) {
@@ -262,7 +262,10 @@ test("every built module, reached or not, is free of the Canton client and other
       "internal/p.js": 'import "@canton-network/core-ledger-proto";',
     },
     (dir) => {
-      assert.equal(checkAllModules(dir), 2);
+      assert.throws(
+        () => checkAllModules(dir),
+        /internal\/p\.js imports @canton-network\/core-ledger-proto/u,
+      );
     },
   );
 });
@@ -382,22 +385,6 @@ for (const [name, mutate, pattern] of [
     assert.throws(() => assertDependencyPolicy(pkg), pattern);
   });
 }
-
-test("the ledger proto pin is canton-protocol's", () => {
-  const name = "@canton-network/core-ledger-proto";
-  assertLedgerProtoPin(
-    { dependencies: { [name]: "1.17.0" } },
-    { dependencies: { [name]: "1.17.0" } },
-  );
-  assert.throws(
-    () =>
-      assertLedgerProtoPin(
-        { dependencies: { [name]: "1.18.0" } },
-        { dependencies: { [name]: "1.17.0" } },
-      ),
-    /must be pinned to 1\.17\.0/u,
-  );
-});
 
 test("the built entries pass every check", (context) => {
   const dist = fileURLToPath(new URL("../dist/index.js", import.meta.url));
