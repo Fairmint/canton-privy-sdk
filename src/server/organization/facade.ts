@@ -34,7 +34,10 @@ import {
 } from "../../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { bindingTokenState } from "../../internal/organization-ticket.js";
-import { parseCantonTokenCommand } from "../../internal/token-wallet.js";
+import {
+  parseCantonTokenCommand,
+  targetsCantonToken,
+} from "../../internal/token-wallet.js";
 import type { BackendContext } from "../backend/context.js";
 import { bindServerWallet, inProcessBackend } from "../managed/facade.js";
 import { findManagedWallet, resolveManagedAuth } from "../managed/wallet.js";
@@ -370,8 +373,10 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
   /**
    * The exact request a member signs to approve the proposal in their own browser (`signCantonPrivyOrganizationApproval`
    * in `/browser`, after `verifyCantonPrivyOrganizationTicket`), read from Privy's intent, which must be the ticket's
-   * and pending (`STATE_CONFLICT` otherwise). Relay back only the member's user ID, the signature and its timestamp,
-   * to `approve(ticket, { userId, signature, timestamp })`, within 5 minutes (`signBeforeMs`). Recommended over
+   * and pending (`STATE_CONFLICT` otherwise). Relay back only the signature and its timestamp, and pass them
+   * to `approve(ticket, { userId, signature, timestamp })` within 5 minutes (`signBeforeMs`), with `userId` taken from
+   * the member's verified session (e.g. `verifyPrivyRequest`'s `subject`), never from the request body: the actor hook
+   * judges that user ID before Privy counts the signature. Recommended over
    * relaying a member's access token, which lets whoever holds it sign with all of that member's Privy wallets. The
    * final approval of a signers or wallet/policy change (one that could meet its threshold) is not taken as a signature,
    * since Privy applies the change itself: make it with a token or the app's key. Needs the adapter's `intentAuthorizationRequest` (`privyServerWallets(client, {
@@ -581,6 +586,7 @@ export function createOrganizationFacade<TCaller>(
    * Before a transaction proposal may execute, its commands, read from the binding token (the backend authenticates
    * the token's MAC before anything runs), decide: a CNTN token command must be the proposal's only command, still a
    * declared action and the one the ticket names, and a ticket that names an action must carry that action's command.
+   * A command that targets a token template or choice in a form the SDK does not read is refused as well.
    * The ticket's own `action` field is not trusted on its own: stripping it does not skip the declared list.
    */
   const recheckAction = (ticket: unknown): void => {
@@ -601,6 +607,17 @@ export function createOrganizationFacade<TCaller>(
         "input",
         "The proposal's command is not the action its ticket names.",
       );
+    // A token template or choice the SDK cannot read (a package ID, another argument shape) never passes as ordinary.
+    if (
+      Array.isArray(commands) &&
+      commands.some(
+        (command: unknown) =>
+          parseCantonTokenCommand(command) === null &&
+          targetsCantonToken(command),
+      )
+    ) {
+      throw notTheAction();
+    }
     const [token] = tokens;
     if (token === undefined) {
       if (named === undefined) return;

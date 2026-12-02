@@ -1016,6 +1016,96 @@ describe("signature approvals attributed after relay", () => {
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
+  /** An `authorizeIntent` that waits for `release()` before Privy counts the approval, as a slow request does. */
+  function slowAuthorize(env: OrganizationEnv) {
+    const original = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let settled = false;
+    let input: unknown;
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(async (given) => {
+      input = given;
+      await gate;
+      try {
+        return await original(given);
+      } finally {
+        settled = true;
+      }
+    });
+    return {
+      release,
+      input: () => input,
+      settled: () => settled,
+    };
+  }
+
+  it("(D) keeps the hold while an aborted approval is still at Privy, then refuses it once Privy counts another member", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string });
+    const slow = slowAuthorize(env);
+    const controller = new AbortController();
+    const approving = org.approve(
+      ticket,
+      { userId: CAROL, ...(await signed(env, ticket, BOB)) },
+      { signal: controller.signal },
+    );
+    await vi.waitFor(() => expect(slow.input()).toBeDefined());
+    // The held approval's request is never given the caller's signal: it settles only once Privy answered.
+    expect(slow.input()).not.toHaveProperty("signal");
+    controller.abort();
+    await expect(approving).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      outcome: "unknown",
+    });
+    // Privy has counted nobody yet: the hold stays undecided (not released on a read that shows nobody new).
+    await expect(org.status(ticket)).resolves.toMatchObject({
+      state: "pending",
+      approvals: 1,
+    });
+    // Privy now counts Bob (named as Carol), which meets the threshold and signs.
+    slow.release();
+    await vi.waitFor(() => expect(slow.settled()).toBe(true));
+    // Decided in the background once the request settled: the mismatch is recorded and the operation closed.
+    await vi.waitFor(async () =>
+      expect(await org.status(ticket).catch((e: unknown) => e)).toBeInstanceOf(
+        CantonPrivyError,
+      ),
+    );
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("executed");
+    await organization(env, env.quorum, "job")
+      .status(ticket)
+      .catch(() => undefined);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("(D) releases the hold of an aborted approval once Privy counted exactly the named member", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string });
+    const slow = slowAuthorize(env);
+    const controller = new AbortController();
+    const approving = org.approve(
+      ticket,
+      { userId: BOB, ...(await signed(env, ticket, BOB)) },
+      { signal: controller.signal },
+    );
+    await vi.waitFor(() => expect(slow.input()).toBeDefined());
+    controller.abort();
+    await expect(approving).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    slow.release();
+    await vi.waitFor(async () =>
+      expect(await org.status(ticket).catch((e: unknown) => e)).toMatchObject({
+        state: "executed",
+      }),
+    );
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
   it("(C) refuses a concurrent status while the approval is held, then never executes the misattributed one", async () => {
     const env = await setup();
     const org = organization(env, env.quorum, ALICE);

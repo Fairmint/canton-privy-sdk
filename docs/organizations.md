@@ -57,7 +57,9 @@ made. The SDK reads the command with `parseCantonTokenCommand` and refuses it be
 A raw `{ kind: "transaction", submission }` (no `action`, 1 to 8 commands, one transaction: all of them execute or
 none) is for the app's own templates. It is judged by the server's command policy only, about every command, at prepare
 and again at execute; nine or more are `INVALID_SIGNING_REQUEST`. A CNTN command among them is refused: propose it as
-its action, on its own (an action proposal is always exactly one command). The member's browser check
+its action, on its own (an action proposal is always exactly one command). So is any command that names a token
+template or choice in a form the SDK does not read (its template by package ID, or an argument of another shape):
+`SUBMISSION_MISMATCH`, and a ticket carrying one is refused at `status` and `approve` too. The member's browser check
 (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
 
 Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
@@ -95,7 +97,7 @@ const ticket = await org.propose({
   kind: "transaction",
   action: { type: "mintOffer.accept", contractId: mintOfferCid },
   submission: buildCntnRegistryCommand({
-    action: "mintOffer.accept",
+    type: "mintOffer.accept",
     contractId: mintOfferCid,
     choiceContext, // { choiceContextData: { values }, disclosedContracts }
   }),
@@ -394,7 +396,9 @@ but not at the same moment:
 Prefer signatures. A member's Privy access token alone lets whoever holds it raw-sign with every Canton wallet that
 member owns (Privy's only other gate on that exchange is an `Origin` header, which a server can set), so relaying
 tokens hands the app's server the members' signing power. A signature signs one request for one intent, within 5
-minutes.
+minutes. The browser sends only `{ signature, timestamp }`; the server sets `userId` from the member's verified session
+(`verifyPrivyRequest`'s `subject`), never from the request body, since the actor hook judges that user ID before Privy
+counts the signature.
 
 By signature: the server hands the browser `org.approvalRequest(ticket)`; the browser checks the ticket against the
 intent it reads from Privy, shows what it does, signs, and relays only the member's user ID, the signature and its
@@ -451,7 +455,9 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
     operation while any of its holds is undecided (`STATE_CONFLICT`, retryable, outcome `not-submitted`, from
     `status`, `resumeByIntent` and the sweep), on every instance, and for good once a mismatch was recorded. After
     Privy answered (or, when its answer was lost or the caller aborted, after reading the intent again, detached from
-    the caller's signal), the SDK releases the hold (exactly the named member, or nobody, was newly counted) or, on a
+    the caller's signal, once the request itself settled: the held approval's request is not given the caller's
+    signal, and an abort while it is still at Privy is thrown at once and decided in the background afterwards), the
+    SDK releases the hold (exactly the named member, or nobody, was newly counted) or, on a
     mismatch, rejects a still-pending intent at Privy (a failing reject is tolerated) and has the backend record the
     mismatch and close the operation (`close` with `reason: "attribution-mismatch"`; it needs the hold, asks no actor
     hook and does not depend on the caller's signal). So it never executes or allocates through the SDK, even when

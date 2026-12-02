@@ -252,7 +252,7 @@ declare const server: CantonPrivyServer<{ readonly userId: string }>;
 declare const acme: { readonly wallet: CantonPrivyOrganizationWalletSpec; readonly partyId: string };
 declare const caller: { readonly userId: string }, action: CantonTokenActionRequest;
 declare const submission: { readonly commands: readonly [Cip103Command] };
-declare const member: { readonly userId: string }, signature: string, timestamp: number;
+declare const signature: string, timestamp: number;
 declare function saveTicket(ticket: CantonPrivyOrganizationTicket): Promise<void>; -->
 
 ```ts
@@ -266,8 +266,9 @@ const org = server.organization({
 const ticket = await org.propose({ kind: "transaction", action, submission });
 await saveTicket(ticket); // plain JSON; then show it to each member
 
-// Later, with a member's signed approval relayed from their browser:
-await org.approve(ticket, { userId: member.userId, signature, timestamp });
+// Later, with a member's { signature, timestamp } relayed from their browser. The approver is the verified caller
+// (the same session as `auth`, e.g. verifyPrivyRequest's `subject`), never a user ID from the request body.
+await org.approve(ticket, { userId: caller.userId, signature, timestamp });
 const status = await org.status(ticket); // state: pending, executed, rejected, expired or failed
 ```
 
@@ -306,8 +307,10 @@ const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
 });
 ```
 
-Relay `{ userId, signature, timestamp }`, never the member's access token: a token lets whoever holds it raw-sign with
-all of that member's Canton wallets. Privy counts a signature before anyone can attribute it, so the SDK checks Privy's
+Relay `{ signature, timestamp }` only, never the member's access token: a token lets whoever holds it raw-sign with
+all of that member's Canton wallets. The server names the approver from the member's verified session
+(`verifyPrivyRequest`'s `subject`), never from the request body: the actor hook judges that user ID before Privy counts
+the signature, so a body that named another member would have the hook judge the wrong person. Privy counts a signature before anyone can attribute it, so the SDK checks Privy's
 answer afterwards: if Privy counted another member, the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH`, a
 pending intent is rejected, and a transaction or party never executes (the operation is held in the replay store until
 the attribution is decided). Privy applies a signers or wallet/policy change itself once its threshold is met, so the

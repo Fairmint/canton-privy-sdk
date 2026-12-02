@@ -397,12 +397,21 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
 - Tickets have one `kind` (`transaction`, `party`, `signers`, `change`) and `version: 1`; golden vectors freeze them
   (`test/vectors/tickets/`) and the internal derivations (`test/vectors/derivations/`). The adapter gains the intent,
   key-quorum and policy methods these need (`PrivyChangeIntentRecord`, `PrivyListedIntentType`).
+- A signature approval of a transaction or party whose caller aborts while the request is still at Privy no longer
+  releases its hold on a read that shows nobody new: the held approval's request is not given the caller's signal, the
+  abort is thrown at once, and the hold is decided only once the request settled (in the background), so an approval
+  Privy counts late is still attributed and a misattributed one never executes.
+- A raw organization submission (and a ticket carrying one, at `status` and `approve`) is refused with
+  `SUBMISSION_MISMATCH` when a command names a token template or choice in a form the SDK does not read (its template
+  by package ID, or an argument of another shape), alone or among other commands. Before, only a command the token
+  reader read exactly was kept out of raw submissions, so such a command skipped the declared actions and deadlines.
 
 **Root entry (browser-safe)**
 
 - `buildCntnRegistryCommand(options: BuildCntnRegistryCommandOptions)` builds the one command of every CNTN action
   (`transfer`, `transfer.accept`/`reject`/`withdraw`, `mintOffer.accept`/`reject`, `burn.request`/`cancel`,
-  `preapproval.create`/`remove`) byte-identical to `@fairmint/canton-node-sdk` 0.0.301's builders (golden vector
+  `preapproval.create`/`remove`), named by `type` as `CantonTokenActionRequest` names it (so a proposal's `action` and
+  its `submission` read alike), byte-identical to `@fairmint/canton-node-sdk` 0.0.301's builders (golden vector
   `test/vectors/submissions/node-sdk.json`), so an app on DA's wallet SDK never writes a template ID (D9). No I/O: the
   app passes the registry's choice-context answer (`CantonRegistryChoiceContext`, its `debug*` fields dropped; a
   missing `values` is no values, as node-sdk reads it). Each option is read once, and each command is read back with

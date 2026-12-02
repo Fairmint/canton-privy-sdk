@@ -453,9 +453,11 @@ export function readApprover(
  * ({@link holdSignatureApproval}: the operation cannot execute or allocate anywhere meanwhile), and its member must be
  * exactly who Privy newly counted against `before`, the intent as read just before. Then the hold is released; else
  * the proposal is refused and closed ({@link refuseMisattributedApproval}, `APPROVAL_ATTRIBUTION_MISMATCH`), and the
- * operation never executes through the SDK. When Privy's answer is lost (a failure, or the caller's abort once the
- * request may have left), the intent is read again, detached from the caller's signal, and decided the same way
- * (nobody new counted releases the hold too) before the failure is thrown; if it cannot be read, the hold stays and the
+ * operation never executes through the SDK. When Privy's answer is lost, the intent is read again, detached from the
+ * caller's signal, and decided the same way (nobody new counted releases the hold too), but only once the adapter's
+ * request settled: a held approval's request is not given the caller's signal, and when the caller aborts while it is
+ * still in flight the abort is thrown at once and the hold is decided in the background after it settled (never
+ * before, so an approval Privy counts late is still attributed). If the intent cannot be read, the hold stays and the
  * operation cannot execute until it expires.
  */
 export async function authorizeIntentFor(
@@ -474,16 +476,30 @@ export async function authorizeIntentFor(
     approver.kind === "user" && approver.credential === "signature"
       ? await holdSignatureApproval(org, ticket, approver.userId, kind, signal)
       : undefined;
+  // A held signature approval's request is not given the caller's signal: its call settles only once the adapter's
+  // request did, so the attribution below is read after Privy answered, never while it may still count the approval.
+  let inflight: Promise<unknown> | undefined;
+  let settled = false;
   let record: PrivyRawSignIntentRecord;
   try {
     record = await authorizeAtPrivy(signal, "raw-sign", async () => {
       const record = await callIntentAdapter(
-        () =>
-          org.adapter.authorizeIntent!.call(org.spec.privy, {
+        () => {
+          const call = org.adapter.authorizeIntent!.call(org.spec.privy, {
             intentId: ticket.intentId,
             ...approval.adapter,
-            ...(signal ? { signal } : {}),
-          }),
+            ...(signal && held === undefined ? { signal } : {}),
+          });
+          inflight = Promise.resolve(call).then(
+            () => {
+              settled = true;
+            },
+            () => {
+              settled = true;
+            },
+          );
+          return call;
+        },
         signal,
         "Privy could not record the approval.",
       );
@@ -493,22 +509,35 @@ export async function authorizeIntentFor(
     });
   } catch (error) {
     if (held === undefined) throw error;
-    let after: PrivyRawSignIntentRecord;
-    try {
-      after = await readIntent(org, ticket, undefined);
-    } catch {
-      // Undecided: the hold stays, so the operation cannot execute until it expires.
+    // Decides the hold from a fresh read once the request settled: released when Privy counted exactly the named
+    // member or nobody, refused and closed when it counted someone else (that throws), undecided when unreadable.
+    const decide = async (): Promise<void> => {
+      await inflight;
+      let after: PrivyRawSignIntentRecord;
+      try {
+        after = await readIntent(org, ticket, undefined);
+      } catch {
+        // Undecided: the hold stays, so the operation cannot execute until it expires.
+        return;
+      }
+      const added = newlySigned(before, after);
+      if (
+        added.length === 0 ||
+        approvalAttribution(before, after, approver) === "ok"
+      ) {
+        await releaseHeldApproval(org, ticket, held, kind);
+        return;
+      }
+      await refuseMisattributedApproval(org, ticket, after, held, kind);
+    };
+    if (inflight !== undefined && !settled) {
+      // The caller gave up while the request may still be at Privy: the hold is decided only once it settled, in the
+      // background, and the abort is thrown now. Until then nothing can execute or allocate the operation.
+      void decide().catch(() => undefined);
       throw error;
     }
-    const added = newlySigned(before, after);
-    if (
-      added.length === 0 ||
-      approvalAttribution(before, after, approver) === "ok"
-    ) {
-      await releaseHeldApproval(org, ticket, held, kind);
-      throw error;
-    }
-    return refuseMisattributedApproval(org, ticket, after, held, kind);
+    await decide();
+    throw error;
   }
   if (held === undefined) return record;
   if (approvalAttribution(before, record, approver) === "mismatch") {
