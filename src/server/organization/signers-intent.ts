@@ -1,8 +1,10 @@
 /** The signers change's ticket, key-quorum update intent, status and read-back. */
 
 import {
+  approvalAttribution,
   approvalAttributionMismatch,
   type CheckedApproval,
+  newlySigned,
   readOrganizationApproval,
 } from "./approval.js";
 import { CantonPrivyError } from "../../core/errors.js";
@@ -287,15 +289,99 @@ export async function refuseMisattributedWalletApproval(
 const unrejectedMismatches = new Set<string>();
 
 /**
- * Before an approval of a pending signers or change intent is counted: when this process found a misattributed
- * approval of it and could not reject it, the reject is tried again and the approval refused
- * ({@link refuseMisattributedWalletApproval}), so nothing is counted on top of the misattributed one.
+ * Signature approvals of signers and change intents this process relayed whose answer was lost and whose intent could
+ * not be read again ({@link attributeLostWalletApproval}): per intent, the intent as read just before the approval and
+ * the member it named. The next approval of the intent through this process attributes it first
+ * ({@link refuseUncheckedApproval}).
  */
-export async function refuseUnrejectedMismatch(
+const unattributedApprovals = new Map<
+  string,
+  {
+    readonly before: PrivyIntentRecord;
+    readonly approver: CantonPrivyOrganizationApprover;
+  }
+>();
+
+/**
+ * When Privy's answer to a signature approval of a signers or change intent is lost (a failure, an answer that does not
+ * parse, or the caller's abort once the request may have left), Privy may have counted it all the same: the intent is
+ * read again with `reread`, detached from the caller's signal, and the members Privy newly shows as signed against
+ * `before` (the intent as read just before the approval) are attributed as when Privy answers
+ * ({@link approvalAttribution}). Nobody new, or exactly the named member, throws `error` (outcome `unknown`, as every
+ * lost approval answer). Anyone else refuses the change ({@link refuseMisattributedWalletApproval}: the intent is
+ * rejected while pending, `APPROVAL_ATTRIBUTION_MISMATCH`). When the intent cannot be read again either, `error` is
+ * thrown (outcome `unknown`) and the approval is remembered in this process as unattributed: the next approval of the
+ * intent through this process attributes it first ({@link refuseUncheckedApproval}). The app's key and a token
+ * approval, bound to their member before relay, throw `error` unchanged.
+ */
+export async function attributeLostWalletApproval(
+  ctx: Pick<SignersContext, "spec" | "adapter">,
+  intentId: string,
+  before: PrivyIntentRecord,
+  approver: CantonPrivyOrganizationApprover,
+  reread: () => Promise<PrivyIntentRecord>,
+  error: unknown,
+  subject: "signers change" | "change",
+): Promise<never> {
+  if (approver.kind !== "user" || approver.credential !== "signature") {
+    throw error;
+  }
+  let after: PrivyIntentRecord;
+  try {
+    after = await reread();
+  } catch {
+    // Undecided: refused with an unknown outcome, and attributed before anything else is relayed through this process.
+    unattributedApprovals.set(intentId, Object.freeze({ before, approver }));
+    throw error;
+  }
+  if (
+    newlySigned(before, after).length === 0 ||
+    approvalAttribution(before, after, approver) === "ok"
+  ) {
+    throw error;
+  }
+  return refuseMisattributedWalletApproval(ctx, intentId, after, subject);
+}
+
+/**
+ * Before an approval of a pending signers or change intent is relayed (`record`, the intent as read just now), so
+ * nothing is counted on top of a misattributed approval this process knows of:
+ *
+ * - an approval whose answer was lost and whose intent could not be read again
+ *   ({@link attributeLostWalletApproval}) is attributed now, against `record`: the members newly signed since must be
+ *   nobody or exactly the member it named. Anyone else (including another member's approval counted meanwhile, which
+ *   cannot be told apart: fail safe) refuses the change ({@link refuseMisattributedWalletApproval});
+ * - a misattributed approval this process could not reject: the reject is tried again and the approval refused.
+ *
+ * In-process only: this SDK keeps no durable record of who approved a signers or change intent, and members may
+ * approve at Privy directly, so a member Privy shows as signed is not otherwise required to be one this process
+ * relayed. Another process does not know of these approvals; the lost approval's error (outcome `unknown`) tells the
+ * app to read the change again, and reject it when in doubt.
+ */
+export async function refuseUncheckedApproval(
   ctx: Pick<SignersContext, "spec" | "adapter">,
   record: PrivyIntentRecord,
   subject: "signers change" | "change",
 ): Promise<void> {
+  const unattributed = unattributedApprovals.get(record.intentId);
+  if (unattributed !== undefined) {
+    unattributedApprovals.delete(record.intentId);
+    if (
+      newlySigned(unattributed.before, record).length > 0 &&
+      approvalAttribution(
+        unattributed.before,
+        record,
+        unattributed.approver,
+      ) === "mismatch"
+    ) {
+      await refuseMisattributedWalletApproval(
+        ctx,
+        record.intentId,
+        record,
+        subject,
+      );
+    }
+  }
   if (!unrejectedMismatches.has(record.intentId)) return;
   await refuseMisattributedWalletApproval(
     ctx,

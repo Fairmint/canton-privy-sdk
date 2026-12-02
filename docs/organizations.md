@@ -412,6 +412,17 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
     already been applied, and the SDK can only report it (`intentStatus: "executed"`, outcome `unknown`). This is the
     residual limitation: review the signers, and use token approvals where the hook must bind the final approver of a
     change.
+    When Privy's answer is lost (a failure, an unparsable answer, or the caller's abort once the request may have
+    left), the SDK reads the intent again, detached from the caller's signal, and attributes the approval the same
+    way: nobody or exactly the named member newly counted throws the lost answer (outcome `unknown`), anyone else
+    rejects a still-pending intent (`APPROVAL_ATTRIBUTION_MISMATCH`). When that read fails too, the approval is
+    refused with outcome `unknown`, and the server process remembers the intent as read before it: the next approval
+    of the intent through that process first compares it with the intent as read then, and on any other member newly
+    signed (including one who approved through another instance or at Privy meanwhile, which cannot be told apart:
+    fail safe) rejects the intent and refuses. The SDK keeps no durable record of who approved a signers or change
+    intent, and members may approve at Privy directly, so it cannot require every signed member to be one it relayed;
+    another process does not know of an unattributed approval, so after an `unknown` outcome that the SDK could not
+    attribute, reject the change when in doubt and propose it again.
 - `{ kind: "authorization-key" }`: decide who may use the app's key.
 
 For a user approval, check the member is the caller. A member approves once: naming a member who already signed is

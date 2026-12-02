@@ -12,6 +12,7 @@ import { requireWalletKind } from "../../provider/seam.js";
 import { assertManagedWallet } from "../managed/records.js";
 import type {
   ManagedWalletConfig,
+  PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
   PrivyKeyQuorumUpdateIntentRecord,
@@ -32,8 +33,9 @@ import {
   hookApprover,
   readSignersApproval,
   readSignersIntent,
+  attributeLostWalletApproval,
   refuseMisattributedWalletApproval,
-  refuseUnrejectedMismatch,
+  refuseUncheckedApproval,
   requireFoundWallet,
   sameQuorum,
   signersStatus,
@@ -324,7 +326,7 @@ export async function approveCantonPrivyOrganizationSigners(
   const record = await serializeApproval(ticket.intentId, async () => {
     const current = await readSignersIntent(ctx, ticket, signal);
     if (current.status !== "pending") return current;
-    await refuseUnrejectedMismatch(ctx, current, "signers change");
+    await refuseUncheckedApproval(ctx, current, "signers change");
     return countSignersApproval(ctx, ticket, approval, current, signal);
   });
   return signersStatus(ctx, ticket, record, signal);
@@ -368,23 +370,38 @@ async function countSignersApproval(
     }
     approver = { authorizationKeyRef: resolved.authorizationKeyRef };
   }
-  const record = await authorizeAtPrivy(signal, "wallet", async () => {
-    const answer = await callIntentAdapter(
-      () =>
-        ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
-          intentId: ticket.intentId,
-          ...approver,
-          ...(signal ? { signal } : {}),
-        }),
-      signal,
-      "Privy could not record the approval.",
-      "wallet",
+  let record: PrivyIntentRecord;
+  try {
+    record = await authorizeAtPrivy(signal, "wallet", async () => {
+      const answer = await callIntentAdapter(
+        () =>
+          ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
+            intentId: ticket.intentId,
+            ...approver,
+            ...(signal ? { signal } : {}),
+          }),
+        signal,
+        "Privy could not record the approval.",
+        "wallet",
+      );
+      if (!("authorizationKey" in approval)) {
+        assertApproverSigned(answer, approval.approver, "wallet");
+      }
+      return answer;
+    });
+  } catch (error) {
+    // The answer is lost: Privy may have counted the approval all the same. Attributed from a fresh read.
+    if ("authorizationKey" in approval) throw error;
+    return attributeLostWalletApproval(
+      ctx,
+      ticket.intentId,
+      current,
+      approval.approver,
+      () => readSignersIntent(ctx, ticket, undefined),
+      error,
+      "signers change",
     );
-    if (!("authorizationKey" in approval)) {
-      assertApproverSigned(answer, approval.approver, "wallet");
-    }
-    return answer;
-  });
+  }
   if (
     !("authorizationKey" in approval) &&
     approvalAttribution(current, record, approval.approver) === "mismatch"

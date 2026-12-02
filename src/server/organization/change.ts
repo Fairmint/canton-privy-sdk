@@ -66,8 +66,9 @@ import {
   organizationSpec,
   hookApprover,
   readSignersApproval,
+  attributeLostWalletApproval,
   refuseMisattributedWalletApproval,
-  refuseUnrejectedMismatch,
+  refuseUncheckedApproval,
   requireFoundWallet,
   sameQuorum,
   supersedeIntents,
@@ -334,7 +335,7 @@ export async function approveCantonPrivyOrganizationChange(
     ) {
       return current;
     }
-    await refuseUnrejectedMismatch(ctx, current, "change");
+    await refuseUncheckedApproval(ctx, current, "change");
     return countChangeApproval(ctx, ticket, approval, current, signal);
   });
   return changeStatus(ctx, ticket, record, signal);
@@ -376,23 +377,38 @@ async function countChangeApproval(
     }
     approver = { authorizationKeyRef: resolved.authorizationKeyRef };
   }
-  const record = await authorizeAtPrivy(signal, "wallet", async () => {
-    const answer = await callIntentAdapter(
-      () =>
-        ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
-          intentId: ticket.intentId,
-          ...approver,
-          ...(signal ? { signal } : {}),
-        }),
-      signal,
-      "Privy could not record the approval.",
-      "wallet",
+  let record: PrivyIntentRecord;
+  try {
+    record = await authorizeAtPrivy(signal, "wallet", async () => {
+      const answer = await callIntentAdapter(
+        () =>
+          ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
+            intentId: ticket.intentId,
+            ...approver,
+            ...(signal ? { signal } : {}),
+          }),
+        signal,
+        "Privy could not record the approval.",
+        "wallet",
+      );
+      if (!("authorizationKey" in approval)) {
+        assertApproverSigned(answer, approval.approver, "wallet");
+      }
+      return answer;
+    });
+  } catch (error) {
+    // The answer is lost: Privy may have counted the approval all the same. Attributed from a fresh read.
+    if ("authorizationKey" in approval) throw error;
+    return attributeLostWalletApproval(
+      ctx,
+      ticket.intentId,
+      current,
+      approval.approver,
+      () => readChangeIntent(ctx, ticket, undefined),
+      error,
+      "change",
     );
-    if (!("authorizationKey" in approval)) {
-      assertApproverSigned(answer, approval.approver, "wallet");
-    }
-    return answer;
-  });
+  }
   if (
     !("authorizationKey" in approval) &&
     approvalAttribution(current, record, approval.approver) === "mismatch"

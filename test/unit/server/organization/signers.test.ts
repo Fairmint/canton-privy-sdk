@@ -878,6 +878,175 @@ describe("whose approval Privy counted", () => {
   });
 });
 
+describe("a signature approval whose answer is lost", () => {
+  /**
+   * Privy counts the approval, then the answer is lost: `after` runs once Privy counted it (an abort, a failing read),
+   * and the call fails as `failure` says.
+   */
+  function loseAnswer(
+    env: SignersEnv,
+    failure: "lost" | "unparsable" | "abort",
+    after: () => void = () => undefined,
+    controller?: AbortController,
+  ) {
+    const real = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(
+      async (request) => {
+        const counted = await real(request);
+        after();
+        if (failure === "unparsable") {
+          return { ...counted, status: "nonsense" } as never;
+        }
+        if (failure === "abort") {
+          controller!.abort();
+          return new Promise<never>(() => undefined);
+        }
+        throw new Error("socket hang up");
+      },
+    );
+  }
+
+  function signed(env: SignersEnv, intentId: string): readonly string[] {
+    return [...(env.privy.intents.get(intentId)?.signers ?? [])];
+  }
+
+  for (const failure of ["lost", "unparsable", "abort"] as const) {
+    it(`reads the intent again and refuses another member's signature Privy counted (${failure})`, async () => {
+      const env = await signersSetup();
+      const ticket = await propose(env);
+      const timestamp = env.now();
+      // Alice is named, but the signature is Bob's.
+      const bobs = fakeApprovalSignature(BOB, ticket.intentId, timestamp);
+      const controller = new AbortController();
+      loseAnswer(env, failure, undefined, controller);
+      const error: unknown = await approveCantonPrivyOrganizationSigners({
+        ...env.signers(),
+        ticket,
+        approval: { userId: ALICE, signature: bobs, timestamp },
+        ...(failure === "abort" ? { signal: controller.signal } : {}),
+      }).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: "APPROVAL_ATTRIBUTION_MISMATCH",
+        phase: "wallet",
+        outcome: "not-submitted",
+        safeContext: {
+          intentId: ticket.intentId,
+          intentStatus: "rejected",
+          rejected: true,
+        },
+      });
+      expect(JSON.stringify(error) + String(error)).not.toContain(bobs);
+      expect(
+        JSON.stringify((error as { safeContext: unknown }).safeContext),
+      ).not.toMatch(/alice|bob/u);
+      // Read again and rejected detached from the caller's (aborted) signal.
+      expect(
+        env.privy.adapter.getIntent.mock.calls.at(-1)?.[0],
+      ).not.toHaveProperty("signal");
+      expect(env.privy.adapter.rejectIntent.mock.calls.at(-1)?.[0]).toEqual({
+        intentId: ticket.intentId,
+      });
+      expect(env.privy.intents.get(ticket.intentId)?.status).toBe("rejected");
+      // A later approval of the named member can never meet the threshold on top of Bob's.
+      await expect(approve(env, ticket, ALICE)).rejects.toMatchObject({
+        code: "USER_REJECTED",
+      });
+      expect(env.privy.quorum()).toEqual(env.quorum);
+    });
+  }
+
+  it("throws the lost answer (outcome unknown) when Privy counted the named member, and the change goes on", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    const timestamp = env.now();
+    loseAnswer(env, "lost");
+    await expect(
+      approveCantonPrivyOrganizationSigners({
+        ...env.signers(),
+        ticket,
+        approval: {
+          userId: ALICE,
+          signature: fakeApprovalSignature(ALICE, ticket.intentId, timestamp),
+          timestamp,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "PRIVY_UNAVAILABLE", outcome: "unknown" });
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    expect(signed(env, ticket.intentId)).toEqual([ALICE]);
+    await expect(approve(env, ticket, CAROL)).resolves.toMatchObject({
+      status: "executed",
+    });
+  });
+
+  it("refuses with an unknown outcome when the intent cannot be read again, and attributes it before the next approval", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    const timestamp = env.now();
+    const bobs = fakeApprovalSignature(BOB, ticket.intentId, timestamp);
+    loseAnswer(env, "lost", () => {
+      env.privy.adapter.getIntent.mockRejectedValueOnce(new Error("503"));
+    });
+    const error: unknown = await approveCantonPrivyOrganizationSigners({
+      ...env.signers(),
+      ticket,
+      approval: { userId: ALICE, signature: bobs, timestamp },
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "PRIVY_UNAVAILABLE",
+      outcome: "unknown",
+    });
+    expect(JSON.stringify(error) + String(error)).not.toContain(bobs);
+    // Bob's signature is counted at Privy and unattributed: the named member's own approval is not counted on top of it.
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("pending");
+    const counted = env.privy.adapter.authorizeIntent.mock.calls.length;
+    const refused: unknown = await approve(env, ticket, ALICE).catch(
+      (caught: unknown) => caught,
+    );
+    expect(refused).toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { intentStatus: "rejected", rejected: true },
+    });
+    expect(JSON.stringify(refused) + String(refused)).not.toContain(
+      JWTS[ALICE],
+    );
+    expect(env.privy.adapter.authorizeIntent.mock.calls.length).toBe(counted);
+    expect(env.privy.quorum()).toEqual(env.quorum);
+  });
+
+  it("lets the next approval through once the unread approval turns out to be the named member's, or nobody's", async () => {
+    for (const signer of [ALICE, undefined]) {
+      const env = await signersSetup();
+      const ticket = await propose(env);
+      const timestamp = env.now();
+      const real = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+      env.privy.adapter.authorizeIntent.mockImplementationOnce(
+        async (request) => {
+          if (signer !== undefined) await real(request);
+          env.privy.adapter.getIntent.mockRejectedValueOnce(new Error("503"));
+          throw new Error("socket hang up");
+        },
+      );
+      await expect(
+        approveCantonPrivyOrganizationSigners({
+          ...env.signers(),
+          ticket,
+          approval: {
+            userId: ALICE,
+            signature: fakeApprovalSignature(ALICE, ticket.intentId, timestamp),
+            timestamp,
+          },
+        }),
+      ).rejects.toMatchObject({ outcome: "unknown" });
+      const next = signer === undefined ? ALICE : CAROL;
+      await expect(approve(env, ticket, next)).resolves.toMatchObject({
+        status: signer === undefined ? "pending" : "executed",
+      });
+      expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe("resumeCantonPrivyOrganizationSigners", () => {
   /** Approves the change at Privy directly (as members could in Privy's dashboard). */
   async function executeAtPrivy(

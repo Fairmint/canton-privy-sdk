@@ -19,6 +19,7 @@ import {
   HOUR,
   JWTS,
   NOW,
+  fakeApprovalSignature,
   setup,
   type Auth,
   type OrganizationEnv,
@@ -954,5 +955,126 @@ describe("organization changes: listing, sweep and recovery", () => {
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
     expect(env.privy.adapter.createChangeIntent).not.toHaveBeenCalled();
+  });
+});
+
+describe("organization changes: a signature approval whose answer is lost", () => {
+  const change: CantonPrivyOrganizationChange = {
+    type: "additionalSigners",
+    signers: [BACKUP],
+  };
+
+  /** Privy counts the approval, `after` runs, then the call fails as `failure` says. */
+  function loseAnswer(
+    env: OrganizationEnv,
+    failure: "lost" | "abort",
+    after: () => void = () => undefined,
+    controller?: AbortController,
+  ) {
+    const real = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(
+      async (request) => {
+        await real(request);
+        after();
+        if (failure === "abort") {
+          controller!.abort();
+          return new Promise<never>(() => undefined);
+        }
+        throw new Error("socket hang up");
+      },
+    );
+  }
+
+  for (const failure of ["lost", "abort"] as const) {
+    it(`reads the intent again and rejects the change when Privy counted another member's signature (${failure})`, async () => {
+      const env = await setupChanges();
+      const ticket = await propose(env, change);
+      const timestamp = env.now();
+      // Alice is named, but the signature is Bob's.
+      const bobs = fakeApprovalSignature(BOB, ticket.intentId, timestamp);
+      const controller = new AbortController();
+      loseAnswer(env, failure, undefined, controller);
+      const org = orgFor(env, { actor: () => true });
+      const error: unknown = await org
+        .approve(
+          ticket,
+          { userId: ALICE, signature: bobs, timestamp },
+          failure === "abort" ? { signal: controller.signal } : undefined,
+        )
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: "APPROVAL_ATTRIBUTION_MISMATCH",
+        outcome: "not-submitted",
+        safeContext: {
+          intentId: ticket.intentId,
+          intentStatus: "rejected",
+          rejected: true,
+        },
+      });
+      expect(JSON.stringify(error) + String(error)).not.toContain(bobs);
+      expect(
+        JSON.stringify((error as { safeContext: unknown }).safeContext),
+      ).not.toMatch(/alice|bob/u);
+      expect(env.privy.adapter.rejectIntent.mock.calls.at(-1)?.[0]).toEqual({
+        intentId: ticket.intentId,
+      });
+      expect(env.privy.intents.get(ticket.intentId)?.status).toBe("rejected");
+      // Alice's own approval can no longer meet the threshold on top of Bob's.
+      await expect(
+        orgFor(env, { actor: () => true }).approve(ticket, approveAs(ALICE)),
+      ).resolves.toMatchObject({ state: "rejected" });
+      expect(env.privy.intents.get(ticket.intentId)?.signers.has(ALICE)).toBe(
+        false,
+      );
+    });
+  }
+
+  it("refuses with an unknown outcome when the intent cannot be read again, and attributes it before the next approval", async () => {
+    const env = await setupChanges();
+    const ticket = await propose(env, change);
+    const timestamp = env.now();
+    const bobs = fakeApprovalSignature(BOB, ticket.intentId, timestamp);
+    loseAnswer(env, "lost", () => {
+      env.privy.adapter.getIntent.mockRejectedValueOnce(new Error("503"));
+    });
+    const error: unknown = await orgFor(env, { actor: () => true })
+      .approve(ticket, { userId: ALICE, signature: bobs, timestamp })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ outcome: "unknown" });
+    expect(error).not.toMatchObject({ code: "APPROVAL_ATTRIBUTION_MISMATCH" });
+    expect(JSON.stringify(error) + String(error)).not.toContain(bobs);
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("pending");
+    const counted = env.privy.adapter.authorizeIntent.mock.calls.length;
+    const refused: unknown = await orgFor(env, { actor: () => true })
+      .approve(ticket, approveAs(ALICE))
+      .catch((caught: unknown) => caught);
+    expect(refused).toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { intentStatus: "rejected", rejected: true },
+    });
+    expect(JSON.stringify(refused) + String(refused)).not.toContain(
+      JWTS[ALICE],
+    );
+    expect(env.privy.adapter.authorizeIntent.mock.calls.length).toBe(counted);
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("rejected");
+  });
+
+  it("throws the lost answer (outcome unknown) when Privy counted the named member, and the change goes on", async () => {
+    const env = await setupChanges();
+    const ticket = await propose(env, change);
+    const timestamp = env.now();
+    loseAnswer(env, "lost");
+    await expect(
+      orgFor(env, { actor: () => true }).approve(ticket, {
+        userId: ALICE,
+        signature: fakeApprovalSignature(ALICE, ticket.intentId, timestamp),
+        timestamp,
+      }),
+    ).rejects.toMatchObject({ outcome: "unknown" });
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    await expect(
+      orgFor(env, { actor: () => true }).approve(ticket, approveAs(CAROL)),
+    ).resolves.toMatchObject({ state: "executed", kind: "change" });
   });
 });

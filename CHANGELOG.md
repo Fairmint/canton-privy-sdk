@@ -352,6 +352,12 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   safe; docs say to route one organization's approvals to one instance or queue them). Docs:
   relaying a member's access token hands the server raw-sign power over all of that member's Canton wallets (Privy's
   only other gate is an `Origin` header): prefer signatures.
+- A signature approval of a signers or wallet/policy change whose Privy answer is lost (a failure, an unparsable answer
+  or the caller's abort) is now attributed too: the SDK reads the intent again, detached from the caller's signal, and
+  on a mismatch rejects it while pending (`APPROVAL_ATTRIBUTION_MISMATCH`). Before, only an answered approval was
+  checked, so a later approval of the named member could meet the threshold on top of another member's signature. When
+  the intent cannot be read again, the approval is refused with outcome `unknown` and remembered per process: the next
+  approval of the intent through that process attributes it first and refuses (rejecting the intent) on a mismatch.
 - Webhooks and the sweep (ENG-2969): `resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a verified
   delivery or a listed intent, re-reading the intent from Privy, idempotent through the replay claim (others answer
   `{ state: "claimed" }`). `listIntents({ status?, pendingMemberId?, cursor?, includeSuperseded? })` pages the
