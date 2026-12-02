@@ -464,7 +464,9 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
     that approval met the threshold: Privy's signature comes back to the SDK, which never submits it. Outcome
     `not-submitted`, also when the close failed (`closed: false`: the undecided hold keeps the operation from
     executing until it expires); `unknown` only when the operation had already been closed or submitted before the
-    hold. A hold the SDK could not decide (Privy's answer lost and the intent unreadable) keeps the operation from
+    hold. Until an aborted approval's request settled and its hold was decided, no other approval of the intent
+    through that server process starts (see the serialization below). A hold the SDK could not decide (Privy's
+    answer lost and the intent unreadable) keeps the operation from
     executing until it expires: propose it again. Signature approvals of a transaction or party need the replay
     store's `isClaimed` (the in-memory store has it); without it they are refused before relay, outcome
     `not-submitted`, and token approvals still work. A member may relay 4 signature approvals per operation;
@@ -487,10 +489,14 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
     through this process; an approval counted meanwhile through another instance or at Privy directly can still make a
     relayed signature the final one, which the SDK then reports (`intentStatus: "executed"`, outcome `unknown`).
     Route the approvals of one organization to a single instance, as below, to close that race too.
-    When Privy's answer is lost (a failure, an unparsable answer, or the caller's abort once the request may have
-    left), the SDK reads the intent again, detached from the caller's signal, and attributes the approval the same
-    way: nobody or exactly the named member newly counted throws the lost answer (outcome `unknown`), anyone else
-    rejects a still-pending intent (`APPROVAL_ATTRIBUTION_MISMATCH`). When that read fails too, the approval is
+    When Privy's answer is lost (a failure or an unparsable answer), the SDK reads the intent again, detached from
+    the caller's signal, and attributes the approval the same way: nobody or exactly the named member newly counted
+    throws the lost answer (outcome `unknown`), anyone else rejects a still-pending intent
+    (`APPROVAL_ATTRIBUTION_MISMATCH`). A signature approval's request is not given the caller's signal: when the
+    caller aborts while it is still at Privy, the abort is thrown at once (outcome `unknown`), and the read and
+    attribution run in the background only once the request settled, never before (a read showing nobody new while
+    Privy may still count the signature proves nothing). Until then the approval is remembered as unattributed, and
+    no other approval of the intent through that server process starts. When that read fails too, the approval is
     refused with outcome `unknown`, and the server process remembers the intent as read before it: the next approval
     of the intent through that process first compares it with the intent as read then, and on any other member newly
     signed (including one who approved through another instance or at Privy meanwhile, which cannot be told apart:
@@ -502,7 +508,14 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
 
 For a user approval, check the member is the caller. A member approves once: naming a member who already signed is
 `STATE_CONFLICT` before Privy is asked. Approvals of one intent are serialized in each server process, so the
-before-and-after comparison sees only this approval. They are not serialized across processes or instances: two
+before-and-after comparison sees only this approval. A signature approval whose caller aborted while its request was
+still at Privy keeps that serialization held (the caller still gets its abort at once) until the request settled and
+the approval was attributed (the hold decided, or the mismatch handled), so another member's approval is never counted
+in between: a correct late signature is not closed as misattributed, and a misattributed one is never applied
+unreported. The wait is bounded by the signature's validity: Privy refuses a signature more than 5 minutes from its
+`timestamp`, so a request that never settles holds the intent's approvals only until `timestamp` plus 6 minutes (a
+minute for clock skew), and the attribution after it for at most one more minute; then it is attributed from a fresh
+read and the next approval runs. They are not serialized across processes or instances: two
 approvals of one intent racing on different instances (whether by mistake or by a member approving at the same moment
 on purpose) can show two new members, and a signature approval that sees two is refused as a mismatch (fail safe). The
 proposal is then rejected at Privy, or, once the threshold was met, closed for good: a transaction both members

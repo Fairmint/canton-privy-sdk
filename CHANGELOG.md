@@ -401,6 +401,15 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   releases its hold on a read that shows nobody new: the held approval's request is not given the caller's signal, the
   abort is thrown at once, and the hold is decided only once the request settled (in the background), so an approval
   Privy counts late is still attributed and a misattributed one never executes.
+- An aborted signature approval whose request is still at Privy now keeps the intent's per-process serialization held
+  until the request settled and the approval was attributed (transaction, party, signers and change). Before, the abort
+  released it at once: another member's approval through the same process could be counted in between, so a correct
+  late signature closed a valid transaction or party as misattributed (two new members), or a misattributed signature
+  on a signers or wallet/policy change was applied unreported once another member's token met the threshold. Signers
+  and change signature approvals no longer pass the caller's signal to Privy either, and their lost-answer read waits
+  for the request too (the approval is remembered as unattributed until then). The wait is bounded by the signature's
+  validity: Privy refuses it more than 5 minutes from its timestamp, so a request that never settles holds the barrier
+  until its timestamp plus 6 minutes (a minute of skew), plus at most a minute for the attribution itself.
 - A raw organization submission (and a ticket carrying one, at `status` and `approve`) is refused with
   `SUBMISSION_MISMATCH` when a command names a token template or choice in a form the SDK does not read (its template
   by package ID, or an argument of another shape), alone or among other commands. Before, only a command the token

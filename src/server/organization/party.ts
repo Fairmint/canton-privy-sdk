@@ -372,7 +372,7 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
     );
     // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
     // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
-    const record = await serializeApproval(ticket.intentId, async () => {
+    const record = await serializeApproval(ticket.intentId, async (retain) => {
       const current = await readIntent(org, ticket, options.signal);
       if (current.status !== "pending") return current;
       assertApproverUnsigned(current, approver.approver);
@@ -383,6 +383,7 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
         current,
         "party",
         options.signal,
+        retain,
       );
     });
     return organizationPartyStatus(org, ticket, record, options.signal);

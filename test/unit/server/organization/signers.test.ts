@@ -1077,6 +1077,37 @@ describe("a signature approval that could apply the change", () => {
   });
 });
 
+/** An `authorizeIntent` that waits for `release()` before Privy counts the approval, as a slow request does. */
+function slowAuthorize(env: OrganizationEnv) {
+  const original = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let input: unknown;
+  env.privy.adapter.authorizeIntent.mockImplementationOnce(async (given) => {
+    input = given;
+    await gate;
+    return original(given);
+  });
+  return { release, input: () => input };
+}
+
+/** Whether `promise` settled within a few event-loop turns. */
+async function settledSoon(promise: Promise<unknown>): Promise<boolean> {
+  let done = false;
+  void promise.then(
+    () => {
+      done = true;
+    },
+    () => {
+      done = true;
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return done;
+}
+
 describe("a signature approval whose answer is lost", () => {
   /**
    * Privy counts the approval, then the answer is lost: `after` runs once Privy counted it (an abort, a failing read),
@@ -1097,8 +1128,10 @@ describe("a signature approval whose answer is lost", () => {
           return { ...counted, status: "nonsense" } as never;
         }
         if (failure === "abort") {
+          // The caller aborts while the request is still in flight; it settles (counted) a moment later.
           controller!.abort();
-          return new Promise<never>(() => undefined);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return counted;
         }
         throw new Error("socket hang up");
       },
@@ -1124,20 +1157,33 @@ describe("a signature approval whose answer is lost", () => {
         approval: { userId: ALICE, signature: bobs, timestamp },
         ...(failure === "abort" ? { signal: controller.signal } : {}),
       }).catch((caught: unknown) => caught);
-      expect(error).toMatchObject({
-        code: "APPROVAL_ATTRIBUTION_MISMATCH",
-        phase: "wallet",
-        outcome: "not-submitted",
-        safeContext: {
-          intentId: ticket.intentId,
-          intentStatus: "rejected",
-          rejected: true,
-        },
-      });
+      if (failure === "abort") {
+        // The abort is thrown at once; the attribution runs once the request settled, in the background.
+        expect(error).toMatchObject({
+          code: "SIGNING_ABORTED",
+          outcome: "unknown",
+        });
+        await vi.waitFor(() =>
+          expect(env.privy.intents.get(ticket.intentId)?.status).toBe(
+            "rejected",
+          ),
+        );
+      } else {
+        expect(error).toMatchObject({
+          code: "APPROVAL_ATTRIBUTION_MISMATCH",
+          phase: "wallet",
+          outcome: "not-submitted",
+          safeContext: {
+            intentId: ticket.intentId,
+            intentStatus: "rejected",
+            rejected: true,
+          },
+        });
+        expect(
+          JSON.stringify((error as { safeContext: unknown }).safeContext),
+        ).not.toMatch(/alice|bob/u);
+      }
       expect(JSON.stringify(error) + String(error)).not.toContain(bobs);
-      expect(
-        JSON.stringify((error as { safeContext: unknown }).safeContext),
-      ).not.toMatch(/alice|bob/u);
       // Read again and rejected detached from the caller's (aborted) signal.
       expect(
         env.privy.adapter.getIntent.mock.calls.at(-1)?.[0],
@@ -1242,6 +1288,120 @@ describe("a signature approval whose answer is lost", () => {
         status: signer === undefined ? "pending" : "executed",
       });
       expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("a signature approval aborted while its request is in flight", () => {
+  it("keeps the next approval waiting until the request settled and was attributed: a misattributed signature is refused, nothing applied", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    const timestamp = env.now();
+    // Alice is named, but the signature is Bob's; the request is slow to reach Privy.
+    const bobs = fakeApprovalSignature(BOB, ticket.intentId, timestamp);
+    const slow = slowAuthorize(env);
+    const controller = new AbortController();
+    const approving = approveCantonPrivyOrganizationSigners({
+      ...env.signers(),
+      ticket,
+      approval: { userId: ALICE, signature: bobs, timestamp },
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(slow.input()).toBeDefined());
+    // An attributed signature approval's request is never given the caller's signal.
+    expect(slow.input()).not.toHaveProperty("signal");
+    controller.abort();
+    await expect(approving).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      outcome: "unknown",
+    });
+    // Carol's token approval in the same process waits: it is not counted while Bob's request may still count.
+    const calls = env.privy.adapter.authorizeIntent.mock.calls.length;
+    const carols = approve(env, ticket, CAROL);
+    expect(await settledSoon(carols)).toBe(false);
+    expect(env.privy.adapter.authorizeIntent.mock.calls.length).toBe(calls);
+    // Privy counts Bob (named as Alice): the mismatch is found, the change rejected, and Carol's approval finds it so.
+    slow.release();
+    await expect(carols).rejects.toMatchObject({ code: "USER_REJECTED" });
+    expect(env.privy.adapter.rejectIntent.mock.calls.at(-1)?.[0]).toEqual({
+      intentId: ticket.intentId,
+    });
+    const intent = env.privy.intents.get(ticket.intentId);
+    expect(intent?.status).toBe("rejected");
+    expect(intent?.signers.has(CAROL)).toBe(false);
+    expect(env.privy.quorum()).toEqual(env.quorum);
+  });
+
+  it("lets the next approval through once the aborted request counted exactly the named member", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    const timestamp = env.now();
+    const slow = slowAuthorize(env);
+    const controller = new AbortController();
+    const approving = approveCantonPrivyOrganizationSigners({
+      ...env.signers(),
+      ticket,
+      approval: {
+        userId: ALICE,
+        signature: fakeApprovalSignature(ALICE, ticket.intentId, timestamp),
+        timestamp,
+      },
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(slow.input()).toBeDefined());
+    controller.abort();
+    await expect(approving).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    const carols = approve(env, ticket, CAROL);
+    expect(await settledSoon(carols)).toBe(false);
+    slow.release();
+    await expect(carols).resolves.toMatchObject({
+      status: "executed",
+      keyQuorum: target(env, REPLACE_BOB),
+    });
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+  });
+
+  it("releases the barrier once Privy can no longer count the signature, when the request never settles", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    const timestamp = env.now();
+    let input: unknown;
+    env.privy.adapter.authorizeIntent.mockImplementationOnce((given) => {
+      input = given;
+      return new Promise<never>(() => undefined);
+    });
+    const controller = new AbortController();
+    const approving = approveCantonPrivyOrganizationSigners({
+      ...env.signers(),
+      ticket,
+      approval: {
+        userId: ALICE,
+        signature: fakeApprovalSignature(ALICE, ticket.intentId, timestamp),
+        timestamp,
+      },
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(input).toBeDefined());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      controller.abort();
+      await expect(approving).rejects.toMatchObject({
+        code: "SIGNING_ABORTED",
+      });
+      let done = false;
+      const carols = approve(env, ticket, CAROL).finally(() => {
+        done = true;
+      });
+      // Privy's 5-minute window from the signature's timestamp, plus a minute of skew: still held just before it.
+      await vi.advanceTimersByTimeAsync(6 * 60_000 - 1_000);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(carols).resolves.toMatchObject({
+        status: "pending",
+        signed: 1,
+      });
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

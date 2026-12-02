@@ -12,7 +12,6 @@ import { requireWalletKind } from "../../provider/seam.js";
 import { assertManagedWallet } from "../managed/records.js";
 import type {
   ManagedWalletConfig,
-  PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
   PrivyKeyQuorumUpdateIntentRecord,
@@ -22,7 +21,7 @@ import {
   resolveManagedWallet,
   validateKeyQuorumOwner,
 } from "../managed/wallet.js";
-import { authorizeAtPrivy, callIntentAdapter, listIntents } from "./intent.js";
+import { callIntentAdapter, listIntents } from "./intent.js";
 import {
   assertSignersIntentMatches,
   assertSignersWallet,
@@ -33,8 +32,7 @@ import {
   hookApprover,
   readSignersApproval,
   readSignersIntent,
-  attributeLostWalletApproval,
-  refuseMisattributedWalletApproval,
+  authorizeWalletApproval,
   refuseFinalSignatureApproval,
   refuseUncheckedApproval,
   requireFoundWallet,
@@ -44,10 +42,9 @@ import {
 } from "./signers-intent.js";
 import {
   type AdapterApproval,
-  approvalAttribution,
-  assertApproverSigned,
   assertApproverUnsigned,
   bindApprovalCredential,
+  type RetainApproval,
   serializeApproval,
 } from "./approval.js";
 import {
@@ -327,11 +324,11 @@ export async function approveCantonPrivyOrganizationSigners(
     signal,
   );
   // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
-  const record = await serializeApproval(ticket.intentId, async () => {
+  const record = await serializeApproval(ticket.intentId, async (retain) => {
     const current = await readSignersIntent(ctx, ticket, signal);
     if (current.status !== "pending") return current;
     await refuseUncheckedApproval(ctx, current, "signers change");
-    return countSignersApproval(ctx, ticket, approval, current, signal);
+    return countSignersApproval(ctx, ticket, approval, current, signal, retain);
   });
   return signersStatus(ctx, ticket, record, signal);
 }
@@ -343,6 +340,7 @@ async function countSignersApproval(
   approval: ReturnType<typeof readSignersApproval>,
   current: PrivyKeyQuorumUpdateIntentRecord,
   signal: AbortSignal | undefined,
+  retain: RetainApproval,
 ): Promise<PrivyKeyQuorumUpdateIntentRecord> {
   if (!("authorizationKey" in approval)) {
     assertApproverUnsigned(current, approval.approver);
@@ -376,49 +374,16 @@ async function countSignersApproval(
     }
     approver = { authorizationKeyRef: resolved.authorizationKeyRef };
   }
-  let record: PrivyIntentRecord;
-  try {
-    record = await authorizeAtPrivy(signal, "wallet", async () => {
-      const answer = await callIntentAdapter(
-        () =>
-          ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
-            intentId: ticket.intentId,
-            ...approver,
-            ...(signal ? { signal } : {}),
-          }),
-        signal,
-        "Privy could not record the approval.",
-        "wallet",
-      );
-      if (!("authorizationKey" in approval)) {
-        assertApproverSigned(answer, approval.approver, "wallet");
-      }
-      return answer;
-    });
-  } catch (error) {
-    // The answer is lost: Privy may have counted the approval all the same. Attributed from a fresh read.
-    if ("authorizationKey" in approval) throw error;
-    return attributeLostWalletApproval(
-      ctx,
-      ticket.intentId,
-      current,
-      approval.approver,
-      () => readSignersIntent(ctx, ticket, undefined),
-      error,
-      "signers change",
-    );
-  }
-  if (
-    !("authorizationKey" in approval) &&
-    approvalAttribution(current, record, approval.approver) === "mismatch"
-  ) {
-    return refuseMisattributedWalletApproval(
-      ctx,
-      ticket.intentId,
-      record,
-      "signers change",
-    );
-  }
+  const record = await authorizeWalletApproval(ctx, {
+    intentId: ticket.intentId,
+    before: current,
+    approval,
+    adapter: approver,
+    reread: () => readSignersIntent(ctx, ticket, undefined),
+    subject: "signers change",
+    signal,
+    retain,
+  });
   assertSignersIntentMatches(record, ticket);
   return record;
 }

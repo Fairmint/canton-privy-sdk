@@ -34,8 +34,12 @@ import {
   bindApprovalCredential,
   type CantonPrivyOrganizationApproval,
   type CheckedApproval,
+  HELD_ATTRIBUTION_GRACE_MS,
+  heldSignatureBoundMs,
   readOrganizationApproval,
+  type RetainApproval,
   serializeApproval,
+  settledWithin,
 } from "./approval.js";
 
 export type { CantonPrivyOrganizationApproval } from "./approval.js";
@@ -418,7 +422,7 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   );
   // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
   // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
-  const record = await serializeApproval(ticket.intentId, async () => {
+  const record = await serializeApproval(ticket.intentId, async (retain) => {
     const current = await readIntent(org, ticket, options.signal);
     if (current.status !== "pending") return current;
     assertApproverUnsigned(current, approver.approver);
@@ -429,6 +433,7 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
       current,
       "transaction",
       options.signal,
+      retain,
     );
   });
   return organizationStatus(org, ticket, record, options.signal);
@@ -457,8 +462,14 @@ export function readApprover(
  * caller's signal, and decided the same way (nobody new counted releases the hold too), but only once the adapter's
  * request settled: a held approval's request is not given the caller's signal, and when the caller aborts while it is
  * still in flight the abort is thrown at once and the hold is decided in the background after it settled (never
- * before, so an approval Privy counts late is still attributed). If the intent cannot be read, the hold stays and the
- * operation cannot execute until it expires.
+ * before, so an approval Privy counts late is still attributed). That background work is retained on the intent's
+ * serialization barrier (`retain`, {@link serializeApproval}): no other approval of the intent through this process
+ * starts until the request settled and the hold was decided, so two approvals are never counted in between and a
+ * legitimate approval never closes the proposal as misattributed. A request that never settles is waited for only
+ * until Privy can no longer count its signature ({@link heldSignatureBoundMs}: its timestamp plus Privy's 5-minute
+ * window and a minute of skew), then the hold is decided from a fresh read; the decision holds the barrier for at most
+ * {@link HELD_ATTRIBUTION_GRACE_MS} more. If the intent cannot be read, the hold stays and the operation cannot execute
+ * until it expires.
  */
 export async function authorizeIntentFor(
   org: OrganizationContext,
@@ -470,6 +481,7 @@ export async function authorizeIntentFor(
   before: PrivyRawSignIntentRecord,
   kind: CantonPrivyOrganizationOperationKind,
   signal: AbortSignal | undefined,
+  retain: RetainApproval,
 ): Promise<PrivyRawSignIntentRecord> {
   const { approver } = approval;
   const held =
@@ -511,8 +523,13 @@ export async function authorizeIntentFor(
     if (held === undefined) throw error;
     // Decides the hold from a fresh read once the request settled: released when Privy counted exactly the named
     // member or nobody, refused and closed when it counted someone else (that throws), undecided when unreadable.
+    // A request that never settles is waited for only until Privy can no longer count the signature.
+    const bound =
+      "signature" in approval.adapter
+        ? heldSignatureBoundMs(approval.adapter.signature.timestamp, org.now())
+        : 0;
     const decide = async (): Promise<void> => {
-      await inflight;
+      if (inflight !== undefined) await settledWithin(inflight, bound);
       let after: PrivyRawSignIntentRecord;
       try {
         after = await readIntent(org, ticket, undefined);
@@ -532,8 +549,12 @@ export async function authorizeIntentFor(
     };
     if (inflight !== undefined && !settled) {
       // The caller gave up while the request may still be at Privy: the hold is decided only once it settled, in the
-      // background, and the abort is thrown now. Until then nothing can execute or allocate the operation.
-      void decide().catch(() => undefined);
+      // background, and the abort is thrown now. Until then nothing can execute or allocate the operation, and no other
+      // approval of the intent through this process starts (the decision is retained on the serialization barrier).
+      retain(
+        decide().catch(() => undefined),
+        bound + HELD_ATTRIBUTION_GRACE_MS,
+      );
       throw error;
     }
     await decide();

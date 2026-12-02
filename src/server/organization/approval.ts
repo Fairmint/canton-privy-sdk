@@ -34,7 +34,10 @@ import { validateRequiredString } from "../ledger-shared.js";
  *   that could meet it (counted from the intent read just before) is refused before relay (`INVALID_SIGNING_REQUEST`,
  *   outcome `not-submitted`): the final approval of such a change is a token or the app's key, bound to its member
  *   before relay. When Privy's answer is lost, the intent is read again and attributed the same way; a signers or
- *   wallet change it could not read again is attributed before the next approval of it through this process.
+ *   wallet change it could not read again is attributed before the next approval of it through this process. When the
+ *   caller aborts while the signature's request is still at Privy, the abort is thrown at once, and the approval is
+ *   attributed once the request settled; until then no other approval of the intent through this process starts
+ *   ({@link serializeApproval}).
  *
  * Tokens and signatures go to Privy only, never into an error or the actor hook.
  */
@@ -274,30 +277,103 @@ export function approvalAttributionMismatch(
 }
 
 /** Approvals of one intent in flight in this process, chained so each reads the intent after the previous one. */
-const approvalsInFlight = new Map<string, Promise<unknown>>();
+const approvalsInFlight = new Map<string, Promise<void>>();
+
+/**
+ * Keeps the intent's serialization barrier ({@link serializeApproval}) held after the approval's own answer, until
+ * `work` settled or `boundMs` elapsed, whichever is first. An approval calls it (before it returns or throws) for work
+ * it hands to the background: a signature approval's Privy request still in flight when the caller aborted, and the
+ * attribution that has to run once it settled.
+ */
+export type RetainApproval = (work: Promise<unknown>, boundMs: number) => void;
 
 /**
  * Runs one approval of `intentId` after any other approval of it in this process has finished, so the intent read
  * before it and Privy's answer after it differ only by this approval ({@link approvalAttribution}). Approvals through
  * other processes are not serialized (the backend's replay store claims an operation once and holds no lock): a race
  * among them shows more than one new member and is refused as a mismatch, which closes the proposal (documented).
+ *
+ * The caller gets `run`'s answer or failure at once, but the next approval of the intent starts only once `run`
+ * settled and the work it retained (`retain`) settled too, each for at most its bound ({@link heldSignatureBoundMs}):
+ * an aborted signature approval whose request is still at Privy keeps every later approval of the intent through this
+ * process waiting until Privy answered and the approval was attributed, so they are never counted in between. The
+ * barrier is always released: work that never settles holds it only for its bound.
  */
 export async function serializeApproval<T>(
   intentId: string,
-  run: () => Promise<T>,
+  run: (retain: RetainApproval) => Promise<T>,
 ): Promise<T> {
   const previous = approvalsInFlight.get(intentId) ?? Promise.resolve();
-  const current = previous.catch(() => undefined).then(run);
-  const settled = current.catch(() => undefined);
-  approvalsInFlight.set(intentId, settled);
-  try {
-    return await current;
-  } finally {
-    if (approvalsInFlight.get(intentId) === settled) {
+  const retained: Promise<void>[] = [];
+  let open = true;
+  const retain: RetainApproval = (work, boundMs) => {
+    const bounded = settledWithin(work, boundMs);
+    // Retained after the approval settled: too late to hold the barrier, so it runs on its own.
+    if (open) retained.push(bounded);
+  };
+  const current = previous.then(() => run(retain));
+  const barrier = current
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .then(async () => {
+      open = false;
+      await Promise.all(retained);
+    });
+  approvalsInFlight.set(intentId, barrier);
+  void barrier.then(() => {
+    if (approvalsInFlight.get(intentId) === barrier) {
       approvalsInFlight.delete(intentId);
     }
-  }
+  });
+  return current;
 }
+
+/**
+ * Resolves once `work` settled (fulfilled or rejected) or `boundMs` elapsed, whichever is first; never rejects. The
+ * timer does not keep the process alive.
+ */
+export function settledWithin(
+  work: Promise<unknown>,
+  boundMs: number,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer: unknown = setTimeout(resolve, Math.max(0, boundMs));
+    (timer as { unref?: () => void }).unref?.();
+    const done = () => {
+      clearTimeout(timer as ReturnType<typeof setTimeout>);
+      resolve();
+    };
+    work.then(done, done);
+  });
+}
+
+/** Clock skew allowed between this process and Privy when bounding a held signature approval. */
+const SIGNATURE_CLOCK_MARGIN_MS = 60_000;
+
+/**
+ * How long, from `nowMs`, a signature approval made at `timestamp` can still be counted by Privy: Privy refuses a
+ * signature whose request timestamp is more than 5 minutes from its clock
+ * ({@link PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS}), so a request still in flight after `timestamp` plus that window
+ * (and a minute of clock skew) can no longer count. This bounds how long an aborted signature approval's request is
+ * waited for, and so how long it holds the intent's serialization barrier ({@link serializeApproval}).
+ */
+export function heldSignatureBoundMs(timestamp: number, nowMs: number): number {
+  return Math.max(
+    0,
+    timestamp +
+      PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS +
+      SIGNATURE_CLOCK_MARGIN_MS -
+      nowMs,
+  );
+}
+
+/**
+ * How long the attribution of an aborted signature approval (a read of the intent, then the backend's release or close,
+ * or Privy's reject) may hold the intent's serialization barrier once the request settled or its bound elapsed.
+ */
+export const HELD_ATTRIBUTION_GRACE_MS = 60_000;
 
 /**
  * Before Privy is asked to count an approval: the named member must not have signed the intent already (a member
