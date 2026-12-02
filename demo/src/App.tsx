@@ -265,7 +265,8 @@ export function App() {
   );
 
   const handleCreateParty = () => {
-    const partyHint = mode === "browser" ? browserHint : managedHint;
+    // The SDK refuses a hint with surrounding whitespace rather than trimming it: the form trims what the user typed.
+    const partyHint = (mode === "browser" ? browserHint : managedHint).trim();
     void runAction(
       {
         action: "create-party",

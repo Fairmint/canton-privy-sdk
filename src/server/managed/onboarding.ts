@@ -8,6 +8,10 @@ import {
   cantonPublicKeyFingerprint,
   withInputErrors,
 } from "../../internal/keys.js";
+import {
+  hasSurroundingWhitespace,
+  PARTY_HINT_WHITESPACE_MESSAGE,
+} from "../../internal/identifier.js";
 import { runOnboardingCore } from "../../provider/onboarding.js";
 import { requireWalletKind, validateIdentifier } from "../../provider/seam.js";
 import type { CantonPrivyBackend } from "../backend/options.js";
@@ -148,6 +152,13 @@ export function readManagedPartyHint(value: unknown): string {
       "INVALID_SIGNING_REQUEST",
       "input",
       "partyHint is required: the managed party's hint, the part of its party ID before ::.",
+    );
+  }
+  if (hasSurroundingWhitespace(value)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      PARTY_HINT_WHITESPACE_MESSAGE,
     );
   }
   const partyHint = validateIdentifier(value, "partyHint");

@@ -138,6 +138,17 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
 
 ### Protocol and semantics
 
+- **A party hint with leading or trailing whitespace is refused, never trimmed** (`INVALID_SIGNING_REQUEST`, "partyHint
+  must not start or end with whitespace"): in user and managed onboarding and `deriveCantonPrivyPartyId`, which trimmed
+  it before. Trim what the user typed in your form. canton-protocol keeps a hint as given, so the SDK and canton-protocol
+  now derive the same party ID from the same hint, or the SDK refuses it. `validateCantonPrivyPartyHint` no longer trims
+  either (a stray space is `charset`), and the browser session's `create` and `choose` take a hint exactly as given.
+  Whitespace alone is still "partyHint is invalid". Spaces inside a hint are unchanged. A party made elsewhere whose
+  hint has surrounding whitespace is still listed, but the session's `choose` refuses it with the new reason
+  `unsupported-hint` (it does not throw), and `load({ recoverPreferred: true })` does not restore it (the session stays
+  at the party picker).
+- `docs/token-standard.md` no longer names particular registries beyond the two the SDK ships rules for.
+
 - **`@fairmint/canton-protocol` 0.2.0** (was 0.1.0), and the SDK's own copies of what it now provides are gone:
   - no placeholder hashes: a malformed participant hash or multi-hash is left out of canton-protocol's check (its
     `hash` and `multiHash` are optional), so the transaction or topology is still read and bound to the request, then

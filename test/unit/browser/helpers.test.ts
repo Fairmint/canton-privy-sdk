@@ -53,9 +53,10 @@ const elsewhere = {
 };
 
 describe("validateCantonPrivyPartyHint", () => {
-  it("accepts a short new name, trimmed", () => {
+  it("accepts a short new name as given, and refuses one with surrounding whitespace (never trimmed)", () => {
     expect(validateCantonPrivyPartyHint("wallet-2")).toBeNull();
-    expect(validateCantonPrivyPartyHint(" My_Party ")).toBeNull();
+    expect(validateCantonPrivyPartyHint("My_Party")).toBeNull();
+    expect(validateCantonPrivyPartyHint(" My_Party ")).toBe("charset");
     expect(
       validateCantonPrivyPartyHint("x".repeat(MAX_NEW_PARTY_HINT_LENGTH)),
     ).toBeNull();
@@ -73,7 +74,9 @@ describe("validateCantonPrivyPartyHint", () => {
     expect(validateCantonPrivyPartyHint("wallet", ["wallet", "x"])).toBe(
       "taken",
     );
-    expect(validateCantonPrivyPartyHint(" wallet ", ["wallet"])).toBe("taken");
+    expect(validateCantonPrivyPartyHint(" wallet ", ["wallet"])).toBe(
+      "charset",
+    );
   });
 });
 

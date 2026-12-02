@@ -126,8 +126,7 @@ context on DevNet, read through Canton Ops:
 - The factory or offer contract a choice runs on (`AllocationFactory`, `TransferPreapproval`, `ExternalPartyAmuletRules`)
   and holdings the party cannot see are disclosed outside the choice context, so this check cannot confirm them; the
   lists keep them.
-- Other CIP-56 registries active on DevNet, which the default refuses unless the app sets this hook:
-  `WrappedAssets-v01` (V1 transfers) and Fairmint's `EquityTokens` (V2 transfers).
+- Any other CIP-56 registry is refused by default: an app that uses one accepts its templates with this hook.
 
 ## App rules
 

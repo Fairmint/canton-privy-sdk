@@ -305,6 +305,11 @@ export type CantonPrivySessionRefusal =
   | "not-loaded"
   /** `choose(hint)` for a hint none of `parties` has. */
   | "unknown-party"
+  /**
+   * `choose(hint)` for a listed party whose hint starts or ends with whitespace (made by another tool): the SDK never
+   * trims a hint and refuses one with surrounding whitespace, so it does not use that party.
+   */
+  | "unsupported-hint"
   /** `choose(hint)`: the backend answered that the participant does not have the party. Choosing never creates one. */
   | "missing-party"
   /**

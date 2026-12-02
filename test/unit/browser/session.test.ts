@@ -1149,6 +1149,23 @@ describe("load and the returning visit", () => {
     );
   });
 
+  it("does not restore a stored party whose hint has surrounding whitespace: the load succeeds at choose-party", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`spaced ::${k.fingerprint}`],
+      partyPolicy: { storedPartyId: `spaced ::${key.fingerprint}` },
+    });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "choose-party",
+      partyId: null,
+      error: null,
+    });
+    expect(t.purposes).not.toContain("recover-party");
+  });
+
   it("waits for the user when nothing is preferred, and without recoverPreferred", async () => {
     const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
     t.session.update(t.hook());
@@ -1606,6 +1623,20 @@ describe("load and the returning visit", () => {
 });
 
 describe("the party step", () => {
+  it("refuses, without throwing, to choose a listed party whose hint has surrounding whitespace", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`spaced ::${k.fingerprint}`],
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await expect(t.session.choose("spaced ")).resolves.toEqual({
+      status: "refused",
+      reason: "unsupported-hint",
+    });
+  });
+
   it("uses an existing party by its old hint without validating it, and remembers it", async () => {
     const key = await createEd25519Key();
     const oldHint = `fairmint-${"x".repeat(44)}`;
@@ -1621,7 +1652,12 @@ describe("the party step", () => {
       status: "refused",
       reason: "unknown-party",
     });
+    // A hint is never trimmed: the listed hint exactly.
     await expect(t.session.choose(` ${oldHint} `)).resolves.toEqual({
+      status: "refused",
+      reason: "unknown-party",
+    });
+    await expect(t.session.choose(oldHint)).resolves.toEqual({
       status: "done",
     });
     expect(t.session.getSnapshot()).toMatchObject({

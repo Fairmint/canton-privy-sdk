@@ -1,7 +1,11 @@
 /** Wallet kinds, onboarding results, and party hints and IDs. */
 
 import { buildExternalPartyId } from "@fairmint/canton-protocol/party";
-import { normalizeIdentifier } from "../internal/identifier.js";
+import {
+  hasSurroundingWhitespace,
+  normalizeIdentifier,
+  PARTY_HINT_WHITESPACE_MESSAGE,
+} from "../internal/identifier.js";
 import { asInputError, cantonPublicKeyFingerprint } from "../internal/keys.js";
 import { suggestPartyHint } from "../internal/party-hints.js";
 import { CantonPrivyError } from "./errors.js";
@@ -79,12 +83,20 @@ export function suggestCantonPrivyPartyHint(
 
 /**
  * The party ID `partyHint::fingerprint` of a key. The hint is required (a party ID is not derivable from the key alone),
- * and is trimmed and checked exactly as onboarding does, so the ID is the one onboarding with the same hint allocates.
+ * and is checked exactly as onboarding checks it (a hint with leading or trailing whitespace is refused, never trimmed),
+ * so the ID is the one onboarding with the same hint allocates.
  */
 export function deriveCantonPrivyPartyId(
   publicKeyDer: string,
   partyHint: string,
 ): string {
+  if (hasSurroundingWhitespace(partyHint)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      PARTY_HINT_WHITESPACE_MESSAGE,
+    );
+  }
   const hint = normalizeIdentifier(partyHint);
   if (hint === undefined) {
     throw new CantonPrivyError(
