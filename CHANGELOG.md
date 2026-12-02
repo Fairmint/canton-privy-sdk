@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed: archive and key-only key quorums against live Privy
+
+- **`archivePrivyCantonWallet` sends an empty JSON body**: without one Privy answers 415 (seen live on DevNet, as for
+  an intent reject), so no archive went through.
+- **`createPrivyKeyQuorum` omits `user_ids` for a quorum of keys only** (was `user_ids: []`, which Privy answered with
+  400 on DevNet).
+- The test fake Privy now refuses both requests the way DevNet does.
+
 ### Changed: transactions read back through canton-protocol 0.3.1
 
 - **Prepared transactions are read back with `@fairmint/canton-protocol` 0.3.1's `decodePreparedTransaction`** (was

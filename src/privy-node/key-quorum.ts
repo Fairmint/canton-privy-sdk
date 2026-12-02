@@ -89,7 +89,8 @@ export async function createPrivyKeyQuorum(
   }
   try {
     quorum = await client.keyQuorums().create({
-      user_ids: request.userIds,
+      // A key-only quorum omits `user_ids`: its create with `user_ids: []` answered 400 on DevNet.
+      ...(request.userIds.length > 0 ? { user_ids: request.userIds } : {}),
       ...(request.publicKeysDer.length > 0
         ? { public_keys: request.publicKeysDer }
         : {}),
