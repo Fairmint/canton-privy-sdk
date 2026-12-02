@@ -588,6 +588,17 @@ const stableIdCases = [
     prefix: "privy_wallet",
     parts: ["resource-key", "external-id"],
   },
+  {
+    name: "privy user wallet create",
+    prefix: "privy_user_wallet",
+    parts: [
+      "user-id",
+      "signer-id",
+      "policy-id",
+      "archived",
+      "archived-wallet-id",
+    ],
+  },
   { name: "empty part", prefix: "op", parts: [""] },
   { name: "non-ASCII part", prefix: "op", parts: ["ünïcødé", "∑"] },
 ];

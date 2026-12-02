@@ -410,7 +410,8 @@ export function createFakePrivyApi(key: TestKey) {
         }
         const refused = pregenerate(account, body as Record<string, unknown>);
         if (refused) return refused;
-        const created = wallets.at(-1) as Wallet;
+        // Privy replays the response it gave, not the wallet as it is now (an archived one reads unarchived).
+        const created = structuredClone(wallets.at(-1) as Wallet);
         byIdempotencyKey.set(idempotencyKey, created);
         return json(200, created);
       }

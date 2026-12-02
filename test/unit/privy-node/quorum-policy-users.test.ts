@@ -462,7 +462,7 @@ describe("pregenerateCantonPrivyUserWallet", () => {
       owner: { user_id: "did:privy:user1" },
     });
     expect(created?.headers.get("privy-idempotency-key")).toMatch(
-      /^cpsdk-user-canton-wallet-[0-9a-f]{32}$/u,
+      /^privy_user_wallet_[A-Za-z0-9_-]{43}$/u,
     );
     for (const user of [
       { email: "ada@example.com" },
@@ -517,6 +517,41 @@ describe("pregenerateCantonPrivyUserWallet", () => {
       .map((request) => request.headers.get("privy-idempotency-key"));
     expect(keys).toHaveLength(2);
     expect(new Set(keys).size).toBe(2);
+  });
+
+  it("creates a replacement for an archived wallet at once, under a new idempotency key", async () => {
+    const s = await setup();
+    const first = await pregenerateCantonPrivyUserWallet({
+      client: s.client,
+      user: { email: "ada@example.com" },
+    });
+    // Archived; the fake gives every wallet one key, so the archived one gets another address (as a real one has).
+    const archivedWallet = s.api.wallets.find(
+      (wallet) => wallet.id === first.walletId,
+    )!;
+    archivedWallet.archived_at = 1_700_000_000_500;
+    archivedWallet.address = "archived-address";
+    const linked = s.api.accounts
+      .get("did:privy:user1")!
+      .linked_accounts.find((entry) => entry["id"] === first.walletId)!;
+    linked["address"] = "archived-address";
+    const second = await pregenerateCantonPrivyUserWallet({
+      client: s.client,
+      user: { userId: "user1" },
+    });
+    expect(second.walletId).not.toBe(first.walletId);
+    const keys = s.api
+      .calls("POST", /^\/v1\/wallets$/u)
+      .map((request) => request.headers.get("privy-idempotency-key"));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+    // The archived wallet stays among the linked accounts; the listing sets it aside.
+    await expect(
+      pregenerateCantonPrivyUserWallet({
+        client: s.client,
+        user: { userId: "user1" },
+      }),
+    ).resolves.toEqual(second);
   });
 
   it("finds a wallet Privy's listing names though the linked accounts do not", async () => {

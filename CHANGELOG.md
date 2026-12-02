@@ -8,8 +8,11 @@
 { user_id } })`** (with `additional_signers` for a `delegatedSigner`). Privy refuses `wallets` both on user creation
   and on `users().pregenerateWallets` (400 `invalid_data`, seen live on DevNet; its TEE wallet migration guide), so no
   user got a wallet. An unknown email's user is created without wallets first.
-- The creation carries one idempotency key per user, so concurrent calls for one user get the same wallet within
-  Privy's 24-hour window.
+- The creation's idempotency key (`stableId("privy_user_wallet", ...)`, in docs/wire-spec.md and the stable-ID
+  vectors) is derived from the user, the requested signer and override, and the user's archived canton wallets: a
+  retry after a lost answer is the same request at Privy, and a replacement for an archived wallet is a new one at once.
+- The user's wallets are listed with archived ones (`include_archived`): an archived wallet Privy still keeps among the
+  linked accounts is no longer taken for the user's wallet.
 - `PrivyNodeClient`'s `users()` no longer lists `pregenerateWallets`. The test fake Privy refuses wallets on user
   creation and on pregeneration, as DevNet does.
 
