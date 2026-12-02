@@ -57,10 +57,16 @@ export interface PrivyNodeWallets {
     query?: WalletGetParams | null,
     options?: PrivyNodeRequestOptions,
   ): PromiseLike<Wallet>;
-  /** `POST /v1/wallets/:id/archive` (404 for a wallet already archived). */
+  /**
+   * `POST /v1/wallets/:id/archive` (404 for a wallet already archived). Privy answers 415 to a request without a JSON
+   * body (seen live on DevNet), which `@privy-io/node` 0.42 sends unless `options.body` is given; the SDK passes `{}`.
+   */
   archive(
     walletId: string,
-    options?: PrivyNodeRequestOptions,
+    options?: {
+      body?: Readonly<Record<string, never>>;
+      signal?: AbortSignal;
+    },
   ): PromiseLike<Wallet>;
   create(input: PrivyWalletsService.CreateInput): PromiseLike<Wallet>;
   rawSign(

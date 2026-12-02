@@ -139,7 +139,10 @@ export async function archivePrivyCantonWallet(
 
   let archived: unknown;
   try {
-    archived = await options.client.wallets().archive(walletId, requestOptions);
+    // Privy answers 415 to an archive without a JSON body (seen live on DevNet), which `@privy-io/node` 0.42 sends.
+    archived = await options.client
+      .wallets()
+      .archive(walletId, { body: {}, ...(signal ? { signal } : {}) });
   } catch (error) {
     // Privy answers 404 for a wallet already archived: archived meanwhile by another call, read back as such.
     if (privyErrorStatus(error) !== 404) {

@@ -374,6 +374,14 @@ export function createFakePrivyApi(key: TestKey) {
       ) {
         return json(404, { error: "Not found" });
       }
+      // As on DevNet: an archive without a JSON body is 415 (@privy-io/node 0.42 sends none unless given one).
+      if (
+        request.method === "POST" &&
+        (!headers.get("content-type")?.startsWith("application/json") ||
+          body === undefined)
+      ) {
+        return json(415, { error: "Unsupported media type" });
+      }
       if (request.method === "POST") wallet.archived_at = Date.now();
       return json(200, wallet);
     }
@@ -436,12 +444,14 @@ export function createFakePrivyApi(key: TestKey) {
       return json(200, wallet);
     }
     if (request.method === "POST" && request.path === "/v1/key_quorums") {
-      const userIds = body?.user_ids;
+      // As on DevNet: an empty user_ids array is 400; a key-only quorum omits it.
+      const userIds = body?.user_ids ?? [];
       const publicKeys = body?.public_keys ?? [];
       const threshold = body?.authorization_threshold;
       const displayName = body?.display_name;
       if (
         !Array.isArray(userIds) ||
+        (body?.user_ids !== undefined && userIds.length === 0) ||
         !Array.isArray(publicKeys) ||
         typeof threshold !== "number" ||
         threshold < 1 ||
