@@ -45,8 +45,9 @@ Run the checks that match your change. CI runs all of them.
 - **No backward compatibility.** Rename or remove a thing outright. Do not leave an alias, a deprecated name or a
   shim.
 - **Do not hand-edit `src/core/version.ts`.** `npm run build` writes it from `package.json`.
-- **Do not change `version` in `package.json`.** The release owner sets it. Publishing is gated; see
-  `.github/workflows/publish.yml`.
+- **Every merge to `main` publishes.** CI publishes `package.json`'s version when it is new, else the next patch (the
+  next candidate after a release candidate; `.github/workflows/publish.yml`, `scripts/prepare-release.mjs`). Set
+  `version` in `package.json` only for a minor or major release.
 - **Keep entries separate.** The root and `./browser` run in browsers: no Node imports. Optional peers
   (`@fairmint/canton-node-sdk`, `@privy-io/*`) are imported only by the entries that need them.
 - **Strict TypeScript.** No `any`. Avoid `unknown` unless the value really is unknown at that point.
