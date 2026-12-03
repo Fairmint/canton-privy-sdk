@@ -18,11 +18,9 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # Nothing goes public until the owner has cleared the repository's history and visibility: set the repository
-    # variable PUBLIC_RELEASE_APPROVED to "true" (Settings, Secrets and variables, Actions, Variables). The
-    # `npm-public` environment should also require a reviewer's approval.
-    if: github.ref == 'refs/heads/main' && vars.PUBLIC_RELEASE_APPROVED == 'true' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]'))
-    environment: npm-public
+    # Every push to main publishes the package, privately (publishConfig.access "restricted"): package.json's version
+    # when it is new, else the next patch (scripts/prepare-release.mjs).
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]'))
     permissions:
       contents: write
       id-token: write
@@ -77,7 +75,8 @@ jobs:
       - name: Build and check the example DAR
         run: examples/daml/build.sh
 
-      # Publishes via npm Trusted Publisher (OIDC) with provenance; do not set NODE_AUTH_TOKEN here.
+      # Publishes via npm Trusted Publisher (OIDC); do not set NODE_AUTH_TOKEN here. No provenance: npm generates it
+      # only for public source repositories.
       # A stable version (1.0.0) is published as `latest`; a prerelease (1.0.0-rc.1) as `next`, so it never becomes
       # what `npm install` picks.
       - name: Publish to NPM
@@ -90,7 +89,7 @@ jobs:
             TAG=latest
           fi
           echo "Publishing $VERSION with dist-tag $TAG"
-          npm publish --provenance --access public --tag "$TAG"
+          npm publish --tag "$TAG"
 
       - name: Create and push git tag
         if: steps.release.outputs.should_tag == 'true'

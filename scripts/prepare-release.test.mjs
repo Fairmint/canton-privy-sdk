@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assertReleaseTagIntegrity, planRelease } from "./prepare-release.mjs";
+import {
+  assertReleaseTagIntegrity,
+  nextPatch,
+  planRelease,
+} from "./prepare-release.mjs";
 
 test("publishes and tags a new explicit release candidate", () => {
   assert.deepEqual(planRelease("0.1.0-rc.1", ["0.0.24"]), {
@@ -58,34 +62,46 @@ test("promotes an explicit stable release after candidates", () => {
   });
 });
 
-test("skips a release that is already published and tagged", () => {
-  assert.deepEqual(planRelease("0.1.0", ["0.1.0"]), {
-    version: "0.1.0",
-    shouldPublish: false,
-    shouldTag: false,
+test("publishes the next patch when package.json's version is already released", () => {
+  assert.deepEqual(planRelease("0.2.0", ["0.2.0-rc.0", "0.2.0"]), {
+    version: "0.2.1",
+    shouldPublish: true,
+    shouldTag: true,
+  });
+  assert.deepEqual(planRelease("0.2.0", ["0.2.0", "0.2.1", "0.2.2"]), {
+    version: "0.2.3",
+    shouldPublish: true,
+    shouldTag: true,
   });
 });
 
-test("requires an explicit version bump instead of mutating the runner", () => {
-  assert.throws(
-    () => planRelease("0.1.0-rc.1", ["0.1.0-rc.2"]),
-    /set an explicit version newer/u,
-  );
+test("publishes the release a tagged candidate was for, then patches", () => {
+  assert.deepEqual(planRelease("0.1.0-rc.1", ["0.1.0-rc.1", "0.1.0-rc.2"]), {
+    version: "0.1.0",
+    shouldPublish: true,
+    shouldTag: true,
+  });
+  assert.equal(nextPatch("0.2.0-rc.0"), "0.2.0");
+  assert.equal(nextPatch("0.2.0"), "0.2.1");
+  assert.equal(nextPatch("0.2.0-rc.0", new Set(["0.2.0"])), "0.2.1");
 });
 
-test("never republishes an older tagged candidate after a newer version", () => {
-  assert.throws(
-    () => planRelease("0.1.0-rc.1", ["0.1.0-rc.1", "0.1.0-rc.2"]),
-    /set an explicit version newer/u,
-  );
+test("publishes an explicit minor bump as it is", () => {
+  assert.deepEqual(planRelease("0.3.0", ["0.2.0", "0.2.1"]), {
+    version: "0.3.0",
+    shouldPublish: true,
+    shouldTag: true,
+  });
 });
 
 test("validates that an existing release tag points to the same package version", () => {
   assert.doesNotThrow(() =>
     assertReleaseTagIntegrity("0.1.0-rc.1", "0.1.0-rc.1", true),
   );
+  // A tag made by an automatic patch release points at an older package.json version.
+  assert.doesNotThrow(() => assertReleaseTagIntegrity("0.2.1", "0.2.0", true));
   assert.throws(
-    () => assertReleaseTagIntegrity("0.1.0-rc.1", "0.0.24", true),
+    () => assertReleaseTagIntegrity("0.1.0-rc.1", "0.2.0", true),
     /points to package version/u,
   );
   assert.throws(

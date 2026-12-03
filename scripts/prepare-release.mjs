@@ -1,13 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import { versionSource } from "./write-version.mjs";
 
+// Every push to main publishes. When package.json's version is already released, the next patch is published instead:
+// package.json and src/core/version.ts are rewritten in the CI workspace only, never committed back.
 export function prepareRelease() {
-  const packageJson = JSON.parse(
-    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-  );
+  const packageUrl = new URL("../package.json", import.meta.url);
+  const packageJson = JSON.parse(readFileSync(packageUrl, "utf8"));
   const version = packageJson.version;
   // src/core/version.ts is generated from package.json at build; a release never edits it by hand.
   const versionFile = new URL("../src/core/version.ts", import.meta.url);
@@ -25,15 +26,23 @@ export function prepareRelease() {
   const plan = planRelease(version, taggedVersions, {
     confirmedPublishedVersion,
   });
+  if (plan.version !== version) {
+    packageJson.version = plan.version;
+    writeFileSync(packageUrl, `${JSON.stringify(packageJson, null, 2)}\n`);
+    writeFileSync(versionFile, versionSource(plan.version));
+    console.log(
+      `${packageJson.name}@${version} is already released: publishing ${plan.version}.`,
+    );
+  }
   const message =
     plan.shouldPublish || plan.shouldTag ? "Prepared" : "Already released";
-  console.log(`${message} ${packageJson.name}@${version}`);
+  console.log(`${message} ${packageJson.name}@${plan.version}`);
   if (confirmedPublishedVersion === version && plan.shouldTag) {
     console.log(
       `Human-confirmed ${packageJson.name}@${version} is already published; the workflow will create only the missing tag.`,
     );
   }
-  writeGitHubOutput("version", version);
+  writeGitHubOutput("version", plan.version);
   writeGitHubOutput("should_publish", String(plan.shouldPublish));
   writeGitHubOutput("should_tag", String(plan.shouldTag));
   return plan;
@@ -44,7 +53,8 @@ export function assertReleaseTagIntegrity(
   taggedPackageVersion,
   isAncestor,
 ) {
-  if (taggedPackageVersion !== version) {
+  // A tag made by an automatic patch release points at a commit whose package.json names an older version.
+  if (compareSemver(taggedPackageVersion, version) > 0) {
     throw new Error(
       `Release tag v${version} points to package version ${String(taggedPackageVersion)}.`,
     );
@@ -71,18 +81,40 @@ export function planRelease(currentVersion, taggedVersions, options = {}) {
       !selected || compareSemver(version, selected) > 0 ? version : selected,
     null,
   );
-  if (latest !== null && compareSemver(currentVersion, latest) < 0) {
-    throw new Error(
-      `Refusing to auto-version ${currentVersion}; set an explicit version newer than ${latest}.`,
-    );
+  if (
+    confirmedPublishedVersion ||
+    latest === null ||
+    compareSemver(currentVersion, latest) > 0
+  ) {
+    return {
+      version: currentVersion,
+      shouldPublish:
+        !tagged.has(currentVersion) &&
+        confirmedPublishedVersion !== currentVersion,
+      shouldTag: !tagged.has(currentVersion),
+    };
   }
   return {
-    version: currentVersion,
-    shouldPublish:
-      !tagged.has(currentVersion) &&
-      confirmedPublishedVersion !== currentVersion,
-    shouldTag: !tagged.has(currentVersion),
+    version: nextPatch(latest, tagged),
+    shouldPublish: true,
+    shouldTag: true,
   };
+}
+
+/**
+ * The release after `latest`: a prerelease's own version (0.2.0-rc.0 → 0.2.0), else the next patch (0.2.0 → 0.2.1),
+ * skipping any version already tagged.
+ */
+export function nextPatch(latest, tagged = new Set()) {
+  const { core, prerelease } = parseSemver(latest);
+  let [major, minor, patch] = core;
+  if (prerelease === null) patch += 1;
+  let next = `${major}.${minor}.${patch}`;
+  while (tagged.has(next)) {
+    patch += 1;
+    next = `${major}.${minor}.${patch}`;
+  }
+  return next;
 }
 
 function getTaggedVersions() {
