@@ -19,10 +19,13 @@
  * - The known contracts are the DA registry contracts among the transaction's input contracts (mint offers, transfer
  *   offers, burn requests, transfer preapprovals), read from their create arguments, which the hash covers: what an
  *   accept, reject, withdraw or cancel acts on, so the approval can say what it moves.
+ * - The external calls (hashing scheme V4) are every call of any exercise node, root or not, as canton-protocol reads
+ *   them: the approval shows each one (a transaction with one is never signed without it shown).
  */
 import {
   decodePreparedTransaction,
   type LedgerJsonValue,
+  type PreparedExternalCall,
   type PreparedIdentifier,
   type PreparedInputContract,
   type PreparedNode,
@@ -63,6 +66,11 @@ export interface PreparedCommands {
   readonly commands: readonly [Cip103Command, ...Cip103Command[]];
   readonly knownContracts: CantonKnownContracts;
   readonly metadata: PreparedTransactionMetadata;
+  /**
+   * Every external call the transaction makes (hashing scheme V4), of any exercise node, root or not, in node order;
+   * empty when none. Not commands: the approval shows them besides (`externalCallsToShow`).
+   */
+  readonly externalCalls: readonly PreparedExternalCall[];
 }
 
 /**
@@ -98,6 +106,7 @@ export function readPreparedCommands(
       commands: Object.freeze([first, ...rest] as const),
       knownContracts: knownContractsOf(decoded.inputContracts),
       metadata: decoded.metadata,
+      externalCalls: decoded.externalCalls,
     });
   } catch {
     // A transaction canton-protocol cannot decode, or a command the CIP-0103 parser refuses.

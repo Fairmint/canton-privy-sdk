@@ -12,7 +12,10 @@ import {
   CantonProviderError,
   CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
-import type { CantonPrivyRpcOps } from "../../core/wire.js";
+import type {
+  CantonPrivyExternalCall,
+  CantonPrivyRpcOps,
+} from "../../core/wire.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -32,6 +35,7 @@ import {
   parseCantonTokenCommand,
   type CantonTokenCommand,
 } from "@fairmint/canton-protocol/token-standard";
+import { readPreparedExternalCalls } from "../../internal/prepared-transaction.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import {
   checkPreparedTransaction,
@@ -190,7 +194,7 @@ export async function prepare<TAuth>(
     account.partyId,
   );
   // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
-  // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
+  // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 or V4 the
   // expiry goes to the participant as maxRecordTime and the transaction must carry it, so the synchronizer refuses the
   // transaction after it too. The issuer cuts it again at issuance, from the `issuedAt` it stamps, so time spent
   // preparing never carries the expiry past any of these bounds.
@@ -250,9 +254,9 @@ export async function prepare<TAuth>(
         ? { packageIdSelectionPreference: preference as string[] }
         : {}),
     };
-    // maxRecordTime exactly under V3, whose hash covers it.
+    // maxRecordTime exactly under V3 and V4, whose hash covers it.
     prepared = await ledger.prepareSubmission(
-      hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+      hashingSchemeVersion !== "HASHING_SCHEME_VERSION_V2"
         ? {
             ...common,
             hashingSchemeVersion,
@@ -298,7 +302,7 @@ export async function prepare<TAuth>(
   // bytes, refuses a mismatch before any signature (user or managed), and issues its own hash. The hash only
   // proves the participant hashed the bytes it returned. The bytes must also be this request's: acting as this party
   // only, under this command id, on this synchronizer (checked with the hash), prepared during this call, and (under
-  // V3) expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
+  // V3 or V4) expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
   // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
   const checked = await checkPreparedTransaction(
     prepared.preparedTransaction,
@@ -362,6 +366,24 @@ export async function prepare<TAuth>(
       ),
     );
   }
+  // Under V4 the transaction may make external calls, which the commands do not show: read every one from the bytes
+  // just hashed, and return them with the operation so the approval shows each in full. One that cannot be read, or
+  // shown in full, is refused before anything is signed. V2 and V3 cannot hash a transaction that makes one.
+  let externalCalls: readonly CantonPrivyExternalCall[] = [];
+  if (hashingSchemeVersion === "HASHING_SCHEME_VERSION_V4") {
+    const read = readPreparedExternalCalls(prepared.preparedTransaction);
+    if (!read.ok) {
+      throw fail(
+        CODES.internalError,
+        read.reason === "too-large"
+          ? "The prepared transaction's external calls are too large to show; nothing was signed."
+          : "The prepared transaction's external calls could not be read; nothing was signed.",
+        { submitted: false },
+        read.cause,
+      );
+    }
+    externalCalls = read.externalCalls;
+  }
   try {
     return await issuer.issue<Cip103SubmissionState>({
       requestId: commandId,
@@ -374,6 +396,7 @@ export async function prepare<TAuth>(
         commandId,
         hashingSchemeVersion,
       },
+      ...(externalCalls.length > 0 ? { externalCalls } : {}),
       state: {
         preparedTransaction: prepared.preparedTransaction,
         hashingSchemeVersion,

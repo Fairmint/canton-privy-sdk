@@ -135,7 +135,7 @@ The old README (2,009 lines) held these facts. The README now links to docs for 
 - Production checklist: several instances (shared `limits.limiter` and `replayStore`, the participant's maximum
   deduplication duration above `ttlMs` + 5 minutes), rate limits per `subject`, one 32-byte secret for every
   instance, a strict CSP and `frame-ancestors`, `onError` logging. Target: `docs/integration-guide.md`.
-- Account model (one party per Privy identity is the app's choice), hashing schemes V2 and V3 and how
+- Account model (one party per Privy identity is the app's choice), hashing schemes V2, V3 and V4 (external calls) and how
   `maxRecordTime` bounds the operation, the 24-hour `requestedAt` clamp for transfers. Target: integration guide and
   `docs/wire-spec.md`.
 - Organizations: who owns what, "one signer is discouraged", departed signers, what the ticket check verifies and its

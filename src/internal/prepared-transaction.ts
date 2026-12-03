@@ -7,13 +7,16 @@
  * See `src/server/prepared-hash.ts` for what a matching hash proves and what the backend checks besides.
  */
 import {
+  decodePreparedTransaction,
   isCantonProtocolError,
   verifyPreparedTransaction,
   type HashingScheme,
+  type PreparedExternalCall,
   type PreparedTransactionMetadata,
 } from "@fairmint/canton-protocol/transaction";
 
-import { MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
+import type { CantonPrivyExternalCall } from "../core/wire.js";
+import { externalCallsSchema, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
 
 /** The participant's hash as the backend takes it: 32 bytes as hex, either case (surrounding whitespace trimmed). */
 const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
@@ -177,4 +180,65 @@ export async function checkPreparedTransaction(
     };
   }
   return { ok: true, hashHex: verified.hash, metadata: verified.metadata };
+}
+
+/**
+ * canton-protocol's external calls as the SDK carries and shows them (frozen copies), or null when they cannot all be
+ * shown in full: more than `MAX_EXTERNAL_CALLS`, or an ID or byte string longer than its bound. None is an empty list.
+ */
+export function externalCallsToShow(
+  calls: readonly PreparedExternalCall[],
+): readonly CantonPrivyExternalCall[] | null {
+  if (calls.length === 0) return Object.freeze([]);
+  const parsed = externalCallsSchema.safeParse(calls);
+  if (!parsed.success) return null;
+  return Object.freeze(
+    parsed.data.map(({ extensionId, functionId, config, input, output }) =>
+      Object.freeze({ extensionId, functionId, config, input, output }),
+    ),
+  );
+}
+
+export type PreparedExternalCallsRead =
+  | {
+      readonly ok: true;
+      readonly externalCalls: readonly CantonPrivyExternalCall[];
+    }
+  | {
+      readonly ok: false;
+      /** `unreadable`: canton-protocol cannot decode the transaction; `too-large`: a call cannot be shown in full. */
+      readonly reason: "unreadable" | "too-large";
+      readonly cause: Error;
+    };
+
+/**
+ * Every external call a prepared transaction makes (any exercise node, in node order), for the approval. Call it only
+ * on a transaction whose hash was recomputed and matched (`checkPreparedTransaction`), so what it reads is what the
+ * party signs. Never throws.
+ */
+export function readPreparedExternalCalls(
+  preparedTransaction: string,
+): PreparedExternalCallsRead {
+  let calls: readonly PreparedExternalCall[];
+  try {
+    calls = decodePreparedTransaction(preparedTransaction).externalCalls;
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "unreadable",
+      cause: isCantonProtocolError(error)
+        ? error
+        : new Error("The prepared transaction could not be decoded."),
+    };
+  }
+  const externalCalls = externalCallsToShow(calls);
+  return externalCalls === null
+    ? {
+        ok: false,
+        reason: "too-large",
+        cause: new Error(
+          "The prepared transaction's external calls are too large to show in full.",
+        ),
+      }
+    : { ok: true, externalCalls };
 }

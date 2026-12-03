@@ -19,6 +19,7 @@ import {
   buildPreparedTransaction,
   createEd25519Key,
   fromHex,
+  TEST_EXTERNAL_CALL,
   TEST_PARTICIPANT_UID,
 } from "../../support/index.js";
 import {
@@ -218,6 +219,31 @@ describe("privySigningDriverMethods", () => {
         keyIdentifier: { id: key.id },
       }),
     );
+    // V4, named or not: the policy is asked with the transaction's external call.
+    const v4 = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-3",
+      scheme: "HASHING_SCHEME_VERSION_V4",
+      maxRecordTime: new Date(Date.now() + 60 * 60_000).toISOString(),
+      externalCalls: [TEST_EXTERNAL_CALL],
+    });
+    for (const extraParams of [
+      {},
+      { hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4" },
+    ]) {
+      signed(
+        await s.alice.signTransaction({
+          tx: v4.preparedTransaction,
+          txHash: v4.preparedTransactionHashHex,
+          keyIdentifier: { id: key.id },
+          extraParams,
+        }),
+      );
+      const intent = vi.mocked(s.policy.authorize).mock.lastCall?.[0];
+      expect(
+        intent?.kind === "transaction" ? intent.prepared.externalCalls : [],
+      ).toEqual([TEST_EXTERNAL_CALL]);
+    }
   });
 
   it("signs a two-root transaction, asking the policy with both commands, and refuses a rollback root as UNSUPPORTED_TRANSACTION", async () => {
@@ -286,7 +312,12 @@ describe("privySigningDriverMethods", () => {
       partyId: s.key.partyId,
       commandId: "cmd-1",
     });
-    for (const hashingSchemeVersion of ["V3", 3, null]) {
+    for (const hashingSchemeVersion of [
+      "V3",
+      3,
+      null,
+      "HASHING_SCHEME_VERSION_V5",
+    ]) {
       await expect(
         s.alice.signTransaction({
           tx: tx.preparedTransaction,
