@@ -10,6 +10,13 @@
  * a ledger or a registry: the registry client each builder calls is stubbed with canned answers, the ledger provider
  * throws if anything touches it, and the clock is pinned. Every party id, contract id, blob and amount is fake.
  *
+ * The DA fixtures include one Canton Coin (Amulet) transfer: wallet-sdk 1.7.0 sends Canton Coin through its token
+ * namespace (`token.v1.transfer.create` with the instrument `Amulet`, whose admin is the DSO party and whose registry is
+ * Scan), which lands on the same service method as any other V1 transfer. Its canned registry answer is shaped like
+ * Scan's token-standard transfer factory for an offer: the `ExternalPartyAmuletRules` factory, and a choice context
+ * naming the DSO's `AmuletRules`, the open mining round and the external-party config state, each disclosed. Scan
+ * answers with package-id template ids; the fixture writes the package-name form (`#splice-amulet:...`).
+ *
  * Needs network access to the npm registry. Not run in CI; the committed JSON is what the tests read.
  */
 import { execFileSync } from "node:child_process";
@@ -49,6 +56,7 @@ const ADMIN = party("registrar", "1");
 const OPERATOR = party("operator", "2");
 const BOB = party("bob", "3");
 const ALICE = party("alice", "4");
+const DSO = party("dso", "5");
 const EXECUTOR = party("executor", "6");
 const SYNCHRONIZER = party("fixture-synchronizer", "7");
 /** A fake contract id: `00` and a two-hex-digit tag repeated. */
@@ -67,9 +75,16 @@ const CID = Object.freeze({
   allocationInstruction: cid("a3"),
   allocationRequest: cid("a4"),
   contextContract: cid("0c"),
+  externalPartyAmuletRules: cid("ea"),
+  amuletRules: cid("ae"),
+  openMiningRound: cid("af"),
+  externalPartyConfigState: cid("ec"),
 });
 const INSTRUMENT = Object.freeze({ admin: ADMIN, id: "TOKEN" });
 const REGISTRY_URL = "https://registry.fixture.invalid";
+/** Canton Coin: the instrument `Amulet`, administered by the DSO party, whose token-standard registry is Scan. */
+const AMULET = Object.freeze({ admin: DSO, id: "Amulet" });
+const SCAN_URL = "https://scan.fixture.invalid";
 const blob = (name) =>
   Buffer.from(`fixture created event blob: ${name}`).toString("base64");
 
@@ -197,6 +212,61 @@ function daRegistry() {
   };
 }
 
+/**
+ * Scan's canned answer to a Canton Coin transfer factory request (an offer: the receiver has no preapproval). The
+ * factory is the DSO's `ExternalPartyAmuletRules`; the context names the rules, the open round and the external-party
+ * config state under Splice's context keys, and each named contract, and the factory, is disclosed.
+ */
+function scanRegistry() {
+  const amulet = (module, entity) => `#splice-amulet:${module}:${entity}`;
+  const named = [
+    [
+      "amulet-rules",
+      amulet("Splice.AmuletRules", "AmuletRules"),
+      CID.amuletRules,
+    ],
+    [
+      "open-round",
+      amulet("Splice.Round", "OpenMiningRound"),
+      CID.openMiningRound,
+    ],
+    [
+      "external-party-config-state",
+      amulet("Splice.ExternalPartyConfigState", "ExternalPartyConfigState"),
+      CID.externalPartyConfigState,
+    ],
+  ];
+  return {
+    "/registry/transfer-instruction/v1/transfer-factory": {
+      factoryId: CID.externalPartyAmuletRules,
+      transferKind: "offer",
+      choiceContext: {
+        choiceContextData: {
+          values: Object.fromEntries(
+            named.map(([key, , contractId]) => [
+              key,
+              { tag: "AV_ContractId", value: contractId },
+            ]),
+          ),
+        },
+        disclosedContracts: [
+          ...named.map(([key, templateId, contractId]) =>
+            disclosed(templateId, contractId, `amulet-${key}`),
+          ),
+          disclosed(
+            amulet(
+              "Splice.ExternalPartyAmuletRules",
+              "ExternalPartyAmuletRules",
+            ),
+            CID.externalPartyAmuletRules,
+            "amulet-external-party-amulet-rules",
+          ),
+        ],
+      },
+    },
+  };
+}
+
 async function generateDa(dir) {
   const serviceEntry = join(
     dir,
@@ -209,13 +279,18 @@ async function generateDa(dir) {
   const { TokenStandardService } = await import(
     pathToFileURL(serviceEntry).href
   );
-  const answers = daRegistry();
+  const registries = {
+    [new URL(REGISTRY_URL).origin]: daRegistry(),
+    [new URL(SCAN_URL).origin]: scanRegistry(),
+  };
   let calls = [];
-  const stubClient = (version) => ({
+  const stubClient = (version, url) => ({
     post: async (path, _body, options) => {
-      const answer = answers[path];
+      const answer = registries[new URL(String(url)).origin]?.[path];
       if (answer === undefined) {
-        throw new Error(`No canned ${version} registry answer for ${path}`);
+        throw new Error(
+          `No canned ${version} registry answer for ${String(url)} ${path}`,
+        );
       }
       calls.push({
         method: "POST",
@@ -239,10 +314,10 @@ async function generateDa(dir) {
     async () => "fixture-token",
     false,
   );
-  service.core.getTokenStandardClient = () => stubClient("v1");
-  service.core.getTokenStandardClientV2 = () => stubClient("v2");
-  service.core.getTokenStandardClientWithVersion = (_url, version) =>
-    stubClient(version);
+  service.core.getTokenStandardClient = (url) => stubClient("v1", url);
+  service.core.getTokenStandardClientV2 = (url) => stubClient("v2", url);
+  service.core.getTokenStandardClientWithVersion = (url, version) =>
+    stubClient(version, url);
   const registryUrl = new URL(REGISTRY_URL);
   const account = (owner) => service.core.toBasicAccount(owner);
 
@@ -308,6 +383,28 @@ async function generateDa(dir) {
           registryUrl,
           [CID.holding1, CID.holding2],
           "rent",
+          new Date(NOW + DAY),
+        ),
+    },
+    {
+      // Canton Coin, as wallet-sdk's `token.v1.transfer.create({ instrumentId: "Amulet", registryUrl: <Scan> })` sends
+      // it: the namespace resolves the instrument's admin (the DSO) and registry, then calls this method.
+      id: "v1.transfer.amulet",
+      standard: "cip56-v1",
+      action: "transfer",
+      actAs: [ALICE],
+      builder:
+        "TokenStandardService.transfer.createTransfer (wallet-sdk token.v1.transfer.create, instrument Amulet at Scan)",
+      build: () =>
+        service.transfer.createTransfer(
+          ALICE,
+          BOB,
+          "25.0",
+          AMULET.admin,
+          AMULET.id,
+          new URL(SCAN_URL),
+          [CID.holding1],
+          "dinner",
           new Date(NOW + DAY),
         ),
     },

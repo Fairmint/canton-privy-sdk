@@ -115,6 +115,75 @@ browser names no synchronizer, the backend uses the disclosed contracts' one.
   parsed with the same bounds; an invalid one refuses the prepare (`-32603`, `submitted: false`). An organization's
   binding token keeps the caller's list, which the policy judges again at `execute`.
 
+## What the user sees
+
+On the user path the app's dialog is the only consent: Privy's `signRawHash` shows nothing. Its text comes from
+`describeCantonPrivySigningIntent`, which `createCantonPrivyConfirmQueue` and `useConfirmQueue` call for every
+transaction. Below is the whole prompt for a Canton Coin transfer as DA's wallet-sdk 1.7.0 builds it
+(`token.v1.transfer.create` with the instrument `Amulet`, Scan as its registry): `alice` sends 25.0 to `bob` with the
+memo `dinner`, and the backend gave the operation five minutes. It is the fixture `v1.transfer.amulet` in
+`test/fixtures/token-standard/da-wallet-sdk-1.7.0.json`, built by wallet-sdk's own code with a canned Scan answer; every
+party, contract ID and amount is fake. `test/unit/core/what-the-user-sees.test.ts` checks this text against the
+describer, so it changes only with the code.
+
+The describer returns the title `Send tokens`, the button text `Send` (`buttonText`) and the description below
+(`description`). The confirm queue passes the dialog only `title` and `lines`: the labelled lines below, without the
+first sentence, and the app's dialog chooses its own button (the integration guide's shows `Approve`). An app that
+calls `describeCantonPrivySigningIntent` itself can show the sentence and `buttonText` as well. The description:
+
+```text
+Send 25.0 of instrument "Amulet" to bob::12203333333333333333333333333333333333333333333333333333333333333333.
+
+Action: Send tokens
+Amount: 25.0
+Instrument: Amulet
+Instrument admin: dso::12205555555555555555555555555555555555555555555555555555555555555555
+From: you
+To: bob::12203333333333333333333333333333333333333333333333333333333333333333
+Memo: dinner
+Requested at: 2026-11-20T11:59:00.000Z
+Offer expires: 2026-11-21T12:00:00.000Z
+Factory: 00eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea
+Input holdings: 00c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+Choice context: {"amulet-rules":{"tag":"AV_ContractId","value":"00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae"},"open-round":{"tag":"AV_ContractId","value":"00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf"},"external-party-config-state":{"tag":"AV_ContractId","value":"00ecececececececececececececececececececececececececececececececec"}}
+Disclosed contract 1: {"contractId":"00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae","templateId":"#splice-amulet:Splice.AmuletRules:AmuletRules","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Disclosed contract 2: {"contractId":"00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf","templateId":"#splice-amulet:Splice.Round:OpenMiningRound","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Disclosed contract 3: {"contractId":"00ecececececececececececececececececececececececececececececececec","templateId":"#splice-amulet:Splice.ExternalPartyConfigState:ExternalPartyConfigState","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Disclosed contract 4: {"contractId":"00eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea","templateId":"#splice-amulet:Splice.ExternalPartyAmuletRules:ExternalPartyAmuletRules","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Party: alice::12204444444444444444444444444444444444444444444444444444444444444444
+Expires: 2026-11-20T12:05:00.000Z
+```
+
+Where each line comes from:
+
+- **The command** (the `TransferFactory_Transfer` argument the command policy read and allowed): the summary, `Amount`,
+  `Instrument`, `Instrument admin`, `From`, `To`, `Memo` (the `splice.lfdecentralizedtrust.org/reason` metadata),
+  `Requested at`, `Offer expires` (`executeBefore`), `Factory` (the contract exercised) and `Input holdings`. The
+  signing party is written `you`. The transfer is described only when `expectedAdmin` is the instrument's admin;
+  otherwise the command is shown as raw JSON.
+- **The registry's choice context** (`extraArgs.context`, part of the signed command): `Choice context`, in full and
+  uninterpreted. Here Scan names the DSO's `AmuletRules`, the open mining round and the external-party config state.
+- **The submission**: one `Disclosed contract` line per disclosed contract (its contract ID, and the `templateId` and
+  `synchronizerId` the caller claimed), then `Party` and `Expires`, the prepared operation's expiry.
+- **Known contracts**: not used by a transfer, whose command carries every fact. An accept, reject or withdraw names
+  only the offer's contract ID, unless the app passes `knownContracts`; the amount, instrument, parties and memo then
+  come from the app's own read of the ledger, not from the signed command.
+
+What the user does not see:
+
+- **That `Amulet` is Canton Coin.** The prompt names the instrument and its admin party; the SDK names no registry and
+  does not check that the admin is the network's DSO party. The default policy does not restrict the instrument or
+  its admin; an app that should send only some checks the admin in its own command policy.
+- **The ledger effects.** The prompt describes the command, not the transaction the participant prepared: the holdings
+  consumed, the change, the fees, and whether the transfer completes now or waits as an offer for the receiver (Scan
+  chose an offer here; that choice is not in the command). The backend does not compare the transaction's nodes with
+  the approved command (see [Known limits](#known-limits)).
+- **The hash.** The browser does not recompute it; the user approves the command and trusts the backend that the hash
+  is that command's transaction.
+- **`readAs`, the command ID and the disclosed contracts' blobs.** `readAs` is set by the ledger port and is not in the
+  prepared transaction; the command ID only deduplicates; each blob is authenticated by the participant against the
+  contract ID shown.
+
 ## Known limits
 
 - **`readAs` is not hashed or checked.** It is not in the prepared transaction at all, only in the prepare request.

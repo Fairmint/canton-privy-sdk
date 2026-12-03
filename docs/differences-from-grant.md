@@ -25,7 +25,8 @@ also signs for a Solana or Stellar account.
 shows no Privy UI. The consent is the app's own approval dialog (`confirm`), which runs after the backend prepared the
 operation and shows it in full. Privy is asked to sign only once the dialog resolved `true`. The SDK writes the dialog's
 text (`describeCantonPrivySigningIntent`, [token-standard.md](token-standard.md#describing-app-choices)); the app renders it
-(`useConfirmQueue`). Privy may still show its own MFA step where the app enabled MFA.
+(`useConfirmQueue`); [signing-boundary.md](signing-boundary.md#what-the-user-sees) shows a Canton Coin transfer's prompt.
+Privy may still show its own MFA step where the app enabled MFA.
 
 **Why:** `signRawHash` is the Privy call for `canton` wallets, and it takes no UI options. The operation-specific prompt
 the proposal promised exists; it is rendered by the app instead of by Privy.

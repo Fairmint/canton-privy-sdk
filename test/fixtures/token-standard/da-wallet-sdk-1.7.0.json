@@ -110,6 +110,157 @@
       }
     },
     {
+      "id": "v1.transfer.amulet",
+      "standard": "cip56-v1",
+      "action": "transfer",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.transfer.createTransfer (wallet-sdk token.v1.transfer.create, instrument Amulet at Scan)",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v1/transfer-factory",
+        "answer": {
+          "factoryId": "00eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea",
+          "transferKind": "offer",
+          "choiceContext": {
+            "choiceContextData": {
+              "values": {
+                "amulet-rules": {
+                  "tag": "AV_ContractId",
+                  "value": "00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae"
+                },
+                "open-round": {
+                  "tag": "AV_ContractId",
+                  "value": "00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf"
+                },
+                "external-party-config-state": {
+                  "tag": "AV_ContractId",
+                  "value": "00ecececececececececececececececececececececececececececececececec"
+                }
+              }
+            },
+            "disclosedContracts": [
+              {
+                "templateId": "#splice-amulet:Splice.AmuletRules:AmuletRules",
+                "contractId": "00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae",
+                "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFtdWxldC1hbXVsZXQtcnVsZXM=",
+                "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+              },
+              {
+                "templateId": "#splice-amulet:Splice.Round:OpenMiningRound",
+                "contractId": "00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+                "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFtdWxldC1vcGVuLXJvdW5k",
+                "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+              },
+              {
+                "templateId": "#splice-amulet:Splice.ExternalPartyConfigState:ExternalPartyConfigState",
+                "contractId": "00ecececececececececececececececececececececececececececececececec",
+                "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFtdWxldC1leHRlcm5hbC1wYXJ0eS1jb25maWctc3RhdGU=",
+                "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+              },
+              {
+                "templateId": "#splice-amulet:Splice.ExternalPartyAmuletRules:ExternalPartyAmuletRules",
+                "contractId": "00eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea",
+                "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFtdWxldC1leHRlcm5hbC1wYXJ0eS1hbXVsZXQtcnVsZXM=",
+                "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+              }
+            ]
+          }
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
+            "contractId": "00eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea",
+            "choice": "TransferFactory_Transfer",
+            "choiceArgument": {
+              "expectedAdmin": "dso::12205555555555555555555555555555555555555555555555555555555555555555",
+              "transfer": {
+                "sender": "alice::12204444444444444444444444444444444444444444444444444444444444444444",
+                "receiver": "bob::12203333333333333333333333333333333333333333333333333333333333333333",
+                "amount": "25.0",
+                "instrumentId": {
+                  "admin": "dso::12205555555555555555555555555555555555555555555555555555555555555555",
+                  "id": "Amulet"
+                },
+                "requestedAt": "2026-11-20T11:59:00.000Z",
+                "executeBefore": "2026-11-21T12:00:00.000Z",
+                "inputHoldingCids": [
+                  "00c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+                ],
+                "meta": {
+                  "values": {
+                    "splice.lfdecentralizedtrust.org/reason": "dinner"
+                  }
+                }
+              },
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "amulet-rules": {
+                      "tag": "AV_ContractId",
+                      "value": "00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae"
+                    },
+                    "open-round": {
+                      "tag": "AV_ContractId",
+                      "value": "00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf"
+                    },
+                    "external-party-config-state": {
+                      "tag": "AV_ContractId",
+                      "value": "00ecececececececececececececececececececececececececececececececec"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#splice-amulet:Splice.AmuletRules:AmuletRules",
+          "contractId": "00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFtdWxldC1hbXVsZXQtcnVsZXM=",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        },
+        {
+          "templateId": "#splice-amulet:Splice.Round:OpenMiningRound",
+          "contractId": "00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFtdWxldC1vcGVuLXJvdW5k",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        },
+        {
+          "templateId": "#splice-amulet:Splice.ExternalPartyConfigState:ExternalPartyConfigState",
+          "contractId": "00ecececececececececececececececececececececececececececececececec",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFtdWxldC1leHRlcm5hbC1wYXJ0eS1jb25maWctc3RhdGU=",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        },
+        {
+          "templateId": "#splice-amulet:Splice.ExternalPartyAmuletRules:ExternalPartyAmuletRules",
+          "contractId": "00eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFtdWxldC1leHRlcm5hbC1wYXJ0eS1hbXVsZXQtcnVsZXM=",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "amulet-rules": {
+          "tag": "AV_ContractId",
+          "value": "00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae"
+        },
+        "open-round": {
+          "tag": "AV_ContractId",
+          "value": "00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf"
+        },
+        "external-party-config-state": {
+          "tag": "AV_ContractId",
+          "value": "00ecececececececececececececececececececececececececececececececec"
+        }
+      }
+    },
+    {
       "id": "v1.transfer-instruction.accept",
       "standard": "cip56-v1",
       "action": "transfer.accept",
