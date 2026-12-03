@@ -70,6 +70,8 @@ export interface BackendContext<TAuth> {
   readonly options: CantonPrivyServerOptions<TAuth>;
   readonly replayStore: CantonPrivyReplayStore;
   readonly hashingSchemeVersion: CantonHashingScheme;
+  /** The extensions a prepared transaction may call (`options.externalCalls`), or undefined to allow every call. */
+  readonly externalCallExtensions: ReadonlySet<string> | undefined;
   readonly onboarding: PartyOnboarding<TAuth> | undefined;
   readonly organization: OrganizationSupport<TAuth> | undefined;
   readonly organizationMaxTtlMs: number;

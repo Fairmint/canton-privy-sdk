@@ -37,7 +37,11 @@ import {
   assertAttributed,
   supersededOperation,
 } from "./organization-op.js";
-import { assertCommandAllowed, type CommandCheck } from "./prepare.js";
+import {
+  assertCommandAllowed,
+  externalCallRefusal,
+  type CommandCheck,
+} from "./prepare.js";
 import { tracedStep } from "./decisions.js";
 
 /**
@@ -85,7 +89,8 @@ export function preparedOperationTimesMismatch<TAuth>(
 /**
  * Why a verified operation's binding token cannot be executed, or undefined. Asked before the replay claim, so a
  * refusal (`submitted: false`) never spends it. Defense in depth: `prepare` already checked all of it, so this fails
- * only on a forged binding token (a leaked secret) or a bug, and the participant would refuse the pair anyway.
+ * only on a forged binding token (a leaked secret) or a bug, and the participant would refuse the pair anyway; or on an
+ * external call the server's `externalCalls` option, as it is now, does not allow.
  */
 export async function transactionMismatch<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -170,6 +175,9 @@ export async function transactionMismatch<TAuth>(
         ),
       );
     }
+    // The `externalCalls` option in force now decides too, not only the one at prepare (another instance, or an
+    // option tightened since).
+    return externalCallRefusal(ctx, read.externalCalls, { commandId });
   }
   return undefined;
 }

@@ -195,7 +195,7 @@ export const ERROR_MEANINGS = {
     rpc: { code: 4100, data: { category: "not-allowed" } },
     retryable: "no",
     meaning:
-      'A backend policy (writes, account, command, party, organization actor) refused the call. Read from -32000 or 4100 with `category: "not-allowed"`.',
+      'A backend policy (writes, account, command, party, organization actor, or the server\'s `externalCalls` option, as `data.backendCode: "EXTERNAL_CALL_REFUSED"`) refused the call. Read from -32000 or 4100 with `category: "not-allowed"`.',
   },
   LEDGER_REJECTED: {
     rpc: { code: -32003 },

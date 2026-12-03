@@ -279,6 +279,17 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    * (`externalCalls`), so the approval shows every one, and refuses one too large to show.
    */
   readonly hashingSchemeVersion?: CantonHashingScheme;
+  /**
+   * Which external calls a prepared transaction may make (hashing scheme V4 only; under V2 or V3 a transaction makes
+   * none). A command policy runs before the participant prepares, so it cannot see them: the backend reads them from the
+   * prepared transaction and checks them here. Omitted, every call is allowed and shown before signing. `"refuse"`
+   * refuses a transaction that makes any; `{ allowExtensions }` allows only calls to the extensions it names (by
+   * `extensionId`, exactly; an empty list refuses every call). A refused transaction is never signed: `prepare` answers
+   * -32000 with `category: "not-allowed"`, `backendCode: "EXTERNAL_CALL_REFUSED"` and `submitted: false`, and
+   * `execute` checks again before the replay claim, under the option in force then.
+   */
+  readonly externalCalls?:
+    "refuse" | { readonly allowExtensions: readonly string[] };
   /** The largest `maxPageSize` of a paged read. Defaults to 1000; at least 200. */
   readonly maxPageSize?: number;
   readonly now?: () => number;
