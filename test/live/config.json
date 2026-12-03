@@ -5,10 +5,10 @@
   "devnet": {
     "ledgerApiUrl": "https://ledger-api.validator.devnet.transfer-agent.xyz",
     "oauthTokenUrl": "https://auth.transfer-agent.xyz/application/o/token/",
-    "oauthClientId": null,
+    "oauthClientId": "validator-devnet-m2m",
     "oauthAudience": null,
     "oauthScope": null,
-    "ledgerUserId": null,
+    "ledgerUserId": "5",
     "synchronizerId": null,
     "cntnIssuerParty": "on-chain-transfer-agent-devnet::1220ea70ea2cbfe6be431f34c7323e249c624a02fb2209d2b73fabd7eea1fe84df34",
     "cntnRegistryUrl": null
