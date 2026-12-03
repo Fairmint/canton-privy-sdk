@@ -1062,14 +1062,16 @@ describe("the token reader on the generated fixtures", () => {
         `${SETTLED}. There is no settlement deadline: the tokens stay allocated until the allocation is withdrawn or settled.\n`,
       );
       expect(open).toContain("\nSettlement deadline: None\n");
-      // Committed with no deadline: the standard lets it never be withdrawn.
-      expect(
-        allocationPrompt((argument) => {
-          argument["allocation"]["settlementDeadline"] = null;
-          argument["allocation"]["committed"] = true;
-        }),
-      ).toContain(
+      // Committed with no deadline: the standard lets it never be withdrawn, and the lines say so too.
+      const locked = allocationPrompt((argument) => {
+        argument["allocation"]["settlementDeadline"] = null;
+        argument["allocation"]["committed"] = true;
+      });
+      expect(locked).toContain(
         `${SETTLED}. There is no settlement deadline and the allocation is committed: it cannot be withdrawn, and the tokens stay allocated until it is settled or cancelled.\n`,
+      );
+      expect(locked).toContain(
+        "\nCommitted: Yes: with no settlement deadline, it cannot be withdrawn at all\n",
       );
       const committed = allocationPrompt((argument) => {
         argument["allocation"]["committed"] = true;

@@ -454,7 +454,9 @@ function describeAllocateV2(
       {
         label: "Committed",
         value: committed
-          ? "Yes: it cannot be withdrawn before the settlement deadline"
+          ? deadline === null
+            ? "Yes: with no settlement deadline, it cannot be withdrawn at all"
+            : "Yes: it cannot be withdrawn before the settlement deadline"
           : "No",
       },
       { label: "Requested at", value: show(command.requestedAt) },
