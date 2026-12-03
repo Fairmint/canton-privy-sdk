@@ -475,7 +475,7 @@ export function externalCallRefusal<TAuth>(
   if (index < 0) return undefined;
   return ctx.fail(
     CODES.invalidInput,
-    "The prepared transaction makes an external call this server does not allow; nothing was signed.",
+    "The prepared transaction makes an external call this server does not allow; nothing was submitted.",
     {
       ...data,
       category: "not-allowed",

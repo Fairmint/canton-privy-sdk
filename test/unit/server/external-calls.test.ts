@@ -465,7 +465,7 @@ describe("the externalCalls option", () => {
   const REFUSAL = {
     code: -32000,
     message:
-      "The prepared transaction makes an external call this server does not allow; nothing was signed.",
+      "The prepared transaction makes an external call this server does not allow; nothing was submitted.",
     data: {
       category: "not-allowed",
       submitted: false,
@@ -478,6 +478,7 @@ describe("the externalCalls option", () => {
     externalCalls: CantonPrivyServerOptions<unknown>["externalCalls"],
     calls: readonly TestExternalCall[],
     childCalls: readonly TestExternalCall[] = [],
+    replayStore = createInMemoryCantonPrivyReplayStore(),
   ) {
     const key = await createEd25519Key();
     const errors: CantonPrivyServerErrorEvent[] = [];
@@ -488,6 +489,7 @@ describe("the externalCalls option", () => {
       }),
       hashingSchemeVersion: V4,
       ...(externalCalls !== undefined ? { externalCalls } : {}),
+      replayStore,
       onError: (event) => errors.push(event),
     });
     const prepared = await backend.handle(
@@ -609,7 +611,15 @@ describe("the externalCalls option", () => {
   });
 
   it("checks again at execute, under the option in force then, before the replay claim", async () => {
-    const first = await preparing(undefined, [TEST_EXTERNAL_CALL]);
+    // One replay store for both instances, so a claim the refusing one spent would stop the allowing one.
+    const replayStore = createInMemoryCantonPrivyReplayStore();
+    const claim = vi.spyOn(replayStore, "claim");
+    const first = await preparing(
+      undefined,
+      [TEST_EXTERNAL_CALL],
+      [],
+      replayStore,
+    );
     expect(first.prepared).toMatchObject({ status: 200 });
     const operation = (
       first.prepared.body as {
@@ -626,6 +636,7 @@ describe("the externalCalls option", () => {
     const { backend, ledger } = await createTestBackend({
       hashingSchemeVersion: V4,
       externalCalls: { allowExtensions: ["other-extension"] },
+      replayStore,
       onError: (event) => errors.push(event),
     });
     const submission = {
@@ -652,6 +663,7 @@ describe("the externalCalls option", () => {
     });
     expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
     expect(errors[0]).toMatchObject({ op: "execute", code: -32000 });
+    expect(claim).not.toHaveBeenCalled();
     // Refused before the claim: the instance that allows it still executes the same submission.
     await expect(
       first.backend.handle(envelope("execute", first.key, submission), {

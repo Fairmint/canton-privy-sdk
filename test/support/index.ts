@@ -545,6 +545,8 @@ export async function createTestBackend(
     readonly ttlMs?: number;
     readonly hashingSchemeVersion?: TestHashingScheme;
     readonly externalCalls?: CantonPrivyServerOptions<TestAuth>["externalCalls"];
+    /** The replay store (defaults to a new in-memory one), so two instances can share one. */
+    readonly replayStore?: CantonPrivyServerOptions<TestAuth>["replayStore"];
     /** Use the server's default command policy instead of the token-wallet rules alone. */
     readonly defaultPolicy?: boolean;
   } = {},
@@ -565,7 +567,7 @@ export async function createTestBackend(
     audience: AUDIENCE,
     networkId: NETWORK_ID,
     secret: SECRET,
-    replayStore: createInMemoryCantonPrivyReplayStore(),
+    replayStore: options.replayStore ?? createInMemoryCantonPrivyReplayStore(),
     ...(options.now ? { now: options.now } : {}),
     ledger,
     parties: partyLedger,
