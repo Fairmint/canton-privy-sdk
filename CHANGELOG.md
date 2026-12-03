@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added: describers in the browser confirm queue
+
+- **`createCantonPrivyConfirmQueue({ describers })`** passes the app's describers to
+  `describeCantonPrivySigningIntent`, so the browser dialog shows an app's own choice with the app's prompt instead of
+  raw JSON, as the server and the signers already do. Token-standard, Amulet and DA Utility Registry commands are never
+  relabelled.
+
 ### Docs: what the user sees
 
 - **`docs/signing-boundary.md` has a "What the user sees" section**: the whole approval prompt of a Canton Coin
