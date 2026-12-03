@@ -168,6 +168,25 @@ describe.skipIf(!live)("live Privy", () => {
       expect(authorized.status).toBe("pending");
       expect(authorized.intentType).toBe("RAW_SIGN");
       if (authorized.intentType === "RAW_SIGN") {
+        // Temporary diagnostic (public keys only, throwaway): the shape of the keys Privy reports.
+        const shape = (key: string) =>
+          `len=${key.length} head=${key.slice(0, 30)} tail=${key.slice(-8)} ws=${/\s/u.test(key)} dash=${key.includes("-")}`;
+        console.info("expected app key", shape(appKey.publicKeyDer));
+        console.info("other member key", shape(other.publicKey));
+        for (const approval of authorized.approvals) {
+          console.info(
+            "approval",
+            JSON.stringify({
+              threshold: approval.threshold,
+              approved: approval.approved,
+              members: (approval.memberAuthorizationPublicKeysDer ?? []).map(
+                shape,
+              ),
+              signed: approval.signedAuthorizationPublicKeysDer.map(shape),
+              signedUsers: approval.signedUserIds.length,
+            }),
+          );
+        }
         expect(
           authorized.approvals.flatMap(
             (approval) => approval.signedAuthorizationPublicKeysDer,
