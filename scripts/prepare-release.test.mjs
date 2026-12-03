@@ -98,16 +98,18 @@ test("an explicit minor bump is published as it is", () => {
   });
 });
 
-test("a manual run without a new version releases nothing", () => {
+test("a manual run without a new version publishes nothing and targets the latest tagged release", () => {
+  // The workflow's later steps then repair that release (an automatic patch's DAR, for instance).
   assert.deepEqual(planRelease("0.2.0", ["0.2.0", "0.2.1"]), {
-    version: "0.2.0",
+    version: "0.2.1",
     shouldPublish: false,
     shouldTag: false,
   });
-  assert.throws(
-    () => planRelease("0.1.0-rc.1", ["0.1.0-rc.2"]),
-    /set an explicit version newer/u,
-  );
+  assert.deepEqual(planRelease("0.1.0-rc.1", ["0.1.0-rc.2"]), {
+    version: "0.1.0-rc.2",
+    shouldPublish: false,
+    shouldTag: false,
+  });
 });
 
 test("an automatic patch npm has but whose tag push failed is tagged, not republished", () => {

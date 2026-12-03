@@ -78,19 +78,19 @@ export function planRelease(currentVersion, taggedVersions, options = {}) {
       !selected || compareSemver(version, selected) > 0 ? version : selected,
     null,
   );
+  if (
+    latest !== null &&
+    compareSemver(currentVersion, latest) <= 0 &&
+    !autoPatch
+  ) {
+    // A manual run with nothing new to release targets the latest tagged release, so the workflow's later steps
+    // repair that release (its GitHub release and example DAR), automatic patches included, and publish nothing.
+    return { version: latest, shouldPublish: false, shouldTag: false };
+  }
   const version =
     latest === null || compareSemver(currentVersion, latest) > 0
       ? currentVersion
-      : tagged.has(currentVersion) && !autoPatch
-        ? currentVersion
-        : autoPatch
-          ? nextVersion(latest, tagged)
-          : null;
-  if (version === null) {
-    throw new Error(
-      `Refusing to release ${currentVersion}; set an explicit version newer than ${latest}.`,
-    );
-  }
+      : nextVersion(latest, tagged);
   // Recovery: a version npm already has but that has no tag yet (its tag push failed) is tagged, not republished.
   // It may be package.json's version or the patch an automatic release computes.
   if (confirmedPublishedVersion && confirmedPublishedVersion !== version) {
