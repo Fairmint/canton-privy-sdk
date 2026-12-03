@@ -1,6 +1,6 @@
 /**
  * Live check of a delegated wallet's `override_policy_ids` against a Privy app made for these checks. Needs only
- * PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY: the users are new, with `example.com` emails nobody can
+ * PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the app id comes from config.json): the users are new, with `example.com` emails nobody can
  * sign in with, so no login (and no access token) is involved. The signer is a key quorum of a key made for the test and
  * discarded. See support.ts for what is skipped and what is never printed.
  */

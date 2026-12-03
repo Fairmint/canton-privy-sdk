@@ -1,6 +1,6 @@
 /**
- * Live checks against the SDK's Privy dev app (the app's own authorization key): skipped unless PRIVY_APP_ID,
- * PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (see support.ts) are set, so the default run never reaches the network.
+ * Live checks against the SDK's Privy dev app (the app's own authorization key): skipped unless PRIVY_APP_SECRET
+ * and PRIVY_AUTHORIZATION_KEY (see support.ts) are set (the app id comes from config.json), so the default run never reaches the network.
  * CI runs them in the `live-privy` job together with the other files in this folder (server-wallet, delegated, webhook).
  * They create a policy, key quorums and `canton` wallets on that app (Privy cannot delete them): never point them at
  * production.

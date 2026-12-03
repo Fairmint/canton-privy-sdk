@@ -51,7 +51,8 @@ Run the checks that match your change. CI runs all of them.
   (`@fairmint/canton-node-sdk`, `@privy-io/*`) are imported only by the entries that need them.
 - **Strict TypeScript.** No `any`. Avoid `unknown` unless the value really is unknown at that point.
 - **Tests do not call the network.** Use the fakes in `test/support`. Never put real party IDs, keys, tokens or
-  amounts in a test, a fixture or a doc.
+  amounts in a test, a fixture or a doc. The one exception: `test/live/config.json` names Fairmint's public DevNet
+  issuer party and DevNet endpoints, by owner decision (3 December 2026). Nothing from MainNet goes in it.
 - **Dependencies.** Adding a runtime dependency is an owner decision. Dev dependencies are exact versions.
 
 ## Live checks
@@ -67,13 +68,18 @@ app that uses the SDK.
 | An organization transaction approved 23.5 hours after it was proposed still executes on Canton DevNet                | `npm run live:devnet-record-time -- propose --state <file>`, then `approve` later | `live-devnet.yml`: twice daily, manual runs                           |
 
 Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
-`scripts/live-devnet-record-time.ts`) lists the environment it reads. Without it, `test/live` skips and the scripts
-exit 2.
+`scripts/live-devnet-record-time.ts`) lists what it reads. The public, non-secret configuration is in code:
+[`test/live/config.json`](test/live/config.json) (the Privy app id, the DevNet endpoints, user, synchronizer and CNTN
+issuer party; `null` means not configured) and, for the playground's app id, `demo/privy.config.json`. Environment
+variables of the same setting (`PRIVY_APP_ID`, `CANTON_LEDGER_API_URL` and the other `CANTON_*` names in the
+`live-devnet-record-time.ts` header) override the file, so a local run can point at another dev app or network. Never
+put a secret, a login email or an OTP in the file. Without its secrets `test/live` skips; a script exits 2 on a
+missing secret or a required setting that is still `null`.
 
-The values live in the `live-checks` GitHub environment (Settings, Environments): the `PRIVY_APP_ID` variable, and
-the secrets `PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_WEBHOOK_SECRET`, `PRIVY_TEST_EMAIL`,
-`PRIVY_TEST_OTP` and the `CANTON_*` ones `live-devnet.yml` names. They belong to the SDK's own Privy dev app and a
-DevNet validator user, never to a production app or MainNet. No `pull_request` job uses the environment, and pull
+The secrets live in the `live-checks` GitHub environment (Settings, Environments), and it holds nothing else:
+`PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP` and `CANTON_OAUTH_CLIENT_SECRET`
+(optional: `PRIVY_WEBHOOK_SECRET`). They belong to the SDK's own Privy dev app and a DevNet validator user, never to a
+production app or MainNet. No `pull_request` job uses the environment, and pull
 requests from forks never get secrets. To test a branch live before it merges, push it to this repository and start
 the workflow on it with "Run workflow" (Actions, CI or Live DevNet), or run the command locally against your own dev
 app.

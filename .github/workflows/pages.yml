@@ -44,12 +44,10 @@ jobs:
 
       # Custom domain (privy.canton.fairmint.com) serves at the site root, so
       # leave DEMO_BASE_PATH unset — vite.config.ts defaults to `/`.
-      # DEMO_PRIVY_APP_ID (a repository variable, not a secret: a Privy app ID is
-      # public) turns on live Privy; unset or empty builds the full simulation.
+      # demo/privy.config.json holds the Privy app ID (public, checked in): a
+      # string turns on live Privy; null builds the full simulation.
       # The Canton side stays simulated either way. See demo/README.md.
       - name: Build static playground
-        env:
-          VITE_PRIVY_APP_ID: ${{ vars.DEMO_PRIVY_APP_ID }}
         run: npm --prefix demo run build
 
       - name: Upload Pages artifact

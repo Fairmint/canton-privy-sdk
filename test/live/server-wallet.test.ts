@@ -1,6 +1,6 @@
 /**
  * Live checks of a server wallet (a canton wallet owned by one throwaway authorization key) against a Privy app made for
- * these checks. Needs only PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY. Each test owns its resources:
+ * these checks. Needs only PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY. Each test owns its resources:
  * a P-256 key made for the test and discarded, so nothing can sign with, change or export what a test left behind.
  * See support.ts for what is skipped and what is never printed.
  */

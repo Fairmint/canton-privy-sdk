@@ -22,20 +22,25 @@
  * Run it locally (Node 22.12+; on Node 22 add --experimental-strip-types, Node 24 strips types by default):
  *
  *   npm install --package-lock=false && npm run build
- *   export CANTON_LEDGER_API_URL=... CANTON_LEDGER_USER_ID=... CANTON_OAUTH_TOKEN_URL=... CANTON_OAUTH_CLIENT_ID=...
- *   export CANTON_OAUTH_CLIENT_SECRET=... CANTON_OAUTH_AUDIENCE=... CANTON_CNTN_ISSUER_PARTY=...
- *   export PRIVY_APP_ID=... PRIVY_APP_SECRET=... PRIVY_AUTHORIZATION_KEY=...
+ *   export CANTON_OAUTH_CLIENT_SECRET=... PRIVY_APP_SECRET=... PRIVY_AUTHORIZATION_KEY=...
  *   node --experimental-strip-types scripts/live-devnet-record-time.ts propose --state rtt-state.json
  *   # 23 to 23h50m later (aim for 23h25m), with the same environment:
  *   node --experimental-strip-types scripts/live-devnet-record-time.ts approve --state rtt-state.json
  *
- * Environment. Required: CANTON_LEDGER_API_URL (the validator participant's Ledger JSON API base URL),
- * CANTON_LEDGER_USER_ID (the participant user that prepares, executes and allocates), CANTON_OAUTH_TOKEN_URL,
- * CANTON_OAUTH_CLIENT_ID, CANTON_OAUTH_CLIENT_SECRET, CANTON_OAUTH_AUDIENCE (OAuth2 client credentials for that user),
- * CANTON_CNTN_ISSUER_PARTY (the CNTN issuer, the preapproval's instrument admin: public config, never in the repo),
- * PRIVY_APP_ID, PRIVY_APP_SECRET, PRIVY_AUTHORIZATION_KEY (base64 PKCS#8 P-256; the same key for both steps).
- * Optional: CANTON_OAUTH_SCOPE, CANTON_SYNCHRONIZER_ID (default: the participant's one connected synchronizer),
- * CANTON_CNTN_REGISTRY_URL (DA's Utility Registry, which names the preapproval's operator; default DA's DevNet one).
+ * Configuration. The public settings live in `test/live/config.json` (checked in; null means not configured), and the
+ * environment variable of the same setting overrides it, so a local run can point at another network or Privy app:
+ *   CANTON_LEDGER_API_URL (devnet.ledgerApiUrl, the validator participant's Ledger JSON API base URL),
+ *   CANTON_LEDGER_USER_ID (devnet.ledgerUserId, the participant user that prepares, executes and allocates),
+ *   CANTON_OAUTH_TOKEN_URL (devnet.oauthTokenUrl), CANTON_OAUTH_CLIENT_ID (devnet.oauthClientId),
+ *   CANTON_CNTN_ISSUER_PARTY (devnet.cntnIssuerParty, the CNTN issuer, the preapproval's instrument admin: Fairmint's
+ *   public DevNet issuer, set in the file), PRIVY_APP_ID (privy.appId, the SDK's Privy dev app).
+ *   Optional: CANTON_OAUTH_AUDIENCE (devnet.oauthAudience: sent in the token request only when set; a Keycloak client
+ *   credentials client needs none), CANTON_OAUTH_SCOPE (devnet.oauthScope), CANTON_SYNCHRONIZER_ID
+ *   (devnet.synchronizerId; default: the participant's one connected synchronizer), CANTON_CNTN_REGISTRY_URL
+ *   (devnet.cntnRegistryUrl; DA's Utility Registry, which names the preapproval's operator; default DA's DevNet one).
+ * A required setting that is null in the file and unset in the environment exits 2, naming both.
+ * Secrets are environment only, never in the file: CANTON_OAUTH_CLIENT_SECRET (OAuth2 client credentials for the
+ * participant user), PRIVY_APP_SECRET, PRIVY_AUTHORIZATION_KEY (base64 PKCS#8 P-256; the same key for both steps).
  *
  * The state file holds ids, public keys and the SDK's ticket (plain JSON, no secret), MACed with a key derived from
  * PRIVY_AUTHORIZATION_KEY, as is the server's binding secret, so both steps agree without another secret. It prints
@@ -72,19 +77,43 @@ const SUBJECT = "ci-live-devnet-record-time";
 const CNTN_INSTRUMENT_ID = "CNTN";
 const DEFAULT_REGISTRY_URL = "https://api.utilities.digitalasset-dev.com";
 
-const REQUIRED_ENV = [
+/**
+ * The public settings: each is the environment variable (it wins) or the key of `test/live/config.json` (`privy` for
+ * the Privy app id, `devnet` for the rest). A null in the file means "not configured".
+ */
+const CONFIG_SETTINGS = {
+  CANTON_LEDGER_API_URL: ["devnet", "ledgerApiUrl"],
+  CANTON_LEDGER_USER_ID: ["devnet", "ledgerUserId"],
+  CANTON_OAUTH_TOKEN_URL: ["devnet", "oauthTokenUrl"],
+  CANTON_OAUTH_CLIENT_ID: ["devnet", "oauthClientId"],
+  CANTON_OAUTH_AUDIENCE: ["devnet", "oauthAudience"],
+  CANTON_OAUTH_SCOPE: ["devnet", "oauthScope"],
+  CANTON_SYNCHRONIZER_ID: ["devnet", "synchronizerId"],
+  CANTON_CNTN_ISSUER_PARTY: ["devnet", "cntnIssuerParty"],
+  CANTON_CNTN_REGISTRY_URL: ["devnet", "cntnRegistryUrl"],
+  PRIVY_APP_ID: ["privy", "appId"],
+} as const;
+type ConfigSetting = keyof typeof CONFIG_SETTINGS;
+
+/** Required settings: the audience is optional (a Keycloak client-credentials client needs none). */
+const REQUIRED_SETTINGS = [
   "CANTON_LEDGER_API_URL",
   "CANTON_LEDGER_USER_ID",
   "CANTON_OAUTH_TOKEN_URL",
   "CANTON_OAUTH_CLIENT_ID",
-  "CANTON_OAUTH_CLIENT_SECRET",
-  "CANTON_OAUTH_AUDIENCE",
   "CANTON_CNTN_ISSUER_PARTY",
   "PRIVY_APP_ID",
+] as const satisfies readonly ConfigSetting[];
+/** Secrets: environment only, never in the file. */
+const REQUIRED_SECRETS = [
+  "CANTON_OAUTH_CLIENT_SECRET",
   "PRIVY_APP_SECRET",
   "PRIVY_AUTHORIZATION_KEY",
 ] as const;
-type RequiredEnv = Record<(typeof REQUIRED_ENV)[number], string>;
+type RequiredEnv = Record<
+  (typeof REQUIRED_SETTINGS)[number] | (typeof REQUIRED_SECRETS)[number],
+  string
+>;
 
 type ObservedValue = string | number | boolean | null;
 type Observed = Record<string, ObservedValue>;
@@ -142,21 +171,49 @@ function readArgs(): {
   return { step, statePath };
 }
 
-function readEnv(): RequiredEnv {
-  const missing = REQUIRED_ENV.filter((name) => !process.env[name]?.trim());
-  if (missing.length > 0) {
-    // Names only, never a value.
-    console.error(`Missing environment: ${missing.join(", ")}.`);
-    process.exit(2);
-  }
-  return Object.fromEntries(
-    REQUIRED_ENV.map((name) => [name, (process.env[name] ?? "").trim()]),
-  ) as RequiredEnv;
+type ConfigFile = Record<
+  "privy" | "devnet",
+  Readonly<Record<string, string | null | undefined>>
+>;
+
+/** The checked-in public configuration. Read with fs: this script runs under type stripping, without import attributes. */
+const CONFIG = JSON.parse(
+  readFileSync(new URL("../test/live/config.json", import.meta.url), "utf8"),
+) as ConfigFile;
+
+/** A public setting: the environment variable, else the config file; undefined when neither is set. */
+function setting(name: ConfigSetting): string | undefined {
+  const fromEnv = process.env[name]?.trim();
+  if (fromEnv) return fromEnv;
+  const [section, key] = CONFIG_SETTINGS[name];
+  return CONFIG[section][key]?.trim() || undefined;
 }
 
-function optionalEnv(name: string): string | undefined {
-  const value = process.env[name]?.trim();
-  return value ? value : undefined;
+function optionalEnv(name: ConfigSetting): string | undefined {
+  return setting(name);
+}
+
+function readEnv(): RequiredEnv {
+  const missing: string[] = [];
+  const values: Record<string, string> = {};
+  for (const name of REQUIRED_SETTINGS) {
+    const value = setting(name);
+    if (value === undefined) {
+      const [section, key] = CONFIG_SETTINGS[name];
+      missing.push(`${name} (or test/live/config.json ${section}.${key})`);
+    } else values[name] = value;
+  }
+  for (const name of REQUIRED_SECRETS) {
+    const value = process.env[name]?.trim();
+    if (!value) missing.push(`${name} (secret: environment only)`);
+    else values[name] = value;
+  }
+  if (missing.length > 0) {
+    // Names only, never a value.
+    console.error(`Missing configuration: ${missing.join(", ")}.`);
+    process.exit(2);
+  }
+  return values as RequiredEnv;
 }
 
 /** A 32-byte key for `purpose`, derived from the app's authorization key (both steps derive the same one). */
@@ -188,8 +245,9 @@ function oauthToken(env: RequiredEnv): () => Promise<string> {
       grant_type: "client_credentials",
       client_id: env.CANTON_OAUTH_CLIENT_ID,
       client_secret: env.CANTON_OAUTH_CLIENT_SECRET,
-      audience: env.CANTON_OAUTH_AUDIENCE,
     });
+    const audience = optionalEnv("CANTON_OAUTH_AUDIENCE");
+    if (audience !== undefined) form.set("audience", audience);
     const scope = optionalEnv("CANTON_OAUTH_SCOPE");
     if (scope !== undefined) form.set("scope", scope);
     const response = await fetch(env.CANTON_OAUTH_TOKEN_URL, {

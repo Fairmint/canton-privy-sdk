@@ -6,9 +6,10 @@
  * backed by those live calls:
  *
  *   npm run build
- *   PRIVY_APP_ID=... PRIVY_TEST_EMAIL=... PRIVY_TEST_OTP=... npm run live:privy-user
+ *   PRIVY_TEST_EMAIL=... PRIVY_TEST_OTP=... npm run live:privy-user
  *
- * Required: PRIVY_APP_ID (the app's id, public: no default), PRIVY_TEST_EMAIL, PRIVY_TEST_OTP. Optional:
+ * Required: PRIVY_TEST_EMAIL, PRIVY_TEST_OTP (environment only: login credentials). The Privy app id is public and
+ * comes from `test/live/config.json` (`privy.appId`); set PRIVY_APP_ID to point a local run at another dev app. Optional:
  * PRIVY_APP_SECRET (adds part e: the checks that need the logged-in user's access token AND the app, see below),
  * PRIVY_API_URL (part e only), PRIVY_TEST_WALLET_ID (the linked `canton` wallet to use; default the first). Parts a to d
  * need no app secret. The login never creates a user or a wallet: it logs in with Privy's `no-signup` mode, stops if Privy still reports a
@@ -49,6 +50,7 @@
  *      `cpsdk-live-*-<run id>` (Privy cannot delete them); the throwaway authorization key is made for the run.
  */
 import crypto from "node:crypto";
+import fs from "node:fs";
 
 import { PrivyClient } from "@privy-io/node";
 
@@ -57,9 +59,15 @@ import * as browser from "../dist/browser.js";
 import * as privyNode from "../dist/privy-node.js";
 import { computeTopologyMultiHash } from "@fairmint/canton-protocol/topology";
 
-// The Privy app is the caller's choice (the SDK's own dev app): there is no default, so a run never logs in to another
-// project's app by accident. `required` exits 2 with a message when it is unset.
-const APP_ID = required("PRIVY_APP_ID");
+// The Privy app is the SDK's own dev app: its public id is in test/live/config.json, and PRIVY_APP_ID overrides it for
+// a local run against another dev app. Exits 2 when neither is set.
+const CONFIG = JSON.parse(
+  fs.readFileSync(new URL("../test/live/config.json", import.meta.url), "utf8"),
+);
+const APP_ID =
+  process.env.PRIVY_APP_ID?.trim() ||
+  CONFIG.privy?.appId ||
+  required("PRIVY_APP_ID");
 const AUTH = "https://auth.privy.io";
 // Privy's own embedded-wallet origin: the wallet routes refuse other origins (invalid_origin) on the dev app.
 const WALLET_ORIGIN = "https://auth.privy.io";

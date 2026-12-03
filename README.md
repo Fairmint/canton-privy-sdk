@@ -362,7 +362,7 @@ operation may have executed: look it up before retrying. Every code: [docs/error
 ## Playground and evidence
 
 - [**Playground**](https://privy.canton.fairmint.com): the SDK's real backend and provider against a simulated
-  participant. Built with a Privy app id, it signs in with real Privy and the user's real `canton` wallet signs every
+  participant. Built with a Privy app id (`demo/privy.config.json`), it signs in with real Privy and the user's real `canton` wallet signs every
   hash; otherwise (and with `?privy=simulated`) Privy is simulated too. It reaches no Canton network, so it proves
   nothing about one. Run it locally: [demo/README.md](demo/README.md).
 - [**DevNet evidence**](docs/devnet-evidence.md): update IDs of transactions run on Canton DevNet, per wallet kind.

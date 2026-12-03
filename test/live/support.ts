@@ -2,13 +2,16 @@
  * Shared by the live Privy checks (test/live/*.test.ts). Every check there is skipped unless `live` is true, so the
  * default `npm test` never reaches the network.
  *
- * Environment: PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the app's P-256 authorization key, base64
- * PKCS#8) enable the checks; PRIVY_WEBHOOK_SECRET adds the configured-secret webhook check; PRIVY_API_URL points at
- * another Privy API. Use a Privy app made for these checks, never production: Privy cannot delete what they create.
+ * Configuration. The Privy app id is public and lives in `test/live/config.json` (`privy.appId`); the environment
+ * variable PRIVY_APP_ID overrides it, to point a local run at another dev app. Secrets are environment-only:
+ * PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the app's P-256 authorization key, base64 PKCS#8) enable the checks;
+ * PRIVY_WEBHOOK_SECRET adds the configured-secret webhook check; PRIVY_API_URL points at another Privy API. Use a Privy
+ * app made for these checks, never production: Privy cannot delete what they create.
  *
  * Nothing here prints a secret, a key, a token or a Privy error body. Assert on SDK error codes and statuses only.
  */
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 import { PrivyClient } from "@privy-io/node";
 
@@ -17,7 +20,13 @@ import {
   privyServerWallets,
 } from "../../src/privy-node.js";
 
-export const APP_ID = process.env["PRIVY_APP_ID"] ?? "";
+/** The checked-in public configuration (`config.json`): never a secret. */
+const config = JSON.parse(
+  readFileSync(new URL("./config.json", import.meta.url), "utf8"),
+) as { readonly privy: { readonly appId: string | null } };
+
+export const APP_ID =
+  process.env["PRIVY_APP_ID"]?.trim() || config.privy.appId || "";
 export const APP_SECRET = process.env["PRIVY_APP_SECRET"] ?? "";
 export const AUTHORIZATION_KEY = process.env["PRIVY_AUTHORIZATION_KEY"] ?? "";
 export const WEBHOOK_SECRET = process.env["PRIVY_WEBHOOK_SECRET"] ?? "";

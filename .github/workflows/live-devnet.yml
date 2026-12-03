@@ -23,14 +23,14 @@
 # Manual runs (workflow_dispatch) pick the step: `propose`, then `approve` 23h to 23h50m later (aim for 23h25m). The
 # approve step always takes the newest artifact, whichever run made it.
 #
-# Secrets. The job runs in the `live-checks` environment, the same one ci.yml's live Privy jobs use. The ledger side:
-# CANTON_LEDGER_API_URL, CANTON_LEDGER_USER_ID, CANTON_OAUTH_TOKEN_URL, CANTON_OAUTH_CLIENT_ID,
-# CANTON_OAUTH_CLIENT_SECRET, CANTON_OAUTH_AUDIENCE, CANTON_CNTN_ISSUER_PARTY (optional: CANTON_OAUTH_SCOPE,
-# CANTON_SYNCHRONIZER_ID). The Privy side: the PRIVY_APP_ID variable and the PRIVY_APP_SECRET and
-# PRIVY_AUTHORIZATION_KEY secrets of the SDK's own Privy dev app. The approve step needs
-# the same PRIVY_AUTHORIZATION_KEY as the propose step a day before. Missing secrets skip the job with a warning on
-# schedule and fail it on a manual run. Never on pull_request: fork pull requests get no secrets, and this writes to
-# DevNet and Privy.
+# Configuration and secrets. The public settings (ledger and OAuth endpoints, user, synchronizer, the CNTN issuer
+# party, the Privy app id) are in test/live/config.json (`devnet`, `privy`), not in GitHub. Until its DevNet endpoints
+# are filled in (null), the script exits 2: a warning and a skipped run on schedule, a failure on a manual run. The job
+# runs in the `live-checks` environment, the same one ci.yml's live Privy jobs use, which holds only the secrets:
+# CANTON_OAUTH_CLIENT_SECRET, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the SDK's own Privy dev app; the approve
+# step needs the same PRIVY_AUTHORIZATION_KEY as the propose step a day before). Missing secrets skip the job with a
+# warning on schedule and fail it on a manual run. Never on pull_request: fork pull requests get no secrets, and this
+# writes to DevNet and Privy.
 name: Live DevNet
 
 on:
@@ -63,16 +63,7 @@ jobs:
     environment: live-checks
     timeout-minutes: 30
     env:
-      CANTON_LEDGER_API_URL: ${{ secrets.CANTON_LEDGER_API_URL }}
-      CANTON_LEDGER_USER_ID: ${{ secrets.CANTON_LEDGER_USER_ID }}
-      CANTON_OAUTH_TOKEN_URL: ${{ secrets.CANTON_OAUTH_TOKEN_URL }}
-      CANTON_OAUTH_CLIENT_ID: ${{ secrets.CANTON_OAUTH_CLIENT_ID }}
       CANTON_OAUTH_CLIENT_SECRET: ${{ secrets.CANTON_OAUTH_CLIENT_SECRET }}
-      CANTON_OAUTH_AUDIENCE: ${{ secrets.CANTON_OAUTH_AUDIENCE }}
-      CANTON_OAUTH_SCOPE: ${{ secrets.CANTON_OAUTH_SCOPE }}
-      CANTON_SYNCHRONIZER_ID: ${{ secrets.CANTON_SYNCHRONIZER_ID }}
-      CANTON_CNTN_ISSUER_PARTY: ${{ secrets.CANTON_CNTN_ISSUER_PARTY }}
-      PRIVY_APP_ID: ${{ vars.PRIVY_APP_ID }}
       PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
       PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
 
@@ -91,9 +82,7 @@ jobs:
             step=propose
           fi
           missing=""
-          for name in CANTON_LEDGER_API_URL CANTON_LEDGER_USER_ID CANTON_OAUTH_TOKEN_URL CANTON_OAUTH_CLIENT_ID \
-            CANTON_OAUTH_CLIENT_SECRET CANTON_OAUTH_AUDIENCE CANTON_CNTN_ISSUER_PARTY PRIVY_APP_ID PRIVY_APP_SECRET \
-            PRIVY_AUTHORIZATION_KEY; do
+          for name in CANTON_OAUTH_CLIENT_SECRET PRIVY_APP_SECRET PRIVY_AUTHORIZATION_KEY; do
             if [ -z "${!name}" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
@@ -159,15 +148,30 @@ jobs:
             echo "::warning::Record-time check not run: the pending proposal is outside the 23h to 23h50m window (see the log); it is left to expire."
             exit 0
           fi
+          if [ "$code" -eq 2 ] && [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "::warning::Live DevNet check skipped: the DevNet configuration in test/live/config.json is not filled in (see the log)."
+            exit 0
+          fi
           exit "$code"
 
       - name: Propose a new cycle
+        id: propose
         if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'propose'
-        run: node --experimental-strip-types scripts/live-devnet-record-time.ts propose --state record-time-state.json
+        run: |
+          set +e
+          node --experimental-strip-types scripts/live-devnet-record-time.ts propose --state record-time-state.json
+          code=$?
+          set -e
+          if [ "$code" -eq 2 ] && [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "::warning::Live DevNet check skipped: the DevNet configuration in test/live/config.json is not filled in (see the log)."
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exit "$code"
 
       # Ids, public keys and the SDK's ticket, MACed; no secret. Kept long enough for the approve run a day later.
       - name: Upload the state for the approve run
-        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'propose'
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'propose' && steps.propose.outputs.skipped != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: record-time-state

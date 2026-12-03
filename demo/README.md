@@ -3,10 +3,10 @@
 A browser playground for `@fairmint/canton-privy-sdk`. The Canton side is always simulated: the participant, the
 registry and the app backend run in memory and contact no Canton network. Privy is either simulated too, or live:
 
-| Privy mode                | When                                                                    | Privy                                                                                                                                      |
-| ------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Simulated                 | No `VITE_PRIVY_APP_ID` at build time (forks, CI), or `?privy=simulated` | An in-memory Ed25519 key shaped like Privy's `canton` wallet ([`useSimulatedPrivyWallet.ts`](src/useSimulatedPrivyWallet.ts)). No sign-in. |
-| Live (default with an ID) | `VITE_PRIVY_APP_ID` set at build time                                   | Privy's real login and the user's real Privy `canton` embedded wallet ([`useLivePrivyWallet.ts`](src/useLivePrivyWallet.ts))               |
+| Privy mode                | When                                                                                                         | Privy                                                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Simulated                 | No app ID at build time (`appId` null in `privy.config.json`, no `VITE_PRIVY_APP_ID`), or `?privy=simulated` | An in-memory Ed25519 key shaped like Privy's `canton` wallet ([`useSimulatedPrivyWallet.ts`](src/useSimulatedPrivyWallet.ts)). No sign-in. |
+| Live (default with an ID) | An app ID at build time (`privy.config.json` or `VITE_PRIVY_APP_ID`)                                         | Privy's real login and the user's real Privy `canton` embedded wallet ([`useLivePrivyWallet.ts`](src/useLivePrivyWallet.ts))               |
 
 Keys and ledger state live in memory and clear on reload. A live Privy wallet is the user's own and stays.
 
@@ -50,14 +50,16 @@ from Privy's `usePrivy`, `useCreateWallet` and `useSignRawHash`, under Privy's `
 ([`LivePrivyApp.tsx`](src/LivePrivyApp.tsx), loaded only in live mode). Onboarding, the CIP-0103 provider, the
 token wallets and the approval dialog are the same code in both modes.
 
-Run it locally with your Privy app's ID (public; never the app secret, which Vite would inline into the page):
+The app ID is public and lives in [`privy.config.json`](privy.config.json) (`appId`; null keeps the simulation).
+`VITE_PRIVY_APP_ID` overrides it for a local run against your own Privy app (never the app secret, which Vite would
+inline into the page):
 
 ```bash
 VITE_PRIVY_APP_ID=<your app id> npm --prefix demo run dev     # or put it in demo/.env.local (see .env.example)
 ```
 
-Then open <http://127.0.0.1:5173/>. Add `?privy=simulated` to switch back. A static build with the ID
-(`VITE_PRIVY_APP_ID=<id> npm --prefix demo run build`) is the hosted page.
+Then open <http://127.0.0.1:5173/>. Add `?privy=simulated` to switch back. A static build with an ID
+(from the file, or `VITE_PRIVY_APP_ID=<id> npm --prefix demo run build`) is the hosted page.
 
 The Privy app needs, in Privy's dashboard (see also [`docs/privy-setup.md`](../docs/privy-setup.md)):
 
@@ -71,11 +73,10 @@ The Privy app needs, in Privy's dashboard (see also [`docs/privy-setup.md`](../d
 
 ### Hosting
 
-[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) builds the hosted page with
-`VITE_PRIVY_APP_ID` set from the repository variable `DEMO_PRIVY_APP_ID` (Settings, Secrets and variables,
-Actions, Variables). It is a variable, not a secret: a Privy app ID ships in every Privy web page. Unset or empty, the
-hosted page is the full simulation. Use a Privy app for this playground alone: anyone can sign in to it from the hosted
-page, and its users' `canton` wallets are real Privy wallets.
+[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) builds the hosted page with the app ID in
+[`privy.config.json`](privy.config.json), checked in: a Privy app ID ships in every Privy web page, so it is not a
+secret and needs no GitHub variable. Null, the hosted page is the full simulation. Use a Privy app for this playground
+alone: anyone can sign in to it from the hosted page, and its users' `canton` wallets are real Privy wallets.
 
 ## What the page shows
 
