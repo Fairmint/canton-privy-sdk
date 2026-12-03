@@ -5,6 +5,7 @@ import walletSdkClient from "../integrations/wallet-sdk/client.ts?raw";
 import walletSdkRoutes from "../integrations/wallet-sdk/routes.ts?raw";
 import walletSdkServer from "../integrations/wallet-sdk/server.ts?raw";
 import walletSdkWallet from "../integrations/wallet-sdk/wallet.ts?raw";
+import livePrivyWallet from "./useLivePrivyWallet.ts?raw";
 import {
   SDK_IDS,
   SDK_LABELS,
@@ -154,6 +155,12 @@ export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
       </summary>
       <h3>Browser</h3>
       <pre>{BROWSER_CODE}</pre>
+      <p className="code-caption">
+        In live Privy mode this page builds the wallet as above, with{" "}
+        <code>userWallet</code> over Privy&apos;s own hooks, in{" "}
+        <code>demo/src/useLivePrivyWallet.ts</code>:
+      </p>
+      <pre>{livePrivyWallet}</pre>
       <h3>App server</h3>
       <pre>{serverCode(sdk)}</pre>
       <h3>Token wallet with {SDK_LABELS[sdk]}</h3>

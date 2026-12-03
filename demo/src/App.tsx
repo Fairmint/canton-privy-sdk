@@ -26,7 +26,8 @@ import type {
   SimulationParty,
   SimulationState,
 } from "./types";
-import { useSimulatedPrivyWallet } from "./useSimulatedPrivyWallet";
+import { privyModeHref, type PrivyMode } from "./privyMode";
+import type { PrivyAccount, UsePrivyWallet } from "./privyWallet";
 
 type ReplayAction =
   | {
@@ -64,7 +65,18 @@ const emptyState: SimulationState = {
   tokens: { holdings: 0, mintOffers: 0, transferOffers: 0 },
 };
 
-export function App() {
+export function App({
+  liveAvailable,
+  privyMode,
+  usePrivyWallet,
+}: {
+  /** Whether this build has a Privy app ID, so the page can switch to live Privy. */
+  readonly liveAvailable: boolean;
+  readonly privyMode: PrivyMode;
+  /** `useLivePrivyWallet` or `useSimulatedPrivyWallet`: the only part that differs between the modes. */
+  readonly usePrivyWallet: UsePrivyWallet;
+}) {
+  const live = privyMode === "live";
   const backend = useMemo(() => createDemoBackend(), []);
   const [mode, setMode] = useState<ControlMode>("browser");
   const [activity, setActivity] = useState<readonly ActivityItem[]>([]);
@@ -81,7 +93,7 @@ export function App() {
     [],
   );
 
-  const wallet = useSimulatedPrivyWallet({
+  const wallet = usePrivyWallet({
     onSilentSign: () =>
       addActivity(
         "Privy signed the hash",
@@ -198,7 +210,9 @@ export function App() {
         if (action.mode === "browser") {
           const userWallet = wallet.wallet;
           if (!userWallet) {
-            throw new Error("The in-memory browser wallet is still loading.");
+            throw new Error(
+              wallet.status ?? "The Privy canton wallet is not ready.",
+            );
           }
           // The one call outside CIP-0103: the backend prepares the topology, the user approves it in the app's dialog,
           // Privy raw-signs its multi-hash.
@@ -319,7 +333,10 @@ export function App() {
   const replayAvailable =
     lastAction?.mode === mode && lastAction.action === "create-party";
   const browserSteps = [
-    { label: "Sign in (simulated)", done: wallet.wallet !== null },
+    {
+      label: live ? "Sign in with Privy" : "Sign in (simulated)",
+      done: wallet.wallet !== null,
+    },
     { label: "Create party (onboardCantonPrivyParty)", done: !!browserParty },
     { label: "Connect the CIP-0103 provider", done: connection !== null },
     {
@@ -333,14 +350,27 @@ export function App() {
       <div className="simulation-banner" role="status">
         <WarningIcon />
         <strong>
-          {backend.simulated
-            ? "Playground (simulation) — not production"
-            : "Playground (simulation), local server"}
+          {live
+            ? "Live Privy, simulated Canton — not production"
+            : backend.simulated
+              ? "Playground (simulation) — not production"
+              : "Playground (simulation), local server"}
         </strong>
         <span>
-          {backend.simulated
-            ? "This hosted playground runs entirely in your browser. No real Privy account, Canton node, registry or backend server is contacted. All keys and state are in memory and clear on reload."
-            : "No Privy account, Canton node or registry is contacted. All state and keys are in memory."}{" "}
+          {bannerCopy(live, backend.simulated)}{" "}
+          {liveAvailable ? (
+            <>
+              <a
+                href={privyModeHref(
+                  live ? "simulated" : "live",
+                  window.location.href,
+                )}
+              >
+                {live ? "Use simulated Privy" : "Use live Privy"}
+              </a>
+              {" · "}
+            </>
+          ) : null}
           <a href={`${REPO_URL}/blob/main/docs/devnet-evidence.md`}>
             Real DevNet evidence
           </a>
@@ -355,10 +385,13 @@ export function App() {
             CP
           </div>
           <div>
-            <h1>Canton + Privy Playground (simulation)</h1>
+            <h1>
+              Canton + Privy Playground {live ? "(live Privy)" : "(simulation)"}
+            </h1>
             <p>
-              Playground (simulation): a Privy wallet as a CIP-0103 provider.
-              Nothing here touches a real network.
+              {live
+                ? "Your real Privy canton wallet as a CIP-0103 provider, over a simulated Canton participant. Nothing here touches a Canton network."
+                : "Playground (simulation): a Privy wallet as a CIP-0103 provider. Nothing here touches a real network."}
             </p>
           </div>
         </div>
@@ -467,9 +500,14 @@ export function App() {
                       ? wallet.address
                       : (managedSigner?.address ?? null)
                   }
-                  loading={mode === "browser" ? wallet.loading : false}
+                  status={mode === "browser" ? wallet.status : null}
+                  kind={live ? "Privy embedded" : "Ephemeral"}
                   policyId={managedSigner?.policyId ?? null}
                 />
+
+                {mode === "browser" && wallet.account ? (
+                  <PrivyAccountRow account={wallet.account} busy={busy} />
+                ) : null}
 
                 {activeParty ? (
                   <div className="selected-party">
@@ -608,6 +646,52 @@ export function App() {
   );
 }
 
+/** Live Privy's sign-in: Privy's own login modal (email), and sign-out. */
+function PrivyAccountRow({
+  account,
+  busy,
+}: {
+  readonly account: PrivyAccount;
+  readonly busy: boolean;
+}) {
+  return (
+    <div className="button-row">
+      {account.signedIn ? (
+        <>
+          <span className="quiet-copy">Signed in as {account.label}</span>
+          <button
+            className="button button-ghost"
+            disabled={busy}
+            onClick={() => void account.logout()}
+            type="button"
+          >
+            Sign out
+          </button>
+        </>
+      ) : (
+        <button
+          className="button button-primary"
+          disabled={busy || !account.ready}
+          onClick={account.login}
+          type="button"
+        >
+          Sign in with Privy
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** What the banner says is real and what is simulated. */
+function bannerCopy(live: boolean, inPage: boolean): string {
+  if (live) {
+    return `Privy is live: you sign in with Privy and your own Privy canton wallet raw-signs the real prepared hashes. The Canton side is simulated ${inPage ? "in your browser" : "on the local server"}: the participant, the registry and the app backend, which trusts the page and does not verify your Privy token. Parties and tokens clear on reload; your Privy wallet stays.`;
+  }
+  return inPage
+    ? "This hosted playground runs entirely in your browser. No real Privy account, Canton node, registry or backend server is contacted. All keys and state are in memory and clear on reload."
+    : "No Privy account, Canton node or registry is contacted. All state and keys are in memory.";
+}
+
 function ModeTab({
   active,
   description,
@@ -657,14 +741,18 @@ function PanelHeading({
 
 function SignerCard({
   address,
-  loading,
+  kind,
   mode,
   policyId,
+  status,
 }: {
   readonly address: string | null;
-  readonly loading: boolean;
+  /** The browser signer's kind: the simulation's in-memory key, or the user's Privy embedded wallet. */
+  readonly kind: string;
   readonly mode: ControlMode;
   readonly policyId: string | null;
+  /** Shown while there is no address. */
+  readonly status: string | null;
 }) {
   return (
     <div className="signer-card">
@@ -674,18 +762,17 @@ function SignerCard({
       <div className="signer-copy">
         <span>{mode === "browser" ? "Browser signer" : "Backend signer"}</span>
         <strong>
-          {loading
-            ? "Generating in-memory key…"
-            : address
-              ? short(address, 22)
-              : mode === "managed"
+          {address
+            ? short(address, 22)
+            : (status ??
+              (mode === "managed"
                 ? "Provisioned on first request"
-                : "Unavailable"}
+                : "Unavailable"))}
         </strong>
       </div>
       <div className="signer-meta">
         <span className="status-dot" />
-        {mode === "browser" ? "Ephemeral" : (policyId ?? "Policy required")}
+        {mode === "browser" ? kind : (policyId ?? "Policy required")}
       </div>
     </div>
   );

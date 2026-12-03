@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { intentSummary } from "./approval";
 import { useDialogFocus } from "./useDialogFocus";
-import type { PendingConfirm } from "./useSimulatedPrivyWallet";
+import type { PendingConfirm } from "./useAppConfirm";
 
 /** Confirm stays disabled this long after the dialog opens, so a click or key aimed at what was there before misses. */
 const ARM_DELAY_MS = 500;
