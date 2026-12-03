@@ -4,6 +4,8 @@
  * check before a Privy intent) and the backend's command policy (checked at `prepare` and again at an organization's
  * `execute`), so the two can never disagree. Server only; re-exported by `../server.ts`.
  */
+import { parseNumeric } from "@fairmint/canton-protocol/daml";
+
 import { CantonPrivyError } from "../../core/errors.js";
 import { isRecord } from "../../internal/cip103.js";
 import type {
@@ -516,13 +518,13 @@ function sameSet(left: readonly string[], right: readonly string[]): boolean {
 }
 
 /** A positive decimal with at most 10 places, in units of 10^-10, or null. */
+/**
+ * A positive Daml `Numeric 10` amount as units of 10^-10 (canton-protocol's `parseNumeric`, the same reader as the
+ * token-wallet's `isAmount`, so `100`, `100.` and `100.0000000000` are one amount); null for anything else.
+ */
 export function decimalUnits(value: string): bigint | null {
-  const match = /^(\d{1,28})(?:\.(\d{1,10}))?$/u.exec(value.trim());
-  if (!match) return null;
-  const units =
-    BigInt(match[1] as string) * 10_000_000_000n +
-    BigInt((match[2] ?? "").padEnd(10, "0"));
-  return units > 0n ? units : null;
+  const numeric = parseNumeric(value.trim());
+  return numeric !== null && numeric.units > 0n ? numeric.units : null;
 }
 
 function sameAmount(left: string, right: string): boolean {

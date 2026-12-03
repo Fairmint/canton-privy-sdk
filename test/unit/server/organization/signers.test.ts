@@ -64,7 +64,9 @@ const DAVE = "did:privy:dave";
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
 
-function mintOfferCommand(contractId = "00d1"): Cip103Command {
+function mintOfferCommand(
+  contractId = "00d100000000000000000000000000000000000000000000000000000000000000",
+): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,

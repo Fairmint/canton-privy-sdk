@@ -5,7 +5,8 @@ import { parseCip103DisclosedContracts } from "../../../src/internal/cip103.js";
 
 const contract = {
   templateId: "#splice-amulet:Splice.AmuletRules:AmuletRules",
-  contractId: "00aa",
+  contractId:
+    "00aa00000000000000000000000000000000000000000000000000000000000000",
   createdEventBlob: "CgM=",
   synchronizerId: "global-domain::1220",
 };
