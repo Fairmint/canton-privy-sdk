@@ -6,7 +6,7 @@
 
 - **`hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"`** (Canton 3.6, a synchronizer on protocol version 36 or later)
   is accepted by `createCantonPrivyServer`, the signers (`signPreparedTransaction`, `submit`), the Wallet Gateway
-  driver (`extraParams.hashingSchemeVersion`, and tried first when none is named) and the organization ticket check.
+  driver (only when `extraParams.hashingSchemeVersion` names it) and the organization ticket check.
   V2 stays the server default; V4 is opt-in. Under V4 the backend sends the operation's expiry as `maxRecordTime` and
   requires it in the transaction, exactly as under V3 (V4 hashes the metadata as V3 does). `CantonHashingScheme` and
   `CantonLedgerPort.prepareSubmission`'s input gain V4; a port of your own forwards `maxRecordTime` under V4 too.
@@ -27,6 +27,25 @@
 - `docs/signing-boundary.md` ("External calls"), `docs/wire-spec.md` ("External calls") and
   `docs/supported-versions.md` describe V4. Tests use Digital Asset's V4 vectors from a Canton 3.6.4 participant
   (`test/vectors/prepared-transactions.ts`).
+
+### Added: the server's `externalCalls` option; V4 stays opt-in in the Wallet Gateway driver
+
+- **`createCantonPrivyServer({ externalCalls })`** limits the external calls a V4 transaction may make, which a command
+  policy cannot see (it runs before the participant prepares). `"refuse"` refuses a transaction that makes any;
+  `{ allowExtensions: [...] }` refuses one that calls an extension not listed (by `extensionId`, exactly; an empty list
+  refuses every call). Every call is checked, a child node's included. `prepare` refuses before anything is signed
+  (`-32000`, `category: "not-allowed"`, `data.backendCode: "EXTERNAL_CALL_REFUSED"`, `submitted: false`; the client
+  reads it as `POLICY_DENIED`), and `execute` checks again under the option in force then, before the replay claim.
+  Neither answer quotes the call. Omitted, every call is allowed and shown, as before. Any other value is refused when
+  the server is created (`INVALID_SIGNING_REQUEST`).
+- **The Wallet Gateway driver no longer tries V4 when the gateway names no scheme**: it tries V3 then V2, as before
+  V4 support. Pass `extraParams.hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"` to sign a V4 transaction. The
+  server default stays V2.
+- `docs/supported-versions.md` ("V4 and external calls") says plainly that V4 needs protocol version 36 or later and
+  that external calls currently need a dev-protocol synchronizer (`@canton-network/core-ledger-proto` 1.19.0 calls V4
+  "development-protocol-only"; Digital Asset's external-call vectors were captured with dev-version support).
+  `docs/wire-spec.md`, `docs/signing-boundary.md`, `docs/integration-guide.md` and `docs/ledger-clients.md` say the
+  same and describe the option.
 
 ### Added: describers in the browser confirm queue
 

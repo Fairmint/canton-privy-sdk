@@ -504,10 +504,11 @@ export function privySigningDriverMethods(
         multiHash: txHash,
       });
     } else {
-      // The gateway names no scheme: the hash must be the transaction's under one of them. Newest first: each scheme's
-      // hash commits to its version, so a transaction hashes to the gateway's hash only under the scheme it used, and a
-      // V3 or V4 one (with a max record time) does not hash under V2 at all. A V4 transaction's external calls are shown
-      // to the approver like any other.
+      // The gateway names no scheme: the hash must be the transaction's under V3 or V2. Newest first: each scheme's hash
+      // commits to its version, so a transaction hashes to the gateway's hash only under the scheme it used, and a V3
+      // one (with a max record time) does not hash under V2 at all. V4 is tried only when
+      // `extraParams.hashingSchemeVersion` names it: it stays opt-in (external calls currently need a dev-protocol
+      // synchronizer), and a V4 transaction's external calls are then shown to the approver like any other effect.
       // Accepted exposure: with no scheme named, the gateway (which prepared the transaction) chooses it, so a V2
       // transaction, with no ledger-enforced expiry, is signed. Pass `extraParams.hashingSchemeVersion` to pin one.
       // A named scheme the SDK does not know is refused: a misspelt pin never falls back to V2.
@@ -520,7 +521,6 @@ export function privySigningDriverMethods(
       const schemes =
         given === undefined
           ? ([
-              "HASHING_SCHEME_VERSION_V4",
               "HASHING_SCHEME_VERSION_V3",
               "HASHING_SCHEME_VERSION_V2",
             ] as const)

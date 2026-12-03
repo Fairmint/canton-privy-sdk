@@ -20,6 +20,7 @@ import {
   createInMemoryCantonPrivyReplayStore,
   type CantonLedgerPort,
   type CantonPrivyServerErrorEvent,
+  type CantonPrivyServerOptions,
 } from "../../../src/server.js";
 import { bytesToBase64 } from "../../../src/core/encoding.js";
 import { RPC_PROTOCOL } from "../../../src/core/wire.js";
@@ -27,6 +28,9 @@ import { createCantonPrivyOperationIssuer } from "../../../src/internal/issuer.j
 import { createCantonPrivyProvider as createManagedProvider } from "../../../src/server/managed/provider.js";
 import { readPreparedExternalCalls } from "../../../src/internal/prepared-transaction.js";
 import { checkPreparedTransaction } from "../../../src/server/prepared-hash.js";
+import type { BackendContext } from "../../../src/server/backend/context.js";
+import { externalCallRefusal } from "../../../src/server/backend/prepare.js";
+import { CantonProviderError } from "../../../src/core/rpc-errors.js";
 import {
   AUDIENCE,
   SECRET,
@@ -449,5 +453,234 @@ describe("a V4 backend", () => {
       "The prepared transaction's external calls differ from the operation's.",
       "The prepared transaction's external calls differ from the operation's.",
     ]);
+  });
+});
+
+describe("the externalCalls option", () => {
+  const OTHER_CALL: TestExternalCall = Object.freeze({
+    ...TEST_EXTERNAL_CALL,
+    extensionId: "other-extension",
+  });
+
+  const REFUSAL = {
+    code: -32000,
+    message:
+      "The prepared transaction makes an external call this server does not allow; nothing was signed.",
+    data: {
+      category: "not-allowed",
+      submitted: false,
+      backendCode: "EXTERNAL_CALL_REFUSED",
+    },
+  };
+
+  /** A V4 backend under `externalCalls`, whose participant's transactions make `calls` (and `childCalls` below). */
+  async function preparing(
+    externalCalls: CantonPrivyServerOptions<unknown>["externalCalls"],
+    calls: readonly TestExternalCall[],
+    childCalls: readonly TestExternalCall[] = [],
+  ) {
+    const key = await createEd25519Key();
+    const errors: CantonPrivyServerErrorEvent[] = [];
+    const { backend, ledger } = await createTestBackend({
+      ledger: createTestLedger({
+        externalCalls: calls,
+        childExternalCalls: childCalls,
+      }),
+      hashingSchemeVersion: V4,
+      ...(externalCalls !== undefined ? { externalCalls } : {}),
+      onError: (event) => errors.push(event),
+    });
+    const prepared = await backend.handle(
+      envelope("prepare", key, {
+        commandId: "cmd-1",
+        commands: [MINT_OFFER_ACCEPT],
+      }),
+      { type: "session" },
+    );
+    return { key, backend, ledger, errors, prepared };
+  }
+
+  it("refuses every call under refuse, and allows a transaction that makes none", async () => {
+    const refused = await preparing("refuse", [TEST_EXTERNAL_CALL]);
+    expect(refused.prepared).toMatchObject({
+      status: 400,
+      body: { error: REFUSAL },
+    });
+    expect(refused.ledger.prepareSubmission).toHaveBeenCalledTimes(1);
+    expect(refused.errors).toHaveLength(1);
+    expect(refused.errors[0]).toMatchObject({ op: "prepare", code: -32000 });
+    expect((refused.errors[0]!.cause as Error).message).toBe(
+      'External call 1 of 1 is to an extension externalCalls does not allow: "test-extension".',
+    );
+    // Never the call's bytes, in the answer or the cause.
+    const answered = JSON.stringify(refused.prepared.body);
+    for (const bytes of [
+      TEST_EXTERNAL_CALL.config,
+      TEST_EXTERNAL_CALL.input,
+      TEST_EXTERNAL_CALL.output,
+    ]) {
+      expect(answered).not.toContain(bytes);
+      expect((refused.errors[0]!.cause as Error).message).not.toContain(bytes);
+    }
+    const none = await preparing("refuse", []);
+    expect(none.prepared).toMatchObject({ status: 200 });
+    expect(none.prepared.body).not.toHaveProperty("result.externalCalls");
+  });
+
+  it("allows only the listed extensions, every call checked", async () => {
+    const allowed = await preparing({ allowExtensions: ["test-extension"] }, [
+      TEST_EXTERNAL_CALL,
+    ]);
+    expect(allowed.prepared).toMatchObject({
+      status: 200,
+      body: { result: { externalCalls: [TEST_EXTERNAL_CALL] } },
+    });
+    // One call allowed and one not: the transaction is refused, naming the second.
+    const missed = await preparing({ allowExtensions: ["test-extension"] }, [
+      TEST_EXTERNAL_CALL,
+      OTHER_CALL,
+    ]);
+    expect(missed.prepared).toMatchObject({ body: { error: REFUSAL } });
+    expect((missed.errors[0]!.cause as Error).message).toBe(
+      'External call 2 of 2 is to an extension externalCalls does not allow: "other-extension".',
+    );
+    // An empty list refuses every call; the match is exact.
+    for (const externalCalls of [
+      { allowExtensions: [] },
+      { allowExtensions: ["Test-Extension", "test-extension "] },
+    ]) {
+      const refused = await preparing(externalCalls, [TEST_EXTERNAL_CALL]);
+      expect(refused.prepared).toMatchObject({ body: { error: REFUSAL } });
+    }
+    // Omitted: every call is allowed and shown.
+    const omitted = await preparing(undefined, [OTHER_CALL]);
+    expect(omitted.prepared).toMatchObject({
+      status: 200,
+      body: { result: { externalCalls: [OTHER_CALL] } },
+    });
+  });
+
+  it("checks a call made below a root", async () => {
+    const refused = await preparing(
+      { allowExtensions: ["test-extension"] },
+      [TEST_EXTERNAL_CALL],
+      [OTHER_CALL],
+    );
+    expect(refused.prepared).toMatchObject({ body: { error: REFUSAL } });
+    expect((refused.errors[0]!.cause as Error).message).toBe(
+      'External call 2 of 2 is to an extension externalCalls does not allow: "other-extension".',
+    );
+    const allowed = await preparing(
+      { allowExtensions: ["other-extension", "test-extension"] },
+      [],
+      [OTHER_CALL],
+    );
+    expect(allowed.prepared).toMatchObject({
+      status: 200,
+      body: { result: { externalCalls: [OTHER_CALL] } },
+    });
+    // Digital Asset's vector whose call is made in a child node: the check reads it like a root's.
+    const child = CAPTURED_V4_PREPARED_TRANSACTIONS.find(
+      (fixture) => fixture.id === "v4-external-call-in-child",
+    )!;
+    const read = readPreparedExternalCalls(child.preparedTransaction);
+    if (!read.ok) throw new Error("unreadable");
+    const contextAllowing = (extensions: readonly string[]) =>
+      ({
+        externalCallExtensions: new Set(extensions),
+        fail: (
+          code: number,
+          message: string,
+          data?: Readonly<Record<string, unknown>>,
+        ) => new CantonProviderError(code, message, data),
+      }) as unknown as BackendContext<unknown>;
+    expect(
+      externalCallRefusal(
+        contextAllowing(["other-extension"]),
+        read.externalCalls,
+      ),
+    ).toMatchObject(REFUSAL);
+    expect(
+      externalCallRefusal(
+        contextAllowing(["test-extension"]),
+        read.externalCalls,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("checks again at execute, under the option in force then, before the replay claim", async () => {
+    const first = await preparing(undefined, [TEST_EXTERNAL_CALL]);
+    expect(first.prepared).toMatchObject({ status: 200 });
+    const operation = (
+      first.prepared.body as {
+        result: {
+          operationId: string;
+          requestId: string;
+          bindingToken: string;
+          payloadHex: string;
+        };
+      }
+    ).result;
+    // Another instance (same secret and audience) whose option refuses the call.
+    const errors: CantonPrivyServerErrorEvent[] = [];
+    const { backend, ledger } = await createTestBackend({
+      hashingSchemeVersion: V4,
+      externalCalls: { allowExtensions: ["other-extension"] },
+      onError: (event) => errors.push(event),
+    });
+    const submission = {
+      operationId: operation.operationId,
+      requestId: operation.requestId,
+      bindingToken: operation.bindingToken,
+      publicKeyDer: first.key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await first.key.sign(fromHex(operation.payloadHex)),
+      ),
+    };
+    const executed = await backend.handle(
+      envelope("execute", first.key, submission),
+      { type: "session" },
+    );
+    expect(executed).toMatchObject({
+      status: 400,
+      body: {
+        error: {
+          ...REFUSAL,
+          data: { ...REFUSAL.data, commandId: "cmd-1" },
+        },
+      },
+    });
+    expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect(errors[0]).toMatchObject({ op: "execute", code: -32000 });
+    // Refused before the claim: the instance that allows it still executes the same submission.
+    await expect(
+      first.backend.handle(envelope("execute", first.key, submission), {
+        type: "session",
+      }),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(first.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses an invalid option when the server is created", async () => {
+    for (const externalCalls of [
+      null,
+      "allow",
+      "REFUSE",
+      [],
+      {},
+      { allowExtensions: "test-extension" },
+      { allowExtensions: [""] },
+      { allowExtensions: [7] },
+      { allowExtensions: ["x".repeat(257)] },
+      { allowExtensions: ["test-extension"], allowFunctions: ["echo"] },
+    ]) {
+      await expect(
+        createTestBackend({ externalCalls: externalCalls as never }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          'externalCalls must be "refuse" or { allowExtensions }, a list of extension IDs of 1 to 256 characters.',
+      });
+    }
   });
 });

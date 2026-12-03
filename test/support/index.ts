@@ -155,7 +155,7 @@ export const TEST_EXTERNAL_CALL: TestExternalCall = Object.freeze({
  * A real prepared transaction (one create node acting as `partyId`), as the JSON API returns it, with its Canton hash
  * computed by `@canton-network/core-tx-hashing`. A different `note` or `commandId` gives a different hash, as Canton's
  * prepared transactions differ per prepare. With `externalCalls` (V4 only) a second root, a non-consuming exercise of
- * Daml-LF 3 (as Canton 3.6 records one), makes them.
+ * Daml-LF 3 (as Canton 3.6 records one), makes them; with `childExternalCalls` an exercise below that root makes those.
  */
 export async function buildPreparedTransaction(input: {
   readonly partyId: string;
@@ -173,6 +173,8 @@ export async function buildPreparedTransaction(input: {
   readonly preparationTimeMs?: number;
   /** External calls made by a second root exercise (hashing scheme V4 only). */
   readonly externalCalls?: readonly TestExternalCall[];
+  /** External calls made by an exercise below that second root, its one child (hashing scheme V4 only). */
+  readonly childExternalCalls?: readonly TestExternalCall[];
 }): Promise<{
   preparedTransaction: string;
   preparedTransactionHashHex: string;
@@ -185,8 +187,14 @@ export async function buildPreparedTransaction(input: {
     entityName: "Note",
   };
   const calls = input.externalCalls ?? [];
-  const callerNode = {
-    nodeId: "1",
+  const childCalls = input.childExternalCalls ?? [];
+  const callingNodes = calls.length > 0 || childCalls.length > 0;
+  const exerciseNode = (
+    nodeId: string,
+    made: readonly TestExternalCall[],
+    children: readonly string[],
+  ) => ({
+    nodeId,
     versionedNode: {
       oneofKind: "v1" as const,
       v1: {
@@ -202,11 +210,11 @@ export async function buildPreparedTransaction(input: {
             actingParties: [input.partyId],
             choiceId: "Call",
             consuming: false,
-            children: [],
+            children: [...children],
             choiceObservers: [],
             byKey: false,
             chosenValue: { sum: { oneofKind: "unit" as const, unit: {} } },
-            externalCallResults: calls.map((call) => ({
+            externalCallResults: made.map((call) => ({
               extensionId: call.extensionId,
               functionId: call.functionId,
               config: fromHex(call.config),
@@ -217,12 +225,17 @@ export async function buildPreparedTransaction(input: {
         },
       },
     },
-  };
+  });
+  const callerNodes = !callingNodes
+    ? []
+    : childCalls.length > 0
+      ? [exerciseNode("1", calls, ["2"]), exerciseNode("2", childCalls, [])]
+      : [exerciseNode("1", calls, [])];
   const bytes = PreparedTransaction.toBinary(
     PreparedTransaction.create({
       transaction: {
-        version: calls.length > 0 ? "3" : "2.1",
-        roots: calls.length > 0 ? ["0", "1"] : ["0"],
+        version: callingNodes ? "3" : "2.1",
+        roots: callingNodes ? ["0", "1"] : ["0"],
         nodes: [
           {
             nodeId: "0",
@@ -271,13 +284,14 @@ export async function buildPreparedTransaction(input: {
               },
             },
           },
-          ...(calls.length > 0 ? [callerNode] : []),
+          ...callerNodes,
         ],
         nodeSeeds: [
           { nodeId: 0, seed: new Uint8Array(32).fill(1) },
-          ...(calls.length > 0
-            ? [{ nodeId: 1, seed: new Uint8Array(32).fill(2) }]
-            : []),
+          ...callerNodes.map((node) => ({
+            nodeId: Number(node.nodeId),
+            seed: new Uint8Array(32).fill(1 + Number(node.nodeId)),
+          })),
         ],
       },
       metadata: {
@@ -321,6 +335,8 @@ export function createTestLedger(
     readonly now?: () => number;
     /** External calls every prepared transaction makes (a V4 participant). */
     readonly externalCalls?: readonly TestExternalCall[];
+    /** External calls an exercise below the calling root makes, in every prepared transaction. */
+    readonly childExternalCalls?: readonly TestExternalCall[];
   } = {},
 ) {
   const now = options.now ?? Date.now;
@@ -341,6 +357,9 @@ export function createTestLedger(
           : {}),
         ...(options.externalCalls !== undefined
           ? { externalCalls: options.externalCalls }
+          : {}),
+        ...(options.childExternalCalls !== undefined
+          ? { childExternalCalls: options.childExternalCalls }
           : {}),
       });
     },
@@ -525,6 +544,7 @@ export async function createTestBackend(
     readonly onError?: CantonPrivyServerOptions<TestAuth>["onError"];
     readonly ttlMs?: number;
     readonly hashingSchemeVersion?: TestHashingScheme;
+    readonly externalCalls?: CantonPrivyServerOptions<TestAuth>["externalCalls"];
     /** Use the server's default command policy instead of the token-wallet rules alone. */
     readonly defaultPolicy?: boolean;
   } = {},
@@ -554,6 +574,9 @@ export async function createTestBackend(
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     ...(options.hashingSchemeVersion !== undefined
       ? { hashingSchemeVersion: options.hashingSchemeVersion }
+      : {}),
+    ...(options.externalCalls !== undefined
+      ? { externalCalls: options.externalCalls }
       : {}),
     synchronizerId: SYNCHRONIZER,
   });
