@@ -95,8 +95,9 @@ Whichever client carries it, the server builds every prepare and execute itself:
 - `actAs: [party]` and `readAs: []`. The browser cannot widen either.
 - The application's `commands` in order (1 to `MAX_COMMANDS_PER_SUBMISSION`, 8), the disclosed contracts, the
   synchronizer, the command ID and the backend's `hashingSchemeVersion` (V2 by default).
-- Under `HASHING_SCHEME_VERSION_V3`, the operation's expiry as `maxRecordTime`, which the prepared transaction must
-  carry. V2's hash cannot cover it, so none is sent.
+- Under `HASHING_SCHEME_VERSION_V3` or `HASHING_SCHEME_VERSION_V4`, the operation's expiry as `maxRecordTime`, which the
+  prepared transaction must carry. V2's hash cannot cover it, so none is sent. V4 needs a synchronizer on protocol
+  version 36 or later; the participant refuses it on an older one.
 - On execute, the deduplication period above and the party's Ed25519 signature (`SIGNATURE_FORMAT_RAW`).
 - The prepared-transaction hash is recomputed from the transaction with `@fairmint/canton-protocol/transaction`, never
   taken from the participant's answer.

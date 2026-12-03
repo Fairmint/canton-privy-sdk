@@ -11,7 +11,9 @@ import type {
 import type { CantonLedgerRead } from "../../internal/rules.js";
 
 export type CantonHashingScheme =
-  "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
+  | "HASHING_SCHEME_VERSION_V2"
+  | "HASHING_SCHEME_VERSION_V3"
+  | "HASHING_SCHEME_VERSION_V4";
 
 /**
  * The participant the app hosts its users' external parties on. `createCantonPrivyServer` builds one over its
@@ -26,8 +28,8 @@ export interface CantonLedgerPort {
    * `submitted: false`: another scheme than requested; a hash it cannot recompute from the transaction (with
    * `@fairmint/canton-protocol/transaction`) or that differs; a transaction whose metadata acts as anyone but the
    * party, names another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within
-   * {@link CLOCK_SKEW_MS} of clock skew), or, under V3, carries no `maxRecordTime` or a later one
-   * than requested.
+   * {@link CLOCK_SKEW_MS} of clock skew), or, under V3 or V4, carries no `maxRecordTime` or a later one
+   * than requested; under V4, external calls it cannot show in full.
    */
   prepareSubmission(
     input: {
@@ -47,12 +49,13 @@ export interface CantonLedgerPort {
         }
       | {
           /** The hashing scheme to prepare under (the backend's `hashingSchemeVersion`); the answer must name the same. */
-          readonly hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3";
+          readonly hashingSchemeVersion:
+            "HASHING_SCHEME_VERSION_V3" | "HASHING_SCHEME_VERSION_V4";
           /**
            * The latest record time the participant may accept the transaction at (ISO-8601 UTC): the operation's
-           * expiry. Required under V3, whose hash covers it: forward it as the prepare request's `maxRecordTime`, so
-           * the synchronizer, not only the binding token, refuses the transaction after the operation expires. The
-           * backend requires it in the V3 transaction.
+           * expiry. Required under V3 and V4, whose hash covers it: forward it as the prepare request's
+           * `maxRecordTime`, so the synchronizer, not only the binding token, refuses the transaction after the
+           * operation expires. The backend requires it in the transaction.
            */
           readonly maxRecordTime: string;
         }

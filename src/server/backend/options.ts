@@ -132,7 +132,7 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
   /**
    * The longest lifetime an organization `prepare` may ask for, so that several people can approve one prepared
    * operation. Defaults to and at most {@link ORGANIZATION_MAX_TTL_MS} (24 hours); at least 15 minutes. A token-wallet
-   * command's own `executeBefore` and (under hashing scheme V3) the prepared transaction's `maxRecordTime` shorten it.
+   * command's own `executeBefore` and (under hashing scheme V3 or V4) the prepared transaction's `maxRecordTime` shorten it.
    * Every execute deduplicates for the operation's whole lifetime, so the participant's maximum deduplication duration
    * (7 days by default) must stay above it plus 5 minutes.
    */
@@ -273,8 +273,10 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
   readonly ttlMs?: number;
   /**
    * The hashing scheme every transaction is prepared and signed under. Defaults to `HASHING_SCHEME_VERSION_V2`; under
-   * `HASHING_SCHEME_VERSION_V3` the server also sends the operation's expiry as `maxRecordTime` and requires the
-   * transaction to carry it.
+   * `HASHING_SCHEME_VERSION_V3` or `HASHING_SCHEME_VERSION_V4` the server also sends the operation's expiry as
+   * `maxRecordTime` and requires the transaction to carry it. V4 (Canton 3.6, protocol version 36) also hashes the
+   * transaction's external calls: the backend reads them from the bytes it hashed and returns them with the operation
+   * (`externalCalls`), so the approval shows every one, and refuses one too large to show.
    */
   readonly hashingSchemeVersion?: CantonHashingScheme;
   /** The largest `maxPageSize` of a paged read. Defaults to 1000; at least 200. */

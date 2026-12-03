@@ -38,7 +38,13 @@ import {
   proposeOrganizationTransaction,
 } from "../../../support/privy-organization.js";
 import { CAPTURED_PREPARED_TRANSACTIONS } from "../../../vectors/prepared-transactions.js";
-import { SYNCHRONIZER, createEd25519Key } from "../../../support/index.js";
+import {
+  SYNCHRONIZER,
+  TEST_EXTERNAL_CALL,
+  buildPreparedTransaction,
+  createEd25519Key,
+  type TestHashingScheme,
+} from "../../../support/index.js";
 import { TEST_PARTICIPANT_UID } from "../../../support/topology.js";
 import { bytesToBase64 } from "../../../../src/core/encoding.js";
 
@@ -224,7 +230,7 @@ type TransactionSpec = {
   readonly partyId: string;
   readonly commandId: string;
   readonly synchronizerId: string;
-  readonly scheme: "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
+  readonly scheme: TestHashingScheme;
   readonly maxRecordTime?: string;
   readonly preparationTimeMs: number;
   readonly roots: readonly NodeSpec[];
@@ -307,7 +313,7 @@ function prepareRoots(
       commandId: request.commandId,
       synchronizerId: request.synchronizerId,
       scheme: request.hashingSchemeVersion,
-      ...(request.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+      ...(request.hashingSchemeVersion !== "HASHING_SCHEME_VERSION_V2"
         ? { maxRecordTime: request.maxRecordTime }
         : {}),
       preparationTimeMs: env.now(),
@@ -706,6 +712,75 @@ describe("transaction tickets", () => {
     expect(checked.tokenWalletCommand).toBeNull();
     expect(checked.description.title).toBe("Approve Canton transaction");
     expect(checked.description.description).toContain("#test:Test:Note");
+    expectNothingWritten(env);
+  });
+
+  it("shows every external call of a V4 transaction, read from its bytes, and refuses a ticket that names others", async () => {
+    const env = await setup({
+      appKeyMember: false,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
+    });
+    env.ledger.prepareSubmission.mockImplementation(async (request) =>
+      buildPreparedTransaction({
+        partyId: request.partyId,
+        commandId: request.commandId,
+        synchronizerId: request.synchronizerId,
+        scheme: request.hashingSchemeVersion,
+        ...(request.maxRecordTime !== undefined
+          ? { maxRecordTime: request.maxRecordTime }
+          : {}),
+        preparationTimeMs: env.now(),
+        externalCalls: [TEST_EXTERNAL_CALL],
+      }),
+    );
+    const ticket = await proposeTransaction(env);
+    expect(ticket.prepared.externalCalls).toEqual([TEST_EXTERNAL_CALL]);
+    const check = (candidate: CantonPrivyOrganizationTransactionTicket) =>
+      verifyCantonPrivyOrganizationTicket({
+        ticket: candidate,
+        intent: intentOf(env, ticket),
+        walletId: "org-wallet",
+        partyId: env.partyId,
+        now: env.now,
+      });
+    const checked = await check(ticket);
+    if (checked.kind !== "transaction") throw new Error("not a transaction");
+    expect(checked.hashingScheme).toBe("HASHING_SCHEME_VERSION_V4");
+    expect(checked.maxRecordTimeMs).toEqual(expect.any(Number));
+    expect(checked.externalCalls).toEqual([TEST_EXTERNAL_CALL]);
+    // The create and the calling exercise are both shown, then the call.
+    expect(checked.commands).toHaveLength(2);
+    expect(checked.description.lines).toEqual(
+      expect.arrayContaining([
+        [
+          "External call 1 of 1",
+          'Function "echo" of extension "test-extension"',
+        ],
+        ["External call 1 output", TEST_EXTERNAL_CALL.output],
+      ]),
+    );
+    // A ticket (and its binding token) that names no call, or another, is not the transaction's.
+    for (const externalCalls of [
+      undefined,
+      [{ ...TEST_EXTERNAL_CALL, output: "00" }],
+    ]) {
+      const forged = forge(ticket, (body) => {
+        if (externalCalls === undefined) {
+          delete body.operation["externalCalls"];
+        } else {
+          body.operation["externalCalls"] = externalCalls;
+        }
+      });
+      const visible =
+        externalCalls === undefined
+          ? (({ externalCalls: _dropped, ...rest }) => rest)(forged.prepared)
+          : forged.prepared;
+      const error = await refusal(check({ ...forged, prepared: visible }));
+      expect(error.code).toBe("INVALID_SIGNING_REQUEST");
+      expect(error.message).toBe(
+        "The ticket's external calls are not the ones its prepared transaction makes.",
+      );
+    }
     expectNothingWritten(env);
   });
 

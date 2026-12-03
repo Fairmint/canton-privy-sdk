@@ -416,3 +416,167 @@ describe("a transaction of several commands", () => {
     ).toBe("Approve 8 commands");
   });
 });
+
+describe("external calls (hashing scheme V4)", () => {
+  // The call Canton 3.6.4 recorded in Digital Asset's `v4-external-call` vector.
+  const CALL = {
+    extensionId: "test-extension",
+    functionId: "echo",
+    config: "00ff",
+    input: "deadbeef",
+    output: "594614b441f946abf428c0a0d1c2dbb5b648f65af9a5b9bdad3a38d22a3fc2d7",
+  };
+
+  function withCalls(
+    commands: readonly [Cip103Command, ...Cip103Command[]],
+    externalCalls: unknown,
+  ): CantonPrivySigningIntent {
+    const base = intent(commands);
+    if (base.kind !== "transaction") throw new Error("not a transaction");
+    return {
+      ...base,
+      prepared: { ...base.prepared, externalCalls } as typeof base.prepared,
+    };
+  }
+
+  const refusal = (subject: CantonPrivySigningIntent) => {
+    try {
+      describeCantonPrivySigningIntent(subject);
+    } catch (error) {
+      expect(error).toBeInstanceOf(CantonPrivyError);
+      return (error as CantonPrivyError).message;
+    }
+    throw new Error("not refused");
+  };
+
+  it("shows every call after the commands, in full, whether the commands are described, raw or several", () => {
+    const calls = [CALL, { ...CALL, functionId: "now", config: "", input: "" }];
+    for (const commands of [
+      [transfer],
+      [exercise(NOTE, "Note_Burn", {})],
+      [transfer, giveNote],
+    ] as const) {
+      const described = describeCantonPrivySigningIntent(
+        withCalls(commands, calls),
+      );
+      expect(described.description.split("\n")[0]).toMatch(
+        / The transaction also makes 2 external calls to the participant's extensions, shown below; the wallet does not interpret them\.$/u,
+      );
+      const labels = described.lines.map(([label]) => label);
+      const first = labels.indexOf("External call 1 of 2");
+      expect(described.lines.slice(first, first + 8)).toEqual([
+        [
+          "External call 1 of 2",
+          'Function "echo" of extension "test-extension"',
+        ],
+        ["External call 1 config", "00ff"],
+        ["External call 1 input", "deadbeef"],
+        ["External call 1 output", CALL.output],
+        [
+          "External call 2 of 2",
+          'Function "now" of extension "test-extension"',
+        ],
+        ["External call 2 config", "(empty)"],
+        ["External call 2 input", "(empty)"],
+        ["External call 2 output", CALL.output],
+      ]);
+      // After every command line, before the submission's own lines.
+      expect(first).toBeGreaterThan(
+        Math.max(
+          labels.indexOf("Command"),
+          labels.lastIndexOf("Choice context"),
+          labels.indexOf("Command 2 of 2"),
+        ),
+      );
+      expect(first).toBeLessThan(labels.indexOf("Expires"));
+    }
+  });
+
+  it("shows none and says nothing of them when the transaction makes none", () => {
+    const described = describeCantonPrivySigningIntent(intent([transfer]));
+    expect(described.description).not.toContain("external call");
+    expect(
+      described.lines.some(([label]) => label.startsWith("External call")),
+    ).toBe(false);
+  });
+
+  it("marks quotes and look-alikes in an extension or function name", () => {
+    const described = describeCantonPrivySigningIntent(
+      withCalls([transfer], [{ ...CALL, functionId: 'ec"ho' }]),
+    );
+    expect(value(described, "External call 1 of 1")).toBe(
+      'Function "ec\\u{22}ho" of extension "test-extension"',
+    );
+    expect(value(described, "Warning")).toBeDefined();
+  });
+
+  it("refuses rather than cut: a value too large, too many calls, or a malformed list", () => {
+    expect(
+      refusal(withCalls([transfer], [{ ...CALL, output: "ab".repeat(8_193) }])),
+    ).toBe(
+      "An external call is too large to show in full, so it cannot be approved.",
+    );
+    expect(
+      refusal(
+        withCalls([transfer], [{ ...CALL, extensionId: "e".repeat(257) }]),
+      ),
+    ).toBe(
+      "An external call is too large to show in full, so it cannot be approved.",
+    );
+    expect(
+      refusal(
+        withCalls(
+          [transfer],
+          Array.from({ length: 33 }, () => CALL),
+        ),
+      ),
+    ).toBe(
+      "The transaction makes more than 32 external calls, too many to show, so it cannot be approved.",
+    );
+    // At the bounds it is shown.
+    expect(
+      describeCantonPrivySigningIntent(
+        withCalls(
+          [transfer],
+          Array.from({ length: 32 }, () => ({
+            ...CALL,
+            output: "ab".repeat(8_192),
+          })),
+        ),
+      ).lines.filter(([label]) => label.endsWith(" output")),
+    ).toHaveLength(32);
+    for (const malformed of [
+      null,
+      {},
+      [null],
+      [{ ...CALL, extensionId: "" }],
+      [{ ...CALL, functionId: 1 }],
+      [{ ...CALL, input: "ABCD" }],
+      [{ ...CALL, input: "abc" }],
+      [{ ...CALL, output: undefined }],
+    ]) {
+      expect(refusal(withCalls([transfer], malformed))).toBe(
+        "The transaction's external calls are malformed, so it cannot be approved.",
+      );
+    }
+  });
+
+  it("never lets an app's describer write a line that poses as an external call", () => {
+    const posing: CantonChoiceDescriber = {
+      ...noteDescriber,
+      describe: () => ({
+        title: "Give note",
+        description: "Give your note.",
+        buttonText: "Give",
+        details: [{ label: "External call 1 input", value: "00" }],
+      }),
+    };
+    expect(
+      isRaw(
+        describeCantonPrivySigningIntent(intent([giveNote]), {
+          describers: [posing],
+        }),
+      ),
+    ).toBe(true);
+  });
+});

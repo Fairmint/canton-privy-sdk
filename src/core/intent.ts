@@ -14,7 +14,12 @@ import {
   type DescribedCommand,
   describeTokenWalletCommand,
 } from "./intent-token-wallet.js";
-import type { CantonPrivyPreparedOperation } from "./wire.js";
+import {
+  type CantonPrivyPreparedOperation,
+  MAX_EXTERNAL_CALL_HEX_LENGTH,
+  MAX_EXTERNAL_CALL_ID_LENGTH,
+  MAX_EXTERNAL_CALLS,
+} from "./wire.js";
 
 export interface CantonPrivyApprovalPrompt {
   readonly title: string;
@@ -192,7 +197,9 @@ export interface DescribeCantonPrivySigningIntentOptions {
  * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.
  * Pass `describers` to describe the app's own choices in its own words. Any other command shows its raw JSON, so an
  * unrecognized command is never shown as something harmless. A transaction of several commands (at most 8) shows one
- * section per command, in order, each opening with a `Command i of n` line.
+ * section per command, in order, each opening with a `Command i of n` line. Every external call the prepared
+ * transaction makes (`prepared.externalCalls`, hashing scheme V4) follows the commands, in full and uninterpreted: its
+ * function, extension, config, input and output; more than 32 calls, or a value too large to show, refuse the intent.
  *
  * `details` has the same content as labelled lines, for an app's own dialog, and `lines` the same again as
  * `[label, value]` pairs.
@@ -270,13 +277,22 @@ export function describeCantonPrivySigningIntent(
   const sections = intent.commands.map((command) =>
     describeCommand(command, intent.partyId, options, show, marks),
   );
+  // Every external call the transaction makes (V4), each in full: a transaction with one is never approved without it.
+  const calls = externalCallLines(intent.prepared, show);
+  const callsSentence =
+    calls.count === 0
+      ? ""
+      : ` The transaction also makes ${String(calls.count)} external call${
+          calls.count === 1 ? "" : "s"
+        } to the participant's extensions, shown below; the wallet does not interpret them.`;
   const [first] = sections;
   if (sections.length === 1 && first?.kind === "described") {
     return prompt(
       first.title,
-      first.summary,
+      `${first.summary}${callsSentence}`,
       [
         ...first.details,
+        ...calls.lines,
         ...submissionLines(intent, show),
         { label: "Party", value: show(intent.partyId) },
         { label: "Expires", value: show(intent.prepared.expiresAt) },
@@ -288,12 +304,15 @@ export function describeCantonPrivySigningIntent(
   if (sections.length === 1 && first?.kind === "raw") {
     return prompt(
       "Approve Canton transaction",
-      marks.hidden
-        ? "The wallet cannot describe this command, and it contains hidden characters (shown as \\u{...}). Review it before you approve."
-        : "The wallet cannot describe this command. Review it before you approve.",
+      `${
+        marks.hidden
+          ? "The wallet cannot describe this command, and it contains hidden characters (shown as \\u{...}). Review it before you approve."
+          : "The wallet cannot describe this command. Review it before you approve."
+      }${callsSentence}`,
       [
         { label: "Party", value: show(intent.partyId) },
         { label: "Command", value: first.command },
+        ...calls.lines,
         {
           label: "Disclosed contracts",
           value: String(intent.disclosedContracts.length),
@@ -343,9 +362,10 @@ export function describeCantonPrivySigningIntent(
               "It contains hidden characters (shown as \\u{...}). Review it before you approve.",
             ]
           : []),
-    ].join(" "),
+    ].join(" ") + callsSentence,
     [
       ...lines,
+      ...calls.lines,
       ...submissionLines(intent, show),
       { label: "Party", value: show(intent.partyId) },
       { label: "Expires", value: show(intent.prepared.expiresAt) },
@@ -533,6 +553,7 @@ const RESERVED_LABELS: readonly string[] = [
   "choice",
   "contract",
   "not described",
+  "external call",
 ];
 
 /** Whether `label` begins with a word or phrase the SDK writes itself. */
@@ -649,6 +670,86 @@ function submissionLines(
         ]
       : []),
   ];
+}
+
+const EXTERNAL_CALL_TOO_LARGE =
+  "An external call is too large to show in full, so it cannot be approved.";
+const LOWERCASE_HEX_BYTES = /^(?:[0-9a-f]{2})*$/u;
+
+/**
+ * The prepared transaction's external calls (hashing scheme V4), each in full: `External call i of n` names the
+ * function and its extension, then its config, input and output as lowercase hex (`(empty)` for no bytes). Nothing is
+ * interpreted or shortened: more than {@link MAX_EXTERNAL_CALLS} calls, or a value longer than its bound, is refused,
+ * and so is a malformed list (a call that cannot be shown exactly is never approved).
+ */
+function externalCallLines(
+  prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">,
+  show: Show,
+): { readonly count: number; readonly lines: CantonPrivyApprovalDetail[] } {
+  const calls: unknown = (prepared as { readonly externalCalls?: unknown })
+    .externalCalls;
+  if (calls === undefined) return { count: 0, lines: [] };
+  const malformed = () =>
+    new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The transaction's external calls are malformed, so it cannot be approved.",
+    );
+  if (!Array.isArray(calls)) throw malformed();
+  if (calls.length > MAX_EXTERNAL_CALLS) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      `The transaction makes more than ${String(MAX_EXTERNAL_CALLS)} external calls, too many to show, so it cannot be approved.`,
+    );
+  }
+  const count = String(calls.length);
+  const lines = (calls as readonly unknown[]).flatMap(
+    (call, index): CantonPrivyApprovalDetail[] => {
+      if (typeof call !== "object" || call === null) throw malformed();
+      const { extensionId, functionId, config, input, output } = call as Record<
+        string,
+        unknown
+      >;
+      if (
+        typeof extensionId !== "string" ||
+        extensionId === "" ||
+        typeof functionId !== "string" ||
+        functionId === ""
+      ) {
+        throw malformed();
+      }
+      const id = (value: string) =>
+        show(value, {
+          quote: true,
+          max: MAX_EXTERNAL_CALL_ID_LENGTH,
+          tooLarge: EXTERNAL_CALL_TOO_LARGE,
+        });
+      const bytes = (value: unknown) => {
+        if (typeof value !== "string") throw malformed();
+        if (value.length > MAX_EXTERNAL_CALL_HEX_LENGTH) {
+          throw new CantonPrivyError(
+            "INVALID_SIGNING_REQUEST",
+            "input",
+            EXTERNAL_CALL_TOO_LARGE,
+          );
+        }
+        if (!LOWERCASE_HEX_BYTES.test(value)) throw malformed();
+        return value === "" ? "(empty)" : value;
+      };
+      const position = String(index + 1);
+      return [
+        {
+          label: `External call ${position} of ${count}`,
+          value: `Function ${id(functionId)} of extension ${id(extensionId)}`,
+        },
+        { label: `External call ${position} config`, value: bytes(config) },
+        { label: `External call ${position} input`, value: bytes(input) },
+        { label: `External call ${position} output`, value: bytes(output) },
+      ];
+    },
+  );
+  return { count: calls.length, lines };
 }
 
 /** The registry's choice context, shown in full when it is not empty (it is signed). */

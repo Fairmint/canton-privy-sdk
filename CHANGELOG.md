@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Added: hashing scheme V4, with every external call shown before signing
+
+- **`hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"`** (Canton 3.6, a synchronizer on protocol version 36 or later)
+  is accepted by `createCantonPrivyServer`, the signers (`signPreparedTransaction`, `submit`), the Wallet Gateway
+  driver (`extraParams.hashingSchemeVersion`, and tried first when none is named) and the organization ticket check.
+  V2 stays the server default; V4 is opt-in. Under V4 the backend sends the operation's expiry as `maxRecordTime` and
+  requires it in the transaction, exactly as under V3 (V4 hashes the metadata as V3 does). `CantonHashingScheme` and
+  `CantonLedgerPort.prepareSubmission`'s input gain V4; a port of your own forwards `maxRecordTime` under V4 too.
+- **External calls are read and shown.** A V4 transaction can carry the results of calls its exercises made to the
+  participant's extension services, which the commands do not show. The backend reads every one from the bytes it
+  hashed (canton-protocol's `decodePreparedTransaction`) and returns them in the prepared operation as
+  `externalCalls` (new type `CantonPrivyExternalCall`: `extensionId`, `functionId`, and `config`, `input` and `output`
+  as lowercase hex), signed in the binding token and checked again at `execute`. The signers and the organization
+  ticket check read them from the transaction themselves (`CantonPrivyOrganizationTicketCheck.externalCalls`).
+  `describeCantonPrivySigningIntent` shows each one after the commands (`External call i of n`, then its config,
+  input and output), and says so in the summary; an app's describer cannot write a line labelled `External call`.
+  More than 32 calls, or a value over 16,384 hex characters (an ID over 256), is refused, never shortened: at
+  `prepare` (`-32603`, `submitted: false`), by the signers (`UNSUPPORTED_TRANSACTION`) and by the describer
+  (`INVALID_SIGNING_REQUEST`). `externalCalls` is absent when there are none, so always under V2 and V3. A browser
+  older than this release refuses a prepared operation that carries `externalCalls` (an unknown field), so it never
+  signs one without showing it.
+- `@fairmint/canton-protocol` 0.6.0 (was 0.4.0): 0.5.0's `decodePreparedTransaction` reads the external calls.
+- `docs/signing-boundary.md` ("External calls"), `docs/wire-spec.md` ("External calls") and
+  `docs/supported-versions.md` describe V4. Tests use Digital Asset's V4 vectors from a Canton 3.6.4 participant
+  (`test/vectors/prepared-transactions.ts`).
+
 ### Added: describers in the browser confirm queue
 
 - **`createCantonPrivyConfirmQueue({ describers })`** passes the app's describers to

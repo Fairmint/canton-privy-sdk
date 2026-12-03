@@ -22,7 +22,10 @@ import {
   readPreparedCommands,
 } from "../../../src/internal/prepared-command.js";
 import { TRANSFER_INSTRUCTION_INTERFACE } from "../../../src/internal/token-wallet.js";
-import { CAPTURED_MULTI_ROOT_PREPARED_TRANSACTION } from "../../vectors/prepared-transactions.js";
+import {
+  CAPTURED_MULTI_ROOT_PREPARED_TRANSACTION,
+  CAPTURED_V4_PREPARED_TRANSACTIONS,
+} from "../../vectors/prepared-transactions.js";
 
 const PARTY = `alice::1220${"11".repeat(32)}`;
 const SYNCHRONIZER = `global-domain::1220${"22".repeat(32)}::35-0`;
@@ -387,6 +390,48 @@ describe("readPreparedCommands: multi-root transactions", () => {
     )?.metadata;
     expect(metadata?.preparationTimeMicros).toBe(-(2n ** 63n) + 5n);
     expect(metadata?.maxRecordTimeMicros).toBe(-1n);
+  });
+
+  it("reads a real participant's V4 external call (DA's v4-external-call vector) besides its command", async () => {
+    const vector = CAPTURED_V4_PREPARED_TRANSACTIONS.find(
+      (candidate) => candidate.id === "v4-external-call",
+    );
+    if (vector === undefined) throw new Error("no vector");
+    const bytes = base64ToBytes(vector.preparedTransaction);
+    const hash = await computePreparedTransactionHash(bytes, vector.scheme);
+    expect(Buffer.from(hash).toString("hex")).toBe(vector.expected.hash);
+    const result = readPreparedCommands(vector.preparedTransaction);
+    expect(result?.commands).toEqual([
+      {
+        ExerciseCommand: {
+          templateId: "#external-calls:ExternalCalls:ExternalCaller",
+          contractId:
+            "00234e3f010ccc21a7b7b20f9e87bf69fbb29ec70b7cee0279988b3012110174abca121220720d8180298d55a02a4bf877e2967c7275567f37f8a598bc4c46d018df9599a4",
+          choice: "Call",
+          choiceArgument: {
+            functionId: "echo",
+            configHex: "00ff",
+            inputHex: "deadbeef",
+          },
+        },
+      },
+    ]);
+    expect(result?.externalCalls).toEqual([
+      {
+        extensionId: "test-extension",
+        functionId: "echo",
+        config: "00ff",
+        input: "deadbeef",
+        output:
+          "594614b441f946abf428c0a0d1c2dbb5b648f65af9a5b9bdad3a38d22a3fc2d7",
+      },
+    ]);
+    // A transaction that makes none reads none.
+    expect(
+      readPreparedCommands(
+        CAPTURED_MULTI_ROOT_PREPARED_TRANSACTION.preparedTransaction,
+      )?.externalCalls,
+    ).toEqual([]);
   });
 
   it("reads a real participant's two-root transaction (DA's v2-create-and-exercise vector) command for command", async () => {

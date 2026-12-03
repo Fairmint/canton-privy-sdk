@@ -61,6 +61,7 @@ import { deriveCantonPrivyStableId } from "../core/privy-keys.js";
 import {
   PROTOCOL_VERSION,
   RPC_PROTOCOL,
+  type CantonPrivyExternalCall,
   type CantonPrivyPreparedOperation,
 } from "../core/wire.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
@@ -71,6 +72,7 @@ import {
 } from "./keys.js";
 import { MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH } from "./party-topology.js";
 import { readPreparedCommands } from "./prepared-command.js";
+import { externalCallsToShow } from "./prepared-transaction.js";
 import { MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
 import { verifyHashSignature } from "./signature.js";
 
@@ -118,7 +120,7 @@ export interface CantonWalletSdkPrepareOptions {
    * The hashing scheme the participant must answer under (default `HASHING_SCHEME_VERSION_V2`, the backend's default).
    * It is not sent: DA's wallet SDK names no scheme in its prepare, so the participant's own choice must match it. An
    * answer under another scheme is refused before anything is signed, so a participant or wallet SDK in between cannot
-   * downgrade V3 (with a ledger-enforced `maxRecordTime`) to V2.
+   * downgrade V3 or V4 (with a ledger-enforced `maxRecordTime`) to V2.
    */
   readonly hashingSchemeVersion?: PrivyHashingScheme;
 }
@@ -294,7 +296,7 @@ export function cantonPublicKeyOf(publicKey: string): CantonPublicKey {
   });
 }
 
-/** One of the SDK's hashing schemes (V2 or V3; see `PRIVY_HASHING_SCHEMES`), each one canton-protocol hashes. */
+/** One of the SDK's hashing schemes (V2, V3 or V4; see `PRIVY_HASHING_SCHEMES`), each one canton-protocol hashes. */
 export function isHashingScheme(value: unknown): value is PrivyHashingScheme {
   return isPrivyHashingScheme(value);
 }
@@ -448,6 +450,7 @@ function preparedOf(input: {
   readonly payloadHex: string;
   readonly issuedAt: string;
   readonly expiresAt: string;
+  readonly externalCalls?: readonly CantonPrivyExternalCall[];
 }): Omit<CantonPrivyPreparedOperation, "bindingToken"> {
   return Object.freeze({
     protocol: RPC_PROTOCOL,
@@ -467,6 +470,9 @@ function preparedOf(input: {
     payloadBase64: bytesToBase64(hexBytes(input.payloadHex)),
     issuedAt: input.issuedAt,
     expiresAt: input.expiresAt,
+    ...(input.externalCalls !== undefined && input.externalCalls.length > 0
+      ? { externalCalls: input.externalCalls }
+      : {}),
   });
 }
 
@@ -481,7 +487,8 @@ function hexBytes(hex: string): Uint8Array {
  * transaction variant: `partyId` the key's party, the metadata's command and synchronizer IDs, the commands read from
  * the bytes, no disclosed contracts (their contents are among the hashed input contracts), and a `prepared` whose
  * `audience` is {@link EXTERNAL_SIGNER_AUDIENCE}, `payloadHex` the recomputed hash, `issuedAt` the preparation time and
- * `expiresAt` the max record time (empty when the scheme carries none, V2).
+ * `expiresAt` the max record time (empty when the scheme carries none, V2), and its `externalCalls` (V4) read from the
+ * bytes, every one, for the approver to see.
  */
 export async function checkExternalTransaction(
   key: CantonPublicKey,
@@ -500,7 +507,7 @@ export async function checkExternalTransaction(
   const scheme = input["hashingSchemeVersion"];
   if (!isHashingScheme(scheme)) {
     throw invalid(
-      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2, HASHING_SCHEME_VERSION_V3 or HASHING_SCHEME_VERSION_V4.",
     );
   }
   const expected = readTransactionExpectation(input["expected"]);
@@ -533,6 +540,13 @@ export async function checkExternalTransaction(
       "The prepared transaction is not one the signer can read as commands (a fetch or rollback root, or more roots than it reads): it is never signed blind.",
     );
   }
+  // Every external call (V4) is shown to the approver; a transaction whose calls cannot all be shown is never signed.
+  const externalCalls = externalCallsToShow(read.externalCalls);
+  if (externalCalls === null) {
+    throw unsupported(
+      "The prepared transaction's external calls are too large to show in full: it is never signed blind.",
+    );
+  }
   const expiresAt = isoOfMicros(metadata.maxRecordTimeMicros);
   const intent: CantonPrivySigningIntent = Object.freeze({
     kind: "transaction",
@@ -550,6 +564,7 @@ export async function checkExternalTransaction(
       payloadHex: hash,
       issuedAt: isoOfMicros(metadata.preparationTimeMicros),
       expiresAt,
+      externalCalls,
     }),
   });
   return Object.freeze({
@@ -950,7 +965,7 @@ export function createExternalSigner(
         options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
       if (!isHashingScheme(expectedScheme)) {
         throw invalid(
-          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2, HASHING_SCHEME_VERSION_V3 or HASHING_SCHEME_VERSION_V4.",
         );
       }
       if (readPartyNamespace(options.partyId) !== publicKey.fingerprint) {
