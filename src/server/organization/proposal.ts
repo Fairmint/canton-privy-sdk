@@ -28,7 +28,7 @@ import {
   TRANSFER_INSTRUCTION_INTERFACE,
   parseCantonTokenCommand,
   targetsCantonToken,
-} from "../../internal/token-wallet.js";
+} from "@fairmint/canton-protocol/token-standard";
 import type { CantonLedgerPort } from "../backend/ports.js";
 import {
   DEFAULT_BURN_WINDOW_MS,

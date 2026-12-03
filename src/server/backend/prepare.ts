@@ -28,11 +28,13 @@ import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
 import { readCip103Reason } from "../../internal/reason.js";
 import { cantonPrivyPolicyRefusalCause } from "../../internal/rules.js";
 import {
-  parseCantonTokenCommand,
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
-} from "../../internal/token-wallet.js";
-import type { CantonTokenCommand } from "../../core/token-actions.js";
+} from "../../internal/lifetime.js";
+import {
+  parseCantonTokenCommand,
+  type CantonTokenCommand,
+} from "@fairmint/canton-protocol/token-standard";
 import { readPreparedExternalCalls } from "../../internal/prepared-transaction.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import {

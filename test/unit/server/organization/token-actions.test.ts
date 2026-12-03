@@ -247,4 +247,76 @@ describe("bindingMatches", () => {
       ),
     ).toBe(false);
   });
+
+  it("binds only V1 token-standard commands: a V2 transfer or offer answer with the same fields is not the action", () => {
+    const deadline = new Date(NOW + DAY);
+    const v2Transfer = {
+      action: "transfer",
+      standard: "v2",
+      factoryId: FACTORY_CID,
+      actors: [party],
+      sender: party,
+      receiver: RECEIVER,
+      senderAccount: { owner: party, provider: null, id: "" },
+      receiverAccount: { owner: RECEIVER, provider: null, id: "" },
+      amount: "1.5",
+      instrumentId: CNTN,
+      requestedAt: iso(NOW - MINUTE),
+      executeBefore: iso(NOW + DAY),
+      inputHoldingCids: [
+        "00a100000000000000000000000000000000000000000000000000000000000000",
+      ],
+      choiceContext: {},
+      meta: {},
+    } as const;
+    const asked = {
+      type: "transfer",
+      receiver: RECEIVER,
+      instrumentId: CNTN,
+      amount: "1.5",
+      requirePreapproval: false,
+    } as const;
+    expect(bindingMatches(v2Transfer, asked, party, deadline)).toBe(false);
+    const {
+      actors: _actors,
+      senderAccount: _s,
+      receiverAccount: _r,
+      ...v1
+    } = v2Transfer;
+    expect(
+      bindingMatches(
+        { ...v1, standard: "v1", expectedAdmin: REGISTRAR },
+        asked,
+        party,
+        deadline,
+      ),
+    ).toBe(true);
+    const offer =
+      "00f100000000000000000000000000000000000000000000000000000000000000";
+    const answer = {
+      action: "transfer.accept",
+      contractId: offer,
+      choiceContext: {},
+    } as const;
+    const askedAnswer = {
+      type: "transfer.accept",
+      transferOfferCid: offer,
+    } as const;
+    expect(
+      bindingMatches(
+        { ...answer, standard: "v1" },
+        askedAnswer,
+        party,
+        undefined,
+      ),
+    ).toBe(true);
+    expect(
+      bindingMatches(
+        { ...answer, standard: "v2", actors: [party] },
+        askedAnswer,
+        party,
+        undefined,
+      ),
+    ).toBe(false);
+  });
 });

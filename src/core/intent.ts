@@ -1,6 +1,6 @@
 /** Signing intents and the plain-language approval prompt the SDK writes for each. */
 
-import { parseCantonTokenCommand } from "../internal/token-wallet.js";
+import { parseCantonTokenCommand } from "@fairmint/canton-protocol/token-standard";
 import type { CantonInstrumentId } from "./token-actions.js";
 import type { Cip103Command, Cip103DisclosedContract } from "./cip103-types.js";
 import { CantonPrivyError } from "./errors.js";

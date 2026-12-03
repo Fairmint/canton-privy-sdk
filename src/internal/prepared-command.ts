@@ -45,7 +45,7 @@ import {
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
   TRANSFER_REASON_META_KEY,
-} from "./token-wallet.js";
+} from "@fairmint/canton-protocol/token-standard";
 import type { CantonInstrumentId } from "../core/token-actions.js";
 
 /** DA's transfer offer (a token-standard `TransferInstruction`), node-sdk's `DA_REGISTRY_TEMPLATES.transferOffer`. */

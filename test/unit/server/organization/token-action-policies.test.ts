@@ -1,5 +1,6 @@
 /** `cantonPrivyOrganizationTokenActions`: one declared list of an organization's token actions, two policies built from it. */
 import { describe, expect, it, vi } from "vitest";
+import { loadTokenStandardFixtures } from "../../../fixtures/token-standard/index.js";
 
 import {
   CantonPrivyError,
@@ -111,6 +112,18 @@ function emptyLedger() {
       input.resource === "/v2/state/ledger-end" ? { offset: 7 } : [],
     ),
   };
+}
+
+const FIXTURES = new Map(
+  loadTokenStandardFixtures().map((entry) => [
+    `${entry.source}:${entry.id}`,
+    entry,
+  ]),
+);
+function onlyFixtureCommand(name: string): Cip103Command {
+  const [command] = FIXTURES.get(name)?.commands ?? [];
+  if (command === undefined) throw new Error(`No fixture ${name}`);
+  return command;
 }
 
 function transactionIntent(
@@ -235,6 +248,33 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       ];
       for (const intent of denied) {
         await expect(decide(intent)).resolves.toMatchObject({ allow: false });
+      }
+    });
+
+    it("never allows a V2 answer under a V1 action, as the command policy refuses it", async () => {
+      const v1Policy = cantonPrivyOrganizationTokenActions({
+        "transfer.accept": true,
+        "transfer.reject": true,
+        "transfer.withdraw": true,
+      }).walletPolicy({
+        id: "org-policy",
+        privyPolicyIds: ["policy-1"],
+        partyHint: "acme",
+        partyId: ORG,
+      });
+      for (const choice of ["accept", "reject", "withdraw"]) {
+        const v1 = onlyFixtureCommand(
+          `da-wallet-sdk:v1.transfer-instruction.${choice}`,
+        );
+        const v2 = onlyFixtureCommand(
+          `da-wallet-sdk:v2.transfer-instruction.${choice}`,
+        );
+        await expect(
+          v1Policy.authorize(transactionIntent(v1), {}),
+        ).resolves.toMatchObject({ allow: true });
+        await expect(
+          v1Policy.authorize(transactionIntent(v2), {}),
+        ).resolves.toMatchObject({ allow: false });
       }
     });
 

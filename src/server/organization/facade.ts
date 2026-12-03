@@ -37,7 +37,7 @@ import { bindingTokenState } from "../../internal/organization-ticket.js";
 import {
   parseCantonTokenCommand,
   targetsCantonToken,
-} from "../../internal/token-wallet.js";
+} from "@fairmint/canton-protocol/token-standard";
 import type { BackendContext } from "../backend/context.js";
 import { bindServerWallet, inProcessBackend } from "../managed/facade.js";
 import { findManagedWallet, resolveManagedAuth } from "../managed/wallet.js";

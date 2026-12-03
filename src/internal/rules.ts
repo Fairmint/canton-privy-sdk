@@ -23,12 +23,14 @@ import {
   DA_BURN_REQUEST_TEMPLATE,
   DA_MINT_OFFER_TEMPLATE,
   DA_TRANSFER_PREAPPROVAL_TEMPLATE,
-  SPLICE_REQUESTED_AT_MAX_AGE_MS,
-  SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
   parseCantonTokenCommand,
-} from "./token-wallet.js";
+} from "@fairmint/canton-protocol/token-standard";
+import {
+  SPLICE_REQUESTED_AT_MAX_AGE_MS,
+  SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
+} from "./lifetime.js";
 import {
   AMULET_REGISTRY_DISCLOSURES,
   DA_UTILITY_REGISTRY_DISCLOSURES,
@@ -210,21 +212,21 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
     choice: "TransferInstruction_Accept",
     disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) =>
-      parsed(input, "transfer.accept") !== null,
+      parsed(input, "transfer.accept")?.standard === "v1",
   }),
   "transfer.reject": Object.freeze({
     templateId: TRANSFER_INSTRUCTION_INTERFACE,
     choice: "TransferInstruction_Reject",
     disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) =>
-      parsed(input, "transfer.reject") !== null,
+      parsed(input, "transfer.reject")?.standard === "v1",
   }),
   "transfer.withdraw": Object.freeze({
     templateId: TRANSFER_INSTRUCTION_INTERFACE,
     choice: "TransferInstruction_Withdraw",
     disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) =>
-      parsed(input, "transfer.withdraw") !== null,
+      parsed(input, "transfer.withdraw")?.standard === "v1",
   }),
   "mintOffer.accept": Object.freeze({
     templateId: DA_MINT_OFFER_TEMPLATE,

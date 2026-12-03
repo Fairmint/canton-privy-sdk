@@ -47,6 +47,37 @@
   `docs/wire-spec.md`, `docs/signing-boundary.md`, `docs/integration-guide.md` and `docs/ledger-clients.md` say the
   same and describe the option.
 
+### Changed: the token reader and CNTN builders come from canton-protocol 0.6.0
+
+- **`parseCantonTokenCommand`, `buildCntnRegistryCommand` and the token types are `@fairmint/canton-protocol`
+  0.6.0's `./token-standard`** (owner decisions D8 and D9), re-exported from the root entry under the same names
+  (`CNTN_TOKEN_ACTIONS`, `CantonTokenAction`, `CantonTokenCommand`, `CantonTokenCommandOf`, `CantonInstrumentId`,
+  `BuildCntnRegistryCommandOptions`, `CantonRegistryChoiceContext`, `CntnRegistrySubmission`). The SDK's own copies
+  are gone. `DEFAULT_TOKEN_ACTIONS` and `CantonTokenActionRequest` stay this SDK's. The dependency is pinned at 0.6.0
+  (was 0.4.0).
+- **`buildCntnRegistryCommand` needs `requestedAt`** for a transfer and a burn request (was: defaults to now). The
+  builder reads no clock: pass `requestedAt: new Date()` when you build, just before you propose (Splice refuses a
+  transfer whose `requestedAt` is over 24 hours old). A refusal is still `INVALID_SIGNING_REQUEST` (canton-protocol's
+  `INVALID_INPUT`, rethrown by the SDK; the message never echoes the input).
+- **The reader reads CIP-56 V2 and allocations.** `CantonTokenCommand` gains them: `transfer.accept`, `.reject` and
+  `.withdraw` now carry `standard: "v1" | "v2"` (and V2 `actors`), a V2 `transfer` carries `actors`, `senderAccount`
+  and `receiverAccount`, and `allocation.allocate`, `.withdraw` and `.execute` carry every argument they sign. A
+  `switch` over `CantonTokenCommand` may need these cases. Times are also checked as calendar dates.
+- **The defaults stay V1.** The default rules, the organization actions and the built-in descriptions accept only V1:
+  a V2 transfer or transfer-instruction answer and every allocation are refused by `tokenStandardPolicy()` and the
+  organization default, and shown as raw JSON, unless an app rule (`tokenStandardPolicy({ rules })`) allows it. The
+  backend now also ends a V2 transfer's operation before its `requestedAt` turns 24 hours old, as for V1.
+- **An organization's raw submission refuses more token commands.** A raw transaction proposal (`propose` with no
+  `action`) is refused for any command that names a CIP-56 V1 or V2 transfer or allocation interface, a DA Utility
+  Registry template or Splice's `LockedAmulet` (or one of their choices) in a form the reader does not read
+  (`SUBMISSION_MISMATCH`), or that the reader reads as an action the organization does not declare (`POLICY_DENIED`:
+  allocations, `lock.release`). V2 transfers and transfer-instruction answers were already refused by their choice
+  names; CIP-56 allocations and `LockedAmulet` choices other than the owner's lock release (such as
+  `LockedAmulet_UnlockV2`) went to the server's command policy like the app's own commands, and no longer do. Submit
+  those through the backend with an app rule, not as organization raw submissions.
+- The approval prompt's hidden-character class is canton-protocol's (`hasInvisibleCharacters`); the prompt keeps its
+  own copy as a global pattern, since it rewrites each match as `\u{XXXX}`.
+
 ### Added: describers in the browser confirm queue
 
 - **`createCantonPrivyConfirmQueue({ describers })`** passes the app's describers to

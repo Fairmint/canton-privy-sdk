@@ -21,7 +21,7 @@ import {
   MAX_PREPARED_ROOTS,
   readPreparedCommands,
 } from "../../../src/internal/prepared-command.js";
-import { TRANSFER_INSTRUCTION_INTERFACE } from "../../../src/internal/token-wallet.js";
+import { TRANSFER_INSTRUCTION_INTERFACE } from "@fairmint/canton-protocol/token-standard";
 import {
   CAPTURED_MULTI_ROOT_PREPARED_TRANSACTION,
   CAPTURED_V4_PREPARED_TRANSACTIONS,
