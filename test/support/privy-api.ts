@@ -19,6 +19,32 @@ import {
 import { fromHex, toHex, type TestKey } from "./index.js";
 import { PRIVY_TOKENS } from "./privy-tokens.js";
 
+/** Privy answers public keys as base64 with a line break every 64 characters (seen live), not as the SDK sent them. */
+function privyWrapped(publicKey: string): string {
+  return publicKey.match(/.{1,64}/gu)?.join("\n") ?? publicKey;
+}
+
+/** A key quorum as Privy answers it: its keys wrapped (`privyWrapped`). A test's malformed quorum is answered as is. */
+function privyQuorum(quorum: KeyQuorum): KeyQuorum {
+  const keys: unknown = quorum.authorization_keys;
+  if (!Array.isArray(keys)) return quorum;
+  return {
+    ...quorum,
+    authorization_keys: keys.map((key: unknown) =>
+      typeof key === "object" &&
+      key !== null &&
+      typeof (key as { public_key?: unknown }).public_key === "string"
+        ? {
+            ...(key as KeyQuorum["authorization_keys"][number]),
+            public_key: privyWrapped(
+              (key as { public_key: string }).public_key,
+            ),
+          }
+        : key,
+    ) as KeyQuorum["authorization_keys"],
+  };
+}
+
 export const APP_ID = "test-app";
 export const APP_SECRET = "privy-app-secret-0123456789abcdef-never-logged";
 export const API_URL = "https://privy.test";
@@ -187,7 +213,7 @@ export function createFakePrivyApi(key: TestKey) {
             })),
             ...members.keys.map((public_key) => ({
               type: "key",
-              public_key,
+              public_key: privyWrapped(public_key),
               signed_at: signedAt(`key:${public_key}`),
             })),
           ],
@@ -498,7 +524,7 @@ export function createFakePrivyApi(key: TestKey) {
             publicKeys as string[],
           ),
       );
-      if (earlier) return json(200, earlier);
+      if (earlier) return json(200, privyQuorum(earlier));
       ids += 1;
       const quorum: KeyQuorum = {
         id: `kq-${ids}`,
@@ -511,7 +537,7 @@ export function createFakePrivyApi(key: TestKey) {
         user_ids: userIds as string[],
       };
       quorums.set(quorum.id, quorum);
-      return json(200, quorum);
+      return json(200, privyQuorum(quorum));
     }
     if (request.method === "POST" && request.path === "/v1/policies") {
       const idempotencyKey = headers.get("privy-idempotency-key") ?? "";
@@ -669,7 +695,9 @@ export function createFakePrivyApi(key: TestKey) {
     const quorumMatch = /^\/v1\/key_quorums\/([^/]+)$/u.exec(request.path);
     if (request.method === "GET" && quorumMatch) {
       const quorum = quorums.get(decodeURIComponent(quorumMatch[1] ?? ""));
-      return quorum ? json(200, quorum) : json(404, { error: "Not found" });
+      return quorum
+        ? json(200, privyQuorum(quorum))
+        : json(404, { error: "Not found" });
     }
     if (
       request.method === "POST" &&

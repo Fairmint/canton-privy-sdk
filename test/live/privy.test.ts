@@ -11,7 +11,7 @@
  *
  * Nothing here prints a secret, a key, a token or a Privy error body.
  */
-import { randomBytes, webcrypto } from "node:crypto";
+import { randomBytes, randomUUID, webcrypto } from "node:crypto";
 
 import { generateP256KeyPair } from "@privy-io/node";
 import { describe, expect, it } from "vitest";
@@ -37,7 +37,14 @@ import {
 
 const client = liveClient;
 
-const denyAll = async () => ({ allow: false as const, reason: "live check" });
+/**
+ * The signer's policy hook: asked for every request, a message included (`allowMessage` only opts a message in). It
+ * allows message intents and denies every transaction.
+ */
+const messagesOnly = async (intent: { readonly kind: string }) =>
+  intent.kind === "message"
+    ? { allow: true as const, decisionId: randomUUID() }
+    : { allow: false as const, reason: "live check: messages only" };
 
 /** Ed25519 verification with Node's own WebCrypto, independent of the SDK's check. */
 async function verifies(
@@ -73,7 +80,7 @@ describe.skipIf(!live)("live Privy", () => {
         policy: {
           id: "live-managed-v1",
           privyPolicyIds: [policyId],
-          authorize: denyAll,
+          authorize: messagesOnly,
           allowMessage: (message) => message.startsWith(RUN),
         },
       });
