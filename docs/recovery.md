@@ -103,7 +103,9 @@ alone) is `WALLET_OWNERSHIP_MISMATCH`. The URL and the app ID are
 part of what the key signs, so pass the `appId` and `apiUrl` the `PrivyClient` was built with; omitted, `apiUrl` is what
 the client defaults to (`PRIVY_API_BASE_URL`, else `https://api.privy.io`). A mismatch makes Privy refuse the signature
 too: the same `WALLET_OWNERSHIP_MISMATCH`, whose `safeContext.hint` is `signed-url-or-app-id`, so check both before
-suspecting the wallet's owner. No error carries the key, the signature, the ciphertext or Privy's message.
+suspecting the wallet's owner. A wallet whose Privy policy denies the export is `PRIVY_POLICY_DENIED`, whether Privy
+answers with its `policy_violation` code or with a bare HTTP 400. No error carries the key, the signature, the
+ciphertext or Privy's message.
 
 ## A key was exported
 

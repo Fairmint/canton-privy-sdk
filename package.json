@@ -71,6 +71,7 @@
     "examples:typecheck": "npm run build && npm --prefix examples/react-user-wallet install --package-lock=false --silent && tsc -p examples/react-user-wallet/tsconfig.json && tsc -p examples/organization-approvals/tsconfig.browser.json",
     "fixtures:token-standard": "node scripts/generate-token-standard-fixtures.mjs",
     "live:privy-user": "npm run build && node scripts/live-privy-user-checks.mjs",
+    "live:devnet-record-time": "npm run build && node --experimental-strip-types scripts/live-devnet-record-time.ts",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
     "pack:check": "npm pack --dry-run --json",

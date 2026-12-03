@@ -361,13 +361,14 @@ operation may have executed: look it up before retrying. Every code: [docs/error
 
 ## Playground and evidence
 
-- [**Playground (simulation)**](https://privy.canton.fairmint.com): the SDK's real backend and provider against a
-  simulated Privy wallet and participant. It contacts no Privy account and no Canton network, so it proves nothing
-  about either. Run it locally: [demo/README.md](demo/README.md).
+- [**Playground**](https://privy.canton.fairmint.com): the SDK's real backend and provider against a simulated
+  participant. Built with a Privy app id (`demo/privy.config.json`), it signs in with real Privy and the user's real `canton` wallet signs every
+  hash; otherwise (and with `?privy=simulated`) Privy is simulated too. It reaches no Canton network, so it proves
+  nothing about one. Run it locally: [demo/README.md](demo/README.md).
 - [**DevNet evidence**](docs/devnet-evidence.md): update IDs of transactions run on Canton DevNet, per wallet kind.
-- **Live Privy checks**: `npm run live:privy-user` runs the user-wallet paths against Privy's dev app with a test
-  account's email OTP and no app secret ([how](docs/privy-setup.md#live-checks-without-the-app-secret)); `test/live`
-  checks server-wallet raw signing, key-quorum intents and webhooks with the app's secrets. CI runs both on demand.
+- **Live checks**: this repository's CI runs the SDK against the SDK's own Privy dev app (`test/live`, and
+  `npm run live:privy-user` with a test account's email OTP) and, on a schedule, against Canton DevNet
+  (`npm run live:devnet-record-time`). How to run them: [CONTRIBUTING.md](CONTRIBUTING.md#live-checks).
 
 ## Documentation and examples
 

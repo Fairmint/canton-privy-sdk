@@ -81,7 +81,8 @@ const EXPORT_REQUEST_TTL_MS = 5 * 60_000;
  * An export is a security event: Privy sends `wallet.private_key_export`, and from then on the SDK refuses the wallet as
  * a server, organization or delegated wallet (Privy's `exported_at`). Move the party's assets to a new wallet
  * (docs/recovery.md). The policy `createPrivyCantonPolicy` creates denies `exportPrivateKey`, so a wallet under it
- * is refused (`PRIVY_POLICY_DENIED`): exporting needs a policy that allows it, set deliberately.
+ * is refused (`PRIVY_POLICY_DENIED`, also for a bare HTTP 400 without Privy's `policy_violation` code): exporting needs
+ * a policy that allows it, set deliberately.
  *
  * The wallet is read first: one Privy does not have (or archived) is `NO_CANTON_WALLET`, one of another chain
  * `WALLET_KIND_UNSUPPORTED`, both before anything is exported. A malformed option is `INVALID_SIGNING_REQUEST`, a bad
@@ -205,7 +206,21 @@ export async function exportPrivyCantonKey(
       );
     }
     if (status === 404) throw noWallet();
-    throw privyFailure(error, "wallet", "key export");
+    // Privy refuses a canton policy violation with a bare 400, without its `policy_violation` code (as on raw
+    // signing): nothing was exported, and retrying cannot change the answer.
+    throw privyFailure(
+      error,
+      "wallet",
+      "key export",
+      {},
+      () =>
+        new CantonPrivyError(
+          "PRIVY_POLICY_DENIED",
+          "wallet",
+          "Privy refused the key export (HTTP 400): the wallet's Privy policy denied it, or Privy found the request invalid. Nothing was exported; not a transient failure.",
+          { outcome: "not-submitted", safeContext: { privyStatus: 400 } },
+        ),
+    );
   }
   if (
     !isRecord(exported) ||

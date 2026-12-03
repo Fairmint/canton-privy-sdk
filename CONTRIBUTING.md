@@ -52,8 +52,48 @@ Run the checks that match your change. CI runs all of them.
   (`@fairmint/canton-node-sdk`, `@privy-io/*`) are imported only by the entries that need them.
 - **Strict TypeScript.** No `any`. Avoid `unknown` unless the value really is unknown at that point.
 - **Tests do not call the network.** Use the fakes in `test/support`. Never put real party IDs, keys, tokens or
-  amounts in a test, a fixture or a doc.
+  amounts in a test, a fixture or a doc. The one exception: `test/live/config.json` names Fairmint's public DevNet
+  issuer party and DevNet endpoints, by owner decision (3 December 2026). Nothing from MainNet goes in it.
 - **Dependencies.** Adding a runtime dependency is an owner decision. Dev dependencies are exact versions.
+
+## Live checks
+
+The unit and integration tests never reach the network. The live checks do: they run the SDK against a real Privy app
+and a real Canton network, and they run in this repository's own CI. Testing a change live needs no pull request in an
+app that uses the SDK.
+
+| Check                                                                                                                | Command                                                                           | CI                                                                    |
+| -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Server wallets: raw sign, key-quorum intents, DENY export, delegated override, archive, webhooks                     | `npx vitest run test/live`                                                        | `live-privy` (`ci.yml`): every push to `main`, weekly, manual runs    |
+| User wallets, by a test account's email OTP: browser signer, provider, token checks, approvals, access-token subject | `npm run live:privy-user`                                                         | `live-privy-user` (`ci.yml`): manual runs only (Privy's login limits) |
+| An organization transaction approved 23.5 hours after it was proposed still executes on Canton DevNet                | `npm run live:devnet-record-time -- propose --state <file>`, then `approve` later | `live-devnet.yml`: twice daily, manual runs                           |
+
+Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
+`scripts/live-devnet-record-time.ts`) lists what it reads. The public, non-secret configuration is in code:
+[`test/live/config.json`](test/live/config.json) (the Privy app id, the DevNet endpoints, user, synchronizer and CNTN
+issuer party; `null` means not configured) and, for the playground's app id, `demo/privy.config.json`. Environment
+variables of the same setting (`PRIVY_APP_ID`, `CANTON_LEDGER_API_URL` and the other `CANTON_*` names in the
+`live-devnet-record-time.ts` header) override the file, so a local run can point at another dev app or network. Never
+put a secret, a login email or an OTP in the file. Without its secrets `test/live` skips; a script exits 2 on a
+missing secret or a required setting that is still `null`.
+
+The secrets live in the `live-checks` GitHub environment (Settings, Environments), and it holds nothing else:
+`PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP` and `CANTON_OAUTH_CLIENT_SECRET`
+(optional: `PRIVY_WEBHOOK_SECRET`). They belong to the SDK's own Privy dev app and a DevNet validator user, never to a
+production app or MainNet. No `pull_request` job uses the environment, and pull
+requests from forks never get secrets. To test a branch live before it merges, push it to this repository and start
+the workflow on it with "Run workflow" (Actions, CI or Live DevNet), or run the command locally against your own dev
+app.
+
+Rules for live checks:
+
+- Every resource gets a run-id name, and every account an `example.com` email. Privy cannot delete what they create.
+  Policies are the exception: Privy caps them per app, so the checks reuse fixed-name policies owned by the app's key
+  (`sharedPolicy` and `allowOnlyPolicy` in `test/live/support.ts`).
+- Print statuses, ids and SDK error codes only: never a token, key, OTP, signature or Privy error body. Run a direct
+  `PrivyClient` call through `privyCall` (`test/live/support.ts`), which rethrows with the status and code only.
+- A live fact a check relies on (a status Privy answers, a body it needs) gets a test against the fake Privy in
+  `test/support` too, so the default run catches a regression.
 
 ## Changelog
 

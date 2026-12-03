@@ -1,10 +1,17 @@
-# Playground (simulation)
+# Playground
 
-A browser playground for `@fairmint/canton-privy-sdk`. Everything in it is simulated: the Privy
-`canton` wallet, the participant, the backend. It contacts no Privy account and no Canton network.
-Keys and state live in memory and clear on reload.
+A browser playground for `@fairmint/canton-privy-sdk`. The Canton side is always simulated: the participant, the
+registry and the app backend run in memory and contact no Canton network. Privy is either simulated too, or live:
 
-Hosted at <https://privy.canton.fairmint.com>.
+| Privy mode                | When                                                                                                         | Privy                                                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Simulated                 | No app ID at build time (`appId` null in `privy.config.json`, no `VITE_PRIVY_APP_ID`), or `?privy=simulated` | An in-memory Ed25519 key shaped like Privy's `canton` wallet ([`useSimulatedPrivyWallet.ts`](src/useSimulatedPrivyWallet.ts)). No sign-in. |
+| Live (default with an ID) | An app ID at build time (`privy.config.json` or `VITE_PRIVY_APP_ID`)                                         | Privy's real login and the user's real Privy `canton` embedded wallet ([`useLivePrivyWallet.ts`](src/useLivePrivyWallet.ts))               |
+
+Keys and ledger state live in memory and clear on reload. A live Privy wallet is the user's own and stays.
+
+Hosted at <https://privy.canton.fairmint.com>. The header links switch between the two modes when the build has a
+Privy app ID.
 
 ## Run it locally
 
@@ -20,6 +27,56 @@ Open <http://127.0.0.1:5173/?sdk=node-sdk> or <http://127.0.0.1:5173/?sdk=wallet
 switch in the header. The static build runs the same simulated backend inside the page, with both
 paths: <https://privy.canton.fairmint.com/?sdk=node-sdk> and
 <https://privy.canton.fairmint.com/?sdk=wallet-sdk>. Managed (server) wallets need the local server.
+
+## Live Privy
+
+What is live and what is not:
+
+- **Live:** Privy's login modal (email), the user's Privy `canton` embedded wallet (created with Privy's
+  `useCreateWallet` on first sign-in), and Privy's `useSignRawHash`, which raw-signs the real hashes of the real
+  prepared party topology and transactions. The SDK checks each signature against the wallet's key before the
+  backend accepts it. The page's own dialog is the only consent: Privy shows nothing for a `canton` raw-hash
+  signature.
+- **Simulated:** the Canton participant, the registry, alice and the registrar's faucets, and the app backend (the
+  SDK's real server, over the in-memory ledger). Nothing is submitted to a Canton network.
+- **Not verified:** the in-page backend trusts the page. It does not verify the user's Privy access token. A real app
+  does that on its server with `verifyPrivyRequest` from `/privy-node`, which needs `@privy-io/node`'s `PrivyClient`
+  and so the app secret; and a check run in the same browser that holds the token would prove nothing. The server
+  wallet below needs the app secret too, so it stays the local server's in-memory stand-in.
+
+Only one file differs between the modes: [`useLivePrivyWallet.ts`](src/useLivePrivyWallet.ts) gives the page the same
+wallet object [`useSimulatedPrivyWallet.ts`](src/useSimulatedPrivyWallet.ts) does, built with the SDK's `userWallet`
+from Privy's `usePrivy`, `useCreateWallet` and `useSignRawHash`, under Privy's `PrivyProvider`
+([`LivePrivyApp.tsx`](src/LivePrivyApp.tsx), loaded only in live mode). Onboarding, the CIP-0103 provider, the
+token wallets and the approval dialog are the same code in both modes.
+
+The app ID is public and lives in [`privy.config.json`](privy.config.json) (`appId`; null keeps the simulation).
+`VITE_PRIVY_APP_ID` overrides it for a local run against your own Privy app (never the app secret, which Vite would
+inline into the page):
+
+```bash
+VITE_PRIVY_APP_ID=<your app id> npm --prefix demo run dev     # or put it in demo/.env.local (see .env.example)
+```
+
+Then open <http://127.0.0.1:5173/>. Add `?privy=simulated` to switch back. A static build with an ID
+(from the file, or `VITE_PRIVY_APP_ID=<id> npm --prefix demo run build`) is the hosted page.
+
+The Privy app needs, in Privy's dashboard (see also [`docs/privy-setup.md`](../docs/privy-setup.md)):
+
+- **Allowed origins** (Configuration, App settings, Domains): `http://127.0.0.1:5173`, `http://localhost:5173` and
+  `https://privy.canton.fairmint.com`. Privy's SDK refuses to start on any other origin.
+- **Login methods:** email (the page asks Privy for email only).
+- **Embedded wallets** on, with the `canton` chain (an extended chain): the page creates the user's `canton` wallet
+  on first sign-in. No server wallets, policies, key quorums or webhooks: those are for the server and
+  organization wallets, which need the app secret.
+- If the app requires MFA for signing, Privy shows its MFA step before each signature; cancelling it is a decline.
+
+### Hosting
+
+[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) builds the hosted page with the app ID in
+[`privy.config.json`](privy.config.json), checked in: a Privy app ID ships in every Privy web page, so it is not a
+secret and needs no GitHub variable. Null, the hosted page is the full simulation. Use a Privy app for this playground
+alone: anyone can sign in to it from the hosted page, and its users' `canton` wallets are real Privy wallets.
 
 ## What the page shows
 
@@ -94,5 +151,5 @@ through its own HTTP routes on the local server's API):
 
 ## Real network evidence
 
-The playground proves nothing about a live network. For updates verified on DevNet, see
+The playground proves nothing about a live Canton network, in either Privy mode. For updates verified on DevNet, see
 [`docs/devnet-evidence.md`](../docs/devnet-evidence.md).

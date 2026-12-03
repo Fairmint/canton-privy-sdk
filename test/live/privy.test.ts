@@ -1,8 +1,9 @@
 /**
- * Live checks against Privy's DEV app: skipped unless PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the
- * app's P-256 authorization key, base64 PKCS#8) are set, so the default run never reaches the network. CI runs them in
- * the `live-privy` job (push to main; skipped with a warning while the secrets are unset). They create a policy, key quorums and `canton` wallets on that
- * app (Privy cannot delete them): never point them at production.
+ * Live checks against the SDK's Privy dev app (the app's own authorization key): skipped unless PRIVY_APP_SECRET
+ * and PRIVY_AUTHORIZATION_KEY (see support.ts) are set (the app id comes from config.json), so the default run never reaches the network.
+ * CI runs them in the `live-privy` job together with the other files in this folder (server-wallet, delegated, webhook).
+ * They create a policy, key quorums and `canton` wallets on that app (Privy cannot delete them): never point them at
+ * production.
  *
  * Optional: PRIVY_API_URL, PRIVY_WEBHOOK_SECRET. The webhook check signs its own delivery with that secret: it proves the
  * configured secret and the verifier work with the installed @privy-io/node, not Privy's real delivery format (a real
@@ -10,58 +11,40 @@
  *
  * Nothing here prints a secret, a key, a token or a Privy error body.
  */
-import { randomBytes, webcrypto } from "node:crypto";
+import { randomBytes, randomUUID, webcrypto } from "node:crypto";
 
-import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
+import { generateP256KeyPair } from "@privy-io/node";
 import { describe, expect, it } from "vitest";
 
 import {
-  createPrivyCantonPolicy,
   createPrivyCantonSigner,
   createPrivyKeyQuorum,
   privyNodeAuthorizationKey,
   privyServerWallets,
   verifyPrivyWebhook,
 } from "../../src/privy-node.js";
-import type { PrivyAuthorizationKeyRef } from "../../src/server.js";
 import { signWebhook } from "../support/privy-tokens.js";
+import {
+  AUTHORIZATION_KEY,
+  live,
+  liveClient,
+  RUN,
+  SHARED_POLICY_NAME,
+  sharedPolicy,
+  TIMEOUT_MS,
+  WEBHOOK_SECRET,
+} from "./support.js";
 
-const APP_ID = process.env["PRIVY_APP_ID"] ?? "";
-const APP_SECRET = process.env["PRIVY_APP_SECRET"] ?? "";
-const AUTHORIZATION_KEY = process.env["PRIVY_AUTHORIZATION_KEY"] ?? "";
-const WEBHOOK_SECRET = process.env["PRIVY_WEBHOOK_SECRET"] ?? "";
-const live = APP_ID !== "" && APP_SECRET !== "" && AUTHORIZATION_KEY !== "";
+const client = liveClient;
 
-const TIMEOUT_MS = 120_000;
-/** One run's name: every resource it creates carries it. */
-const RUN = `sdk-live-${Date.now().toString(36)}`;
-
-function client(): PrivyClient {
-  return new PrivyClient({
-    appId: APP_ID,
-    appSecret: APP_SECRET,
-    ...(process.env["PRIVY_API_URL"]
-      ? { apiUrl: process.env["PRIVY_API_URL"] }
-      : {}),
-    // Privy's debug logs print the authorization-signature header.
-    logLevel: "off",
-  });
-}
-
-const denyAll = async () => ({ allow: false as const, reason: "live check" });
-
-/** The app's `canton` policy for these checks (idempotent by name and owner). */
-async function livePolicy(
-  privy: PrivyClient,
-  appKey: PrivyAuthorizationKeyRef,
-): Promise<string> {
-  const { policyId } = await createPrivyCantonPolicy({
-    client: privy,
-    name: "canton-privy-sdk live checks",
-    owner: { publicKeyDer: appKey.publicKeyDer },
-  });
-  return policyId;
-}
+/**
+ * The signer's policy hook: asked for every request, a message included (`allowMessage` only opts a message in). It
+ * allows message intents and denies every transaction.
+ */
+const messagesOnly = async (intent: { readonly kind: string }) =>
+  intent.kind === "message"
+    ? { allow: true as const, decisionId: randomUUID() }
+    : { allow: false as const, reason: "live check: messages only" };
 
 /** Ed25519 verification with Node's own WebCrypto, independent of the SDK's check. */
 async function verifies(
@@ -89,11 +72,7 @@ describe.skipIf(!live)("live Privy", () => {
     "creates a managed canton wallet, raw-signs with it, and the signature verifies against its key",
     async () => {
       const privy = client();
-      const appKey = await privyNodeAuthorizationKey({
-        keyRef: "app",
-        privateKey: AUTHORIZATION_KEY,
-      });
-      const policyId = await livePolicy(privy, appKey);
+      const policyId = await sharedPolicy(privy, SHARED_POLICY_NAME);
       const signer = await createPrivyCantonSigner({
         client: privy,
         authorizationKey: AUTHORIZATION_KEY,
@@ -101,7 +80,7 @@ describe.skipIf(!live)("live Privy", () => {
         policy: {
           id: "live-managed-v1",
           privyPolicyIds: [policyId],
-          authorize: denyAll,
+          authorize: messagesOnly,
           allowMessage: (message) => message.startsWith(RUN),
         },
       });
@@ -133,7 +112,7 @@ describe.skipIf(!live)("live Privy", () => {
         keyRef: "app",
         privateKey: AUTHORIZATION_KEY,
       });
-      const policyId = await livePolicy(privy, appKey);
+      const policyId = await sharedPolicy(privy, SHARED_POLICY_NAME);
       // A second member key that never signs: the intent stays pending at one of two approvals.
       const other = await generateP256KeyPair();
       const quorum = await createPrivyKeyQuorum({

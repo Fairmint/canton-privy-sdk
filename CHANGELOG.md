@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed: key approvals counted with the PEM public keys Privy returns
+
+- **Public keys Privy returns are read as base64 DER.** Privy answers a key quorum's `authorization_keys` and an
+  intent's key members as PEM (`-----BEGIN PUBLIC KEY-----`, the base64 wrapped every 64 characters; seen live on the
+  dev app), so a key that had signed never equalled the key the SDK sent: `signedAuthorizationPublicKeysDer` and
+  `memberAuthorizationPublicKeysDer` never matched, and organization approvals by key were not counted. They are now
+  the same base64 DER SPKI the SDK sends. The test fake Privy now answers keys as PEM, as Privy does.
+
+### Fixed: a policy refusal of a key export without Privy's code
+
+- **`exportPrivyCantonKey` takes a bare HTTP 400 on the export as `PRIVY_POLICY_DENIED`** (`safeContext.privyStatus`
+  400), as `rawSign` does: Privy refuses canton policy violations with a 400 that may carry no `policy_violation` code,
+  which was `PRIVY_UNAVAILABLE` before. Nothing was exported, and the error is not retryable.
+
 ### Changed: the default token rules accept CIP-56 V2; `allocationPack` for allocations
 
 - **Behaviour change: `tokenStandardPolicy()` (the backend default) now allows CIP-56 V2 transfers and V2

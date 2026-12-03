@@ -7,9 +7,14 @@ on:
       - main
   # Manual runs; the opt-in LocalNet job runs only on these, or on a pull request carrying the `localnet` label.
   workflow_dispatch:
+  # Weekly (Monday 06:17 UTC): only `live-privy` runs, so Privy API drift shows up between pushes. Every other job is
+  # guarded with `github.event_name != 'schedule'`; a new job needs the same guard.
+  schedule:
+    - cron: "17 6 * * 1"
 
 jobs:
   validate:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -58,6 +63,7 @@ jobs:
   # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.308). The examples compile the SDK from src, so the root installs first.
   examples-typecheck:
     name: Examples typecheck (every example, organization-approvals page)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -105,6 +111,7 @@ jobs:
           npm --prefix examples/devnet-reference/replay test
 
   docs-vectors:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -128,6 +135,7 @@ jobs:
 
   docs-typecheck:
     name: README and docs TypeScript blocks
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     # Blocking: a block that cannot typecheck yet (an API of another package not released) carries a
     # `docs-typecheck: skip <reason>` marker.
@@ -152,6 +160,7 @@ jobs:
         run: npm run docs:typecheck
 
   conformance:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -189,6 +198,7 @@ jobs:
   # Package freeze checks: each its own job, so a failure names the check.
   attw:
     name: Are the types wrong (attw)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -212,6 +222,7 @@ jobs:
 
   publint:
     name: publint
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -234,6 +245,7 @@ jobs:
 
   docs-dts:
     name: Declaration doc lint (typedoc)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -327,6 +339,7 @@ jobs:
 
   example-dar:
     name: Example DAR
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -351,10 +364,13 @@ jobs:
           path: examples/daml/.daml/dist/canton-privy-note-0.1.0.dar
           if-no-files-found: error
 
-  # The user-wallet paths against Privy's dev app with a test account's email OTP and no app secret
-  # (scripts/live-privy-user-checks.mjs). Manual runs only: Privy's login rate-limits.
+  # The user-wallet paths against the SDK's Privy dev app with a test account's email OTP
+  # (scripts/live-privy-user-checks.mjs), plus the checks that need the user's access token and the app secret
+  # (part e). Manual runs only: Privy's login rate-limits, so it never runs on a push or a schedule. The secrets live
+  # in the `live-checks` environment; the app id is public and comes from test/live/config.json.
   live-privy-user:
     if: github.event_name == 'workflow_dispatch'
+    environment: live-checks
     runs-on: ubuntu-latest
 
     steps:
@@ -374,20 +390,26 @@ jobs:
 
       - name: Live Privy user-wallet checks
         env:
+          PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
           PRIVY_TEST_EMAIL: ${{ secrets.PRIVY_TEST_EMAIL }}
           PRIVY_TEST_OTP: ${{ secrets.PRIVY_TEST_OTP }}
         run: |
-          if [ -z "$PRIVY_TEST_EMAIL" ] || [ -z "$PRIVY_TEST_OTP" ]; then
-            echo "::error::Set PRIVY_TEST_EMAIL and PRIVY_TEST_OTP for the live user-wallet job."
+          if [ -z "$PRIVY_APP_SECRET" ] || [ -z "$PRIVY_TEST_EMAIL" ] || [ -z "$PRIVY_TEST_OTP" ]; then
+            echo "::error::Set the PRIVY_APP_SECRET, PRIVY_TEST_EMAIL and PRIVY_TEST_OTP secrets in the live-checks environment."
             exit 1
           fi
           npm run live:privy-user
 
-  # H3: live checks against Privy's dev app (test/live): managed wallet raw sign, quorum intent authorize and reject,
-  # webhook verification. Secrets never reach pull requests from forks: only pushes to main (skipped with a warning while
-  # the secrets are unset) and manual runs.
+  # H3: live checks against the SDK's Privy dev app (test/live, every file): managed wallet, quorum intent authorize
+  # and reject, DENY export, delegated override, archive, webhook verification. They need only the app secret and
+  # authorization key (the checks with a logged-in user are in live-privy-user). The secrets live in the `live-checks`
+  # environment. No pull_request job uses it and forks get no secrets; to test a branch, push it to this repository and
+  # start CI on it with "Run workflow" (CONTRIBUTING.md, "Live checks"). Runs on pushes to main, weekly and manually;
+  # the app id is public (test/live/config.json), so only missing secrets skip it: a push or schedule with a warning (a
+  # manual run fails). Once they are set a failing check fails the job.
   live-privy:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    environment: live-checks
     runs-on: ubuntu-latest
 
     steps:
@@ -407,17 +429,17 @@ jobs:
 
       - name: Live Privy checks
         env:
-          PRIVY_APP_ID: ${{ secrets.PRIVY_APP_ID }}
           PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
           PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
+          # Optional: with it, test/live also checks the app's configured webhook secret.
           PRIVY_WEBHOOK_SECRET: ${{ secrets.PRIVY_WEBHOOK_SECRET }}
         run: |
-          if [ -z "$PRIVY_APP_ID" ] || [ -z "$PRIVY_APP_SECRET" ] || [ -z "$PRIVY_AUTHORIZATION_KEY" ]; then
+          if [ -z "$PRIVY_APP_SECRET" ] || [ -z "$PRIVY_AUTHORIZATION_KEY" ]; then
             if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-              echo "::error::Set PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY for the live job."
+              echo "::error::Set the PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY secrets in the live-checks environment."
               exit 1
             fi
-            echo "::warning::Live Privy checks skipped: PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY are not set."
+            echo "::warning::Live Privy checks skipped: the PRIVY_APP_SECRET or PRIVY_AUTHORIZATION_KEY secret is not set in the live-checks environment."
             exit 0
           fi
           npx vitest run test/live
