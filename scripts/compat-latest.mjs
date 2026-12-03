@@ -2,7 +2,7 @@
  * Rewrites this checkout's `package.json` (in CI only; never commit the result) so the dev dependencies that
  * Privy and Canton publish are the latest releases, then prints what it chose. The workflow runs the suite after
  * `npm install --package-lock=false`. `@canton-network/core-tx-hashing` is also an `overrides` entry, so
- * `@fairmint/canton-protocol` and `@canton-network/core-tx-visualizer` load the same copy.
+ * `@fairmint/canton-protocol` and the tests' oracle load the same copy.
  *
  *   node scripts/compat-latest.mjs
  */
