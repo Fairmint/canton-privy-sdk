@@ -8,6 +8,7 @@ import { AuthTokenProvider } from "@canton-network/core-wallet-auth";
 import { LedgerProvider, SDK } from "@canton-network/wallet-sdk";
 
 import type { ReferenceEnv } from "./env.js";
+import { DEVNET_TAP_DISCLOSURES } from "./policy.js";
 
 /** One command and its disclosed contracts, in the shape CIP-0103's `prepareExecuteAndWait` takes. */
 export interface BuiltCommand {
@@ -44,9 +45,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** `Module:Entity` of the tap's disclosures: Scan answers them with package-ID template ids. */
+const TAP_DISCLOSED_ENTITIES: ReadonlySet<string> = new Set(
+  DEVNET_TAP_DISCLOSURES.map((reference) =>
+    reference.slice(reference.indexOf(":") + 1),
+  ),
+);
+
+/** Whether a disclosed contract is one the tap needs (`DEVNET_TAP_DISCLOSURES`), by `Module:Entity`. */
+export function isTapDisclosure(contract: Record<string, unknown>): boolean {
+  const templateId = contract["templateId"];
+  if (typeof templateId !== "string") return false;
+  return TAP_DISCLOSED_ENTITIES.has(
+    templateId.slice(templateId.indexOf(":") + 1),
+  );
+}
+
 function built(
   prepared: readonly [unknown, readonly unknown[]],
   rename?: (exercise: Record<string, unknown>) => Record<string, unknown>,
+  keep: (contract: Record<string, unknown>) => boolean = () => true,
 ): BuiltCommand {
   const [command, disclosedContracts] = prepared;
   if (!isRecord(command)) throw new Error("wallet-sdk built no command.");
@@ -57,7 +75,7 @@ function built(
       : command;
   return {
     commands: [final],
-    disclosedContracts: disclosedContracts.filter(isRecord),
+    disclosedContracts: disclosedContracts.filter(isRecord).filter(keep),
   };
 }
 
@@ -100,10 +118,13 @@ export function createCommandBuilder(env: ReferenceEnv): CommandBuilder {
   return {
     async tap(partyId, amount) {
       const prepared = await (await ready()).amulet.tap(partyId, amount);
-      return built(prepared, (exercise) => ({
-        ...exercise,
-        templateId: AMULET_RULES_TEMPLATE,
-      }));
+      // wallet-sdk discloses the registry's transfer-factory choice context (the factory, its config state and more);
+      // the tap needs the AmuletRules and the open round only, which is all the policy's tap rule lets it disclose.
+      return built(
+        prepared,
+        (exercise) => ({ ...exercise, templateId: AMULET_RULES_TEMPLATE }),
+        isTapDisclosure,
+      );
     },
     async transfer({ sender, recipient, amount }) {
       return built(
