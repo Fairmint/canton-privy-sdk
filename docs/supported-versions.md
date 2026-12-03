@@ -54,7 +54,7 @@ The server reaches the participant through a transport the app supplies. See [le
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | Built-in `createLedgerApiFetch`                    | Any runtime with `fetch`                                                                                            |
 | DA `@canton-network/wallet-sdk` (`LedgerProvider`) | 1.7.0                                                                                                               |
-| `@fairmint/canton-node-sdk`                        | 0.0.306, through a small adapter over its `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`) |
+| `@fairmint/canton-node-sdk`                        | 0.0.308, through a small adapter over its `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`) |
 
 ## Runtime
 
