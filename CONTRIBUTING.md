@@ -54,6 +54,37 @@ Run the checks that match your change. CI runs all of them.
   amounts in a test, a fixture or a doc.
 - **Dependencies.** Adding a runtime dependency is an owner decision. Dev dependencies are exact versions.
 
+## Live checks
+
+The unit and integration tests never reach the network. The live checks do: they run the SDK against a real Privy app
+and a real Canton network, and they run in this repository's own CI. Testing a change live needs no pull request in an
+app that uses the SDK.
+
+| Check                                                                                                                | Command                                                                           | CI                                                                    |
+| -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Server wallets: raw sign, key-quorum intents, DENY export, delegated override, archive, webhooks                     | `npx vitest run test/live`                                                        | `live-privy` (`ci.yml`): every push to `main`, weekly, manual runs    |
+| User wallets, by a test account's email OTP: browser signer, provider, token checks, approvals, access-token subject | `npm run live:privy-user`                                                         | `live-privy-user` (`ci.yml`): manual runs only (Privy's login limits) |
+| An organization transaction approved 23.5 hours after it was proposed still executes on Canton DevNet                | `npm run live:devnet-record-time -- propose --state <file>`, then `approve` later | `live-devnet.yml`: twice daily, manual runs                           |
+
+Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
+`scripts/live-devnet-record-time.ts`) lists the environment it reads. Without it, `test/live` skips and the scripts
+exit 2.
+
+The values live in the `live-checks` GitHub environment (Settings, Environments): the `PRIVY_APP_ID` variable, and
+the secrets `PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_WEBHOOK_SECRET`, `PRIVY_TEST_EMAIL`,
+`PRIVY_TEST_OTP` and the `CANTON_*` ones `live-devnet.yml` names. They belong to the SDK's own Privy dev app and a
+DevNet validator user, never to a production app or MainNet. No `pull_request` job uses the environment, and pull
+requests from forks never get secrets. To test a branch live before it merges, push it to this repository and start
+the workflow on it with "Run workflow" (Actions, CI or Live DevNet), or run the command locally against your own dev
+app.
+
+Rules for live checks:
+
+- Every resource gets a run-id name, and every account an `example.com` email. Privy cannot delete what they create.
+- Print statuses, ids and SDK error codes only: never a token, key, OTP, signature or Privy error body.
+- A live fact a check relies on (a status Privy answers, a body it needs) gets a test against the fake Privy in
+  `test/support` too, so the default run catches a regression.
+
 ## Changelog
 
 Add a line for every user-visible change under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), under the heading for
