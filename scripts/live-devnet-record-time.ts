@@ -8,16 +8,25 @@
  *
  * Two steps, about 23.5 hours apart:
  *
- *   propose  A throwaway organization: a Privy key quorum whose only member is the app's authorization key
- *            (PRIVY_AUTHORIZATION_KEY) at threshold 1, the `canton` policy it owns, its wallet, and its DevNet party
- *            (hint `cpsdk-ci-rtt-<run id>`), proposed and approved with the app's key (`{ authorizationKey: true }`),
- *            which allocates it. Then a CNTN transfer preapproval for the issuer CANTON_CNTN_ISSUER_PARTY
+ *   propose  A throwaway organization: a Privy key quorum of two keys at threshold 1, the app's authorization key
+ *            (PRIVY_AUTHORIZATION_KEY) and a throwaway P-256 key made for this run and never kept (only its public key
+ *            is in the quorum; nothing can sign with it, so the app's key approves alone), its wallet under the live
+ *            checks' shared `canton` policy (SHARED_POLICY_NAME, owned by the app's key and reused across runs), and its
+ *            DevNet party (hint `cpsdk-ci-rtt-<run id>`), proposed and approved with the app's key
+ *            (`{ authorizationKey: true }`), which allocates it. Then a CNTN transfer preapproval for the issuer CANTON_CNTN_ISSUER_PARTY
  *            (`buildCntnRegistryCommand`), proposed with a 24-hour `ttlMs` and left pending. Writes the state file.
  *   approve  Reads the state file, rebuilds the same server, approves the pending transaction with the app's key and
  *            reads whether it executed. Runs only when the proposal is 23h to 23h50m old (exit 3 otherwise).
  *
- * No human approves: the quorum's one member is the app's own P-256 key, so CI signs alone. What is under test is the
- * ledger's tolerance of a late execute, not who approves; the user-token approval path is covered elsewhere.
+ * No human approves: the app's own P-256 key meets the threshold alone, so CI signs alone. The second key is there
+ * because a quorum of exactly one key at threshold 1 reads as a single-key owner, which an organization wallet refuses
+ * (`WALLET_OWNERSHIP_MISMATCH`, src/privy-node/wallet-adapter.ts). What is under test is the ledger's tolerance of a
+ * late execute, not who approves; the user-token approval path is covered elsewhere.
+ *
+ * Privy cannot delete a policy and caps an app's count, so the daily runs never create one: the wallet's policy is the
+ * live checks' fixed-name policy (test/live/support.ts `sharedPolicy`), found again by name, owner and rules. A
+ * policy's owner governs only changes to the policy, never the wallets it is attached to, and this check changes none
+ * (docs/organizations.md, "Policies follow their owner, not the wallet"). Key quorums and wallets are per run.
  *
  * Run it locally (Node 22.12+; on Node 22 add --experimental-strip-types, Node 24 strips types by default):
  *
@@ -81,6 +90,22 @@ const AUDIENCE = "canton-privy-sdk:ci:live-devnet-record-time:v1";
 const SUBJECT = "ci-live-devnet-record-time";
 const CNTN_INSTRUMENT_ID = "CNTN";
 const DEFAULT_REGISTRY_URL = "https://api.utilities.digitalasset-dev.com";
+/**
+ * The live checks' shared SDK policy (allow signing, deny export), owned by the app's key: the same name as
+ * test/live/support.ts `SHARED_POLICY_NAME`, so every run, and every live check, reuses one policy.
+ */
+const SHARED_POLICY_NAME = "canton-privy-sdk live checks";
+
+/** A P-256 public key (base64 DER SPKI) whose private key is dropped at once: a quorum member that never signs. */
+async function throwawayPublicKeyDer(): Promise<string> {
+  const pair = await globalThis.crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign", "verify"],
+  );
+  const spki = await globalThis.crypto.subtle.exportKey("spki", pair.publicKey);
+  return Buffer.from(spki).toString("base64");
+}
 
 /**
  * The public settings: each is the environment variable (it wins) or the key of `test/live/config.json` (`privy` for
@@ -604,17 +629,24 @@ async function propose(
     appId: env.PRIVY_APP_ID,
     appSecret: env.PRIVY_APP_SECRET,
   });
-  const fixture = await attempt(sdk, observed, "quorum", () =>
-    sdk.privyNode.createPrivyNodeOrganizationQuorum({
-      client: client,
+  const fixture = await attempt(sdk, observed, "quorum", async () => {
+    // Two keys at threshold 1: the app's key approves alone, and the quorum is not read as a single-key owner.
+    const keyQuorum = await sdk.privyNode.createPrivyKeyQuorum({
+      client,
       userIds: [],
       includeAppKey: { publicKeyDer: appKey.publicKeyDer },
+      publicKeysDer: [await throwawayPublicKeyDer()],
       threshold: 1,
-      organizationId: `cpsdk-ci-rtt-${runId}`,
-      displayName: `cpsdk-ci-${CHECK}`,
-      policyName: `cpsdk-ci-${CHECK}-${runId}`,
-    }),
-  );
+      displayName: `cpsdk-ci-rtt-${runId}`,
+    });
+    // The fixed-name policy owned by the app's key, found again by name, owner and rules: never a new one per run.
+    const { policyId } = await sdk.privyNode.createPrivyCantonPolicy({
+      client,
+      name: SHARED_POLICY_NAME,
+      owner: { publicKeyDer: appKey.publicKeyDer },
+    });
+    return { keyQuorum, policyId };
+  });
   if (!fixture) return report("propose", false, observed);
   observed.keyQuorumId = fixture.keyQuorum.keyQuorumId;
   observed.policyId = fixture.policyId;

@@ -52,9 +52,10 @@ export function useLivePrivyWallet(
     readonly userId: string;
     readonly message: string;
   } | null>(null);
-  // The Privy user whose creation is in flight, so a sign-out (and another sign-in) mid-creation never blocks the
-  // next user's, and the same user's is never sent twice.
-  const creatingFor = useRef<string | null>(null);
+  // The Privy users whose canton wallet creation was sent and has not failed, kept after it succeeds: Privy may settle
+  // createWallet before `user.linkedAccounts` shows the new wallet, and a second call would make a second key and
+  // party. Keyed by user, so a sign-out mid-creation never blocks another user's.
+  const createdFor = useRef(new Set<string>());
   const userId = authenticated ? (user?.id ?? null) : null;
 
   // The user's canton wallet, as the SDK reads it from the Privy user. None yet is not an error: it is created below.
@@ -94,7 +95,8 @@ export function useLivePrivyWallet(
 
   // First sign-in: create the user's canton wallet, once per user. Any linked canton account counts as the wallet,
   // even before Privy fills in its address (then the page waits for it): a second createWallet would make a second
-  // wallet. A failure is shown to that user; signing in again retries it.
+  // wallet, and so would a second createWallet after the first settled but before Privy's user shows the wallet. A
+  // failure is shown to that user; signing in again retries it.
   const needsWallet =
     ready &&
     userId !== null &&
@@ -102,17 +104,14 @@ export function useLivePrivyWallet(
     !linksCantonAccount(user);
   useEffect(() => {
     if (!needsWallet || found.problem || userId === null) return;
-    if (creatingFor.current === userId) return;
-    creatingFor.current = userId;
+    if (createdFor.current.has(userId)) return;
     setCreateError(null);
-    privy.current
-      .createWallet({ chainType: "canton" })
-      .catch((error: unknown) =>
-        setCreateError({ userId, message: describeError(error) }),
-      )
-      .finally(() => {
-        if (creatingFor.current === userId) creatingFor.current = null;
-      });
+    createWalletOnce(
+      createdFor.current,
+      userId,
+      () => privy.current.createWallet({ chainType: "canton" }),
+      (error) => setCreateError({ userId, message: describeError(error) }),
+    );
   }, [needsWallet, found.problem, userId]);
 
   return {
@@ -143,6 +142,28 @@ export function useLivePrivyWallet(
     // The Privy wallet outlives Reset all: only the simulated ledger is cleared.
     rotate: async () => cancelPending(),
   };
+}
+
+/**
+ * Calls `create` for `userId` unless a creation for that user was already sent and has not failed. The user stays in
+ * `created` after the call succeeds, until the page is reloaded; a failure removes it (so signing in again retries) and
+ * is passed to `onError`.
+ */
+export function createWalletOnce(
+  created: Set<string>,
+  userId: string,
+  create: () => Promise<unknown>,
+  onError: (error: unknown) => void,
+): void {
+  if (created.has(userId)) return;
+  created.add(userId);
+  // The executor runs `create` now; a synchronous throw becomes a rejection.
+  new Promise<unknown>((resolve) => resolve(create())).catch(
+    (error: unknown) => {
+      created.delete(userId);
+      onError(error);
+    },
+  );
 }
 
 /**

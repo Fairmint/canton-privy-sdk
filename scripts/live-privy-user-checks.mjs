@@ -46,8 +46,10 @@
  *      logged-in user owns a canton wallet; a raw-sign intent authorized with the user's access token executes and its
  *      signature verifies under the wallet key; a second intent is rejected (the reject sends a JSON body: Privy answers
  *      415 without one) and reads back rejected; and the user Privy counts as the approver is exactly the token's
- *      subject (`verifyUserJwt`), the logged-in user. Makes a key quorum, a policy and a wallet on the app, named
- *      `cpsdk-live-*-<run id>` (Privy cannot delete them); the throwaway authorization key is made for the run.
+ *      subject (`verifyUserJwt`), the logged-in user. Privy cannot delete what it makes, and the app's policies are
+ *      capped: every run reuses one 1-of-1 key quorum of the test user and one policy it owns, both named
+ *      `cpsdk-live-caller` (found by name, made on the first run), and makes only a wallet (external id
+ *      `cpsdk-live-caller-<run id>`) and its intents; the throwaway authorization key is made for the run.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1023,22 +1025,47 @@ if (!APP_SECRET) {
     appId: APP_ID,
   });
 
+  // The quorum and the policy are permanent at Privy and the app's policies are capped, so every run reuses one
+  // fixed-name 1-of-1 quorum of the test user and one fixed-name policy it owns; only the wallet and the intents are
+  // per run. An existing quorum is found by display name, exact user and threshold (else created once: Privy answers
+  // an identical create with the earlier quorum); `createPrivyCantonPolicy` finds the policy by name and owner.
+  const STABLE_NAME = "cpsdk-live-caller";
+  const findCallerQuorum = async () => {
+    for await (const quorum of appClient.keyQuorums().list()) {
+      if (
+        quorum.display_name === STABLE_NAME &&
+        quorum.authorization_threshold === 1 &&
+        (quorum.authorization_keys ?? []).length === 0 &&
+        (quorum.key_quorum_ids ?? []).length === 0 &&
+        (quorum.user_ids ?? []).length === 1 &&
+        canonicalPrivyUserId(quorum.user_ids[0]) === canonicalUser
+      ) {
+        return quorum.id;
+      }
+    }
+    return undefined;
+  };
+
   let setup;
   try {
+    const existingQuorumId = await findCallerQuorum();
     const quorum = await privyNode.createPrivyKeyQuorum({
       client: appClient,
       userIds: [userId],
       threshold: 1,
-      displayName: nameOf("caller"),
+      displayName: STABLE_NAME,
+      ...(existingQuorumId === undefined
+        ? {}
+        : { keyQuorumId: existingQuorumId }),
     });
     const { policyId } = await privyNode.createPrivyCantonPolicy({
       client: appClient,
-      name: nameOf("caller"),
+      name: STABLE_NAME,
       owner: { keyQuorumId: quorum.keyQuorumId },
     });
     const wallet = await quorumAdapter.createKeyQuorumWallet({
       externalId: nameOf("caller"),
-      displayName: `cpsdk-live-caller`,
+      displayName: STABLE_NAME,
       ownerKeyQuorumId: quorum.keyQuorumId,
       additionalSignerIds: [],
       policyIds: [policyId],
