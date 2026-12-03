@@ -126,8 +126,10 @@ memo `dinner`, and the backend gave the operation five minutes. It is the fixtur
 party, contract ID and amount is fake. `test/unit/core/what-the-user-sees.test.ts` checks this text against the
 describer, so it changes only with the code.
 
-The title is `Send tokens` and the button `Send`. The description (`description`; the confirm queue renders the same
-lines from `lines`, under the title):
+The describer returns the title `Send tokens`, the button text `Send` (`buttonText`) and the description below
+(`description`). The confirm queue passes the dialog only `title` and `lines`: the labelled lines below, without the
+first sentence, and the app's dialog chooses its own button (the integration guide's shows `Approve`). An app that
+calls `describeCantonPrivySigningIntent` itself can show the sentence and `buttonText` as well. The description:
 
 ```text
 Send 25.0 of instrument "Amulet" to bob::12203333333333333333333333333333333333333333333333333333333333333333.
