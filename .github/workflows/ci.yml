@@ -367,10 +367,10 @@ jobs:
   # The user-wallet paths against the SDK's Privy dev app with a test account's email OTP
   # (scripts/live-privy-user-checks.mjs), plus the checks that need the user's access token and the app secret
   # (part e). Manual runs only: Privy's login rate-limits, so it never runs on a push or a schedule. The secrets live
-  # in the `privy-dev` environment; the app id is a variable (app ids are public).
+  # in the `live-checks` environment; the app id is a variable (app ids are public).
   live-privy-user:
     if: github.event_name == 'workflow_dispatch'
-    environment: privy-dev
+    environment: live-checks
     runs-on: ubuntu-latest
 
     steps:
@@ -396,20 +396,20 @@ jobs:
           PRIVY_TEST_OTP: ${{ secrets.PRIVY_TEST_OTP }}
         run: |
           if [ -z "$PRIVY_APP_ID" ] || [ -z "$PRIVY_APP_SECRET" ] || [ -z "$PRIVY_TEST_EMAIL" ] || [ -z "$PRIVY_TEST_OTP" ]; then
-            echo "::error::Set the PRIVY_APP_ID variable and the PRIVY_APP_SECRET, PRIVY_TEST_EMAIL and PRIVY_TEST_OTP secrets in the privy-dev environment."
+            echo "::error::Set the PRIVY_APP_ID variable and the PRIVY_APP_SECRET, PRIVY_TEST_EMAIL and PRIVY_TEST_OTP secrets in the live-checks environment."
             exit 1
           fi
           npm run live:privy-user
 
   # H3: live checks against the SDK's Privy dev app (test/live, every file): managed wallet, quorum intent authorize
   # and reject, DENY export, delegated override, archive, webhook verification. They need only the app secret and
-  # authorization key (the checks with a logged-in user are in live-privy-user). The secrets live in the `privy-dev`
+  # authorization key (the checks with a logged-in user are in live-privy-user). The secrets live in the `live-checks`
   # environment (protected to main and manual runs), so they never reach pull requests or forks. Runs on pushes to main,
   # weekly and manually; while the secrets are unset a push or schedule is skipped with a warning (a manual run fails),
   # and once they are set a failing check fails the job.
   live-privy:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    environment: privy-dev
+    environment: live-checks
     runs-on: ubuntu-latest
 
     steps:
@@ -437,10 +437,10 @@ jobs:
         run: |
           if [ -z "$PRIVY_APP_ID" ] || [ -z "$PRIVY_APP_SECRET" ] || [ -z "$PRIVY_AUTHORIZATION_KEY" ]; then
             if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-              echo "::error::Set the PRIVY_APP_ID variable and the PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY secrets in the privy-dev environment."
+              echo "::error::Set the PRIVY_APP_ID variable and the PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY secrets in the live-checks environment."
               exit 1
             fi
-            echo "::warning::Live Privy checks skipped: the PRIVY_APP_ID variable or the PRIVY_APP_SECRET or PRIVY_AUTHORIZATION_KEY secret is not set in the privy-dev environment."
+            echo "::warning::Live Privy checks skipped: the PRIVY_APP_ID variable or the PRIVY_APP_SECRET or PRIVY_AUTHORIZATION_KEY secret is not set in the live-checks environment."
             exit 0
           fi
           npx vitest run test/live

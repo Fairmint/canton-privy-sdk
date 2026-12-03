@@ -1,0 +1,176 @@
+# Live check 8, record-time tolerance, on Canton DevNet (scripts/live-devnet-record-time.ts): an organization
+# transaction proposed (prepared) one day and approved ~23.5 hours later must still execute. apiv2 ran it from a preview
+# deployment; this runs it from the SDK's own CI.
+#
+# Timing. A proposal must be approved between 23h (later than that is what the check is about) and 24h (Canton's
+# default preparationTimeRecordTimeTolerance, and the proposal's own ttl) after it was proposed. The script approves
+# only between 23h and 23h50m, leaving 10 minutes for clock skew and the execute, and exits 3 otherwise. A single daily
+# cron cannot hit that window: its runs are ~24h apart, and GitHub delays scheduled runs (minutes, sometimes more), so
+# the next run would usually land past 24h. Two crons, 35 minutes apart in the clock, give each proposal an approve run
+# 23h25m later, the middle of the window:
+#
+#   23 3 * * *   propose (03:23 UTC): a new organization, its party, and the pending 24-hour transaction; the state is
+#                uploaded as the `record-time-state` artifact.
+#   48 2 * * *   approve (02:48 UTC the next day, 23h25m later): the newest `record-time-state` artifact is downloaded
+#                and approved.
+#
+# The check runs when the approve run's delay minus the propose run's delay is within -25m to +25m (the window's half
+# width). Outside it the approve step does not run: the state is left to expire (the Privy intent and the prepared
+# transaction lapse on their own; nothing to clean up) and the run ends with a warning, not a failure, because a late
+# GitHub schedule says nothing about the SDK or Canton. The next day's propose starts a new cycle. Both crons avoid the
+# top of the hour, when GitHub's schedule delays are longest.
+#
+# Manual runs (workflow_dispatch) pick the step: `propose`, then `approve` 23h to 23h50m later (aim for 23h25m). The
+# approve step always takes the newest artifact, whichever run made it.
+#
+# Secrets. The job runs in the `live-checks` environment, the same one ci.yml's live Privy jobs use. The ledger side:
+# CANTON_LEDGER_API_URL, CANTON_LEDGER_USER_ID, CANTON_OAUTH_TOKEN_URL, CANTON_OAUTH_CLIENT_ID,
+# CANTON_OAUTH_CLIENT_SECRET, CANTON_OAUTH_AUDIENCE, CANTON_CNTN_ISSUER_PARTY (optional: CANTON_OAUTH_SCOPE,
+# CANTON_SYNCHRONIZER_ID). The Privy side: the PRIVY_APP_ID variable and the PRIVY_APP_SECRET and
+# PRIVY_AUTHORIZATION_KEY secrets of the SDK's own Privy dev app. The approve step needs
+# the same PRIVY_AUTHORIZATION_KEY as the propose step a day before. Missing secrets skip the job with a warning on
+# schedule and fail it on a manual run. Never on pull_request: fork pull requests get no secrets, and this writes to
+# DevNet and Privy.
+name: Live DevNet
+
+on:
+  schedule:
+    - cron: "48 2 * * *"
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      step:
+        description: "propose a new cycle, or approve the newest pending one (23h to 23h50m after its propose)"
+        type: choice
+        options:
+          - propose
+          - approve
+        default: propose
+
+permissions:
+  actions: read
+  contents: read
+
+# One cycle step at a time; never cancel one halfway (a propose cancelled after its party was allocated is wasted).
+concurrency:
+  group: live-devnet-record-time
+  cancel-in-progress: false
+
+jobs:
+  record-time:
+    name: Record-time tolerance (check 8)
+    runs-on: ubuntu-latest
+    environment: live-checks
+    timeout-minutes: 30
+    env:
+      CANTON_LEDGER_API_URL: ${{ secrets.CANTON_LEDGER_API_URL }}
+      CANTON_LEDGER_USER_ID: ${{ secrets.CANTON_LEDGER_USER_ID }}
+      CANTON_OAUTH_TOKEN_URL: ${{ secrets.CANTON_OAUTH_TOKEN_URL }}
+      CANTON_OAUTH_CLIENT_ID: ${{ secrets.CANTON_OAUTH_CLIENT_ID }}
+      CANTON_OAUTH_CLIENT_SECRET: ${{ secrets.CANTON_OAUTH_CLIENT_SECRET }}
+      CANTON_OAUTH_AUDIENCE: ${{ secrets.CANTON_OAUTH_AUDIENCE }}
+      CANTON_OAUTH_SCOPE: ${{ secrets.CANTON_OAUTH_SCOPE }}
+      CANTON_SYNCHRONIZER_ID: ${{ secrets.CANTON_SYNCHRONIZER_ID }}
+      CANTON_CNTN_ISSUER_PARTY: ${{ secrets.CANTON_CNTN_ISSUER_PARTY }}
+      PRIVY_APP_ID: ${{ vars.PRIVY_APP_ID }}
+      PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
+      PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
+
+    steps:
+      - name: Plan the step
+        id: plan
+        env:
+          DISPATCH_STEP: ${{ inputs.step }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            step="$DISPATCH_STEP"
+          elif [ "$SCHEDULE" = "48 2 * * *" ]; then
+            step=approve
+          else
+            step=propose
+          fi
+          missing=""
+          for name in CANTON_LEDGER_API_URL CANTON_LEDGER_USER_ID CANTON_OAUTH_TOKEN_URL CANTON_OAUTH_CLIENT_ID \
+            CANTON_OAUTH_CLIENT_SECRET CANTON_OAUTH_AUDIENCE CANTON_CNTN_ISSUER_PARTY PRIVY_APP_ID PRIVY_APP_SECRET \
+            PRIVY_AUTHORIZATION_KEY; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Set these secrets for the live DevNet job:$missing."
+              exit 1
+            fi
+            echo "::warning::Live DevNet check skipped: these secrets are not set:$missing."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "step=$step" >> "$GITHUB_OUTPUT"
+          echo "Step: $step"
+
+      - name: Checkout code
+        if: steps.plan.outputs.run == 'true'
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        if: steps.plan.outputs.run == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        if: steps.plan.outputs.run == 'true'
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies and build
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          npm install --package-lock=false
+          npm run build
+
+      # The newest `record-time-state` artifact of this repository (the API lists newest first), from whichever run
+      # uploaded it. None, or an expired one: nothing to approve.
+      - name: Download the pending state
+        id: state
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'approve'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=record-time-state&per_page=1" \
+            --jq '.artifacts[0] | select(.expired == false) | .workflow_run.id')"
+          if [ -z "$run_id" ]; then
+            echo "::warning::No pending record-time state to approve (no unexpired record-time-state artifact)."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh run download "$run_id" --name record-time-state --dir state
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "State from run $run_id."
+
+      - name: Approve the pending transaction
+        if: steps.state.outputs.found == 'true'
+        run: |
+          set +e
+          node --experimental-strip-types scripts/live-devnet-record-time.ts approve --state state/record-time-state.json
+          code=$?
+          set -e
+          if [ "$code" -eq 3 ]; then
+            echo "::warning::Record-time check not run: the pending proposal is outside the 23h to 23h50m window (see the log); it is left to expire."
+            exit 0
+          fi
+          exit "$code"
+
+      - name: Propose a new cycle
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'propose'
+        run: node --experimental-strip-types scripts/live-devnet-record-time.ts propose --state record-time-state.json
+
+      # Ids, public keys and the SDK's ticket, MACed; no secret. Kept long enough for the approve run a day later.
+      - name: Upload the state for the approve run
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'propose'
+        uses: actions/upload-artifact@v7
+        with:
+          name: record-time-state
+          path: record-time-state.json
+          retention-days: 3
+          if-no-files-found: error
