@@ -1,13 +1,15 @@
 /** The approval prompt's description of a token-wallet command. */
 
-import type { CantonTokenAccount } from "@fairmint/canton-protocol/token-standard";
+import {
+  MAX_TOKEN_LIST_LENGTH,
+  type CantonTokenAccount,
+} from "@fairmint/canton-protocol/token-standard";
 
 import { CantonPrivyError } from "./errors.js";
-import {
-  MAX_ALLOCATION_LEG_SIDES,
-  type CantonInstrumentId,
-  type CantonTokenCommand,
-  type CantonTokenCommandOf,
+import type {
+  CantonInstrumentId,
+  CantonTokenCommand,
+  CantonTokenCommandOf,
 } from "./token-actions.js";
 import type { Show } from "./intent-text.js";
 import {
@@ -353,7 +355,11 @@ function describeAllocateV1(
 
 /**
  * A V2 allocation: the authorizer's account, each transfer leg side it funds or receives, the settlement and its
- * deadline. More than {@link MAX_ALLOCATION_LEG_SIDES} leg sides is too large to approve.
+ * deadline. Every leg side is listed (the prompt scrolls), up to the token reader's own bound
+ * ({@link MAX_TOKEN_LIST_LENGTH}, which it already enforces). With no settlement deadline (the standard allows none),
+ * the summary says plainly that the holdings stay allocated until the allocation is withdrawn or settled (or, committed,
+ * that it cannot be withdrawn at all). Whether iterated settlement is enabled is always shown: a null
+ * `nextIterationFunding` disables it, any map (an empty one too) enables it.
  */
 function describeAllocateV2(
   command: AllocateV2,
@@ -362,7 +368,7 @@ function describeAllocateV2(
 ): DescribedCommand {
   const { settlement, allocation } = command;
   const sides = allocation.transferLegSides;
-  if (sides.length > MAX_ALLOCATION_LEG_SIDES) {
+  if (sides.length > MAX_TOKEN_LIST_LENGTH) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
@@ -375,10 +381,29 @@ function describeAllocateV2(
     sides.length === 1
       ? "1 transfer leg"
       : `${String(sides.length)} transfer legs`;
+  const { settlementDeadline: deadline, committed } = allocation;
+  // `nextIterationFunding`: null disables iterated settlement (settled once, with exactly these legs); a map, even an
+  // empty one, enables it, reserving these amounts for the next iteration (splice-api-token-allocation-v2).
+  const iterated = allocation.nextIterationFunding !== null;
   const funding = Object.entries(allocation.nextIterationFunding ?? {});
+  // When it can be withdrawn: a committed allocation not before its deadline, so never when it has none.
+  const until =
+    deadline === null
+      ? committed
+        ? " There is no settlement deadline and the allocation is committed: it cannot be withdrawn, and the tokens stay allocated until it is settled or cancelled."
+        : " There is no settlement deadline: the tokens stay allocated until the allocation is withdrawn or settled."
+      : committed
+        ? " It is committed: it cannot be withdrawn before then."
+        : "";
   return {
     title: mine ? "Allocate tokens" : "Allocate another party's tokens",
-    summary: `Allocate ${mine ? "your" : `${party(allocation.authorizer.owner)}'s`} tokens to a settlement: ${legs} (listed below), settled by ${settlement.executors.map(party).join(", ")}.`,
+    summary: `Allocate ${mine ? "your" : `${party(allocation.authorizer.owner)}'s`} tokens to a settlement: ${legs} (listed below), settled by ${settlement.executors.map(party).join(", ")}${
+      deadline === null ? "." : ` before ${show(deadline)}.`
+    }${until}${
+      iterated
+        ? " Iterated settlement is enabled: it can be settled in further iterations, not only once with exactly these legs."
+        : ""
+    }`,
     buttonText: "Allocate",
     details: [
       { label: "Authorizer", value: party(allocation.authorizer.owner) },
@@ -412,16 +437,26 @@ function describeAllocateV2(
       ...settlementLines(show, settlement),
       {
         label: "Settlement deadline",
-        value:
-          allocation.settlementDeadline === null
-            ? "None"
-            : show(allocation.settlementDeadline),
+        value: deadline === null ? "None" : show(deadline),
       },
-      ...funding.map(([instrumentId, amount], index) => ({
-        label: `Next iteration funding ${String(index + 1)}`,
-        value: `${show(amount)} of instrument ${show(instrumentId, { quote: true, ascii: true })}`,
-      })),
-      { label: "Committed", value: allocation.committed ? "Yes" : "No" },
+      {
+        label: "Iterated settlement",
+        value: iterated
+          ? "Enabled"
+          : "Disabled: settled once, with exactly these legs",
+      },
+      ...(iterated && funding.length === 0
+        ? [{ label: "Next iteration funding", value: "None reserved" }]
+        : funding.map(([instrumentId, amount], index) => ({
+            label: `Next iteration funding ${String(index + 1)}`,
+            value: `${show(amount)} of instrument ${show(instrumentId, { quote: true, ascii: true })}`,
+          }))),
+      {
+        label: "Committed",
+        value: committed
+          ? "Yes: it cannot be withdrawn before the settlement deadline"
+          : "No",
+      },
       { label: "Requested at", value: show(command.requestedAt) },
       { label: "Factory", value: show(command.factoryId) },
       {

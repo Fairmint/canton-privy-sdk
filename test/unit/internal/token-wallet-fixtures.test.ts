@@ -25,6 +25,7 @@ import {
   type TokenStandardPolicyOptions,
 } from "../../../src/server.js";
 import { ruleCheck } from "../../../src/internal/rules.js";
+import { MAX_TOKEN_LIST_LENGTH } from "@fairmint/canton-protocol/token-standard";
 import {
   TOKEN_STANDARD_FIXTURE_FILES,
   loadTokenStandardFixtureFile,
@@ -47,6 +48,18 @@ function onlyCommand(entry: TokenStandardFixture): Cip103Command {
   const [command] = entry.commands;
   if (command === undefined) throw new Error(`${key(entry)}: no command`);
   return command;
+}
+
+/** The fixture's one command with its choice argument changed by `change` (on a deep copy). */
+function withArgument(
+  entry: TokenStandardFixture,
+  change: (argument: Record<string, any>) => void,
+): Cip103Command {
+  const copy = structuredClone(onlyCommand(entry)) as {
+    ExerciseCommand: { choiceArgument: Record<string, any> };
+  };
+  change(copy.ExerciseCommand.choiceArgument);
+  return copy as unknown as Cip103Command;
 }
 
 /** The approval prompt of a fixture's command, signed as its first `actAs` party, expiring 5 minutes after the clock. */
@@ -571,17 +584,7 @@ describe("the token reader on the generated fixtures", () => {
       createdEventBlob: "ZmFrZQ==",
     };
 
-    /** The fixture's one command with its choice argument changed by `change` (on a deep copy). */
-    function changed(
-      entry: TokenStandardFixture,
-      change: (argument: Record<string, any>) => void,
-    ): Cip103Command {
-      const copy = structuredClone(onlyCommand(entry)) as {
-        ExerciseCommand: { choiceArgument: Record<string, any> };
-      };
-      change(copy.ExerciseCommand.choiceArgument);
-      return copy as unknown as Cip103Command;
-    }
+    const changed = withArgument;
 
     async function decide(
       options: TokenStandardPolicyOptions,
@@ -681,15 +684,13 @@ describe("the token reader on the generated fixtures", () => {
             );
           },
           (argument) => {
-            // Settled no later than the allocation deadline: the standard asks for settleBefore after allocateBefore.
-            argument["allocation"]["settlement"]["settleBefore"] =
-              argument["allocation"]["settlement"]["allocateBefore"];
+            argument["allocation"]["settlement"]["settleBefore"] = iso(-60_000);
           },
           (argument) => {
             argument["requestedAt"] = iso(-DAY);
           },
           (argument) => {
-            argument["allocation"]["settlement"]["requestedAt"] = iso(DAY);
+            argument["requestedAt"] = iso(10 * 60_000);
           },
         ],
       },
@@ -709,11 +710,15 @@ describe("the token reader on the generated fixtures", () => {
             argument["allocation"]["settlementDeadline"] = iso(400 * DAY);
           },
           (argument) => {
-            // No deadline: the holdings would stay locked until withdrawn.
-            argument["allocation"]["settlementDeadline"] = null;
+            argument["requestedAt"] = iso(-DAY);
           },
           (argument) => {
+            // No deadline, but a stale requestedAt: still refused.
+            argument["allocation"]["settlementDeadline"] = null;
             argument["requestedAt"] = iso(-DAY);
+          },
+          (argument) => {
+            argument["requestedAt"] = iso(10 * 60_000);
           },
         ],
       },
@@ -827,7 +832,37 @@ describe("the token reader on the generated fixtures", () => {
       },
     );
 
-    it("refuses a V1 allocation whose factory expects another admin, and a V2 one with too many leg sides", async () => {
+    it("is no stricter than the standard: a V2 allocation with no deadline, a V1 settleBefore not after allocateBefore", async () => {
+      // The standard allows a V2 allocation with no settlement deadline (DA's own have none): the holdings stay
+      // allocated until the allocation is withdrawn or settled, and the prompt says so.
+      const v2 = fixture("da-wallet-sdk:v2.allocation.allocate");
+      await expect(
+        decide(
+          withAllocations,
+          ALICE,
+          changed(v2, (argument) => {
+            argument["allocation"]["settlementDeadline"] = null;
+          }),
+        ),
+      ).resolves.toEqual({ allow: true });
+      // settleBefore after allocateBefore is only a SHOULD; the settlement's requestedAt is for display.
+      const v1 = fixture("da-wallet-sdk:v1.allocation.allocate");
+      for (const relax of [
+        (argument: Record<string, any>) => {
+          argument["allocation"]["settlement"]["settleBefore"] =
+            argument["allocation"]["settlement"]["allocateBefore"];
+        },
+        (argument: Record<string, any>) => {
+          argument["allocation"]["settlement"]["requestedAt"] = iso(DAY);
+        },
+      ]) {
+        await expect(
+          decide(withAllocations, ALICE, changed(v1, relax)),
+        ).resolves.toEqual({ allow: true });
+      }
+    });
+
+    it("refuses a V1 allocation whose factory expects another admin, and a V2 one over the reader's leg bound", async () => {
       const v1 = fixture("da-wallet-sdk:v1.allocation.allocate");
       await expect(
         decide(
@@ -847,18 +882,25 @@ describe("the token reader on the generated fixtures", () => {
             (_, index) => ({ ...side, transferLegId: `leg-${String(index)}` }),
           );
         });
-      await expect(decide(withAllocations, ALICE, sides(16))).resolves.toEqual({
-        allow: true,
+      // The reader's own bound (MAX_TOKEN_LIST_LENGTH): every leg side up to it is allowed and shown.
+      await expect(
+        decide(withAllocations, ALICE, sides(MAX_TOKEN_LIST_LENGTH)),
+      ).resolves.toEqual({ allow: true });
+      const described = describeCantonPrivySigningIntent({
+        ...describedIntent(v2),
+        commands: [sides(MAX_TOKEN_LIST_LENGTH)],
       });
-      await expect(decide(withAllocations, ALICE, sides(17))).resolves.toEqual({
+      expect(described.description).toContain(
+        `${String(MAX_TOKEN_LIST_LENGTH)} transfer legs (listed below)`,
+      );
+      expect(described.description).toContain(
+        `Leg ${String(MAX_TOKEN_LIST_LENGTH)} ID: leg-${String(MAX_TOKEN_LIST_LENGTH - 1)}\n`,
+      );
+      const over = sides(MAX_TOKEN_LIST_LENGTH + 1);
+      expect(parseCantonTokenCommand(over)).toBeNull();
+      await expect(decide(withAllocations, ALICE, over)).resolves.toEqual({
         allow: false,
       });
-      expect(() =>
-        describeCantonPrivySigningIntent({
-          ...describedIntent(v2),
-          commands: [sides(17)],
-        }),
-      ).toThrow(/too many transfer legs/u);
     });
 
     it("keeps allocations out of the actions list: only allocationPack opts in", () => {
@@ -970,7 +1012,7 @@ describe("the token reader on the generated fixtures", () => {
         title: "Allocate tokens",
         buttonText: "Allocate",
         description: [
-          `Allocate your tokens to a settlement: 1 transfer leg (listed below), settled by ${EXECUTOR}.`,
+          `Allocate your tokens to a settlement: 1 transfer leg (listed below), settled by ${EXECUTOR} before 2026-11-22T12:00:00.000Z.`,
           "",
           "Action: Allocate tokens",
           "Authorizer: you",
@@ -988,6 +1030,7 @@ describe("the token reader on the generated fixtures", () => {
           `Executors: ${EXECUTOR}`,
           'Settlement: "fixture-settlement-2"',
           "Settlement deadline: 2026-11-22T12:00:00.000Z",
+          "Iterated settlement: Disabled: settled once, with exactly these legs",
           "Committed: No",
           "Requested at: 2026-11-20T11:59:00.000Z",
           `Factory: ${cid("a1")}`,
@@ -997,6 +1040,73 @@ describe("the token reader on the generated fixtures", () => {
           "Expires: 2026-11-20T12:05:00.000Z",
         ].join("\n"),
       });
+    });
+
+    /** The prompt of DA's V2 allocation with its choice argument changed by `change`. */
+    const allocationPrompt = (
+      change: (argument: Record<string, any>) => void,
+    ) =>
+      describeCantonPrivySigningIntent({
+        ...describedIntent(fixture("da-wallet-sdk:v2.allocation.allocate")),
+        commands: [
+          withArgument(fixture("da-wallet-sdk:v2.allocation.allocate"), change),
+        ],
+      }).description;
+    const SETTLED = `Allocate your tokens to a settlement: 1 transfer leg (listed below), settled by ${EXECUTOR}`;
+
+    it("says plainly when a V2 allocation has no settlement deadline, and when it is committed", () => {
+      const open = allocationPrompt((argument) => {
+        argument["allocation"]["settlementDeadline"] = null;
+      });
+      expect(open).toContain(
+        `${SETTLED}. There is no settlement deadline: the tokens stay allocated until the allocation is withdrawn or settled.\n`,
+      );
+      expect(open).toContain("\nSettlement deadline: None\n");
+      // Committed with no deadline: the standard lets it never be withdrawn.
+      expect(
+        allocationPrompt((argument) => {
+          argument["allocation"]["settlementDeadline"] = null;
+          argument["allocation"]["committed"] = true;
+        }),
+      ).toContain(
+        `${SETTLED}. There is no settlement deadline and the allocation is committed: it cannot be withdrawn, and the tokens stay allocated until it is settled or cancelled.\n`,
+      );
+      const committed = allocationPrompt((argument) => {
+        argument["allocation"]["committed"] = true;
+      });
+      expect(committed).toContain(
+        `${SETTLED} before 2026-11-22T12:00:00.000Z. It is committed: it cannot be withdrawn before then.\n`,
+      );
+      expect(committed).toContain(
+        "\nCommitted: Yes: it cannot be withdrawn before the settlement deadline\n",
+      );
+    });
+
+    it("shows whether iterated settlement is enabled: null disables it, any map (an empty one too) enables it", () => {
+      const ITERATED =
+        " Iterated settlement is enabled: it can be settled in further iterations, not only once with exactly these legs.";
+      const empty = allocationPrompt((argument) => {
+        argument["allocation"]["nextIterationFunding"] = {};
+      });
+      expect(empty).toContain(
+        `${SETTLED} before 2026-11-22T12:00:00.000Z.${ITERATED}\n`,
+      );
+      expect(empty).toContain(
+        "\nIterated settlement: Enabled\nNext iteration funding: None reserved\n",
+      );
+      const funded = allocationPrompt((argument) => {
+        argument["allocation"]["nextIterationFunding"] = {
+          TOKEN: "5.0",
+          OTHER: "2.5",
+        };
+      });
+      expect(funded).toContain(ITERATED);
+      expect(funded).toContain(
+        '\nIterated settlement: Enabled\nNext iteration funding 1: 5.0 of instrument "TOKEN"\nNext iteration funding 2: 2.5 of instrument "OTHER"\n',
+      );
+      const single = allocationPrompt(() => {});
+      expect(single).not.toContain("Iterated settlement is enabled");
+      expect(single).not.toContain("Next iteration funding");
     });
 
     it("describes an allocation's withdrawal and execution", () => {

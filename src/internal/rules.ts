@@ -27,6 +27,7 @@ import {
   DA_BURN_REQUEST_TEMPLATE,
   DA_MINT_OFFER_TEMPLATE,
   DA_TRANSFER_PREAPPROVAL_TEMPLATE,
+  MAX_TOKEN_LIST_LENGTH,
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_FACTORY_V2_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
@@ -47,7 +48,6 @@ import {
 } from "./disclosed-contracts.js";
 import {
   DEFAULT_TOKEN_ACTIONS,
-  MAX_ALLOCATION_LEG_SIDES,
   type CantonTokenAction,
   type CantonTokenCommand,
   type CantonTokenCommandOf,
@@ -364,9 +364,29 @@ type AllocationAction =
 type PublishedTokenAction = DefaultTokenAction | AllocationAction;
 
 /**
- * A V1 allocation's times: `requestedAt` fresh (Splice refuses an allocation whose `requestedAt` is over 24 hours
- * old), the settlement not requested in the future, `allocateBefore` ahead within a year, and `settleBefore` after
- * it, within a year too.
+ * `requestedAt` fresh and not in the future: Splice refuses one over 24 hours old (the margin leaves an approval window
+ * before then), and one ahead of the ledger's time (a few minutes of skew are tolerated).
+ */
+function freshRequestedAt(requestedAt: string, now: number): boolean {
+  const requested = Date.parse(requestedAt);
+  return (
+    requested +
+      SPLICE_REQUESTED_AT_MAX_AGE_MS -
+      SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS >
+      now && requested <= now + REQUESTED_AT_SKEW_MS
+  );
+}
+
+/** A deadline not already past, and not further ahead than a token-wallet rule accepts (a year). */
+function deadlineAhead(deadline: string, now: number): boolean {
+  const at = Date.parse(deadline);
+  return at > now && at <= now + MAX_EXECUTE_BEFORE_MS;
+}
+
+/**
+ * A V1 allocation's times: `requestedAt` fresh, and `allocateBefore` and `settleBefore` ahead, within a year. No
+ * stricter than the standard: `settleBefore` after `allocateBefore` is only a SHOULD there, and the settlement's
+ * `requestedAt` is for display, so neither is checked.
  */
 function saneSettlementV1(
   allocation: Extract<
@@ -378,15 +398,14 @@ function saneSettlementV1(
   const { settlement } = allocation;
   return (
     saneTimes(allocation.requestedAt, settlement.allocateBefore, now, true) &&
-    saneTimes(settlement.requestedAt, settlement.settleBefore, now) &&
-    Date.parse(settlement.settleBefore) > Date.parse(settlement.allocateBefore)
+    deadlineAhead(settlement.settleBefore, now)
   );
 }
 
 /**
  * The CIP-56 allocation rules (`allocationPack`, opt-in): allocating the caller's own holdings to a settlement, V1 and
  * V2; withdrawing an allocation, V1 and V2; and a V1 allocation's execution by its executor. An allocation locks the
- * sender's holdings until the executor settles it, it is withdrawn, or its deadline passes.
+ * sender's holdings until the executor settles it, it is withdrawn, or its deadline (when it has one) passes.
  */
 const ALLOCATION_ACTIONS: Readonly<
   Record<AllocationAction, readonly CantonRule[]>
@@ -409,8 +428,9 @@ const ALLOCATION_ACTIONS: Readonly<
         );
       },
     }),
-    // V2: the authorizer account's owner is the caller and its only actor, the leg sides are bounded, `requestedAt` is
-    // fresh and the settlement deadline is set, ahead and within a year.
+    // V2: the authorizer account's owner is the caller and its only actor, the leg sides within the reader's bound,
+    // `requestedAt` fresh, and the settlement deadline, when there is one, ahead and within a year. The standard
+    // allows none: the holdings then stay allocated until the allocation is withdrawn or settled.
     Object.freeze({
       templateId: ALLOCATION_FACTORY_V2_INTERFACE,
       choice: "AllocationFactory_Allocate",
@@ -423,9 +443,15 @@ const ALLOCATION_ACTIONS: Readonly<
         return (
           authorizer.owner === input.account.partyId &&
           onlyCaller(allocation.actors, input) &&
-          transferLegSides.length <= MAX_ALLOCATION_LEG_SIDES &&
-          settlementDeadline !== null &&
-          saneTimes(allocation.requestedAt, settlementDeadline, input.now, true)
+          transferLegSides.length <= MAX_TOKEN_LIST_LENGTH &&
+          (settlementDeadline === null
+            ? freshRequestedAt(allocation.requestedAt, input.now)
+            : saneTimes(
+                allocation.requestedAt,
+                settlementDeadline,
+                input.now,
+                true,
+              ))
         );
       },
     }),
@@ -555,7 +581,7 @@ export const amuletPack: CantonRulePack = rulePack("amulet", ["lock.release"]);
 
 /**
  * CIP-56 allocations, opt-in (owner decision D10: never in a default, as an allocation locks the sender's holdings for a
- * settlement): `allocation.allocate` (V1 and V2: the caller's own holdings, bounded leg sides, sane deadlines),
+ * settlement): `allocation.allocate` (V1 and V2: the caller's own holdings, deadlines not past),
  * `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1, by the executor). Allocation cancels, allocation
  * instruction withdrawals and allocation requests' answers stay refused.
  */

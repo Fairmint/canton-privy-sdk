@@ -40,8 +40,17 @@ the docs say so; each needs its doc line updated when it lands:
       transfer-instruction answers, and the describers show V2 (accounts, actors) and allocations;
       `supported-versions.md` lists V1 and V2. The organization actions stay V1 (the CNTN builders build V1).
 - [x] `allocationPack` (D10): opt-in, `token-standard.md` ("Allocations"). Its rules expect the same registry
-      disclosures as the transfers (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`); not yet checked
-      against a registry's allocation choice context on DevNet.
+      disclosures as the transfers (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`). Checked on
+      DevNet: DA's real V2 allocations (`utility-registry-app-v0` `AllocationFactory`) carry `InstrumentConfiguration`,
+      `Credential` and `TransferRule` contracts in their choice context, all already in
+      `DA_UTILITY_REGISTRY_DISCLOSURES`. Owner decisions on the rules: a V2 allocation with no `settlementDeadline` is
+      allowed (DA's real ones have none), V1's `settleBefore` need not follow `allocateBefore`, and the leg sides are
+      bounded by the reader's `MAX_TOKEN_LIST_LENGTH` (100), not by privy.
+- [ ] canton-protocol's reader refuses DA's real V2 allocation commands on DevNet: their allocation `meta` is not
+      empty, and some have empty `transferLegSides` funded by `nextIterationFunding`. A canton-protocol fix is in
+      progress in a separate PR; pick up its release here (no workaround in privy), then add a real-shaped fixture.
+      The reader also refuses a `0.0` `nextIterationFunding` amount, which the standard allows ("MUST be
+      non-negative"): check that the fix covers it.
 - [ ] `amuletDevNetTapPack`: not built. `supported-versions.md` (Amulet row) and `mainnet-checklist.md` (funding row)
       say the tap is not allowed.
 - [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.1 still verifies with `crypto.subtle`, so

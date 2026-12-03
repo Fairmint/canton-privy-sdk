@@ -91,7 +91,8 @@ Not built yet: `amuletDevNetTapPack` (`AmuletRules_DevNet_Tap`, DevNet only, opt
 ## Allocations
 
 An allocation locks the sender's holdings for a settlement (delivery versus payment) until its executor settles it, it
-is withdrawn, or its deadline passes. No default allows one (owner decision D10): add `allocationPack`.
+is withdrawn, or its deadline passes. A V2 allocation may have no deadline (the standard allows none, and DA's own
+have none): its holdings then stay allocated until it is withdrawn or settled, and the prompt says so. No default allows one (owner decision D10): add `allocationPack`.
 
 <!-- docs-typecheck: prelude
 import { tokenStandardPolicy, tokenStandardPack, cntnRegistryPack, amuletPack, allocationPack } from "@fairmint/canton-privy-sdk/server"; -->
@@ -103,17 +104,20 @@ tokenStandardPolicy({
 });
 ```
 
-| Action                     | Interface (choice)                                           | The rule also checks                                                                                                                                                                                                     | Disclosed |
-| -------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- |
-| `allocation.allocate` (V1) | CIP-56 `AllocationFactory` (`AllocationFactory_Allocate`)    | The transfer leg's sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh; the settlement not requested in the future; `allocateBefore` ahead, `settleBefore` after it, both within a year | Registry  |
-| `allocation.allocate` (V2) | CIP-56 V2 `AllocationFactory` (`AllocationFactory_Allocate`) | The authorizer account's owner is the caller, and the caller is the only actor; at most 16 transfer-leg sides; `requestedAt` fresh; a `settlementDeadline`, ahead and within a year                                      | Registry  |
-| `allocation.withdraw`      | CIP-56 `Allocation` (`Allocation_Withdraw`), V1 and V2       | The argument's shape (the ledger's controller is the sender); V2: the caller is the only actor                                                                                                                           | Registry  |
-| `allocation.execute`       | CIP-56 `Allocation` (`Allocation_ExecuteTransfer`), V1       | The argument's shape (the ledger's controller is the executor). V2 settles through a settlement factory, which no rule allows                                                                                            | Registry  |
+| Action                     | Interface (choice)                                           | The rule also checks                                                                                                                                                      | Disclosed |
+| -------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| `allocation.allocate` (V1) | CIP-56 `AllocationFactory` (`AllocationFactory_Allocate`)    | The transfer leg's sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh; `allocateBefore` and `settleBefore` ahead, within a year         | Registry  |
+| `allocation.allocate` (V2) | CIP-56 V2 `AllocationFactory` (`AllocationFactory_Allocate`) | The authorizer account's owner is the caller, and the caller is the only actor; `requestedAt` fresh; the `settlementDeadline`, when there is one, ahead and within a year | Registry  |
+| `allocation.withdraw`      | CIP-56 `Allocation` (`Allocation_Withdraw`), V1 and V2       | The argument's shape (the ledger's controller is the sender); V2: the caller is the only actor                                                                            | Registry  |
+| `allocation.execute`       | CIP-56 `Allocation` (`Allocation_ExecuteTransfer`), V1       | The argument's shape (the ledger's controller is the executor). V2 settles through a settlement factory, which no rule allows                                             | Registry  |
 
 Allocation cancels, allocation-instruction withdrawals and allocation requests' accept, reject and withdraw are no
-token action and stay refused, with or without the pack. The backend ends an allocation's prepared operation by its
-deadline (`allocateBefore` for V1, `settlementDeadline` for V2) and before its `requestedAt` turns 24 hours old, as for
-a transfer. The organization actions never include allocations.
+token action and stay refused, with or without the pack. The rules are no stricter than the standard: they check
+what it requires and what guards the signer (deadlines not already past and within a year, `requestedAt` fresh), not
+its SHOULDs (V1's `settleBefore` after `allocateBefore`, the settlement's display-only `requestedAt` in the past). A V2
+allocation's leg sides are bounded only by the token reader (100, canton-protocol's `MAX_TOKEN_LIST_LENGTH`). The
+backend ends an allocation's prepared operation by its deadline (`allocateBefore` for V1, `settlementDeadline` for V2
+when it has one) and before its `requestedAt` turns 24 hours old, as for a transfer. The organization actions never include allocations.
 
 ## Burn policy
 
@@ -251,7 +255,9 @@ nothing is trimmed or cut. `details` opens with an `Action` line. Every token-wa
 instrument and admin, the full counterparty, and the memo or burn reference. A V2 command also shows each account's
 provider and ID (`Default account` for the owner's default, any other ID quoted) and its `Actors`. An allocation shows
 its settlement (executor or executors, settlement ID and contract, deadlines) and each transfer leg (sender, receiver,
-amount, instrument); a V2 allocation with more than 16 leg sides is too large to approve.
+amount, instrument), every leg listed. A V2 allocation's summary says when it has no settlement deadline (and, when
+committed, that it cannot be withdrawn), and its prompt shows whether iterated settlement is enabled (`nextIterationFunding`
+null: disabled; any map, an empty one too: enabled) and each amount reserved for the next iteration.
 
 ## Fetching a registry's choice context
 

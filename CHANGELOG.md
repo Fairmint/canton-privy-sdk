@@ -14,17 +14,28 @@
   stays V1.
 - **`allocationPack`** (`./server`, new export; owner decision D10): opt-in rules for `allocation.allocate` (V1 and
   V2), `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1). Allocating needs the caller to be the V1 leg's
-  sender, or the V2 authorizer account's owner and only actor; at most 16 V2 leg sides; `requestedAt` fresh; V1
-  `allocateBefore` ahead and `settleBefore` after it, V2 a `settlementDeadline` ahead, all within a year. No default
+  sender, or the V2 authorizer account's owner and only actor; `requestedAt` fresh; V1 `allocateBefore` and
+  `settleBefore` ahead, within a year; V2 a `settlementDeadline`, when it has one, ahead within a year. No stricter
+  than the standard: a V2 allocation without a `settlementDeadline` is allowed (the standard allows none), V1's
+  `settleBefore` need not be after `allocateBefore` (a SHOULD there), and the V2 leg sides are bounded only by the
+  token reader's own bound (100, canton-protocol's `MAX_TOKEN_LIST_LENGTH`). No default
   includes it, and `tokenStandardPolicy({ actions })` still throws for an allocation. Allocation cancels,
   allocation-instruction withdrawals and allocation requests stay refused.
-- **The backend bounds an allocation's operation** by its `allocateBefore` (V1) or `settlementDeadline` (V2) and ends
+- **The backend bounds an allocation's operation** by its `allocateBefore` (V1) or `settlementDeadline` (V2, when it
+  has one; without one, only the `requestedAt` bound and the operation's TTL apply) and ends
   it before its `requestedAt` turns 24 hours old, as for a transfer; the refusals name the field ("The command's
   allocateBefore leaves no time to sign or approve it.", "The allocation's requestedAt is too old to sign or approve
   it.").
 - **`describeCantonPrivySigningIntent` describes V2 transfers, V2 transfer-instruction answers and allocations**
-  (were raw JSON): each V2 account's provider and ID, the `Actors`, and an allocation's settlement, deadlines and legs.
-  A V2 allocation with more than 16 leg sides is too large to approve.
+  (were raw JSON): each V2 account's provider and ID, the `Actors`, and an allocation's settlement, deadlines and every
+  leg. A V2 allocation's prompt says plainly when it has no settlement deadline (the tokens stay allocated until it is
+  withdrawn or settled; a committed one cannot be withdrawn at all) and whether iterated settlement is enabled (a null
+  `nextIterationFunding` disables it; any map, an empty one too, enables it), with the funding reserved for the next
+  iteration.
+- **Prepared transactions read back V2 and allocation commands by their interface**: the prepared-transaction reader
+  (standalone signers, the organization ticket check, the Wallet Gateway driver) now knows the CIP-56 V2 transfer
+  interfaces and the V1 and V2 allocation interfaces, as it knew the V1 transfer ones, so those commands reach their
+  describers instead of showing as raw JSON under their interface's package ID.
 - The organization actions, `bindingMatches` and the organization's wallet policy stay V1.
 
 ### Added: hashing scheme V4, with every external call shown before signing
