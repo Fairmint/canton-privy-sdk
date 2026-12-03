@@ -23,7 +23,7 @@ import type {
   PrivyAuthorizationJson,
   PrivyAuthorizationRequest,
 } from "../core/wire-organization.js";
-import { parseCantonTokenCommand } from "./token-wallet.js";
+import { parseCantonTokenCommand } from "@fairmint/canton-protocol/token-standard";
 import type { CantonTokenCommand } from "../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
 import { cantonPublicKeyFingerprint } from "./keys.js";

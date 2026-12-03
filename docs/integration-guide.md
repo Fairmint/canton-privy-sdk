@@ -246,7 +246,7 @@ const result = await provider.request({
 Build `transferCommand` with any builder: `@canton-network/wallet-sdk`'s token-standard helpers, or
 node-sdk's token wallet for the CNTN registry actions, or `buildCntnRegistryCommand` (root entry, browser-safe, no I/O)
 over the registry's choice context (see [token-standard.md](token-standard.md#fetching-a-registrys-choice-context);
-it may move to canton-protocol with the token-standard reader). The SDK sets `actAs` to the user's party and `readAs` to
+canton-protocol's builder from `@fairmint/canton-protocol/token-standard`, which also works without this SDK). The SDK sets `actAs` to the user's party and `readAs` to
 `[]`; the browser cannot change either.
 
 ## Policy-managed server wallet

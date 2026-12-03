@@ -21,12 +21,12 @@ and runs the whole suite. A peer range widens only after that job passes on the 
 
 ## Splice
 
-| Item                       | Supported                                          | Notes                                                                                                                                                        |
-| -------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Token standard (CIP-56)    | V1                                                 | Transfers and transfer-instruction accept, reject and withdraw. V2 follows the reader's move to canton-protocol. See [token-standard.md](token-standard.md). |
-| Transfer age               | Splice 0.10.x                                      | Splice 0.10.x refuses a transfer whose `requestedAt` is more than 24 hours old, so the backend ends a transfer's expiry 5 minutes before that point.         |
-| DA Utility Registry (CNTN) | Mint offers, burn requests, transfer pre-approvals | The registry actions the default policy allows. The app fetches the registry's choice context.                                                               |
-| Amulet                     | `lock.release`                                     | The owner releasing its own expired lock. The DevNet tap is not allowed; its opt-in pack is not built yet.                                                   |
+| Item                       | Supported                                          | Notes                                                                                                                                                                                                    |
+| -------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Token standard (CIP-56)    | V1                                                 | Transfers and transfer-instruction accept, reject and withdraw. canton-protocol's reader also reads V2 and allocations, but no default rule allows them yet. See [token-standard.md](token-standard.md). |
+| Transfer age               | Splice 0.10.x                                      | Splice 0.10.x refuses a transfer whose `requestedAt` is more than 24 hours old, so the backend ends a transfer's expiry 5 minutes before that point.                                                     |
+| DA Utility Registry (CNTN) | Mint offers, burn requests, transfer pre-approvals | The registry actions the default policy allows. The app fetches the registry's choice context.                                                                                                           |
+| Amulet                     | `lock.release`                                     | The owner releasing its own expired lock. The DevNet tap is not allowed; its opt-in pack is not built yet.                                                                                               |
 
 ## Privy
 
@@ -68,10 +68,10 @@ The server reaches the participant through a transport the app supplies. See [le
 
 ## Runtime dependencies
 
-| Package                     | Version | Why                                                                                                                                                                                                                                                                        |
-| --------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@fairmint/canton-protocol` | 0.4.0   | Canton's formats, hashes and cryptography, the Daml-LF value checks (contract IDs, command IDs, amounts) and the prepared-transaction decoder the SDK reads transactions back with. Brings DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`. |
-| `@noble/hashes`             | 2.4.0   | Synchronous SHA-256 for stable IDs.                                                                                                                                                                                                                                        |
-| `zod`                       | 4.6.7   | Wire schema validation.                                                                                                                                                                                                                                                    |
+| Package                     | Version | Why                                                                                                                                                                                                                                                                                                                                          |
+| --------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@fairmint/canton-protocol` | 0.6.0   | Canton's formats, hashes and cryptography, the Daml-LF value checks (contract IDs, command IDs, amounts), the token-standard reader and CNTN builders (`./token-standard`) and the prepared-transaction decoder the SDK reads transactions back with. Brings DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`. |
+| `@noble/hashes`             | 2.4.0   | Synchronous SHA-256 for stable IDs.                                                                                                                                                                                                                                                                                                          |
+| `zod`                       | 4.6.7   | Wire schema validation.                                                                                                                                                                                                                                                                                                                      |
 
 [differences-from-grant.md](differences-from-grant.md) gives the gzip size each entry carries.

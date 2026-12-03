@@ -20,8 +20,8 @@ import type { CantonDisclosedContractsHook } from "../../internal/disclosed-cont
 import {
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
-  parseCantonTokenCommand,
-} from "../../internal/token-wallet.js";
+} from "../../internal/lifetime.js";
+import { parseCantonTokenCommand } from "@fairmint/canton-protocol/token-standard";
 import {
   CNTN_TOKEN_ACTIONS,
   type CantonInstrumentId,
@@ -302,8 +302,8 @@ export const DEFAULT_TRANSFER_WINDOW_MS = 24 * 60 * 60_000;
 export const DEFAULT_BURN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 /**
  * The longest approval window a transfer gets: the backend expires a transfer's operation this long after its
- * `requestedAt` (Splice 0.10.x refuses a transfer whose `requestedAt` is over 24 hours old), and the builder stamps
- * `requestedAt` before the window opens.
+ * `requestedAt` (Splice 0.10.x refuses a transfer whose `requestedAt` is over 24 hours old), and the app stamps
+ * `requestedAt` when it builds the command (`buildCntnRegistryCommand` takes it), before the window opens.
  */
 export const TRANSFER_MAX_TTL_MS =
   SPLICE_REQUESTED_AT_MAX_AGE_MS - SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS;
@@ -444,7 +444,13 @@ export function bindingMatches(
   partyId: string,
   executeBefore: Date | undefined,
 ): boolean {
-  if (command.action !== request.type) return false;
+  // Organization actions are V1 token-standard commands: a V2 one (or an allocation) is never bound to a request.
+  if (
+    command.action !== request.type ||
+    ("standard" in command && command.standard !== "v1")
+  ) {
+    return false;
+  }
   const sameDeadline = (iso: string) =>
     executeBefore !== undefined && Date.parse(iso) === executeBefore.getTime();
   switch (request.type) {

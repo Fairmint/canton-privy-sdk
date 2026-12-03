@@ -21,7 +21,7 @@ H1 merged (PR 111). Its names in the docs were checked against the merged code; 
       `demo/integrations/wallet-sdk/` uses DA's wallet-sdk 1.7.0; the shared simulation and page (`demo/server`,
       `demo/src`) import neither, which `demo/scripts/check-integrations.mjs` enforces. The package itself has no
       canton-node-sdk dependency. See "Two SDK paths" in `demo/README.md`.
-- [ ] `tokenStandardPolicy` and `src/internal/token-wallet.ts` describe the accepted commands as "exactly node-sdk's
+- [ ] `tokenStandardPolicy` and `src/internal/rules.ts` describe the accepted commands as "exactly node-sdk's
       shape". DA wallet-sdk 1.7.0's transfer, accept, reject and withdraw commands pass that policy unchanged
       (`demo/integrations/wallet-sdk/walletSdk.test.ts`, `demo/integrations/tokenWallet.test.ts`), so reword it as
       "the CIP-56 shape both SDKs build".
@@ -34,9 +34,10 @@ packs, `CantonRule.disclosed` and `replaceDisclosedContracts`, `docs/signing-bou
 (their code blocks typecheck), and the canton-protocol 0.2.0 rows and sizes. These H2 deliverables were deferred and
 the docs say so; each needs its doc line updated when it lands:
 
-- [ ] `buildCntnRegistryCommand` (D9): moves to canton-protocol's `./token-standard` entry with the reader (D8).
-      `integration-guide.md` "Using the provider" and `token-standard.md` say it follows; name the real import then.
-- [ ] Token standard **V2** reads (D8): `supported-versions.md` lists V1 only; add V2 when the reader moves.
+- [x] `buildCntnRegistryCommand` (D9): canton-protocol 0.6.0's `./token-standard` builder, which the root entry
+      wraps (its `INVALID_INPUT` as `INVALID_SIGNING_REQUEST`); `integration-guide.md` and `token-standard.md` name it.
+- [ ] Token standard **V2** rules (D8): the reader (canton-protocol 0.6.0) reads V2 and allocations; the rules, the
+      organization actions and the describers stay V1. `supported-versions.md` lists V1; add V2 with its rule pack.
 - [ ] `amuletDevNetTapPack` and `allocationPack` (D10): not built. `supported-versions.md` (Amulet row) and
       `mainnet-checklist.md` (funding row) say the tap is not allowed.
 - [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.1 still verifies with `crypto.subtle`, so

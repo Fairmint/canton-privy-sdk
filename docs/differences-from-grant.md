@@ -75,16 +75,16 @@ transaction they approve), and on the **`/privy-node`** entry, whose signers and
 every prepared transaction before Privy signs it. The root, `/react` and `/expo` entries do not load it.
 
 Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown 1.3.4, gzip level 9,
-canton-protocol 0.3.1, measured after it replaced the SDK's own transaction reader):
+canton-protocol 0.6.0, measured after the token-standard reader and the CNTN builders moved to it):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
-| `.` (root)    | 35.8 kB  | none                                    |
-| `/browser`    | 117.4 kB | about 46 kB                             |
-| `/server`     | 162.8 kB | about 53 kB                             |
-| `/privy-node` | 109.4 kB | about 52 kB                             |
-| `/react`      | 60.5 kB  | none                                    |
-| `/expo`       | 61.2 kB  | none                                    |
+| `.` (root)    | 37.4 kB  | none                                    |
+| `/browser`    | 119.0 kB | about 46 kB                             |
+| `/server`     | 165.5 kB | about 53 kB                             |
+| `/privy-node` | 109.8 kB | about 52 kB                             |
+| `/react`      | 62.1 kB  | none                                    |
+| `/expo`       | 62.8 kB  | none                                    |
 
 `zod` accounts for about 20 to 25 kB of every entry. The "of which" column is the entry's size minus its size with
 core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction` left out.
