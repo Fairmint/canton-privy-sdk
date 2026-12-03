@@ -11,7 +11,9 @@ import {
   type CantonPrivySigningIntent,
   describeCantonPrivySigningIntent,
 } from "../../../src/index.js";
+import { readPreparedExternalCalls } from "../../../src/internal/prepared-transaction.js";
 import { tokenStandardFixture } from "../../fixtures/token-standard/index.js";
+import { CAPTURED_V4_PREPARED_TRANSACTIONS } from "../../vectors/prepared-transactions.js";
 
 const AMULET_TRANSFER = tokenStandardFixture(
   "da-wallet-sdk:v1.transfer.amulet",
@@ -132,5 +134,37 @@ describe("what the user sees: a Canton Coin transfer from DA wallet-sdk 1.7.0", 
   it("is the text docs/signing-boundary.md shows, verbatim", () => {
     const described = describeCantonPrivySigningIntent(amuletTransferIntent());
     expect(documentedPrompt()).toBe(described.description);
+  });
+});
+
+describe("what the user sees: an external call (hashing scheme V4)", () => {
+  it("is the text docs/signing-boundary.md shows for the call of DA's v4-external-call vector", () => {
+    const vector = CAPTURED_V4_PREPARED_TRANSACTIONS.find(
+      (candidate) => candidate.id === "v4-external-call",
+    );
+    if (vector === undefined) throw new Error("no vector");
+    const read = readPreparedExternalCalls(vector.preparedTransaction);
+    if (!read.ok) throw new Error("unreadable");
+    const intent = amuletTransferIntent();
+    if (intent.kind !== "transaction") throw new Error("not a transaction");
+    const described = describeCantonPrivySigningIntent({
+      ...intent,
+      prepared: { ...intent.prepared, externalCalls: read.externalCalls },
+    });
+    expect(described.description.split("\n")[0]).toBe(
+      `Send 25.0 of instrument "Amulet" to ${RECEIVER}. The transaction also makes 1 external call to the participant's extensions, shown below; the wallet does not interpret them.`,
+    );
+    const page = readFileSync(
+      new URL("../../../docs/signing-boundary.md", import.meta.url),
+      "utf8",
+    );
+    const section = page.split(/^### External calls\n/mu)[1] ?? "";
+    const block = /^```text\n([\s\S]*?)\n```$/mu.exec(section)?.[1];
+    expect(block).toBe(
+      described.lines
+        .filter(([label]) => label.startsWith("External call"))
+        .map(([label, value]) => `${label}: ${value}`)
+        .join("\n"),
+    );
   });
 });

@@ -118,7 +118,7 @@ export async function createCantonPrivyServer<TCaller>(
       : options.hashingSchemeVersion;
   if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
     throw invalidOption(
-      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2, HASHING_SCHEME_VERSION_V3 or HASHING_SCHEME_VERSION_V4.",
     );
   }
   if (options.onError !== undefined && typeof options.onError !== "function") {

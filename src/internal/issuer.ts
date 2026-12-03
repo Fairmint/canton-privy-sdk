@@ -7,6 +7,7 @@ import { CantonPrivyError } from "../core/errors.js";
 import { deriveCantonPrivyStableId } from "../core/privy-keys.js";
 import { PROTOCOL_VERSION, RPC_PROTOCOL } from "../core/wire.js";
 import type {
+  CantonPrivyExternalCall,
   CantonPrivyPreparedOperation,
   CantonPrivySignedSubmission,
   CantonSigningPurpose,
@@ -56,6 +57,11 @@ export interface IssueCantonPrivyOperationInput<
   readonly payloadHex: string;
   /** Shown to the signer (for example to build the approval prompt). Signed with the operation. */
   readonly context?: Readonly<Record<string, CantonSigningContextValue>>;
+  /**
+   * The external calls the prepared transaction makes (hashing scheme V4), read from the bytes whose hash is
+   * `payloadHex`: shown to the signer and signed with the operation. Leave it out (or empty) when there are none.
+   */
+  readonly externalCalls?: readonly CantonPrivyExternalCall[];
   /**
    * What the backend needs to finish the operation once it is signed (for example the prepared transaction or the
    * topology transactions). It is signed but not encrypted: the browser can read it, so never put secrets in it.
@@ -374,6 +380,9 @@ export async function createCantonPrivyOperationIssuer(options: {
         audience,
         requestId,
         ...request,
+        ...(input.externalCalls !== undefined && input.externalCalls.length > 0
+          ? { externalCalls: input.externalCalls }
+          : {}),
       };
       const body = bytesToBase64Url(
         new TextEncoder().encode(
@@ -695,6 +704,7 @@ function signingRequestOf(operation: CantonPrivyPreparedOperation) {
     audience: _audience,
     requestId: _requestId,
     bindingToken: _bindingToken,
+    externalCalls: _externalCalls,
     ...signingRequest
   } = operation;
   return signingRequest;

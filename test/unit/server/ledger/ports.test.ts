@@ -137,7 +137,7 @@ describe("built-in ledger port", () => {
     expect("maxRecordTime" in (calls[0]!.params.body as object)).toBe(false);
   });
 
-  it("forwards maxRecordTime exactly under V3, and takes a participant that names no scheme at the requested one", async () => {
+  it("forwards maxRecordTime exactly under V3 and V4, and takes a participant that names no scheme at the requested one", async () => {
     const v3 = fakeTransport(() => preparedAnswer("HASHING_SCHEME_VERSION_V3"));
     await createBuiltInLedgerPort({
       ledgerApi: v3.ledgerApi,
@@ -153,6 +153,28 @@ describe("built-in ledger port", () => {
     });
     expect(v3.calls[0]!.params.body).toMatchObject({
       hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+      maxRecordTime: "2026-11-20T12:05:00.000Z",
+    });
+    // V4 hashes the metadata as V3 does, maxRecordTime included.
+    const v4 = fakeTransport(() => preparedAnswer("HASHING_SCHEME_VERSION_V4"));
+    await expect(
+      createBuiltInLedgerPort({
+        ledgerApi: v4.ledgerApi,
+        userId: "app-user",
+      }).prepareSubmission({
+        partyId: ALICE,
+        commandId: "cmd-4",
+        commands: [mintAccept()],
+        disclosedContracts: [],
+        synchronizerId: "sync::1220",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
+        maxRecordTime: "2026-11-20T12:05:00.000Z",
+      }),
+    ).resolves.toMatchObject({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
+    });
+    expect(v4.calls[0]!.params.body).toMatchObject({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
       maxRecordTime: "2026-11-20T12:05:00.000Z",
     });
     const unnamed = fakeTransport(() => ({

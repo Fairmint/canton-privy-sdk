@@ -5,6 +5,7 @@ export type { Cip103Provider } from "./provider/core.js";
 export {
   type CantonSigningPurpose,
   type CantonPrivyPreparedOperation,
+  type CantonPrivyExternalCall,
   type CantonPrivyOperationReceipt,
   type CantonPrivySignedSubmission,
   PROTOCOL_VERSION,

@@ -15,6 +15,7 @@ import {
   MAX_BINDING_TOKEN_LENGTH,
   boundedIdentifierSchema,
   contextValueSchema,
+  externalCallsSchema,
   fingerprintSchema,
   payloadHexSchema,
   publicKeySchema,
@@ -40,6 +41,7 @@ const cantonPrivyPreparedOperationSchema = z
     expiresAt: timestampSchema,
     bindingToken: z.string().trim().min(1).max(MAX_BINDING_TOKEN_LENGTH),
     context: z.record(z.string(), contextValueSchema).optional(),
+    externalCalls: externalCallsSchema.optional(),
   })
   .strict();
 
@@ -76,6 +78,13 @@ export function parseCantonPrivyPreparedOperation(
       expiresAt: parsed.expiresAt,
       bindingToken: parsed.bindingToken,
       ...(parsed.context ? { context: parsed.context } : {}),
+      ...(parsed.externalCalls
+        ? {
+            externalCalls: Object.freeze(
+              parsed.externalCalls.map((call) => Object.freeze({ ...call })),
+            ),
+          }
+        : {}),
     };
   } catch (cause) {
     throw new CantonPrivyError(

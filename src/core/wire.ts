@@ -30,7 +30,41 @@ export interface CantonPrivyPreparedOperation {
   readonly expiresAt: string;
   readonly bindingToken: string;
   readonly context?: Readonly<Record<string, ContextValue>>;
+  /**
+   * The external calls the prepared transaction makes (hashing scheme V4, Canton 3.6), every one in the transaction's
+   * node order, read by the backend from the bytes it hashed. Present only when there is at least one, so never under
+   * V2 or V3. Signed with the operation; the approval shows each one in full (`describeCantonPrivySigningIntent`).
+   */
+  readonly externalCalls?: readonly CantonPrivyExternalCall[];
 }
+
+/**
+ * An external call a prepared transaction makes (hashing scheme V4, Canton 3.6): an exercise's call to an extension
+ * service of the participant, whose result the transaction carries so validators replay it, and the hash covers. Read
+ * from the transaction as it states it, never interpreted: the bytes are lowercase hex, as Daml passes them to and from
+ * the call, and may be empty.
+ */
+export interface CantonPrivyExternalCall {
+  /** The extension service, never empty. */
+  readonly extensionId: string;
+  /** The function within the extension, never empty. */
+  readonly functionId: string;
+  /** The hash of the extension's configuration, lowercase hex. */
+  readonly config: string;
+  /** What was sent to the extension, lowercase hex. */
+  readonly input: string;
+  /** What the extension returned, lowercase hex. */
+  readonly output: string;
+}
+
+/** The most external calls one prepared transaction may make and still be shown (and signed). */
+export const MAX_EXTERNAL_CALLS = 32;
+
+/** The longest extension or function ID shown. */
+export const MAX_EXTERNAL_CALL_ID_LENGTH = 256;
+
+/** The longest `config`, `input` or `output` shown, in hex characters (8 KiB): a larger one is refused, never cut. */
+export const MAX_EXTERNAL_CALL_HEX_LENGTH = 16_384;
 
 export interface CantonPrivyOperationReceipt {
   readonly operationId: string;
@@ -82,7 +116,10 @@ export interface CantonPrivyRpcOps {
        */
       readonly organization?: { readonly ttlMs?: number };
     };
-    /** Purpose `interactive-submission`, `requestId` = `commandId`, context `{ commandId, hashingSchemeVersion }`. */
+    /**
+     * Purpose `interactive-submission`, `requestId` = `commandId`, context `{ commandId, hashingSchemeVersion }`, and
+     * `externalCalls` when the transaction makes any (V4).
+     */
     readonly result: CantonPrivyPreparedOperation;
   };
   readonly execute: {

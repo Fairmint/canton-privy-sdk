@@ -33,6 +33,7 @@ import {
   NETWORK_ID,
   SECRET,
   SYNCHRONIZER,
+  TEST_EXTERNAL_CALL,
   TEST_PARTICIPANT_UID,
   type TestAuth,
 } from "../../support/index.js";
@@ -207,6 +208,48 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
     ).resolves.toMatch(/^[A-Za-z0-9+/]+=*$/u);
   });
 
+  it("asks the policy with a V4 transaction's external calls, and never signs calls too large to show", async () => {
+    const s = await setup();
+    const policy = allowPolicy();
+    const signer = await keySigner(s, policy);
+    const maxRecordTime = new Date(Date.now() + 60 * 60_000).toISOString();
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+      scheme: "HASHING_SCHEME_VERSION_V4",
+      maxRecordTime,
+      externalCalls: [TEST_EXTERNAL_CALL],
+    });
+    await expect(
+      signer.signPreparedTransaction({
+        preparedTransaction: tx.preparedTransaction,
+        preparedTransactionHash: tx.preparedTransactionHashHex,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
+      }),
+    ).resolves.toMatch(/^[A-Za-z0-9+/]+=*$/u);
+    const intent = vi.mocked(policy.authorize).mock.calls[0]?.[0];
+    expect(
+      intent?.kind === "transaction" ? intent.prepared.externalCalls : [],
+    ).toEqual([TEST_EXTERNAL_CALL]);
+    const large = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-2",
+      scheme: "HASHING_SCHEME_VERSION_V4",
+      maxRecordTime,
+      externalCalls: [{ ...TEST_EXTERNAL_CALL, input: "ab".repeat(8_193) }],
+    });
+    await expectCode(
+      signer.signPreparedTransaction({
+        preparedTransaction: large.preparedTransaction,
+        preparedTransactionHash: large.preparedTransactionHashHex,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
+      }),
+      "UNSUPPORTED_TRANSACTION",
+    );
+    expect(policy.authorize).toHaveBeenCalledTimes(1);
+    expect(s.rawSigns()).toHaveLength(1);
+  });
+
   it("refuses a hash that is not the transaction's, and a scheme it does not know", async () => {
     const s = await setup();
     const signer = await keySigner(s);
@@ -226,7 +269,7 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
       signer.signPreparedTransaction({
         preparedTransaction: tx.preparedTransaction,
         preparedTransactionHash: tx.preparedTransactionHashHex,
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4" as never,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V5" as never,
       }),
       "INVALID_SIGNING_REQUEST",
     );
@@ -505,7 +548,7 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
     // The default is V2: a V3 answer is refused too.
     await refused(v3);
     // A scheme this package does not hash, and none at all.
-    await refused({ ...v3, hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4" });
+    await refused({ ...v3, hashingSchemeVersion: "HASHING_SCHEME_VERSION_V5" });
     await refused({ ...v3, hashingSchemeVersion: undefined as never });
     expect(s.rawSigns()).toHaveLength(0);
     // The expected scheme signs.

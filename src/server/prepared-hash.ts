@@ -16,7 +16,7 @@
  * - {@link checkPreparedTransaction}: acting as the party only, under the requested command ID, on the requested
  *   synchronizer (or its physical form), all checked by canton-protocol against this package's expectation.
  * - {@link checkPreparedTransactionTimes}: this package's policy: prepared during the prepare call (within the
- *   clock-skew allowance), and, under hashing scheme V3, carrying a `maxRecordTime` no later than the operation's
+ *   clock-skew allowance), and, under hashing scheme V3 or V4, carrying a `maxRecordTime` no later than the operation's
  *   expiry. The operation's expiry is clamped to that `maxRecordTime`.
  *
  * The policy also caps a transaction at the binding-token length before anything decodes it, takes the participant's
@@ -33,6 +33,7 @@
  */
 import type { PreparedTransactionMetadata } from "@fairmint/canton-protocol/transaction";
 
+import { signsMaxRecordTime } from "../internal/hashing-schemes.js";
 import type { CantonHashingScheme } from "./backend/ports.js";
 
 export {
@@ -78,8 +79,8 @@ export type PreparedTimesCheck =
  *
  * 1. `preparationTime` lies in `[preparedAtMs - clockSkewMs, checkedAtMs + clockSkewMs]` (an absent or zero one is
  *    refused): the transaction was prepared for this call, not earlier or for later.
- * 2. Under hashing scheme V3, `maxRecordTime` is present: the backend always asks for one under V3, and without it the
- *    signed transaction would carry no ledger-enforced bound.
+ * 2. Under hashing scheme V3 or V4, `maxRecordTime` is present: the backend always asks for one under them, and without
+ *    it the signed transaction would carry no ledger-enforced bound.
  * 3. A `maxRecordTime` is no later than requested.
  * 4. The expiry, the requested one clamped to `maxRecordTime`, leaves at least a second to sign from `checkedAtMs` (the
  *    participant's answer, not the request: a slow participant spends the operation's time).
@@ -100,7 +101,7 @@ export function checkPreparedTransactionTimes(
   }
   const maxRecordTime = metadata.maxRecordTimeMicros;
   if (maxRecordTime === undefined) {
-    if (times.scheme === "HASHING_SCHEME_VERSION_V3") {
+    if (signsMaxRecordTime(times.scheme)) {
       return { ok: false, field: "maxRecordTime", reason: "missing" };
     }
     return { ok: true, notAfterMs: Math.floor(times.requestedNotAfterMs) };
