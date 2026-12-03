@@ -442,7 +442,10 @@ genuine submission still executes afterwards.
   and wallet creation (`idempotency_key`), so a retry after a lost answer is the same request at Privy:
   - server wallet, transaction: `stableId("privy_raw_sign", [walletId, operationId, purpose, partyId, publicKeyFingerprint, synchronizerId, policyId, payloadHex, expiresAt, ...approvers])`;
   - server wallet, message: `stableId("privy_raw_sign_message", [walletId, policyId, payloadHex, expiresAt, ...approvers])`;
-  - wallet creation: `stableId("privy_wallet", [resourceKey, externalId])`.
+  - wallet creation: `stableId("privy_wallet", [resourceKey, externalId])`;
+  - a user's canton wallet (`pregenerateCantonPrivyUserWallet`): `stableId("privy_user_wallet", [userId, signerId, ...overridePolicyIds])`,
+    with the canonical user ID (no `did:privy:`), `""` for no signer, and the policy IDs sorted. A user whose canton
+    wallet is archived gets no new one (`WALLET_OWNERSHIP_MISMATCH`: restore it in Privy).
 
   `expiresAt` is the ISO form, so a retry derives the same key. `approvers` is empty, or `"quorum"`, one `"app-key"`
   per authorization key and the sorted user IDs.

@@ -389,9 +389,32 @@ export function createFakePrivyApi(key: TestKey) {
       const idempotencyKey = headers.get("privy-idempotency-key") ?? "";
       const existing = byIdempotencyKey.get(idempotencyKey);
       if (existing) return json(200, existing);
-      const owner = body?.owner as { public_key?: unknown } | undefined;
+      const owner = body?.owner as
+        { public_key?: unknown; user_id?: unknown } | undefined;
       const ownerId = body?.owner_id;
       const signers = body?.additional_signers ?? [];
+      // A user's wallet (`owner: { user_id }`), as Privy's TEE wallets are made for a user (DevNet refuses
+      // `users().create` and `users().pregenerateWallets` with wallets).
+      if (owner !== undefined && owner.user_id !== undefined) {
+        const account =
+          typeof owner.user_id === "string"
+            ? accounts.get(owner.user_id)
+            : undefined;
+        if (
+          !account ||
+          ownerId !== undefined ||
+          owner.public_key !== undefined ||
+          !idempotencyKey
+        ) {
+          return json(400, { error: "Invalid wallet request" });
+        }
+        const refused = pregenerate(account, body as Record<string, unknown>);
+        if (refused) return refused;
+        // Privy replays the response it gave, not the wallet as it is now (an archived one reads unarchived).
+        const created = structuredClone(wallets.at(-1) as Wallet);
+        byIdempotencyKey.set(idempotencyKey, created);
+        return json(200, created);
+      }
       if (
         body?.chain_type !== "canton" ||
         (owner === undefined) === (ownerId === undefined) ||
@@ -594,6 +617,13 @@ export function createFakePrivyApi(key: TestKey) {
       if (emails.length !== 1 || typeof emails[0] !== "string") {
         return json(400, { error: "Invalid user request" });
       }
+      // As on DevNet: wallets on user creation are refused (Privy's TEE migration guide); pregenerate them instead.
+      if (body?.wallets !== undefined) {
+        return json(400, {
+          error: "Invalid parameter(s) passed: wallets.",
+          code: "invalid_data",
+        });
+      }
       const taken = [...accounts.values()].some((account) =>
         account.linked_accounts.some(
           (entry) =>
@@ -619,13 +649,6 @@ export function createFakePrivyApi(key: TestKey) {
         ],
       };
       accounts.set(account.id, account);
-      const requested = body?.wallets;
-      if (Array.isArray(requested)) {
-        for (const input of requested as Record<string, unknown>[]) {
-          const refused = pregenerate(account, input);
-          if (refused) return refused;
-        }
-      }
       return json(200, account);
     }
     const userMatch = /^\/v1\/users\/([^/]+)(\/wallets)?$/u.exec(request.path);
@@ -636,15 +659,11 @@ export function createFakePrivyApi(key: TestKey) {
         return json(200, account);
       }
       if (request.method === "POST" && userMatch[2] === "/wallets") {
-        const requested = body?.wallets;
-        if (!Array.isArray(requested) || requested.length === 0) {
-          return json(400, { error: "Invalid wallets request" });
-        }
-        for (const input of requested as Record<string, unknown>[]) {
-          const refused = pregenerate(account, input);
-          if (refused) return refused;
-        }
-        return json(200, account);
+        // As on DevNet: a canton pregeneration is refused (Privy's TEE wallet migration guide).
+        return json(400, {
+          error: "Invalid parameter(s) passed: wallets.",
+          code: "invalid_data",
+        });
       }
     }
     const quorumMatch = /^\/v1\/key_quorums\/([^/]+)$/u.exec(request.path);

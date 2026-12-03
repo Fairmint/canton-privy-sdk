@@ -10,6 +10,24 @@
   are positive Daml `Numeric 10` values (`parseNumeric`), now also in Daml-LF's `100.` form. Command IDs are Daml-LF
   `LedgerString`s with no leading or trailing space, as before.
 
+### Fixed: a user's canton wallet is created owned by the user
+
+- **`pregenerateCantonPrivyUserWallet` creates the canton wallet with `wallets().create({ chain_type: "canton", owner:
+{ user_id } })`** (with `additional_signers` for a `delegatedSigner`). Privy refuses `wallets` both on user creation
+  and on `users().pregenerateWallets` (400 `invalid_data`, seen live on DevNet; its TEE wallet migration guide), so no
+  user got a wallet. An unknown email's user is created without wallets first.
+- The creation's idempotency key (`stableId("privy_user_wallet", ...)`, in docs/wire-spec.md and the stable-ID
+  vectors) is derived from the user and the requested signer and override: a retry after a lost answer is the same
+  request at Privy. The created wallet counts as the user's even before Privy's listing names it, and another wallet
+  the listing names next to it is `STATE_CONFLICT` (two wallets), never returned in its place.
+- The user's wallets are listed with archived ones (`include_archived`): an archived wallet Privy still keeps among the
+  linked accounts is no longer taken for the user's wallet. A user whose only canton wallets are archived is
+  `WALLET_OWNERSHIP_MISMATCH` (restore the wallet in Privy), never given a replacement: a new key is a new party, and
+  the browser's `userWallet` would still find the archived wallet among the linked accounts. The same rule as for
+  managed wallets.
+- `PrivyNodeClient`'s `users()` no longer lists `pregenerateWallets`. The test fake Privy refuses wallets on user
+  creation and on pregeneration, as DevNet does.
+
 ### Fixed: archive and key-only key quorums against live Privy
 
 - **`archivePrivyCantonWallet` sends an empty JSON body**: without one Privy answers 415 (seen live on DevNet, as for
