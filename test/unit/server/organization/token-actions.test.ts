@@ -27,7 +27,8 @@ const REGISTRAR = `registrar::1220${"1".repeat(64)}`;
 const SENDER = `sender::1220${"5".repeat(64)}`;
 const RECEIVER = `receiver::1220${"6".repeat(64)}`;
 const CNTN = { admin: REGISTRAR, id: "CNTN" } as const;
-const FACTORY_CID = "00fa";
+const FACTORY_CID =
+  "00fa00000000000000000000000000000000000000000000000000000000000000";
 
 describe("the deadline constants", () => {
   it("keep the owner-decided values", () => {
@@ -142,7 +143,9 @@ describe("bindingMatches", () => {
       instrumentId: CNTN,
       requestedAt: iso(NOW - MINUTE),
       executeBefore: iso(NOW + DAY),
-      inputHoldingCids: ["00a1"],
+      inputHoldingCids: [
+        "00a100000000000000000000000000000000000000000000000000000000000000",
+      ],
       choiceContext: {},
       meta: {},
     } as const;
@@ -172,13 +175,18 @@ describe("bindingMatches", () => {
     ).toBe(false);
     const accept = {
       action: "mintOffer.accept",
-      contractId: "00d1",
+      contractId:
+        "00d100000000000000000000000000000000000000000000000000000000000000",
       choiceContext: {},
     } as const;
     expect(
       bindingMatches(
         accept,
-        { type: "mintOffer.accept", mintOfferCid: "00d1" },
+        {
+          type: "mintOffer.accept",
+          mintOfferCid:
+            "00d100000000000000000000000000000000000000000000000000000000000000",
+        },
         party,
         undefined,
       ),
@@ -186,7 +194,11 @@ describe("bindingMatches", () => {
     expect(
       bindingMatches(
         accept,
-        { type: "mintOffer.accept", mintOfferCid: "00d2" },
+        {
+          type: "mintOffer.accept",
+          mintOfferCid:
+            "00d200000000000000000000000000000000000000000000000000000000000000",
+        },
         party,
         undefined,
       ),
@@ -194,7 +206,11 @@ describe("bindingMatches", () => {
     expect(
       bindingMatches(
         accept,
-        { type: "mintOffer.reject", mintOfferCid: "00d1" },
+        {
+          type: "mintOffer.reject",
+          mintOfferCid:
+            "00d100000000000000000000000000000000000000000000000000000000000000",
+        },
         party,
         undefined,
       ),

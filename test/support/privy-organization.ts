@@ -67,7 +67,9 @@ export type Auth = { readonly userId: string };
 export const APP_TEMPLATE = "#acme-app-v1:Acme.App.Note:Note";
 
 /** One exercise of the app's own template: a raw submission's command (a token command must be proposed as its action). */
-export function appCommand(contractId = "00a1"): Cip103Command {
+export function appCommand(
+  contractId = "00a100000000000000000000000000000000000000000000000000000000000000",
+): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: APP_TEMPLATE,

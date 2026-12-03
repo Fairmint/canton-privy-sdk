@@ -67,7 +67,7 @@ function organization(
 
 async function proposeRaw(
   org: CantonPrivyOrganization<Auth>,
-  contractId = "00a1",
+  contractId = "00a100000000000000000000000000000000000000000000000000000000000000",
 ): Promise<CantonPrivyOrganizationTransactionTicket> {
   const ticket = await org.propose({
     kind: "transaction",
@@ -195,8 +195,14 @@ describe("an intent executed outside the app", () => {
     const env = await setup();
     const org = organization(env);
     const store = ticketStore();
-    const executed = await proposeRaw(org, "00a1");
-    const expiring = await proposeRaw(org, "00a2");
+    const executed = await proposeRaw(
+      org,
+      "00a100000000000000000000000000000000000000000000000000000000000000",
+    );
+    const expiring = await proposeRaw(
+      org,
+      "00a200000000000000000000000000000000000000000000000000000000000000",
+    );
     store.save(executed);
     store.save(expiring);
     await approveOutside(env, executed.intentId, [ALICE, CAROL]);
@@ -392,7 +398,10 @@ describe("intents opened under old signers", () => {
     store.save(old);
     const { current } = await replaceBob(env);
     const org = organization(env, current);
-    const fresh = await proposeRaw(org, "00b1");
+    const fresh = await proposeRaw(
+      org,
+      "00b100000000000000000000000000000000000000000000000000000000000000",
+    );
     store.save(fresh);
 
     // Privy still holds the old proposal pending (it does not close intents on a quorum change).

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed: Daml value checks from canton-protocol 0.4.0
+
+- **Contract IDs, amounts and command IDs are checked by `@fairmint/canton-protocol/daml`** (0.4.0) instead of the
+  SDK's own patterns. Contract IDs must now be V1 as the Ledger API writes them (`00`, a 32-byte discriminator, a
+  suffix of 0 to 94 bytes; the only version on DevNet and MainNet), where any lowercase hex was accepted before. Amounts
+  are positive Daml `Numeric 10` values (`parseNumeric`), now also in Daml-LF's `100.` form. Command IDs are Daml-LF
+  `LedgerString`s with no leading or trailing space, as before.
+
 ### Fixed: a user's canton wallet is created owned by the user
 
 - **`pregenerateCantonPrivyUserWallet` creates the canton wallet with `wallets().create({ chain_type: "canton", owner:

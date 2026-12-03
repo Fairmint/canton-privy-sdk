@@ -29,7 +29,8 @@ const mintAccept: Cip103Command = {
   ExerciseCommand: {
     templateId:
       "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
-    contractId: "00d1",
+    contractId:
+      "00d100000000000000000000000000000000000000000000000000000000000000",
     choice: "MintOffer_Accept",
     choiceArgument: {
       extraArgs: { context: { values: {} }, meta: { values: {} } },
@@ -39,7 +40,8 @@ const mintAccept: Cip103Command = {
 const lockRelease: Cip103Command = {
   ExerciseCommand: {
     templateId: "#splice-amulet:Splice.Amulet:LockedAmulet",
-    contractId: "00e1",
+    contractId:
+      "00e100000000000000000000000000000000000000000000000000000000000000",
     choice: "LockedAmulet_OwnerExpireLockV2",
     choiceArgument: {},
   },
