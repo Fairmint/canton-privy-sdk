@@ -82,7 +82,9 @@ const TRANSFER_FACTORY =
   "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory";
 
 /** The shape `@fairmint/canton-node-sdk`'s `acceptMintOfferCommand` builds. */
-function mintOfferCommand(contractId = "00d1"): Cip103Command {
+function mintOfferCommand(
+  contractId = "00d100000000000000000000000000000000000000000000000000000000000000",
+): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -877,7 +879,14 @@ describe("CIP-0103 provider", () => {
 
   it("prepares several commands as one transaction, in order", async () => {
     const { key, provider, ledger } = await setup();
-    const commands = [mintOfferCommand("00a"), mintOfferCommand("00b")];
+    const commands = [
+      mintOfferCommand(
+        "00a000000000000000000000000000000000000000000000000000000000000000",
+      ),
+      mintOfferCommand(
+        "00b000000000000000000000000000000000000000000000000000000000000000",
+      ),
+    ];
     await expect(
       provider.request({
         method: "prepareExecuteAndWait",
@@ -1448,7 +1457,7 @@ describe("CIP-0103 provider", () => {
 
   it("keeps a __proto__ field as a field, so the approval sees what is signed", async () => {
     const raw = JSON.parse(
-      `{"ExerciseCommand":{"templateId":"${MINT_OFFER}","contractId":"00d1","choice":"MintOffer_Accept","choiceArgument":{"__proto__":{"receiver":"Alice"},"extraArgs":{"context":{"values":{}},"meta":{"values":{}}}}}}`,
+      `{"ExerciseCommand":{"templateId":"${MINT_OFFER}","contractId":"00d100000000000000000000000000000000000000000000000000000000000000","choice":"MintOffer_Accept","choiceArgument":{"__proto__":{"receiver":"Alice"},"extraArgs":{"context":{"values":{}},"meta":{"values":{}}}}}}`,
     ) as Cip103Command;
     let seen: Record<string, unknown> | undefined;
     const { provider, ledger } = await setup({
@@ -2105,7 +2114,12 @@ describe("CIP-0103 backend", () => {
     check.mockClear();
     for (const commands of [
       [],
-      [...eight, mintOfferCommand("00f")],
+      [
+        ...eight,
+        mintOfferCommand(
+          "00f000000000000000000000000000000000000000000000000000000000000000",
+        ),
+      ],
       [mintOfferCommand(), {}],
       mintOfferCommand(),
     ]) {
@@ -2157,7 +2171,11 @@ describe("CIP-0103 backend", () => {
       backend.handle(
         envelope("prepare", alice, {
           commandId: "cmd-org-nine",
-          commands: Array.from({ length: 9 }, () => mintOfferCommand("00a")),
+          commands: Array.from({ length: 9 }, () =>
+            mintOfferCommand(
+              "00a000000000000000000000000000000000000000000000000000000000000000",
+            ),
+          ),
           organization: { ttlMs: 60_000 },
         }),
         SESSION,
@@ -2170,7 +2188,14 @@ describe("CIP-0103 backend", () => {
     expect(check).not.toHaveBeenCalled();
     expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
 
-    const commands = [mintOfferCommand("00a"), mintOfferCommand("00b")];
+    const commands = [
+      mintOfferCommand(
+        "00a000000000000000000000000000000000000000000000000000000000000000",
+      ),
+      mintOfferCommand(
+        "00b000000000000000000000000000000000000000000000000000000000000000",
+      ),
+    ];
     const prepared = await backend.handle(
       envelope("prepare", alice, {
         commandId: "cmd-org-two",
@@ -2304,7 +2329,8 @@ describe("CIP-0103 backend", () => {
         SESSION,
       );
     const disclosed = (synchronizerId: string) => ({
-      contractId: "00c",
+      contractId:
+        "00c000000000000000000000000000000000000000000000000000000000000000",
       templateId: MINT_OFFER,
       createdEventBlob: "YmxvYg==",
       synchronizerId,
@@ -2355,7 +2381,8 @@ describe("CIP-0103 backend", () => {
         command: {
           ExerciseCommand: {
             templateId: TRANSFER_FACTORY,
-            contractId: "00f",
+            contractId:
+              "00f000000000000000000000000000000000000000000000000000000000000000",
             choice: "TransferFactory_Transfer",
             choiceArgument: {},
           },
@@ -2367,7 +2394,8 @@ describe("CIP-0103 backend", () => {
         command: {
           ExerciseCommand: {
             templateId: `abc123${MINT_OFFER.slice(MINT_OFFER.indexOf(":"))}`,
-            contractId: "00d1",
+            contractId:
+              "00d100000000000000000000000000000000000000000000000000000000000000",
             choice: "MintOffer_Accept",
             choiceArgument: {},
           },
@@ -2379,7 +2407,8 @@ describe("CIP-0103 backend", () => {
         command: {
           ExerciseCommand: {
             templateId: MINT_OFFER,
-            contractId: "00d1",
+            contractId:
+              "00d100000000000000000000000000000000000000000000000000000000000000",
             choice: "MintOffer_Reject",
             choiceArgument: {},
           },
@@ -2678,7 +2707,11 @@ describe("CIP-0103 backend", () => {
     const resultB = (await backend.handle(
       envelope("prepare", alice, {
         commandId: "cmd-b",
-        commands: [mintOfferCommand("00d2")],
+        commands: [
+          mintOfferCommand(
+            "00d200000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
       }),
       SESSION,
     )) as {

@@ -100,7 +100,8 @@ function mintOfferCommand(): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
-      contractId: "00d1",
+      contractId:
+        "00d100000000000000000000000000000000000000000000000000000000000000",
       choice: "MintOffer_Accept",
       choiceArgument: {
         extraArgs: { context: { values: {} }, meta: { values: {} } },

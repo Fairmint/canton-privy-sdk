@@ -22,7 +22,9 @@ const ALICE = `alice::1220${"4".repeat(64)}`;
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
 
-const mintAccept = (contractId = "00d1"): Cip103Command => ({
+const mintAccept = (
+  contractId = "00d100000000000000000000000000000000000000000000000000000000000000",
+): Cip103Command => ({
   ExerciseCommand: {
     templateId: MINT_OFFER,
     contractId,
@@ -86,7 +88,14 @@ describe("built-in ledger port", () => {
       port.prepareSubmission({
         partyId: ALICE,
         commandId: "cmd-1",
-        commands: [mintAccept("00d1"), mintAccept("00d2")],
+        commands: [
+          mintAccept(
+            "00d100000000000000000000000000000000000000000000000000000000000000",
+          ),
+          mintAccept(
+            "00d200000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
         disclosedContracts: [],
         synchronizerId: "sync::1220",
         hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
@@ -104,7 +113,14 @@ describe("built-in ledger port", () => {
           body: {
             userId: "app-user",
             commandId: "cmd-1",
-            commands: [mintAccept("00d1"), mintAccept("00d2")],
+            commands: [
+              mintAccept(
+                "00d100000000000000000000000000000000000000000000000000000000000000",
+              ),
+              mintAccept(
+                "00d200000000000000000000000000000000000000000000000000000000000000",
+              ),
+            ],
             actAs: [ALICE],
             readAs: [],
             synchronizerId: "sync::1220",

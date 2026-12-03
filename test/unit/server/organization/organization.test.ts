@@ -76,7 +76,9 @@ const MINT_OFFER =
 const TRANSFER_FACTORY =
   "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory";
 
-function mintOfferCommand(contractId = "00d1"): Cip103Command {
+function mintOfferCommand(
+  contractId = "00d100000000000000000000000000000000000000000000000000000000000000",
+): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -1355,7 +1357,11 @@ describe("approval over time (Privy intents)", () => {
     const second = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      commands: [mintOfferCommand("00d2")],
+      commands: [
+        mintOfferCommand(
+          "00d200000000000000000000000000000000000000000000000000000000000000",
+        ),
+      ],
       commandId: "org-accept-2",
     });
     await expect(
@@ -1396,7 +1402,11 @@ describe("approval over time (Privy intents)", () => {
     const second = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      commands: [mintOfferCommand("00d2")],
+      commands: [
+        mintOfferCommand(
+          "00d200000000000000000000000000000000000000000000000000000000000000",
+        ),
+      ],
       commandId: "org-accept-2",
     });
     // The first ticket's binding token, operation and request IDs, with the second's intent and both payload encodings.
@@ -1448,7 +1458,11 @@ describe("approval over time (Privy intents)", () => {
     const third = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      commands: [mintOfferCommand("00d3")],
+      commands: [
+        mintOfferCommand(
+          "00d300000000000000000000000000000000000000000000000000000000000000",
+        ),
+      ],
       commandId: "org-accept-3",
     });
     await env.privy.adapter.rejectIntent({ intentId: third.ticket.intentId });
@@ -1567,7 +1581,11 @@ describe("approval over time (Privy intents)", () => {
       proposeOrganizationTransaction({
         ...env.base(ALICE),
         ttlMs: HOUR,
-        commands: [mintOfferCommand("00d9")],
+        commands: [
+          mintOfferCommand(
+            "00d900000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
         signal: policyController.signal,
       }).catch((caught: unknown) => caught),
       new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
@@ -1812,7 +1830,11 @@ describe("approval over time (Privy intents)", () => {
     const { ticket: later } = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      commands: [mintOfferCommand("00d2")],
+      commands: [
+        mintOfferCommand(
+          "00d200000000000000000000000000000000000000000000000000000000000000",
+        ),
+      ],
       commandId: "org-accept-2",
     });
     env.advance(HOUR + 1);
@@ -1910,7 +1932,8 @@ describe("approval over time (Privy intents)", () => {
     const transfer = (executeBefore: number): Cip103Command => ({
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
-        contractId: "00fac",
+        contractId:
+          "00fac0000000000000000000000000000000000000000000000000000000000000",
         choice: "TransferFactory_Transfer",
         choiceArgument: {
           expectedAdmin: party("1"),
@@ -1921,7 +1944,9 @@ describe("approval over time (Privy intents)", () => {
             instrumentId: { admin: party("1"), id: "CNTN" },
             requestedAt: new Date(NOW - 60_000).toISOString(),
             executeBefore: new Date(executeBefore).toISOString(),
-            inputHoldingCids: ["00c1"],
+            inputHoldingCids: [
+              "00c100000000000000000000000000000000000000000000000000000000000000",
+            ],
             meta: { values: {} },
           },
           extraArgs: { context: { values: {} }, meta: { values: {} } },
@@ -2046,7 +2071,8 @@ describe("approval over time (Privy intents)", () => {
     const transfer: Cip103Command = {
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
-        contractId: "00fac",
+        contractId:
+          "00fac0000000000000000000000000000000000000000000000000000000000000",
         choice: "TransferFactory_Transfer",
         choiceArgument: {
           expectedAdmin: party("1"),
@@ -2057,7 +2083,9 @@ describe("approval over time (Privy intents)", () => {
             instrumentId: { admin: party("1"), id: "CNTN" },
             requestedAt: new Date(NOW - 60_000).toISOString(),
             executeBefore: new Date(NOW + HOUR).toISOString(),
-            inputHoldingCids: ["00c1"],
+            inputHoldingCids: [
+              "00c100000000000000000000000000000000000000000000000000000000000000",
+            ],
             meta: { values: {} },
           },
           extraArgs: { context: { values: {} }, meta: { values: {} } },
@@ -2078,7 +2106,8 @@ describe("approval over time (Privy intents)", () => {
     const transfer = (requestedAt: number): Cip103Command => ({
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
-        contractId: "00fac",
+        contractId:
+          "00fac0000000000000000000000000000000000000000000000000000000000000",
         choice: "TransferFactory_Transfer",
         choiceArgument: {
           expectedAdmin: party("1"),
@@ -2089,7 +2118,9 @@ describe("approval over time (Privy intents)", () => {
             instrumentId: { admin: party("1"), id: "CNTN" },
             requestedAt: new Date(requestedAt).toISOString(),
             executeBefore: new Date(NOW + 2 * 24 * HOUR).toISOString(),
-            inputHoldingCids: ["00c1"],
+            inputHoldingCids: [
+              "00c100000000000000000000000000000000000000000000000000000000000000",
+            ],
             meta: { values: {} },
           },
           extraArgs: { context: { values: {} }, meta: { values: {} } },
@@ -2456,7 +2487,11 @@ describe("organization wallets under the backend's prepared-transaction and topo
     const clamped = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: 4 * HOUR,
-      commands: [mintOfferCommand("00d2")],
+      commands: [
+        mintOfferCommand(
+          "00d200000000000000000000000000000000000000000000000000000000000000",
+        ),
+      ],
     });
     expect(clamped.ticket.prepared.expiresAt).toBe(
       new Date(NOW + HOUR).toISOString(),
@@ -3016,7 +3051,13 @@ describe("server.organization(spec)", () => {
 
     const rejected = await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [appCommand("00d2")] },
+      submission: {
+        commands: [
+          appCommand(
+            "00d200000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
+      },
       ttlMs: HOUR,
     });
     await expect(orgFor(env, ALICE).reject(rejected)).resolves.toEqual({
@@ -3029,7 +3070,13 @@ describe("server.organization(spec)", () => {
 
     const expiring = await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [appCommand("00d3")] },
+      submission: {
+        commands: [
+          appCommand(
+            "00d300000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
+      },
       ttlMs: HOUR,
     });
     env.advance(HOUR + 1);
@@ -3302,7 +3349,14 @@ describe("server.organization(spec)", () => {
     await expect(
       orgFor(env, ALICE).propose({
         kind: "transaction",
-        submission: { commands: [appCommand(), mintOfferCommand("00d2")] },
+        submission: {
+          commands: [
+            appCommand(),
+            mintOfferCommand(
+              "00d200000000000000000000000000000000000000000000000000000000000000",
+            ),
+          ],
+        },
       }),
     ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
     await expect(
@@ -3315,7 +3369,14 @@ describe("server.organization(spec)", () => {
         })
         .propose({
           kind: "transaction",
-          submission: { commands: [mintOfferCommand("00d2"), appCommand()] },
+          submission: {
+            commands: [
+              mintOfferCommand(
+                "00d200000000000000000000000000000000000000000000000000000000000000",
+              ),
+              appCommand(),
+            ],
+          },
         }),
     ).rejects.toMatchObject({ code: "POLICY_DENIED" });
     expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
@@ -3325,13 +3386,16 @@ describe("server.organization(spec)", () => {
   it("refuses a raw submission with a token command the SDK cannot read (a package ID, another argument), alone or among others", async () => {
     const env = await setup();
     const pkg = "ab".repeat(32);
-    const offer = mintOfferCommand("00d2") as {
+    const offer = mintOfferCommand(
+      "00d200000000000000000000000000000000000000000000000000000000000000",
+    ) as {
       ExerciseCommand: Record<string, unknown>;
     };
     const transfer = {
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
-        contractId: "00d3",
+        contractId:
+          "00d300000000000000000000000000000000000000000000000000000000000000",
         choice: "TransferFactory_Transfer",
         choiceArgument: { expectedAdmin: env.partyId, transfer: {} },
       },
@@ -3370,7 +3434,8 @@ describe("server.organization(spec)", () => {
       {
         ExerciseCommand: {
           templateId: `${pkg}:Some.Module:Wrapper`,
-          contractId: "00d4",
+          contractId:
+            "00d400000000000000000000000000000000000000000000000000000000000000",
           choice: "AllocationFactory_RequestBurn",
           choiceArgument: {},
         },
@@ -3391,7 +3456,16 @@ describe("server.organization(spec)", () => {
     // before the backend or Privy is asked.
     const ticket = (await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [appCommand("00e0"), appCommand("00e1")] },
+      submission: {
+        commands: [
+          appCommand(
+            "00e000000000000000000000000000000000000000000000000000000000000000",
+          ),
+          appCommand(
+            "00e100000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
+      },
       ttlMs: HOUR,
     })) as CantonPrivyOrganizationTransactionTicket;
     const [prefix, body = "", mac] = ticket.prepared.bindingToken.split(".");
@@ -3426,7 +3500,16 @@ describe("server.organization(spec)", () => {
     const env = await setup({ appKeyMember: false, commands });
     const ticket = (await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [appCommand("00e0"), appCommand("00e1")] },
+      submission: {
+        commands: [
+          appCommand(
+            "00e000000000000000000000000000000000000000000000000000000000000000",
+          ),
+          appCommand(
+            "00e100000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
+      },
       ttlMs: HOUR,
     })) as CantonPrivyOrganizationTransactionTicket;
     // The binding token's state carries the commands execute checks again; the backend's MAC covers them.
@@ -3447,7 +3530,9 @@ describe("server.organization(spec)", () => {
         state: "pending",
       },
     );
-    decoded.state.commands[1] = appCommand("00ff");
+    decoded.state.commands[1] = appCommand(
+      "00ff00000000000000000000000000000000000000000000000000000000000000",
+    );
     const swapped = reencoded();
     // The backend's MAC check refuses it: the binding token no longer verifies.
     const refused = {
@@ -3468,7 +3553,13 @@ describe("server.organization(spec)", () => {
     expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
     expect(asked).toEqual([
-      { operation: "prepare", contractIds: ["00e0", "00e1"] },
+      {
+        operation: "prepare",
+        contractIds: [
+          "00e000000000000000000000000000000000000000000000000000000000000000",
+          "00e100000000000000000000000000000000000000000000000000000000000000",
+        ],
+      },
     ]);
   });
 });

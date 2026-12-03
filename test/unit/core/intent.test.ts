@@ -70,12 +70,14 @@ const transfer: Cip103Command = exercise(
       instrumentId: { admin: ADMIN, id: "CNTN" },
       requestedAt: "2026-11-24T12:00:00Z",
       executeBefore: "2026-11-25T12:00:00Z",
-      inputHoldingCids: ["00a1"],
+      inputHoldingCids: [
+        "00a100000000000000000000000000000000000000000000000000000000000000",
+      ],
       meta: { values: {} },
     },
     extraArgs: EXTRA_ARGS,
   },
-  "00fa",
+  "00fa00000000000000000000000000000000000000000000000000000000000000",
 );
 
 const value = (
@@ -286,7 +288,7 @@ describe("app describers", () => {
         ...(transfer.ExerciseCommand?.["choiceArgument"] as object),
         expectedAdmin: `other::1220${"9".repeat(64)}`,
       },
-      "00fa",
+      "00fa00000000000000000000000000000000000000000000000000000000000000",
     );
     for (const [command, describer] of [
       [

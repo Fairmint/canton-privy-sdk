@@ -222,7 +222,8 @@ function prepareBody(key: TestKey, commandId = "cmd-1") {
       {
         ExerciseCommand: {
           templateId: MINT_OFFER,
-          contractId: "00d1",
+          contractId:
+            "00d100000000000000000000000000000000000000000000000000000000000000",
           choice: "MintOffer_Accept",
           choiceArgument: {
             extraArgs: { context: { values: {} }, meta: { values: {} } },
@@ -512,7 +513,8 @@ describe("createCantonPrivyServer command policy", () => {
           ExerciseCommand: {
             templateId:
               "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory",
-            contractId: "00a1",
+            contractId:
+              "00a100000000000000000000000000000000000000000000000000000000000000",
             choice: "AllocationFactory_RequestBurn",
             choiceArgument: {
               expectedAdmin: ADMIN,
@@ -525,7 +527,9 @@ describe("createCantonPrivyServer command policy", () => {
                 executeBefore,
                 meta: { values: {} },
               },
-              holdingCids: ["00c1"],
+              holdingCids: [
+                "00c100000000000000000000000000000000000000000000000000000000000000",
+              ],
               extraArgs: { context: { values: {} }, meta: { values: {} } },
             },
           },

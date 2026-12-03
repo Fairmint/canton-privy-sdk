@@ -37,7 +37,9 @@ const ALLOCATION_FACTORY =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory";
 const ADMIN = `registrar::1220${"1".repeat(64)}`;
 
-function mintAccept(contractId = "00d1"): Cip103Command {
+function mintAccept(
+  contractId = "00d100000000000000000000000000000000000000000000000000000000000000",
+): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -265,7 +267,8 @@ describe("backend synchronizer default", () => {
         commandId: "cmd-2",
         disclosedContracts: [
           {
-            contractId: "00d1",
+            contractId:
+              "00d100000000000000000000000000000000000000000000000000000000000000",
             createdEventBlob: "YmxvYg==",
             synchronizerId: "disclosed",
           },
@@ -314,7 +317,8 @@ describe("backend command policy", () => {
   const burn = (holder: string): Cip103Command => ({
     ExerciseCommand: {
       templateId: ALLOCATION_FACTORY,
-      contractId: "00a1",
+      contractId:
+        "00a100000000000000000000000000000000000000000000000000000000000000",
       choice: "AllocationFactory_RequestBurn",
       choiceArgument: {
         expectedAdmin: ADMIN,
@@ -327,7 +331,9 @@ describe("backend command policy", () => {
           executeBefore: new Date(Date.now() + 86_400_000).toISOString(),
           meta: { values: {} },
         },
-        holdingCids: ["00c1"],
+        holdingCids: [
+          "00c100000000000000000000000000000000000000000000000000000000000000",
+        ],
         extraArgs: { context: { values: {} }, meta: { values: {} } },
       },
     },
@@ -436,7 +442,8 @@ describe("backend command policy", () => {
     const key = await createEd25519Key();
     const replacement = {
       templateId: "#pkg:Mod:Rules",
-      contractId: "00ff",
+      contractId:
+        "00ff00000000000000000000000000000000000000000000000000000000000000",
       createdEventBlob: "AAAA",
       synchronizerId: "s1",
     };
@@ -502,7 +509,8 @@ describe("backend command policy", () => {
     const other: Cip103Command = {
       ExerciseCommand: {
         templateId: "#other:Mod:Tmpl",
-        contractId: "00e1",
+        contractId:
+          "00e100000000000000000000000000000000000000000000000000000000000000",
         choice: "Anything",
         choiceArgument: {},
       },
