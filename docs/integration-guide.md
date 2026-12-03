@@ -185,7 +185,8 @@ SDK's describer, `describeCantonPrivySigningIntent`, called without app describe
 SDK's words and your own choices as raw JSON. To show your choices in your rules' words, pass your own `confirm` that
 renders `describeCantonPrivySigningIntent(intent, { describers })`
 ([token-standard.md](token-standard.md#describing-app-choices)). A transaction of 2 to 8 commands shows one section per
-command, in order (`Command i of n`); more than 8 is refused, never submitted.
+command, in order (`Command i of n`); more than 8 is refused, never submitted. A Canton Coin transfer's whole prompt,
+and what it does not show, is in [signing-boundary.md](signing-boundary.md#what-the-user-sees).
 
 ### Without React
 

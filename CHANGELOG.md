@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Docs: what the user sees
+
+- **`docs/signing-boundary.md` has a "What the user sees" section**: the whole approval prompt of a Canton Coin
+  transfer (title, summary and every line), which lines come from the command, the registry's choice context and the
+  submission, and what the prompt does not show (that `Amulet` is Canton Coin, the ledger effects, the hash, `readAs`).
+  `test/unit/core/what-the-user-sees.test.ts` checks the page's text against `describeCantonPrivySigningIntent`. No
+  API change.
+- **A Canton Coin transfer fixture from DA's wallet-sdk 1.7.0** (`v1.transfer.amulet` in
+  `test/fixtures/token-standard/da-wallet-sdk-1.7.0.json`): wallet-sdk's transfer of the instrument `Amulet` through
+  Scan's transfer factory, with fake parties and a canned Scan answer. The current reader reads it as `transfer`, and
+  the default policy allows it with its disclosed contracts.
+
 ## 0.2.0
 
 ### Changed: Daml value checks from canton-protocol 0.4.0

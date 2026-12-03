@@ -74,9 +74,13 @@ function registryChoiceContext(entry: TokenStandardFixture): {
   };
 }
 
-/** What the current reader reads, and the default policy allows acting as the fixture's party: V1 and node-sdk's 11. */
+/**
+ * What the current reader reads, and the default policy allows acting as the fixture's party: V1 (Canton Coin's
+ * transfer among them: Amulet's transfer factory is a CIP-56 V1 `TransferFactory`) and node-sdk's 11.
+ */
 const CURRENT_READER_ACCEPTS = Object.freeze([
   "da-wallet-sdk:v1.transfer",
+  "da-wallet-sdk:v1.transfer.amulet",
   "da-wallet-sdk:v1.transfer-instruction.accept",
   "da-wallet-sdk:v1.transfer-instruction.reject",
   "da-wallet-sdk:v1.transfer-instruction.withdraw",
@@ -181,6 +185,7 @@ describe("generated token-standard fixtures", () => {
         fake("operator", "2"),
         fake("bob", "3"),
         fake("alice", "4"),
+        fake("dso", "5"),
         fake("executor", "6"),
         fake("fixture-synchronizer", "7"),
       ].sort(),
@@ -295,7 +300,8 @@ describe("the current reader on the generated fixtures", () => {
      * (`#fixture-registry:Fixture.Registry:*`), and node-sdk's transfer discloses
      * `Utility.Registry.App.V0.Service.TransferRule:TransferRule`, which no DevNet package defines (DA's transfer rule
      * is `utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule`). The default policy refuses those
-     * disclosures, and only those: without them it allows the same commands.
+     * disclosures, and only those: without them it allows the same commands. The Canton Coin transfer discloses
+     * Scan's Amulet templates (`AMULET_REGISTRY_DISCLOSURES`), so the default policy allows it as built.
      */
     const REFUSED_FOR_DISCLOSURE = Object.freeze([
       "da-wallet-sdk:v1.transfer",
@@ -314,6 +320,7 @@ describe("the current reader on the generated fixtures", () => {
         (name) => !REFUSED_FOR_DISCLOSURE.includes(name),
       );
       expect(allowed).toEqual([
+        "da-wallet-sdk:v1.transfer.amulet",
         "node-sdk:mint-offer.reject",
         "node-sdk:burn.request",
         "node-sdk:burn.cancel",

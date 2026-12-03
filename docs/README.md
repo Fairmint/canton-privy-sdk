@@ -15,15 +15,14 @@ These pages are the package's public documentation. They replace the old project
 
 ## Wallets and approvals
 
-| Page                                    | What it covers                                                                               |
-| --------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [Signing boundary](signing-boundary.md) | What the browser may hold and propose, what the backend checks, what a signature authorizes. |
-| Approval prompts (coming)               | The text the approval dialog shows for each action, generated from the describer fixtures.   |
-| [Token standard](token-standard.md)     | Token actions, rule packs, and how to allow your own Daml choices.                           |
-| [Organizations](organizations.md)       | Organization wallets owned by a Privy key quorum: setup, approvals, signer changes.          |
-| [Recovery](recovery.md)                 | What survives when a user or signer loses access, and what does not.                         |
-| [CIP-0103](cip-0103.md)                 | The SDK's provider next to CIP-0103 wallets and the Wallet Gateway. When to use which.       |
-| Wallet Gateway (coming)                 | The Privy signing driver for the Wallet Gateway. Arrives after 1.0 with `wallet-gateway.md`. |
+| Page                                    | What it covers                                                                                                   |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| [Signing boundary](signing-boundary.md) | What the browser may hold and propose, what the backend checks, what a signature authorizes, what the user sees. |
+| [Token standard](token-standard.md)     | Token actions, rule packs, and how to allow your own Daml choices.                                               |
+| [Organizations](organizations.md)       | Organization wallets owned by a Privy key quorum: setup, approvals, signer changes.                              |
+| [Recovery](recovery.md)                 | What survives when a user or signer loses access, and what does not.                                             |
+| [CIP-0103](cip-0103.md)                 | The SDK's provider next to CIP-0103 wallets and the Wallet Gateway. When to use which.                           |
+| Wallet Gateway (coming)                 | The Privy signing driver for the Wallet Gateway. Arrives after 1.0 with `wallet-gateway.md`.                     |
 
 ## Server side
 
