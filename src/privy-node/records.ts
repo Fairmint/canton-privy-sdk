@@ -23,6 +23,18 @@ import { readPrivyChangeRequest } from "../server/managed/change.js";
  * a positive integer threshold (none reads as 1), and arrays of non-empty strings for users, keys and nested quorums.
  * `PRIVY_INVALID_RESPONSE` otherwise.
  */
+
+/**
+ * A public key as Privy returns it, as the SDK's base64 DER SPKI. Privy answers a key quorum's keys and an intent's key
+ * members as PEM (`-----BEGIN PUBLIC KEY-----`, the base64 wrapped every 64 characters, `-----END PUBLIC KEY-----`;
+ * seen live), which would never equal the key the SDK sent.
+ */
+function privyPublicKeyDer(publicKey: string): string {
+  return publicKey
+    .replace(/-----(?:BEGIN|END) PUBLIC KEY-----/gu, "")
+    .replace(/\s/gu, "");
+}
+
 export function readKeyQuorum(
   quorum: unknown,
   expectedId: string,
@@ -42,7 +54,7 @@ export function readKeyQuorum(
       ? keys.map((key: unknown) => (isRecord(key) ? key.public_key : undefined))
       : keys,
     true,
-  );
+  ).map(privyPublicKeyDer);
   const threshold: unknown = quorum.authorization_threshold ?? 1;
   if (
     typeof threshold !== "number" ||
@@ -377,7 +389,9 @@ function intentApprovals(details: unknown): PrivyIntentApproval[] {
             memberAuthorizationPublicKeysDer: Object.freeze(
               members
                 .filter((member) => member.type === "key")
-                .map((member) => member.public_key as string),
+                .map((member) =>
+                  privyPublicKeyDer(member.public_key as string),
+                ),
             ),
           }
         : {}),
@@ -389,7 +403,7 @@ function intentApprovals(details: unknown): PrivyIntentApproval[] {
       signedAuthorizationPublicKeysDer: Object.freeze(
         approvedMembers
           .filter((member) => member.type === "key")
-          .map((member) => member.public_key as string),
+          .map((member) => privyPublicKeyDer(member.public_key as string)),
       ),
     });
   };

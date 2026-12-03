@@ -8,6 +8,7 @@ import {
   type CantonPrivyPolicy,
   type CantonRule,
   type CantonRuleInput,
+  type CantonTemplateReference,
 } from "@fairmint/canton-privy-sdk/server";
 
 import type { ReferenceEnv } from "./env.js";
@@ -25,14 +26,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * The contracts a tap needs disclosed: an external party sees neither the DSO's AmuletRules it exercises nor the
+ * OpenMiningRound it names. wallet-sdk's `sdk.amulet.tap` discloses the registry's whole transfer-factory choice
+ * context; the command builder keeps only these (commands.ts).
+ */
+export const DEVNET_TAP_DISCLOSURES: readonly CantonTemplateReference[] = [
+  "#splice-amulet:Splice.AmuletRules:AmuletRules",
+  "#splice-amulet:Splice.Round:OpenMiningRound",
+];
+
+/**
  * Receive CC on DevNet: Splice's `AmuletRules_DevNet_Tap` (what wallet-sdk's `sdk.amulet.tap` builds), which the default
- * policy refuses. Only to the caller's own party, a positive amount up to `MAX_TAP_AMOUNT`, and an open round named.
- * DevNet and LocalNet only: the choice does not exist on MainNet's AmuletRules.
+ * policy refuses. Only to the caller's own party, a positive amount up to `MAX_TAP_AMOUNT`, and an open round named;
+ * the submission may disclose the AmuletRules and the open round only (`DEVNET_TAP_DISCLOSURES`). DevNet and LocalNet
+ * only: the choice does not exist on MainNet's AmuletRules.
  */
 export function devnetTapRule(maxAmount: number): CantonRule {
   return {
     templateId: "#splice-amulet:Splice.AmuletRules:AmuletRules",
     choice: "AmuletRules_DevNet_Tap",
+    disclosed: DEVNET_TAP_DISCLOSURES,
     allows: ({ account, argument }: CantonRuleInput) =>
       isRecord(argument) &&
       argument["receiver"] === account.partyId &&

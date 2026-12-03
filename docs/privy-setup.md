@@ -151,13 +151,13 @@ Whether Privy enforces a delegated signer's `override_policy_ids` on `canton` ra
 ## Live checks without the app secret
 
 `npm run live:privy-user` (`scripts/live-privy-user-checks.mjs`) runs this package's built code against Privy's dev
-app with only a test account's email and OTP (`PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP`; optional `PRIVY_APP_ID`,
-`PRIVY_TEST_WALLET_ID`). It logs in over Privy's REST API as Privy's browser SDK does, takes the session authorization
+app with only a test account's email and OTP (`PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP`; optional `PRIVY_TEST_WALLET_ID`)
+and no app secret. The app's id is public and comes from `test/live/config.json`; `PRIVY_APP_ID` overrides it. It logs in over Privy's REST API as Privy's browser SDK does, takes the session authorization
 key Privy's embedded-wallet iframe holds, and backs the SDK's callbacks with live calls. It never creates a user or a
 wallet: it logs in with Privy's `no-signup` mode and stops if Privy still reports a new user, and the account must
 already have a linked `canton` wallet. Each run opens one Privy session and one session authorization key, and logs
 the session out at the end. It prints no token, key, OTP or signature. Privy rate-limits: space runs out. Exit codes:
-0 all passed, 1 a failure, 2 missing env, 3 a 429 from any Privy call (login, wallet authenticate or `raw_sign`).
+0 all passed, 1 a failure, 2 missing env (the test email or OTP), 3 a 429 from any Privy call (login, wallet authenticate or `raw_sign`).
 
 Privy's side is a headless imitation of Privy's browser SDK and embedded-wallet iframe, not Privy's own browser code.
 The script signs each `raw_sign` request with the session key itself and sends the headers Privy's SDK sends (`Origin:
@@ -191,5 +191,6 @@ Privy's server reads (`wallets().list`, so `verifyPrivyRequest`'s fallback for a
 wallets; `users().get`; `intents().get`), key-quorum intents and Privy counting an approval, policies, webhook delivery,
 key export, server and delegated wallets, and anything on a ledger (`prepareExecute`, onboarding, party listing).
 
-CI's `live-privy-user` job runs it on manual runs only, with the repository secrets `PRIVY_TEST_EMAIL` and
-`PRIVY_TEST_OTP`.
+With `PRIVY_APP_SECRET` also set, it adds a part e: a key quorum of the logged-in user, an intent the user authorizes
+with their access token, and the access token's subject. CI's `live-privy-user` job runs it on manual runs only, in the
+`live-checks` environment ([CONTRIBUTING.md](../CONTRIBUTING.md#live-checks)).

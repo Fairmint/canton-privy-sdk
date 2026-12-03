@@ -148,7 +148,14 @@ class RpcError extends Error {
   ) {
     // The server's message and data are what a browser is sent: no token, signature or secret.
     const data = isRecord(error.data) ? error.data : {};
-    const detail = ["category", "cantonErrorId", "status", "submitted"]
+    const detail = [
+      "category",
+      "backendCode",
+      "reason",
+      "cantonErrorId",
+      "status",
+      "submitted",
+    ]
       .filter((name) => data[name] !== undefined)
       .map((name) => `${name} ${String(data[name])}`)
       .join(", ");
