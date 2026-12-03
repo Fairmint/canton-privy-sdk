@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0
+
 ### Changed: Daml value checks from canton-protocol 0.4.0
 
 - **Contract IDs, amounts and command IDs are checked by `@fairmint/canton-protocol/daml`** (0.4.0) instead of the
