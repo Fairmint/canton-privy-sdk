@@ -25,11 +25,14 @@ import { readPrivyChangeRequest } from "../server/managed/change.js";
  */
 
 /**
- * A public key as Privy returns it, as the SDK's base64 DER SPKI. Privy wraps the base64 with a line break every 64
- * characters (seen live, and in @privy-io/node's examples), which would never equal the key the SDK sent.
+ * A public key as Privy returns it, as the SDK's base64 DER SPKI. Privy answers a key quorum's keys and an intent's key
+ * members as PEM (`-----BEGIN PUBLIC KEY-----`, the base64 wrapped every 64 characters, `-----END PUBLIC KEY-----`;
+ * seen live), which would never equal the key the SDK sent.
  */
 function privyPublicKeyDer(publicKey: string): string {
-  return publicKey.replace(/\s/gu, "");
+  return publicKey
+    .replace(/-----(?:BEGIN|END) PUBLIC KEY-----/gu, "")
+    .replace(/\s/gu, "");
 }
 
 export function readKeyQuorum(

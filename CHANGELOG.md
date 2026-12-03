@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-### Fixed: key approvals counted with Privy's line-wrapped public keys
+### Fixed: key approvals counted with the PEM public keys Privy returns
 
-- **Public keys Privy returns are read without whitespace.** Privy answers a key quorum's `authorization_keys` and an
-  intent's key members with the base64 wrapped every 64 characters (seen live on the dev app), so a key that had
-  signed never equalled the key the SDK sent: `signedAuthorizationPublicKeysDer` and `memberAuthorizationPublicKeysDer`
-  never matched, and organization approvals by key were not counted. They are now the same base64 DER SPKI the SDK
-  sends. The test fake Privy now wraps keys the way Privy does.
+- **Public keys Privy returns are read as base64 DER.** Privy answers a key quorum's `authorization_keys` and an
+  intent's key members as PEM (`-----BEGIN PUBLIC KEY-----`, the base64 wrapped every 64 characters; seen live on the
+  dev app), so a key that had signed never equalled the key the SDK sent: `signedAuthorizationPublicKeysDer` and
+  `memberAuthorizationPublicKeysDer` never matched, and organization approvals by key were not counted. They are now
+  the same base64 DER SPKI the SDK sends. The test fake Privy now answers keys as PEM, as Privy does.
 
 ### Changed: Daml value checks from canton-protocol 0.4.0
 

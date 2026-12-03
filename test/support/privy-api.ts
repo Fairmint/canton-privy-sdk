@@ -19,9 +19,14 @@ import {
 import { fromHex, toHex, type TestKey } from "./index.js";
 import { PRIVY_TOKENS } from "./privy-tokens.js";
 
-/** Privy answers public keys as base64 with a line break every 64 characters (seen live), not as the SDK sent them. */
+/** Privy answers public keys as PEM, the base64 wrapped every 64 characters (seen live), not as the SDK sent them. */
 function privyWrapped(publicKey: string): string {
-  return publicKey.match(/.{1,64}/gu)?.join("\n") ?? publicKey;
+  const lines = publicKey.match(/.{1,64}/gu) ?? [publicKey];
+  return [
+    "-----BEGIN PUBLIC KEY-----",
+    ...lines,
+    "-----END PUBLIC KEY-----",
+  ].join("\n");
 }
 
 /** A key quorum as Privy answers it: its keys wrapped (`privyWrapped`). A test's malformed quorum is answered as is. */
