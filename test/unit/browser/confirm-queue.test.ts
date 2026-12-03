@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   describeCantonPrivySigningIntent,
+  type CantonChoiceDescriber,
   type CantonPrivySigningIntent,
 } from "../../../src/index.js";
 import { createCantonPrivyConfirmQueue } from "../../../src/browser.js";
@@ -213,5 +214,60 @@ describe("createCantonPrivyConfirmQueue", () => {
         await expect(pending).resolves.toBe(true);
       }
     }
+  });
+
+  it("shows an app's own choice with its describer, and as raw JSON without one", async () => {
+    const note = "#example-note:Example.Note:Note";
+    const intent: CantonPrivySigningIntent = {
+      kind: "transaction",
+      partyId: PARTY,
+      commandId: "cmd-1",
+      commands: [
+        {
+          ExerciseCommand: {
+            templateId: note,
+            contractId: `00${"ab".repeat(32)}`,
+            choice: "Note_Give",
+            choiceArgument: { newOwner: "bob" },
+          },
+        },
+      ],
+      disclosedContracts: [],
+      prepared: {
+        expiresAt: "2026-11-24T12:05:00.000Z",
+      } as Extract<
+        CantonPrivySigningIntent,
+        { kind: "transaction" }
+      >["prepared"],
+    };
+    const describer: CantonChoiceDescriber = {
+      templateId: note,
+      choice: "Note_Give",
+      describe: () => ({
+        title: "Give note",
+        description: "Give your note to bob.",
+        buttonText: "Give",
+      }),
+    };
+    const controller = new AbortController();
+    for (const describers of [[describer], undefined]) {
+      const queue = createCantonPrivyConfirmQueue(
+        describers ? { describers } : {},
+      );
+      const pending = queue.confirm(intent, { signal: controller.signal });
+      const open = queue.getSnapshot();
+      const expected = describeCantonPrivySigningIntent(
+        intent,
+        describers ? { describers } : {},
+      );
+      expect(open?.title).toBe(expected.title);
+      expect(open?.title).toBe(describers ? "Give note" : expected.title);
+      if (open) queue.settle(open.id, false);
+      await expect(pending).resolves.toBe(false);
+    }
+    expect(
+      describeCantonPrivySigningIntent(intent, { describers: [describer] })
+        .title,
+    ).not.toBe(describeCantonPrivySigningIntent(intent).title);
   });
 });
