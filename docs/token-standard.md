@@ -9,35 +9,42 @@ For what the backend checks around the policy, see [Signing boundary](signing-bo
 ## Actions
 
 Each action (`CantonTokenAction`, frozen) is one choice, read back from a CIP-0103 command by
-`parseCantonTokenCommand` (canton-protocol's reader, re-exported from the root entry). Its rule is `TOKEN_WALLET_ACTIONS[action]` (`./server`): the template or interface, the
-choice, and an argument check that accepts exactly the shape `@fairmint/canton-node-sdk`'s wallet builds, acting for
-the caller's own party.
+`parseCantonTokenCommand` (canton-protocol's reader, re-exported from the root entry). Its V1 rule is
+`TOKEN_WALLET_ACTIONS[action]` (`./server`): the template or interface, the choice, and an argument check that accepts
+exactly the shape `@fairmint/canton-node-sdk`'s wallet builds, acting for the caller's own party. The four CIP-56
+transfer actions also have a V2 rule (the V2 interface, the same checks adapted to V2's accounts and `actors`), in
+`tokenStandardPack.rules` next to the V1 one.
 
-| Action               | Template or interface (choice)                                            | The rule also checks                                                                                           | Disclosed |
-| -------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------- |
-| `transfer`           | CIP-56 `TransferFactory` (`TransferFactory_Transfer`)                     | The sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh, `executeBefore` sane | Registry  |
-| `transfer.accept`    | CIP-56 `TransferInstruction` (`TransferInstruction_Accept`)               | The argument's shape                                                                                           | Registry  |
-| `transfer.reject`    | CIP-56 `TransferInstruction` (`TransferInstruction_Reject`)               | The argument's shape                                                                                           | Registry  |
-| `transfer.withdraw`  | CIP-56 `TransferInstruction` (`TransferInstruction_Withdraw`)             | The argument's shape                                                                                           | Registry  |
-| `mintOffer.accept`   | DA `MintOffer` (`MintOffer_Accept`)                                       | The argument's shape                                                                                           | Registry  |
-| `mintOffer.reject`   | DA `MintOffer` (`MintOffer_Reject`)                                       | A bounded reason (at most 280 characters)                                                                      | None      |
-| `burn.request`       | DA `AllocationFactory` (`AllocationFactory_RequestBurn`)                  | The holder is the caller; `expectedAdmin` is the instrument's admin; times sane; the app's `burn` policy       | Registry  |
-| `burn.cancel`        | DA `BurnRequest` (`BurnRequest_Cancel`)                                   | The argument's shape                                                                                           | None      |
-| `preapproval.create` | DA `TransferPreapproval` (create)                                         | The receiver is the caller; no active preapproval already covers it (a ledger read; a failed read refuses)     | None      |
-| `preapproval.remove` | DA `TransferPreapproval` (`TransferPreapproval_Withdraw`)                 | The actor is the caller                                                                                        | None      |
-| `lock.release`       | Splice `LockedAmulet` (`LockedAmulet_OwnerExpireLockV2`)                  | The empty argument; the ledger checks the owner and the lock's expiry                                          | None      |
-| `allocation.*`       | CIP-56 allocations (`allocate`, `withdraw`, `execute`): read, no rule yet | Refused: `tokenStandardPolicy({ actions })` throws for them                                                    | -         |
+| Action               | Template or interface (choice)                                | The rule also checks                                                                                                  | Disclosed |
+| -------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------- |
+| `transfer`           | CIP-56 `TransferFactory` (`TransferFactory_Transfer`)         | The sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh, `executeBefore` sane        | Registry  |
+| `transfer` (V2)      | CIP-56 V2 `TransferFactory` (`TransferFactory_Transfer`)      | The sender account's owner is the caller, and the caller is the only actor; `requestedAt` fresh, `executeBefore` sane | Registry  |
+| `transfer.accept`    | CIP-56 `TransferInstruction` (`TransferInstruction_Accept`)   | The argument's shape; V2: the caller is the only actor                                                                | Registry  |
+| `transfer.reject`    | CIP-56 `TransferInstruction` (`TransferInstruction_Reject`)   | The argument's shape; V2: the caller is the only actor                                                                | Registry  |
+| `transfer.withdraw`  | CIP-56 `TransferInstruction` (`TransferInstruction_Withdraw`) | The argument's shape; V2: the caller is the only actor                                                                | Registry  |
+| `mintOffer.accept`   | DA `MintOffer` (`MintOffer_Accept`)                           | The argument's shape                                                                                                  | Registry  |
+| `mintOffer.reject`   | DA `MintOffer` (`MintOffer_Reject`)                           | A bounded reason (at most 280 characters)                                                                             | None      |
+| `burn.request`       | DA `AllocationFactory` (`AllocationFactory_RequestBurn`)      | The holder is the caller; `expectedAdmin` is the instrument's admin; times sane; the app's `burn` policy              | Registry  |
+| `burn.cancel`        | DA `BurnRequest` (`BurnRequest_Cancel`)                       | The argument's shape                                                                                                  | None      |
+| `preapproval.create` | DA `TransferPreapproval` (create)                             | The receiver is the caller; no active preapproval already covers it (a ledger read; a failed read refuses)            | None      |
+| `preapproval.remove` | DA `TransferPreapproval` (`TransferPreapproval_Withdraw`)     | The actor is the caller                                                                                               | None      |
+| `lock.release`       | Splice `LockedAmulet` (`LockedAmulet_OwnerExpireLockV2`)      | The empty argument; the ledger checks the owner and the lock's expiry                                                 | None      |
+| `allocation.*`       | CIP-56 allocations: only with `allocationPack` (below)        | Refused by default; `tokenStandardPolicy({ actions })` throws for them                                                | -         |
 
 The CIP-56 interfaces are the package-name references
 `#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory` and
+`...:TransferInstruction`, and in V2
+`#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferFactory` and
 `...:TransferInstruction`. The DA templates are in `#utility-registry-app-v0:Utility.Registry.App.V0.*`.
 
-**Rules are V1; the reader reads V1 and V2.** The reader is canton-protocol's (owner decision D8): it reads the token
-standard's V1 and V2 commands (`standard: "v1" | "v2"`; V2 with `actors` and account-shaped sender and receiver) and
-the allocations, V1 and V2. The default rules, the organization actions and the built-in descriptions stay V1: each
-rule matches the V1 interface and checks `standard: "v1"`, so a V2 transfer or transfer-instruction answer and every
-allocation are refused by the default policies and shown as raw JSON, unless an app rule
-(`tokenStandardPolicy({ rules })`) allows it. A V2 rule pack and an allocation pack are follow-ups.
+**V1 and V2.** The reader is canton-protocol's (owner decision D8): it reads the token standard's V1 and V2 commands
+(`standard: "v1" | "v2"`; V2 with `actors` and account-shaped sender and receiver) and the allocations, V1 and V2. The
+backend default (`tokenStandardPolicy()`) allows V1 and V2 transfers and transfer-instruction answers (owner decision
+D11). A V2 command acts through its `actors`, so the rule requires `actors` to be exactly the caller: a submission the
+caller signs alone acts for no one else (a V2 transfer whose sender account names another provider that must act
+too is refused). V2 names no `expectedAdmin`. The organization actions stay V1: the CNTN builders build V1, and a V2
+command is never bound to an organization action. The built-in descriptions show V2 (accounts and actors) and the
+allocations.
 
 **Disclosed: Registry** means the rule expects the choice-context templates of Canton Coin's registry and of the DA
 Utility Registry (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`, `./server`). **None** means a
@@ -47,14 +54,17 @@ on `Module:Entity`.
 
 ## Packs and defaults
 
-A `CantonRulePack` (`./server`) is a named, frozen list of actions with their rules from `TOKEN_WALLET_ACTIONS`
-(`{ name, actions, rules }`).
+A `CantonRulePack` (`./server`) is a named, frozen list of actions with their published rules (`{ name, actions,
+rules }`): each action's V1 rule (`TOKEN_WALLET_ACTIONS[action]`), then its V2 rule when it has one.
+`allowChoices(tokenStandardPack.rules)` allows V1 and V2 transfers; `allowChoices(Object.values(TOKEN_WALLET_ACTIONS))`
+stays V1 only.
 
 | Pack                | Actions                                                                                                           |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `tokenStandardPack` | `transfer`, `transfer.accept`, `transfer.reject`, `transfer.withdraw`                                             |
 | `cntnRegistryPack`  | `mintOffer.accept`, `mintOffer.reject`, `burn.request`, `burn.cancel`, `preapproval.create`, `preapproval.remove` |
 | `amuletPack`        | `lock.release`                                                                                                    |
+| `allocationPack`    | `allocation.allocate`, `allocation.withdraw`, `allocation.execute` (opt-in)                                       |
 
 - The backend default (`tokenStandardPolicy()`, used when `policy.commands` is left out) is `DEFAULT_TOKEN_ACTIONS`:
   `tokenStandardPack` + `cntnRegistryPack` + `amuletPack`, in that order (a test asserts it).
@@ -63,8 +73,8 @@ A `CantonRulePack` (`./server`) is a named, frozen list of actions with their ru
   whole list (`packs: [tokenStandardPack]` means transfers only), both together are their union, and neither is
   `DEFAULT_TOKEN_ACTIONS`. Only the SDK's own pack
   objects are accepted: `CantonRulePack` is a branded type, and anything else (a copy, a hand-made pack, a name)
-  throws `INVALID_SIGNING_REQUEST` when the policy is built. An action outside the default list throws the same way.
-  For the app's own commands, use `rules`.
+  throws `INVALID_SIGNING_REQUEST` when the policy is built. An action outside the default list (an allocation among
+  them) throws the same way. For the app's own commands, use `rules`.
 
 <!-- docs-typecheck: prelude
 import { tokenStandardPolicy, tokenStandardPack, cntnRegistryPack } from "@fairmint/canton-privy-sdk/server"; -->
@@ -76,9 +86,34 @@ tokenStandardPolicy({
 });
 ```
 
-Not built yet (follow-ups to D8; the reader already reads the allocations): `allocationPack`
-(`allocation.allocate`/`withdraw`/`execute`, opt-in, D10) and `amuletDevNetTapPack` (`AmuletRules_DevNet_Tap`,
-DevNet only, opt-in).
+Not built yet: `amuletDevNetTapPack` (`AmuletRules_DevNet_Tap`, DevNet only, opt-in).
+
+## Allocations
+
+An allocation locks the sender's holdings for a settlement (delivery versus payment) until its executor settles it, it
+is withdrawn, or its deadline passes. No default allows one (owner decision D10): add `allocationPack`.
+
+<!-- docs-typecheck: prelude
+import { tokenStandardPolicy, tokenStandardPack, cntnRegistryPack, amuletPack, allocationPack } from "@fairmint/canton-privy-sdk/server"; -->
+
+```ts
+// The backend default plus allocations.
+tokenStandardPolicy({
+  packs: [tokenStandardPack, cntnRegistryPack, amuletPack, allocationPack],
+});
+```
+
+| Action                     | Interface (choice)                                           | The rule also checks                                                                                                                                                                                                     | Disclosed |
+| -------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- |
+| `allocation.allocate` (V1) | CIP-56 `AllocationFactory` (`AllocationFactory_Allocate`)    | The transfer leg's sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh; the settlement not requested in the future; `allocateBefore` ahead, `settleBefore` after it, both within a year | Registry  |
+| `allocation.allocate` (V2) | CIP-56 V2 `AllocationFactory` (`AllocationFactory_Allocate`) | The authorizer account's owner is the caller, and the caller is the only actor; at most 16 transfer-leg sides; `requestedAt` fresh; a `settlementDeadline`, ahead and within a year                                      | Registry  |
+| `allocation.withdraw`      | CIP-56 `Allocation` (`Allocation_Withdraw`), V1 and V2       | The argument's shape (the ledger's controller is the sender); V2: the caller is the only actor                                                                                                                           | Registry  |
+| `allocation.execute`       | CIP-56 `Allocation` (`Allocation_ExecuteTransfer`), V1       | The argument's shape (the ledger's controller is the executor). V2 settles through a settlement factory, which no rule allows                                                                                            | Registry  |
+
+Allocation cancels, allocation-instruction withdrawals and allocation requests' accept, reject and withdraw are no
+token action and stay refused, with or without the pack. The backend ends an allocation's prepared operation by its
+deadline (`allocateBefore` for V1, `settlementDeadline` for V2) and before its `requestedAt` turns 24 hours old, as for
+a transfer. The organization actions never include allocations.
 
 ## Burn policy
 
@@ -213,7 +248,10 @@ partly: the command shows as raw JSON.
 Whatever describes it, `describeCantonPrivySigningIntent` shows every value losslessly: hidden characters,
 right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a `Warning` line, and
 nothing is trimmed or cut. `details` opens with an `Action` line. Every token-wallet action shows its amount,
-instrument and admin, the full counterparty, and the memo or burn reference.
+instrument and admin, the full counterparty, and the memo or burn reference. A V2 command also shows each account's
+provider and ID (`Default account` for the owner's default, any other ID quoted) and its `Actors`. An allocation shows
+its settlement (executor or executors, settlement ID and contract, deadlines) and each transfer leg (sender, receiver,
+amount, instrument); a V2 allocation with more than 16 leg sides is too large to approve.
 
 ## Fetching a registry's choice context
 

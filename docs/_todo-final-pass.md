@@ -36,10 +36,14 @@ the docs say so; each needs its doc line updated when it lands:
 
 - [x] `buildCntnRegistryCommand` (D9): canton-protocol 0.6.0's `./token-standard` builder, which the root entry
       wraps (its `INVALID_INPUT` as `INVALID_SIGNING_REQUEST`); `integration-guide.md` and `token-standard.md` name it.
-- [ ] Token standard **V2** rules (D8): the reader (canton-protocol 0.6.0) reads V2 and allocations; the rules, the
-      organization actions and the describers stay V1. `supported-versions.md` lists V1; add V2 with its rule pack.
-- [ ] `amuletDevNetTapPack` and `allocationPack` (D10): not built. `supported-versions.md` (Amulet row) and
-      `mainnet-checklist.md` (funding row) say the tap is not allowed.
+- [x] Token standard **V2** rules (D8, D11): the default policy (`tokenStandardPack`) allows V1 and V2 transfers and
+      transfer-instruction answers, and the describers show V2 (accounts, actors) and allocations;
+      `supported-versions.md` lists V1 and V2. The organization actions stay V1 (the CNTN builders build V1).
+- [x] `allocationPack` (D10): opt-in, `token-standard.md` ("Allocations"). Its rules expect the same registry
+      disclosures as the transfers (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`); not yet checked
+      against a registry's allocation choice context on DevNet.
+- [ ] `amuletDevNetTapPack`: not built. `supported-versions.md` (Amulet row) and `mainnet-checklist.md` (funding row)
+      say the tap is not allowed.
 - [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.1 still verifies with `crypto.subtle`, so
       `installCantonPrivyExpoCrypto` keeps its Ed25519 half and `@noble/curves` stays a peer. When canton-protocol
       ships the `@noble/curves` path, drop both and the `@noble/curves` row of `supported-versions.md`.

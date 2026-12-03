@@ -35,6 +35,13 @@ export const DEFAULT_TOKEN_ACTIONS = Object.freeze([
 ] as const satisfies readonly CantonTokenAction[]);
 
 /**
+ * The most transfer-leg sides one V2 allocation (`allocation.allocate`) may fund or receive for the allocation pack's
+ * rule, and the most the approval prompt describes leg by leg (a larger one is too large to approve). Internal: not
+ * re-exported by an entry point.
+ */
+export const MAX_ALLOCATION_LEG_SIDES = 16;
+
+/**
  * Builds the one command of a CNTN token action, as node-sdk 0.0.301 builds it, ready to pass as an organization
  * proposal's `submission` (or to any CIP-0103 `prepareExecute`): `@fairmint/canton-protocol/token-standard`'s
  * builder. Pure: the app fetches the registry's choice context and passes the time (`requestedAt`) itself. A malformed

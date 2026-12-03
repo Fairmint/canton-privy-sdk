@@ -1,8 +1,13 @@
 /** The approval prompt's description of a token-wallet command. */
 
-import type {
-  CantonInstrumentId,
-  CantonTokenCommand,
+import type { CantonTokenAccount } from "@fairmint/canton-protocol/token-standard";
+
+import { CantonPrivyError } from "./errors.js";
+import {
+  MAX_ALLOCATION_LEG_SIDES,
+  type CantonInstrumentId,
+  type CantonTokenCommand,
+  type CantonTokenCommandOf,
 } from "./token-actions.js";
 import type { Show } from "./intent-text.js";
 import {
@@ -29,10 +34,10 @@ export function describeTokenWalletCommand(
   const party = (value: string) => (value === partyId ? "you" : show(value));
   switch (command.action) {
     case "transfer": {
-      // The factory checks the admin it is asked to expect; one that is not the instrument's is shown raw, and so is a
-      // transfer in another version of the standard.
+      // A V1 factory checks the admin it is asked to expect; one that is not the instrument's is shown raw. V2 names no
+      // expected admin: its accounts and actors are shown instead.
       if (
-        command.standard !== "v1" ||
+        command.standard === "v1" &&
         command.expectedAdmin !== command.instrumentId.admin
       ) {
         return null;
@@ -52,7 +57,10 @@ export function describeTokenWalletCommand(
           { label: "Amount", value: show(command.amount) },
           ...instrumentLines(show, command.instrumentId),
           { label: "From", value: party(command.sender) },
+          ...accountLines(show, "From", command.senderAccount),
           { label: "To", value: party(command.receiver) },
+          ...accountLines(show, "To", command.receiverAccount),
+          ...actorLines(party, command.actors),
           ...(command.memo !== undefined
             ? [{ label: "Memo", value: show(command.memo) }]
             : []),
@@ -70,8 +78,6 @@ export function describeTokenWalletCommand(
     case "transfer.accept":
     case "transfer.reject":
     case "transfer.withdraw": {
-      // A transfer offer of another version of the standard is shown raw.
-      if (command.standard !== "v1") return null;
       const verb =
         command.action === "transfer.accept"
           ? "Accept"
@@ -112,10 +118,12 @@ export function describeTokenWalletCommand(
                 ? [{ label: "Memo", value: show(offer.memo) }]
                 : []),
               { label: "Offer", value: show(command.contractId) },
+              ...actorLines(party, command.actors),
               ...contextLines(show, command.choiceContext),
             ]
           : [
               { label: "Offer", value: show(command.contractId) },
+              ...actorLines(party, command.actors),
               ...contextLines(show, command.choiceContext),
             ],
       };
@@ -266,11 +274,211 @@ export function describeTokenWalletCommand(
       };
     }
     case "allocation.allocate":
+      return command.standard === "v1"
+        ? describeAllocateV1(command, partyId, show)
+        : describeAllocateV2(command, partyId, show);
     case "allocation.withdraw":
+      return {
+        title: "Withdraw allocation",
+        summary:
+          "Withdraw your allocation from its settlement; the locked tokens come back to you.",
+        buttonText: "Withdraw",
+        details: [
+          { label: "Allocation", value: show(command.contractId) },
+          ...actorLines(party, command.actors),
+          ...contextLines(show, command.choiceContext),
+        ],
+      };
     case "allocation.execute":
-      // No describer yet: the raw command is shown.
-      return null;
+      return {
+        title: "Execute allocation",
+        summary:
+          "Settle this allocation as its executor: its tokens move from the sender to the receiver.",
+        buttonText: "Execute",
+        details: [
+          { label: "Allocation", value: show(command.contractId) },
+          ...contextLines(show, command.choiceContext),
+        ],
+      };
   }
+}
+
+type AllocateV1 = Extract<
+  CantonTokenCommandOf<"allocation.allocate">,
+  { readonly standard: "v1" }
+>;
+type AllocateV2 = Extract<
+  CantonTokenCommandOf<"allocation.allocate">,
+  { readonly standard: "v2" }
+>;
+
+/** A V1 allocation: one transfer leg, its settlement and deadlines. Shown raw when the factory expects another admin. */
+function describeAllocateV1(
+  command: AllocateV1,
+  partyId: string,
+  show: Show,
+): DescribedCommand | null {
+  const { settlement, transferLeg: leg } = command;
+  if (command.expectedAdmin !== leg.instrumentId.admin) return null;
+  const party = (value: string) => (value === partyId ? "you" : show(value));
+  const mine = leg.sender === partyId;
+  return {
+    title: mine ? "Allocate tokens" : "Allocate another party's tokens",
+    summary: `Lock ${amountOf(show, leg.amount, leg.instrumentId)}${mine ? "" : ` of ${party(leg.sender)}`} for a settlement: its executor ${party(settlement.executor)} can send it to ${party(leg.receiver)} until ${show(settlement.settleBefore)}.`,
+    buttonText: "Allocate",
+    details: [
+      { label: "Amount", value: show(leg.amount) },
+      ...instrumentLines(show, leg.instrumentId),
+      { label: "From", value: party(leg.sender) },
+      { label: "To", value: party(leg.receiver) },
+      { label: "Executor", value: party(settlement.executor) },
+      ...settlementLines(show, settlement.settlementRef),
+      { label: "Transfer leg", value: show(command.transferLegId) },
+      {
+        label: "Settlement requested at",
+        value: show(settlement.requestedAt),
+      },
+      { label: "Allocate before", value: show(settlement.allocateBefore) },
+      { label: "Settle before", value: show(settlement.settleBefore) },
+      { label: "Requested at", value: show(command.requestedAt) },
+      { label: "Factory", value: show(command.factoryId) },
+      {
+        label: "Input holdings",
+        value: show(command.inputHoldingCids.join(", ")),
+      },
+      ...contextLines(show, command.choiceContext),
+    ],
+  };
+}
+
+/**
+ * A V2 allocation: the authorizer's account, each transfer leg side it funds or receives, the settlement and its
+ * deadline. More than {@link MAX_ALLOCATION_LEG_SIDES} leg sides is too large to approve.
+ */
+function describeAllocateV2(
+  command: AllocateV2,
+  partyId: string,
+  show: Show,
+): DescribedCommand {
+  const { settlement, allocation } = command;
+  const sides = allocation.transferLegSides;
+  if (sides.length > MAX_ALLOCATION_LEG_SIDES) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The allocation has too many transfer legs to show in full, so it cannot be approved.",
+    );
+  }
+  const party = (value: string) => (value === partyId ? "you" : show(value));
+  const mine = allocation.authorizer.owner === partyId;
+  const legs =
+    sides.length === 1
+      ? "1 transfer leg"
+      : `${String(sides.length)} transfer legs`;
+  const funding = Object.entries(allocation.nextIterationFunding ?? {});
+  return {
+    title: mine ? "Allocate tokens" : "Allocate another party's tokens",
+    summary: `Allocate ${mine ? "your" : `${party(allocation.authorizer.owner)}'s`} tokens to a settlement: ${legs} (listed below), settled by ${settlement.executors.map(party).join(", ")}.`,
+    buttonText: "Allocate",
+    details: [
+      { label: "Authorizer", value: party(allocation.authorizer.owner) },
+      ...accountLines(show, "Authorizer", allocation.authorizer),
+      ...actorLines(party, command.actors),
+      { label: "Instrument admin", value: show(allocation.admin) },
+      ...sides.flatMap((side, index) => {
+        const leg = `Leg ${String(index + 1)}`;
+        const sends = side.side === "SenderSide";
+        return [
+          {
+            label: leg,
+            value: sends
+              ? "The authorizer sends to the counterparty"
+              : "The authorizer receives from the counterparty",
+          },
+          { label: `${leg} amount`, value: show(side.amount) },
+          {
+            label: `${leg} instrument`,
+            value: show(side.instrumentId, { ascii: true }),
+          },
+          { label: `${leg} counterparty`, value: party(side.otherside.owner) },
+          ...accountLines(show, `${leg} counterparty`, side.otherside),
+          { label: `${leg} ID`, value: show(side.transferLegId) },
+        ];
+      }),
+      {
+        label: "Executors",
+        value: settlement.executors.map(party).join(", "),
+      },
+      ...settlementLines(show, settlement),
+      {
+        label: "Settlement deadline",
+        value:
+          allocation.settlementDeadline === null
+            ? "None"
+            : show(allocation.settlementDeadline),
+      },
+      ...funding.map(([instrumentId, amount], index) => ({
+        label: `Next iteration funding ${String(index + 1)}`,
+        value: `${show(amount)} of instrument ${show(instrumentId, { quote: true, ascii: true })}`,
+      })),
+      { label: "Committed", value: allocation.committed ? "Yes" : "No" },
+      { label: "Requested at", value: show(command.requestedAt) },
+      { label: "Factory", value: show(command.factoryId) },
+      {
+        label: "Input holdings",
+        value: show(command.inputHoldingCids.join(", ")),
+      },
+      ...contextLines(show, command.choiceContext),
+    ],
+  };
+}
+
+/** A settlement's reference: its ID (quoted, so it never reads as more text) and its contract, when it names one. */
+function settlementLines(
+  show: Show,
+  reference: { readonly id: string; readonly cid: string | null },
+): CantonPrivyApprovalDetail[] {
+  return [
+    { label: "Settlement", value: show(reference.id, { quote: true }) },
+    ...(reference.cid !== null
+      ? [{ label: "Settlement contract", value: show(reference.cid) }]
+      : []),
+  ];
+}
+
+/**
+ * A V2 account's provider and ID, after the line naming its owner (none for V1, which has no accounts). The default
+ * account (ID `""`) reads `Default account`, unquoted; any other ID is quoted, so no ID reads as the default.
+ */
+function accountLines(
+  show: Show,
+  label: string,
+  account: CantonTokenAccount | undefined,
+): CantonPrivyApprovalDetail[] {
+  if (account === undefined) return [];
+  return [
+    {
+      label: `${label} provider`,
+      value: account.provider === null ? "None" : show(account.provider),
+    },
+    {
+      label: `${label} account`,
+      value:
+        account.id === ""
+          ? "Default account"
+          : show(account.id, { quote: true, ascii: true }),
+    },
+  ];
+}
+
+/** A V2 choice's actors, each in full (`you` for the signer); none for V1. */
+function actorLines(
+  party: (value: string) => string,
+  actors: readonly string[] | undefined,
+): CantonPrivyApprovalDetail[] {
+  return actors === undefined
+    ? []
+    : [{ label: "Actors", value: actors.map(party).join(", ") }];
 }
 
 function amountOf(

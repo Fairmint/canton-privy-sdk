@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Changed: the default token rules accept CIP-56 V2; `allocationPack` for allocations
+
+- **Behaviour change: `tokenStandardPolicy()` (the backend default) now allows CIP-56 V2 transfers and V2
+  transfer-instruction accept, reject and withdraw** (owner decision D11), next to V1. `tokenStandardPack.rules` holds
+  each action's V1 rule, then its V2 rule. The V2 rules check what the V1 rules do, adapted to V2: a transfer's sender
+  account is the caller's and the caller is its only actor, with `requestedAt` fresh and `executeBefore` ahead within
+  a year; an answer's only actor is the caller. They expect the same registry disclosures as V1.
+  `tokenStandardPolicy({ actions: ["transfer"] })` and `packs: [tokenStandardPack]` include V2 too. To keep V1 only,
+  refuse `action.standard === "v2"` in `authorize`, or use `allowChoices(Object.values(TOKEN_WALLET_ACTIONS))`, which
+  stays V1.
+- **`allocationPack`** (`./server`, new export; owner decision D10): opt-in rules for `allocation.allocate` (V1 and
+  V2), `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1). Allocating needs the caller to be the V1 leg's
+  sender, or the V2 authorizer account's owner and only actor; at most 16 V2 leg sides; `requestedAt` fresh; V1
+  `allocateBefore` ahead and `settleBefore` after it, V2 a `settlementDeadline` ahead, all within a year. No default
+  includes it, and `tokenStandardPolicy({ actions })` still throws for an allocation. Allocation cancels,
+  allocation-instruction withdrawals and allocation requests stay refused.
+- **The backend bounds an allocation's operation** by its `allocateBefore` (V1) or `settlementDeadline` (V2) and ends
+  it before its `requestedAt` turns 24 hours old, as for a transfer; the refusals name the field ("The command's
+  allocateBefore leaves no time to sign or approve it.", "The allocation's requestedAt is too old to sign or approve
+  it.").
+- **`describeCantonPrivySigningIntent` describes V2 transfers, V2 transfer-instruction answers and allocations**
+  (were raw JSON): each V2 account's provider and ID, the `Actors`, and an allocation's settlement, deadlines and legs.
+  A V2 allocation with more than 16 leg sides is too large to approve.
+- The organization actions, `bindingMatches` and the organization's wallet policy stay V1.
+
 ### Added: hashing scheme V4, with every external call shown before signing
 
 - **`hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"`** (Canton 3.6, a synchronizer on protocol version 36 or later)
@@ -63,10 +88,10 @@
   `.withdraw` now carry `standard: "v1" | "v2"` (and V2 `actors`), a V2 `transfer` carries `actors`, `senderAccount`
   and `receiverAccount`, and `allocation.allocate`, `.withdraw` and `.execute` carry every argument they sign. A
   `switch` over `CantonTokenCommand` may need these cases. Times are also checked as calendar dates.
-- **The defaults stay V1.** The default rules, the organization actions and the built-in descriptions accept only V1:
-  a V2 transfer or transfer-instruction answer and every allocation are refused by `tokenStandardPolicy()` and the
-  organization default, and shown as raw JSON, unless an app rule (`tokenStandardPolicy({ rules })`) allows it. The
-  backend now also ends a V2 transfer's operation before its `requestedAt` turns 24 hours old, as for V1.
+- **The organization actions stay V1.** A V2 transfer or transfer-instruction answer and every allocation are refused by
+  the organization default. (The backend default now allows V2 transfers and answers, and `allocationPack` the
+  allocations: see "Changed: the default token rules accept CIP-56 V2" above.) The backend also ends a V2 transfer's
+  operation before its `requestedAt` turns 24 hours old, as for V1.
 - **An organization's raw submission refuses more token commands.** A raw transaction proposal (`propose` with no
   `action`) is refused for any command that names a CIP-56 V1 or V2 transfer or allocation interface, a DA Utility
   Registry template or Splice's `LockedAmulet` (or one of their choices) in a form the reader does not read

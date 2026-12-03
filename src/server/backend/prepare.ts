@@ -202,22 +202,30 @@ export async function prepare<TAuth>(
   const preparedAtMs = now();
   let notAfterMs = preparedAtMs + lifetimeMs;
   let boundByExecuteBefore = false;
+  // The deadline field that bound the lifetime, named in the refusal ("executeBefore" for a transfer or burn request).
+  let deadlineField = "executeBefore";
   for (const action of actions) {
-    if (action?.action !== "transfer" && action?.action !== "burn.request") {
-      continue;
-    }
-    const deadline = Date.parse(action.executeBefore);
+    const bound = deadlineOf(action);
+    if (bound === null) continue;
+    const deadline = Date.parse(bound.at);
     if (Number.isFinite(deadline) && deadline <= notAfterMs) {
       notAfterMs = deadline;
       boundByExecuteBefore = true;
+      deadlineField = bound.field;
     }
   }
-  // Splice 0.10.x refuses a transfer whose requestedAt is over 24 hours old when the ledger processes it, and
-  // a wallet stamps requestedAt when it builds the command, before the approval window opens: the operation must
-  // expire safely before then.
+  // Splice 0.10.x refuses a transfer or allocation whose requestedAt is over 24 hours old when the ledger processes
+  // it, and a wallet stamps requestedAt when it builds the command, before the approval window opens: the operation
+  // must expire safely before then.
   let boundByRequestedAt = false;
+  let requestedAtOf = "transfer";
   for (const action of actions) {
-    if (action?.action !== "transfer") continue;
+    if (
+      action?.action !== "transfer" &&
+      action?.action !== "allocation.allocate"
+    ) {
+      continue;
+    }
     const requestedAtDeadline =
       Date.parse(action.requestedAt) +
       SPLICE_REQUESTED_AT_MAX_AGE_MS -
@@ -229,6 +237,7 @@ export async function prepare<TAuth>(
       notAfterMs = requestedAtDeadline;
       boundByRequestedAt = true;
       boundByExecuteBefore = false;
+      requestedAtOf = action.action === "transfer" ? "transfer" : "allocation";
     }
   }
   // The issuer's own floor: an operation must stay signable for at least a second. The default token-wallet policy
@@ -237,8 +246,8 @@ export async function prepare<TAuth>(
     throw fail(
       CODES.invalidParams,
       boundByRequestedAt
-        ? "The transfer's requestedAt is too old to sign or approve it."
-        : "The command's executeBefore leaves no time to sign or approve it.",
+        ? `The ${requestedAtOf}'s requestedAt is too old to sign or approve it.`
+        : `The command's ${deadlineField} leaves no time to sign or approve it.`,
       { submitted: false },
     );
   }
@@ -437,13 +446,13 @@ export async function prepare<TAuth>(
       throw boundByRequestedAt && times.notAfterMs === notAfterMs
         ? fail(
             CODES.invalidParams,
-            "The transfer's requestedAt leaves no time to approve it.",
+            `The ${requestedAtOf}'s requestedAt leaves no time to approve it.`,
             { submitted: false },
           )
         : boundByExecuteBefore && times.notAfterMs === notAfterMs
           ? fail(
               CODES.invalidParams,
-              "The command's executeBefore leaves no time to approve it.",
+              `The command's ${deadlineField} leaves no time to approve it.`,
               { submitted: false },
             )
           : fail(
@@ -696,4 +705,33 @@ export async function defaultSynchronizer<TAuth>(
   }
   synchronizerCache.set(cacheKey, { id: unique[0], at });
   return unique[0];
+}
+
+/**
+ * The deadline that bounds an operation's lifetime, with the field it comes from: a transfer's or burn request's
+ * `executeBefore`, a V1 allocation's `allocateBefore`, a V2 allocation's `settlementDeadline` (when it has one).
+ */
+function deadlineOf(
+  action: CantonTokenCommand | null,
+): { readonly at: string; readonly field: string } | null {
+  switch (action?.action) {
+    case "transfer":
+    case "burn.request":
+      return { at: action.executeBefore, field: "executeBefore" };
+    case "allocation.allocate":
+      if (action.standard === "v1") {
+        return {
+          at: action.settlement.allocateBefore,
+          field: "allocateBefore",
+        };
+      }
+      return action.allocation.settlementDeadline === null
+        ? null
+        : {
+            at: action.allocation.settlementDeadline,
+            field: "settlementDeadline",
+          };
+    default:
+      return null;
+  }
 }
