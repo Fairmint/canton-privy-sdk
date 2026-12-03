@@ -166,6 +166,8 @@ export function cantonPrivyOrganizationTokenActions<
     command: CantonTokenCommand | null,
   ): Promise<boolean> => {
     if (command === null) return false;
+    // Organization actions are V1 token-standard commands, as in `bindingMatches`: a V2 answer is never allowed.
+    if ("standard" in command && command.standard !== "v1") return false;
     const rule = table.get(
       command.action as CantonPrivyOrganizationTokenAction,
     );
