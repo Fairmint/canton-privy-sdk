@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 /**
- * Live checks of the user-wallet paths against Privy's DEV app, headless: no browser, no app secret. It logs a Privy
+ * Live checks of the user-wallet paths against the SDK's Privy dev app, headless: no browser. It logs a Privy
  * test account in by email OTP over Privy's REST API (what Privy's browser SDK does), takes the session authorization
  * key Privy's embedded-wallet iframe would hold, and drives this package's REAL code (the built `dist/`) with callbacks
  * backed by those live calls:
  *
  *   npm run build
- *   PRIVY_TEST_EMAIL=... PRIVY_TEST_OTP=... npm run live:privy-user
+ *   PRIVY_APP_ID=... PRIVY_TEST_EMAIL=... PRIVY_TEST_OTP=... npm run live:privy-user
  *
- * Optional: PRIVY_APP_ID (the dev app otherwise), PRIVY_TEST_WALLET_ID (the linked `canton` wallet to use; default the
- * first). It never creates a user or a wallet: it logs in with Privy's `no-signup` mode, stops if Privy still reports a
+ * Required: PRIVY_APP_ID (the app's id, public: no default), PRIVY_TEST_EMAIL, PRIVY_TEST_OTP. Optional:
+ * PRIVY_APP_SECRET (adds part e: the checks that need the logged-in user's access token AND the app, see below),
+ * PRIVY_API_URL (part e only), PRIVY_TEST_WALLET_ID (the linked `canton` wallet to use; default the first). Parts a to d
+ * need no app secret. The login never creates a user or a wallet: it logs in with Privy's `no-signup` mode, stops if Privy still reports a
  * new user, and the account must already have a linked Privy `canton` embedded wallet. Each run opens one Privy session
  * and one session authorization key, and logs the session out at the end. Privy rate-limits (429): space runs out. Exit
  * codes: 0 all passed, 1 a failure, 2 missing env, 3 a 429 from any Privy call.
@@ -39,6 +41,12 @@
  *      payloadBase64, and the result, signed here with the live session key, verifies over that payload. It does not
  *      prove Privy's useAuthorizationSignature signs the same bytes. A request for another hash is refused before
  *      anything is signed.
+ *   e) (with PRIVY_APP_SECRET) The caller's access token against a live quorum wallet: a 1-of-1 key quorum of the
+ *      logged-in user owns a canton wallet; a raw-sign intent authorized with the user's access token executes and its
+ *      signature verifies under the wallet key; a second intent is rejected (the reject sends a JSON body: Privy answers
+ *      415 without one) and reads back rejected; and the user Privy counts as the approver is exactly the token's
+ *      subject (`verifyUserJwt`), the logged-in user. Makes a key quorum, a policy and a wallet on the app, named
+ *      `cpsdk-live-*-<run id>` (Privy cannot delete them); the throwaway authorization key is made for the run.
  */
 import crypto from "node:crypto";
 
@@ -49,7 +57,9 @@ import * as browser from "../dist/browser.js";
 import * as privyNode from "../dist/privy-node.js";
 import { computeTopologyMultiHash } from "@fairmint/canton-protocol/topology";
 
-const APP_ID = process.env.PRIVY_APP_ID?.trim() || "clge6cxv5001ajy08n329vdx7";
+// The Privy app is the caller's choice (the SDK's own dev app): there is no default, so a run never logs in to another
+// project's app by accident. `required` exits 2 with a message when it is unset.
+const APP_ID = required("PRIVY_APP_ID");
 const AUTH = "https://auth.privy.io";
 // Privy's own embedded-wallet origin: the wallet routes refuse other origins (invalid_origin) on the dev app.
 const WALLET_ORIGIN = "https://auth.privy.io";
@@ -947,6 +957,177 @@ function expiredForeignJwt(jwt) {
     "d. not checked",
     "verifyCantonPrivyOrganizationTicket needs a server ticket; Privy's own generateAuthorizationSignature and Privy counting the approval need a browser, a key-quorum wallet and the app secret",
   );
+}
+
+// ---- e) The caller's access token against a live quorum wallet (needs the app secret) ----
+const APP_SECRET = process.env.PRIVY_APP_SECRET?.trim();
+if (!APP_SECRET) {
+  info("e. skipped", "PRIVY_APP_SECRET is not set");
+} else {
+  const run = crypto.randomBytes(4).toString("hex");
+  const nameOf = (check) => `cpsdk-live-${check}-${run}`;
+  const fixedHash = (label) =>
+    crypto.createHash("sha256").update(`cpsdk-live-${label}`).digest("hex");
+  const verifiesUnderWallet = (publicKeyDer, hashHex, signatureHex) => {
+    try {
+      return crypto.verify(
+        null,
+        Buffer.from(hashHex.replace(/^0x/u, ""), "hex"),
+        crypto.createPublicKey({
+          key: Buffer.from(publicKeyDer, "base64"),
+          format: "der",
+          type: "spki",
+        }),
+        Buffer.from(signatureHex.replace(/^0x/u, ""), "hex"),
+      );
+    } catch {
+      return false;
+    }
+  };
+  /** Users who signed the intent, canonical, over every approval entry. */
+  const signedUsers = (intent) => [
+    ...new Set(
+      (intent.approvals ?? []).flatMap((approval) =>
+        approval.signedUserIds.map(canonicalPrivyUserId),
+      ),
+    ),
+  ];
+  /** Notes a Privy 429 (the run then exits 3) and returns the SDK error code with Privy's status: never the message. */
+  const failed = (error) => {
+    if (error?.safeContext?.privyStatus === 429) rawSignRateLimited = true;
+    const status = error?.safeContext?.privyStatus;
+    return `${codeOf(error)}${typeof status === "number" ? ` (Privy HTTP ${String(status)})` : ""}`;
+  };
+  const appClient = new PrivyClient({
+    appId: APP_ID,
+    appSecret: APP_SECRET,
+    ...(process.env.PRIVY_API_URL ? { apiUrl: process.env.PRIVY_API_URL } : {}),
+    // Privy's debug logs print the authorization-signature header.
+    logLevel: "off",
+  });
+  // The adapter needs the app's key even for a quorum's wallet: a throwaway one, never a quorum member here.
+  const runKey = crypto
+    .generateKeyPairSync("ec", { namedCurve: "P-256" })
+    .privateKey.export({ format: "der", type: "pkcs8" })
+    .toString("base64");
+  const quorumAdapter = privyNode.privyServerWallets(appClient, {
+    authorizationKey: runKey,
+    appId: APP_ID,
+  });
+
+  let setup;
+  try {
+    const quorum = await privyNode.createPrivyKeyQuorum({
+      client: appClient,
+      userIds: [userId],
+      threshold: 1,
+      displayName: nameOf("caller"),
+    });
+    const { policyId } = await privyNode.createPrivyCantonPolicy({
+      client: appClient,
+      name: nameOf("caller"),
+      owner: { keyQuorumId: quorum.keyQuorumId },
+    });
+    const wallet = await quorumAdapter.createKeyQuorumWallet({
+      externalId: nameOf("caller"),
+      displayName: `cpsdk-live-caller`,
+      ownerKeyQuorumId: quorum.keyQuorumId,
+      additionalSignerIds: [],
+      policyIds: [policyId],
+      idempotencyKey: crypto.randomUUID(),
+    });
+    setup = { wallet };
+    result(
+      "e. a 1-of-1 key quorum of the caller owns a new canton wallet",
+      wallet.ownerKeyQuorum?.keyQuorumId === quorum.keyQuorumId &&
+        wallet.ownerKeyQuorum.threshold === 1 &&
+        wallet.ownerKeyQuorum.userIds.length === 1,
+      `quorum ${quorum.keyQuorumId}, wallet ${wallet.walletId}`,
+    );
+  } catch (error) {
+    result(
+      "e. a 1-of-1 key quorum of the caller owns a new canton wallet",
+      false,
+      failed(error),
+    );
+  }
+
+  if (setup) {
+    const { wallet } = setup;
+    const open = (label) =>
+      quorumAdapter.createRawSignIntent({
+        walletId: wallet.walletId,
+        payloadHex: fixedHash(label),
+        expiresAtMs: Date.now() + 10 * 60_000,
+        idempotencyKey: crypto.randomUUID(),
+      });
+
+    // Authorize with the access token (what `approve(ticket, { userId, jwt })` relays once the SDK verified it).
+    try {
+      const subject = (await quorumAdapter.verifyUserJwt({ jwt: accessToken }))
+        .userId;
+      const created = await open("approve");
+      const before = signedUsers(created);
+      const authorized = await quorumAdapter.authorizeIntent({
+        intentId: created.intentId,
+        userJwt: accessToken,
+      });
+      const read =
+        authorized.status === "executed"
+          ? authorized
+          : await quorumAdapter.getIntent({ intentId: created.intentId });
+      const signatureHex =
+        read.intentType === "RAW_SIGN" ? (read.signatureHex ?? null) : null;
+      result(
+        "e. an intent authorized with the caller's access token executes and signs",
+        read.status === "executed" &&
+          signatureHex !== null &&
+          verifiesUnderWallet(
+            wallet.publicKeyDer,
+            fixedHash("approve"),
+            signatureHex,
+          ),
+        `status ${read.status}, signature present ${String(signatureHex !== null)}`,
+      );
+      const counted = signedUsers(authorized).filter(
+        (user) => !before.includes(user),
+      );
+      result(
+        "e. the member Privy counts is the access token's subject, the logged-in user",
+        canonicalPrivyUserId(subject) === canonicalUser &&
+          counted.length === 1 &&
+          counted[0] === canonicalUser,
+        `subject is the caller ${String(canonicalPrivyUserId(subject) === canonicalUser)}, counted ${String(counted.length)}, counted is the caller ${String(counted[0] === canonicalUser)}`,
+      );
+    } catch (error) {
+      result(
+        "e. an intent authorized with the caller's access token executes and signs",
+        false,
+        failed(error),
+      );
+    }
+
+    // Reject: the adapter sends a JSON body (Privy answers 415 without one).
+    try {
+      const created = await open("reject");
+      await quorumAdapter.rejectIntent({ intentId: created.intentId });
+      const read = await quorumAdapter.getIntent({
+        intentId: created.intentId,
+      });
+      const raw = await appClient.intents().get(created.intentId);
+      result(
+        "e. a second intent is rejected and reads back rejected",
+        read.status === "rejected" && raw.status === "rejected",
+        `adapter ${read.status}, Privy ${String(raw.status)}`,
+      );
+    } catch (error) {
+      result(
+        "e. a second intent is rejected and reads back rejected",
+        false,
+        failed(error),
+      );
+    }
+  }
 }
 
 await logout();
