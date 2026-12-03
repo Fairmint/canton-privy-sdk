@@ -10,6 +10,12 @@
   are positive Daml `Numeric 10` values (`parseNumeric`), now also in Daml-LF's `100.` form. Command IDs are Daml-LF
   `LedgerString`s with no leading or trailing space, as before.
 
+### Fixed: a policy refusal of a key export without Privy's code
+
+- **`exportPrivyCantonKey` takes a bare HTTP 400 on the export as `PRIVY_POLICY_DENIED`** (`safeContext.privyStatus`
+  400), as `rawSign` does: Privy refuses canton policy violations with a 400 that may carry no `policy_violation` code,
+  which was `PRIVY_UNAVAILABLE` before. Nothing was exported, and the error is not retryable.
+
 ### Fixed: a user's canton wallet is created owned by the user
 
 - **`pregenerateCantonPrivyUserWallet` creates the canton wallet with `wallets().create({ chain_type: "canton", owner:

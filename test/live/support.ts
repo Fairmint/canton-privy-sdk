@@ -6,19 +6,28 @@
  * variable PRIVY_APP_ID overrides it, to point a local run at another dev app. Secrets are environment-only:
  * PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the app's P-256 authorization key, base64 PKCS#8) enable the checks;
  * PRIVY_WEBHOOK_SECRET adds the configured-secret webhook check; PRIVY_API_URL points at another Privy API. Use a Privy
- * app made for these checks, never production: Privy cannot delete what they create.
+ * app made for these checks, never production: Privy cannot delete what they create. Policies (which Privy caps per
+ * app) are therefore shared across runs, by fixed name and owned by the app's key (`sharedPolicy`, `allowOnlyPolicy`);
+ * wallets, users and key quorums are per run.
  *
- * Nothing here prints a secret, a key, a token or a Privy error body. Assert on SDK error codes and statuses only.
+ * Nothing here prints a secret, a key, a token or a Privy error body. Assert on SDK error codes and statuses only, and
+ * run any direct `PrivyClient` call through `privyCall`.
  */
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { PrivyClient } from "@privy-io/node";
+import type { PolicyCreateParams } from "@privy-io/node/resources";
 
 import {
   createPrivyCantonPolicy,
+  privyNodeAuthorizationKey,
   privyServerWallets,
 } from "../../src/privy-node.js";
+import {
+  privyErrorCode,
+  privyErrorStatus,
+} from "../../src/privy-node/records.js";
 
 /** The checked-in public configuration (`config.json`): never a secret. */
 const config = JSON.parse(
@@ -30,6 +39,9 @@ export const APP_ID =
 export const APP_SECRET = process.env["PRIVY_APP_SECRET"] ?? "";
 export const AUTHORIZATION_KEY = process.env["PRIVY_AUTHORIZATION_KEY"] ?? "";
 export const WEBHOOK_SECRET = process.env["PRIVY_WEBHOOK_SECRET"] ?? "";
+/** PRIVY_API_URL when set: the client's `apiUrl`, and the URL an export signs over (`exportPrivyCantonKey`'s `apiUrl`). */
+export const API_URL: string | undefined =
+  process.env["PRIVY_API_URL"]?.trim() || undefined;
 export const live =
   APP_ID !== "" && APP_SECRET !== "" && AUTHORIZATION_KEY !== "";
 
@@ -50,9 +62,7 @@ export function liveClient(): PrivyClient {
   return new PrivyClient({
     appId: APP_ID,
     appSecret: APP_SECRET,
-    ...(process.env["PRIVY_API_URL"]
-      ? { apiUrl: process.env["PRIVY_API_URL"] }
-      : {}),
+    ...(API_URL === undefined ? {} : { apiUrl: API_URL }),
     logLevel: "off",
   });
 }
@@ -147,19 +157,134 @@ export async function failureOf(
 }
 
 /**
- * A server wallet owned by `key` alone, under the SDK's policy (allow signing, deny export): the policy and the wallet
- * both belong to a key made for the test, so nothing can sign with or change the wallet afterwards.
+ * Runs a direct `PrivyClient` call (one the SDK does not wrap). A failure is rethrown with Privy's HTTP status and its
+ * bounded error code only, and no cause: `@privy-io/node`'s error message quotes Privy's response body, which must not
+ * reach the CI log.
+ */
+export async function privyCall<T>(
+  label: string,
+  call: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    const status = privyErrorStatus(error);
+    const code = privyErrorCode(error);
+    throw new Error(
+      `Privy ${label} failed: ${status === undefined ? "no HTTP status" : `HTTP ${String(status)}`}${code === undefined ? "" : ` (${code})`}`,
+    );
+  }
+}
+
+/**
+ * The stable owner of the checks' shared policies: the app's own authorization key (PRIVY_AUTHORIZATION_KEY), so
+ * every run finds the same policies again. A policy's owner only governs changes to the policy, never the wallets it
+ * is attached to (docs/organizations.md, "Policies follow their owner, not the wallet").
+ */
+async function appKeyPublicDer(): Promise<string> {
+  const appKey = await privyNodeAuthorizationKey({
+    keyRef: "app",
+    privateKey: AUTHORIZATION_KEY,
+  });
+  return appKey.publicKeyDer;
+}
+
+/**
+ * A fixed-name SDK policy (allow signing, deny export) owned by the app's key. Privy cannot delete a policy and caps an
+ * app's count, so the checks reuse these instead of making new ones each run: `createPrivyCantonPolicy` is
+ * idempotent by name, owner and rules. Give a policy with other options (a window) its own `name`.
+ */
+export async function sharedPolicy(
+  privy: PrivyClient,
+  name: string,
+  window: { readonly validFromMs?: number } = {},
+): Promise<string> {
+  const { policyId } = await createPrivyCantonPolicy({
+    client: privy,
+    name,
+    owner: { publicKeyDer: await appKeyPublicDer() },
+    ...window,
+  });
+  return policyId;
+}
+
+/** The SDK policy every check that needs "some SDK policy" shares (privy.test.ts used this name first). */
+export const SHARED_POLICY_NAME = "canton-privy-sdk live checks";
+
+/** The ALLOW-only control policy's name and its one rule (no DENY rule: it allows export). */
+const ALLOW_ONLY_POLICY_NAME = "canton-privy-sdk live checks: allow only";
+const ALLOW_ONLY_RULE = {
+  name: "cpsdk-live allow every method",
+  method: "*",
+  action: "ALLOW",
+  conditions: [
+    {
+      field_source: "system",
+      field: "current_unix_timestamp",
+      operator: "gt",
+      value: "0",
+    },
+  ],
+} satisfies PolicyCreateParams.Rule;
+
+/**
+ * The fixed-name control policy that allows every method, export included, owned by the app's key: found again by name,
+ * created only the first time. The SDK always adds its DENY rule, so this one is made with the Privy client. A policy of
+ * that name with any other rule is refused rather than used: the control must allow export.
+ */
+export async function allowOnlyPolicy(privy: PrivyClient): Promise<string> {
+  const ids = await privyCall("policy listing", async () => {
+    const found: string[] = [];
+    for await (const listed of privy.policies().list()) {
+      if (
+        listed.name === ALLOW_ONLY_POLICY_NAME &&
+        listed.chain_type === "canton"
+      ) {
+        found.push(listed.id);
+      }
+    }
+    return found;
+  });
+  for (const id of ids) {
+    const { rules } = await privyCall("policy lookup", () =>
+      privy.policies().get(id),
+    );
+    if (
+      rules.length !== 1 ||
+      rules[0]?.action !== "ALLOW" ||
+      rules[0].method !== "*"
+    ) {
+      throw new Error(
+        `The control policy ${id} has other rules; rename ALLOW_ONLY_POLICY_NAME or fix it at Privy.`,
+      );
+    }
+    return id;
+  }
+  const owner = await appKeyPublicDer();
+  const created = await privyCall("policy creation", () =>
+    privy.policies().create({
+      version: "1.0",
+      name: ALLOW_ONLY_POLICY_NAME,
+      chain_type: "canton",
+      owner: { public_key: owner },
+      rules: [ALLOW_ONLY_RULE],
+      // Two runs at once make one policy (Privy keeps an idempotency key for 24 hours).
+      idempotency_key: `cpsdk-live-allow-only-${createHash("sha256").update(owner).digest("hex").slice(0, 32)}`,
+    }),
+  );
+  return created.id;
+}
+
+/**
+ * A server wallet owned by `key` alone, under the shared SDK policy (allow signing, deny export; owned by the app's key,
+ * reused across runs): the wallet belongs to a key made for the test, so nothing can sign with or export it afterwards.
  */
 export async function keyOwnedWallet(
   privy: PrivyClient,
   key: ThrowawayKey,
   check: string,
 ) {
-  const { policyId } = await createPrivyCantonPolicy({
-    client: privy,
-    name: resourceName(check),
-    owner: { publicKeyDer: key.publicKeyDer },
-  });
+  const policyId = await sharedPolicy(privy, SHARED_POLICY_NAME);
   const adapter = privyServerWallets(privy, {
     authorizationKey: key.privateKey,
     appId: APP_ID,

@@ -7,7 +7,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  createPrivyCantonPolicy,
   createPrivyKeyQuorum,
   pregenerateCantonPrivyUserWallet,
   privyServerWallets,
@@ -19,10 +18,15 @@ import {
   live,
   liveClient,
   resourceName,
+  SHARED_POLICY_NAME,
+  sharedPolicy,
   throwawayKey,
   TIMEOUT_MS,
   verifiesEd25519,
 } from "./support.js";
+
+/** 1 January 2100, UTC: the refused override policy's start, fixed so every run finds the same policy. */
+const NOT_YET_VALID_FROM_MS = Date.UTC(2100, 0, 1);
 
 describe.skipIf(!live)("live Privy: delegated wallet", () => {
   it(
@@ -37,17 +41,14 @@ describe.skipIf(!live)("live Privy: delegated wallet", () => {
         threshold: 1,
         displayName: resourceName("override"),
       });
-      const notYet = await createPrivyCantonPolicy({
-        client: privy,
-        name: resourceName("override-deny"),
-        owner: { publicKeyDer: key.publicKeyDer },
-        validFromMs: Date.now() + 30 * 24 * 60 * 60_000,
-      });
-      const now = await createPrivyCantonPolicy({
-        client: privy,
-        name: resourceName("override-allow"),
-        owner: { publicKeyDer: key.publicKeyDer },
-      });
+      // Shared across runs (Privy cannot delete a policy and caps an app's count): fixed names, owned by the app's key.
+      // The refused one is valid only from a fixed date far ahead, so it stays "not yet valid" for every run.
+      const notYetPolicyId = await sharedPolicy(
+        privy,
+        "canton-privy-sdk live checks: not yet valid",
+        { validFromMs: NOT_YET_VALID_FROM_MS },
+      );
+      const nowPolicyId = await sharedPolicy(privy, SHARED_POLICY_NAME);
       const adapter = privyServerWallets(privy, {
         authorizationKey: key.privateKey,
       });
@@ -79,7 +80,7 @@ describe.skipIf(!live)("live Privy: delegated wallet", () => {
         return { wallet, hashHex, request };
       };
 
-      const allowed = await sign("allow", now.policyId);
+      const allowed = await sign("allow", nowPolicyId);
       const signature = await allowed.request();
       expect(
         verifiesEd25519(
@@ -90,7 +91,7 @@ describe.skipIf(!live)("live Privy: delegated wallet", () => {
       ).toBe(true);
 
       // Refused as a policy violation (400), not a rate limit or a transport failure.
-      const refused = await sign("deny", notYet.policyId);
+      const refused = await sign("deny", notYetPolicyId);
       expect(await failureOf(refused.request)).toMatchObject({
         code: "PRIVY_POLICY_DENIED",
         privyStatus: 400,

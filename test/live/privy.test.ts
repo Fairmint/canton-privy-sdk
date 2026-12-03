@@ -13,24 +13,24 @@
  */
 import { randomBytes, webcrypto } from "node:crypto";
 
-import { generateP256KeyPair, type PrivyClient } from "@privy-io/node";
+import { generateP256KeyPair } from "@privy-io/node";
 import { describe, expect, it } from "vitest";
 
 import {
-  createPrivyCantonPolicy,
   createPrivyCantonSigner,
   createPrivyKeyQuorum,
   privyNodeAuthorizationKey,
   privyServerWallets,
   verifyPrivyWebhook,
 } from "../../src/privy-node.js";
-import type { PrivyAuthorizationKeyRef } from "../../src/server.js";
 import { signWebhook } from "../support/privy-tokens.js";
 import {
   AUTHORIZATION_KEY,
   live,
   liveClient,
   RUN,
+  SHARED_POLICY_NAME,
+  sharedPolicy,
   TIMEOUT_MS,
   WEBHOOK_SECRET,
 } from "./support.js";
@@ -38,19 +38,6 @@ import {
 const client = liveClient;
 
 const denyAll = async () => ({ allow: false as const, reason: "live check" });
-
-/** The app's `canton` policy for these checks (idempotent by name and owner). */
-async function livePolicy(
-  privy: PrivyClient,
-  appKey: PrivyAuthorizationKeyRef,
-): Promise<string> {
-  const { policyId } = await createPrivyCantonPolicy({
-    client: privy,
-    name: "canton-privy-sdk live checks",
-    owner: { publicKeyDer: appKey.publicKeyDer },
-  });
-  return policyId;
-}
 
 /** Ed25519 verification with Node's own WebCrypto, independent of the SDK's check. */
 async function verifies(
@@ -78,11 +65,7 @@ describe.skipIf(!live)("live Privy", () => {
     "creates a managed canton wallet, raw-signs with it, and the signature verifies against its key",
     async () => {
       const privy = client();
-      const appKey = await privyNodeAuthorizationKey({
-        keyRef: "app",
-        privateKey: AUTHORIZATION_KEY,
-      });
-      const policyId = await livePolicy(privy, appKey);
+      const policyId = await sharedPolicy(privy, SHARED_POLICY_NAME);
       const signer = await createPrivyCantonSigner({
         client: privy,
         authorizationKey: AUTHORIZATION_KEY,
@@ -122,7 +105,7 @@ describe.skipIf(!live)("live Privy", () => {
         keyRef: "app",
         privateKey: AUTHORIZATION_KEY,
       });
-      const policyId = await livePolicy(privy, appKey);
+      const policyId = await sharedPolicy(privy, SHARED_POLICY_NAME);
       // A second member key that never signs: the intent stays pending at one of two approvals.
       const other = await generateP256KeyPair();
       const quorum = await createPrivyKeyQuorum({

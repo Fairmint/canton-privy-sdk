@@ -87,7 +87,10 @@ app.
 Rules for live checks:
 
 - Every resource gets a run-id name, and every account an `example.com` email. Privy cannot delete what they create.
-- Print statuses, ids and SDK error codes only: never a token, key, OTP, signature or Privy error body.
+  Policies are the exception: Privy caps them per app, so the checks reuse fixed-name policies owned by the app's key
+  (`sharedPolicy` and `allowOnlyPolicy` in `test/live/support.ts`).
+- Print statuses, ids and SDK error codes only: never a token, key, OTP, signature or Privy error body. Run a direct
+  `PrivyClient` call through `privyCall` (`test/live/support.ts`), which rethrows with the status and code only.
 - A live fact a check relies on (a status Privy answers, a body it needs) gets a test against the fake Privy in
   `test/support` too, so the default run catches a regression.
 

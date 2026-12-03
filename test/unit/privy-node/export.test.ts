@@ -191,6 +191,23 @@ describe("exportPrivyCantonKey", () => {
     ).toBeNull();
   });
 
+  it("takes a bare 400 on the export (no policy_violation code, as Privy answers canton policies) as PRIVY_POLICY_DENIED", async () => {
+    const s = await setup();
+    s.api.state.override = (request) =>
+      /\/export$/u.test(request.path)
+        ? json(400, { error: `Bad request: ${FAKE_EXPORTED_KEY}` })
+        : undefined;
+    const error = await refusal(
+      exportPrivyCantonKey(s.options),
+      "PRIVY_POLICY_DENIED",
+    );
+    expect(error.safeContext).toEqual({ privyStatus: 400 });
+    expect(error.retryable).toBe(false);
+    expect(error.outcome).toBe("not-submitted");
+    expect(exposed(error)).not.toContain(FAKE_EXPORTED_KEY);
+    expect(s.api.wallets[0]?.exported_at).toBeNull();
+  });
+
   it("refuses a key that does not own the wallet, and a signature over another URL", async () => {
     const s = await setup();
     const stranger = await generateP256KeyPair();

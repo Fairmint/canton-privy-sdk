@@ -47,8 +47,15 @@ export function useLivePrivyWallet(
   const { confirm, cancelPending, ...dialog } = useAppConfirm();
   const onSilentSignRef = useRef(options.onSilentSign);
   onSilentSignRef.current = options.onSilentSign;
-  const [createError, setCreateError] = useState<string | null>(null);
-  const creating = useRef(false);
+  // A failed creation, for the user it was for: never shown to another user who signs in later.
+  const [createError, setCreateError] = useState<{
+    readonly userId: string;
+    readonly message: string;
+  } | null>(null);
+  // The Privy user whose creation is in flight, so a sign-out (and another sign-in) mid-creation never blocks the
+  // next user's, and the same user's is never sent twice.
+  const creatingFor = useRef<string | null>(null);
+  const userId = authenticated ? (user?.id ?? null) : null;
 
   // The user's canton wallet, as the SDK reads it from the Privy user. None yet is not an error: it is created below.
   // Rebuilt only when the user's canton wallets change, not for each new `user` object Privy hands out (a token
@@ -85,20 +92,28 @@ export function useLivePrivyWallet(
     }
   }, [authenticated, walletsKey, confirm]);
 
-  // First sign-in: create the user's canton wallet, once. A failure is shown; signing in again retries it.
+  // First sign-in: create the user's canton wallet, once per user. Any linked canton account counts as the wallet,
+  // even before Privy fills in its address (then the page waits for it): a second createWallet would make a second
+  // wallet. A failure is shown to that user; signing in again retries it.
   const needsWallet =
-    ready && authenticated && user !== null && found.wallet === null;
+    ready &&
+    userId !== null &&
+    found.wallet === null &&
+    !linksCantonAccount(user);
   useEffect(() => {
-    if (!needsWallet || found.problem || creating.current) return;
-    creating.current = true;
+    if (!needsWallet || found.problem || userId === null) return;
+    if (creatingFor.current === userId) return;
+    creatingFor.current = userId;
     setCreateError(null);
     privy.current
       .createWallet({ chainType: "canton" })
-      .catch((error: unknown) => setCreateError(describeError(error)))
+      .catch((error: unknown) =>
+        setCreateError({ userId, message: describeError(error) }),
+      )
       .finally(() => {
-        creating.current = false;
+        if (creatingFor.current === userId) creatingFor.current = null;
       });
-  }, [needsWallet, found.problem]);
+  }, [needsWallet, found.problem, userId]);
 
   return {
     wallet: found.wallet,
@@ -109,7 +124,9 @@ export function useLivePrivyWallet(
       : !authenticated
         ? "Sign in with Privy"
         : (found.problem ??
-          createError ??
+          (found.wallet === null && createError?.userId === userId
+            ? createError.message
+            : null) ??
           (found.wallet ? null : "Creating your Privy canton wallet…")),
     account: {
       ready,
@@ -126,6 +143,20 @@ export function useLivePrivyWallet(
     // The Privy wallet outlives Reset all: only the simulated ledger is cleared.
     rotate: async () => cancelPending(),
   };
+}
+
+/**
+ * Whether the user has a linked Privy `canton` embedded wallet, with or without its address yet (as the SDK's own
+ * session reads it).
+ */
+function linksCantonAccount(user: User | null): boolean {
+  return (user?.linkedAccounts ?? []).some(
+    (account) =>
+      account.type === "wallet" &&
+      account.walletClientType === "privy" &&
+      // Widened: Privy's published chain types predate `canton`.
+      (account.chainType as string) === "canton",
+  );
 }
 
 /** The user's Privy `canton` wallets (address and key), as one string that changes only when they do. */

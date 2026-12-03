@@ -403,9 +403,10 @@ jobs:
   # H3: live checks against the SDK's Privy dev app (test/live, every file): managed wallet, quorum intent authorize
   # and reject, DENY export, delegated override, archive, webhook verification. They need only the app secret and
   # authorization key (the checks with a logged-in user are in live-privy-user). The secrets live in the `live-checks`
-  # environment (protected to main and manual runs), so they never reach pull requests or forks. Runs on pushes to main,
-  # weekly and manually; while the secrets are unset a push or schedule is skipped with a warning (a manual run fails),
-  # and once they are set a failing check fails the job.
+  # environment. No pull_request job uses it and forks get no secrets; to test a branch, push it to this repository and
+  # start CI on it with "Run workflow" (CONTRIBUTING.md, "Live checks"). Runs on pushes to main, weekly and manually;
+  # the app id is public (test/live/config.json), so only missing secrets skip it: a push or schedule with a warning (a
+  # manual run fails). Once they are set a failing check fails the job.
   live-privy:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     environment: live-checks

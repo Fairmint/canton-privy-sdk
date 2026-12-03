@@ -11,8 +11,9 @@
 #
 #   23 3 * * *   propose (03:23 UTC): a new organization, its party, and the pending 24-hour transaction; the state is
 #                uploaded as the `record-time-state` artifact.
-#   48 2 * * *   approve (02:48 UTC the next day, 23h25m later): the newest `record-time-state` artifact is downloaded
-#                and approved.
+#   48 2 * * *   approve (02:48 UTC the next day, 23h25m later): the newest `record-time-state` artifact old enough to
+#                be in the window (uploaded at least 22h50m ago) is downloaded and approved. Today's propose, which may
+#                upload its fresh state before a delayed approve run starts, is never taken in its place.
 #
 # The check runs when the approve run's delay minus the propose run's delay is within -25m to +25m (the window's half
 # width). Outside it the approve step does not run: the state is left to expire (the Privy intent and the prepared
@@ -21,16 +22,18 @@
 # top of the hour, when GitHub's schedule delays are longest.
 #
 # Manual runs (workflow_dispatch) pick the step: `propose`, then `approve` 23h to 23h50m later (aim for 23h25m). The
-# approve step always takes the newest artifact, whichever run made it.
+# approve step takes only artifacts of runs on the same branch as itself: `main` for the scheduled runs, the dispatched
+# branch for a manual run (so a branch's test cycle never approves main's state, nor main a branch's).
 #
 # Configuration and secrets. The public settings (ledger and OAuth endpoints, user, synchronizer, the CNTN issuer
 # party, the Privy app id) are in test/live/config.json (`devnet`, `privy`), not in GitHub. Until its DevNet endpoints
 # are filled in (null), the script exits 2: a warning and a skipped run on schedule, a failure on a manual run. The job
 # runs in the `live-checks` environment, the same one ci.yml's live Privy jobs use, which holds only the secrets:
 # CANTON_OAUTH_CLIENT_SECRET, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the SDK's own Privy dev app; the approve
-# step needs the same PRIVY_AUTHORIZATION_KEY as the propose step a day before). Missing secrets skip the job with a
-# warning on schedule and fail it on a manual run. Never on pull_request: fork pull requests get no secrets, and this
-# writes to DevNet and Privy.
+# step needs the same PRIVY_AUTHORIZATION_KEY as the propose step a day before). Only the two steps that run the script
+# get them: the install (an unlocked dependency tree with lifecycle scripts), the build and the actions never do; the
+# plan step sees only whether each is set. Missing secrets skip the job with a warning on schedule and fail it on a
+# manual run. Never on pull_request: fork pull requests get no secrets, and this writes to DevNet and Privy.
 name: Live DevNet
 
 on:
@@ -62,10 +65,6 @@ jobs:
     runs-on: ubuntu-latest
     environment: live-checks
     timeout-minutes: 30
-    env:
-      CANTON_OAUTH_CLIENT_SECRET: ${{ secrets.CANTON_OAUTH_CLIENT_SECRET }}
-      PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
-      PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
 
     steps:
       - name: Plan the step
@@ -73,6 +72,10 @@ jobs:
         env:
           DISPATCH_STEP: ${{ inputs.step }}
           SCHEDULE: ${{ github.event.schedule }}
+          # Whether each secret is set ("true"/"false"), never its value.
+          HAS_CANTON_OAUTH_CLIENT_SECRET: ${{ secrets.CANTON_OAUTH_CLIENT_SECRET != '' }}
+          HAS_PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET != '' }}
+          HAS_PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY != '' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             step="$DISPATCH_STEP"
@@ -83,7 +86,8 @@ jobs:
           fi
           missing=""
           for name in CANTON_OAUTH_CLIENT_SECRET PRIVY_APP_SECRET PRIVY_AUTHORIZATION_KEY; do
-            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+            has="HAS_$name"
+            if [ "${!has}" != "true" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
             if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
@@ -118,18 +122,25 @@ jobs:
           npm install --package-lock=false
           npm run build
 
-      # The newest `record-time-state` artifact of this repository (the API lists newest first), from whichever run
-      # uploaded it. None, or an expired one: nothing to approve.
+      # The newest unexpired `record-time-state` artifact of a run on this run's branch (`main` on schedule) that was
+      # uploaded at least 22h50m ago: the newest proposal that can be in the window. A fresher one (today's propose)
+      # is skipped, so a delayed approve run still finds yesterday's. The script decides the exact window from the
+      # proposal's own time (the upload follows it by a few minutes).
       - name: Download the pending state
         id: state
         if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'approve'
         env:
           GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          MIN_AGE_SECONDS: "82200"
         run: |
-          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=record-time-state&per_page=1" \
-            --jq '.artifacts[0] | select(.expired == false) | .workflow_run.id')"
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=record-time-state&per_page=100" \
+            --jq '[.artifacts[]
+                | select(.expired == false and .workflow_run.head_branch == $ENV.BRANCH)
+                | select(now - (.created_at | fromdateiso8601) >= ($ENV.MIN_AGE_SECONDS | tonumber))]
+              | sort_by(.created_at) | last | .workflow_run.id // empty')"
           if [ -z "$run_id" ]; then
-            echo "::warning::No pending record-time state to approve (no unexpired record-time-state artifact)."
+            echo "::warning::No pending record-time state to approve (no unexpired record-time-state artifact on $BRANCH at least 22h50m old)."
             echo "found=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -139,6 +150,10 @@ jobs:
 
       - name: Approve the pending transaction
         if: steps.state.outputs.found == 'true'
+        env:
+          CANTON_OAUTH_CLIENT_SECRET: ${{ secrets.CANTON_OAUTH_CLIENT_SECRET }}
+          PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
+          PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
         run: |
           set +e
           node --experimental-strip-types scripts/live-devnet-record-time.ts approve --state state/record-time-state.json
@@ -157,6 +172,10 @@ jobs:
       - name: Propose a new cycle
         id: propose
         if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'propose'
+        env:
+          CANTON_OAUTH_CLIENT_SECRET: ${{ secrets.CANTON_OAUTH_CLIENT_SECRET }}
+          PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
+          PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
         run: |
           set +e
           node --experimental-strip-types scripts/live-devnet-record-time.ts propose --state record-time-state.json
@@ -169,7 +188,8 @@ jobs:
           fi
           exit "$code"
 
-      # Ids, public keys and the SDK's ticket, MACed; no secret. Kept long enough for the approve run a day later.
+      # Ids, public keys and the SDK's ticket: public values, MACed, not encrypted (readable by anyone who can download
+      # the artifact; see the script's header). Kept long enough for the approve run a day later.
       - name: Upload the state for the approve run
         if: steps.plan.outputs.run == 'true' && steps.plan.outputs.step == 'propose' && steps.propose.outputs.skipped != 'true'
         uses: actions/upload-artifact@v7

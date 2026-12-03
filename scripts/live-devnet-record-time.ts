@@ -42,9 +42,14 @@
  * Secrets are environment only, never in the file: CANTON_OAUTH_CLIENT_SECRET (OAuth2 client credentials for the
  * participant user), PRIVY_APP_SECRET, PRIVY_AUTHORIZATION_KEY (base64 PKCS#8 P-256; the same key for both steps).
  *
- * The state file holds ids, public keys and the SDK's ticket (plain JSON, no secret), MACed with a key derived from
- * PRIVY_AUTHORIZATION_KEY, as is the server's binding secret, so both steps agree without another secret. It prints
- * statuses, SDK error codes, HTTP statuses and ids only: never a token, a key, a secret or a Privy or ledger error body.
+ * The state file is base64url JSON, MACed (not encrypted) with a key derived from PRIVY_AUTHORIZATION_KEY, as is the
+ * server's binding secret, so both steps agree without another secret. Anyone who can download the workflow's artifact
+ * can read it, so it holds public values only: Privy ids (key quorum, policy, wallet, intent), the wallet's public key,
+ * the party, and the SDK's ticket, whose action and prepared transaction name only the party, the CNTN issuer, DA's
+ * registry operator and the synchronizer (all public: test/live/config.json or the ledger) and whose binding token,
+ * authenticated by the server secret, executes nothing without the quorum's signature. No secret, token or private key.
+ * The script prints statuses, SDK error codes, HTTP statuses, OAuth error codes, Canton error ids and ids only: never a
+ * token, a key, a secret or a Privy, OAuth or ledger error body.
  *
  * Exit codes: 0 passed, 1 failed, 2 missing environment or bad arguments, 3 not run (approve: the proposal is outside
  * the 23h to 23h50m window, so it cannot tell anything; the workflow reports it as a warning).
@@ -236,6 +241,25 @@ function derivedKey(env: RequiredEnv, purpose: string): Uint8Array {
 // ---------------------------------------------------------------------------------------------------------------------
 // The participant user's token: OAuth2 client credentials, cached until a minute before it expires
 
+/**
+ * The token step's last failure, until a token is obtained again. The SDK's ledger transport wraps whatever the token
+ * function throws (only its `cause` keeps it), so `failure()` reads it from here: the HTTP status and the OAuth `error`
+ * code (RFC 6749, a bounded identifier), never the response body or the secret.
+ */
+let oauthFailure: {
+  readonly status: number | null;
+  readonly error: string | null;
+} | null = null;
+
+/** RFC 6749's `error`, when the body is JSON with an identifier-like `error`; null otherwise (never the body). */
+async function oauthErrorCode(response: Response): Promise<string | null> {
+  const body: unknown = await response.json().catch(() => null);
+  const error = isObject(body) ? body["error"] : undefined;
+  return typeof error === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(error)
+    ? error
+    : null;
+}
+
 function oauthToken(env: RequiredEnv): () => Promise<string> {
   let cached: { readonly token: string; readonly refreshAtMs: number } | null =
     null;
@@ -250,25 +274,41 @@ function oauthToken(env: RequiredEnv): () => Promise<string> {
     if (audience !== undefined) form.set("audience", audience);
     const scope = optionalEnv("CANTON_OAUTH_SCOPE");
     if (scope !== undefined) form.set("scope", scope);
-    const response = await fetch(env.CANTON_OAUTH_TOKEN_URL, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: form,
-      signal: AbortSignal.timeout(30_000),
-    });
-    // The status only: an OAuth error body can echo the request.
-    if (!response.ok)
+    let response: Response;
+    try {
+      response = await fetch(env.CANTON_OAUTH_TOKEN_URL, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: form,
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      oauthFailure = {
+        status: null,
+        error: error instanceof Error ? error.name : "fetch-failed",
+      };
+      throw new ScriptError("The OAuth token endpoint could not be reached.");
+    }
+    // The status and OAuth's error code only: an OAuth error body can echo the request.
+    if (!response.ok) {
+      oauthFailure = {
+        status: response.status,
+        error: await oauthErrorCode(response),
+      };
       throw new ScriptError(
         `The OAuth token endpoint answered ${String(response.status)}.`,
       );
+    }
     const body: unknown = await response.json().catch(() => null);
     const token = isObject(body) ? body["access_token"] : undefined;
     const expiresIn = isObject(body) ? body["expires_in"] : undefined;
     if (typeof token !== "string" || !token) {
+      oauthFailure = { status: response.status, error: "no-access-token" };
       throw new ScriptError(
         "The OAuth token endpoint answered no access_token.",
       );
     }
+    oauthFailure = null;
     const lifetimeMs =
       typeof expiresIn === "number" && expiresIn > 0
         ? expiresIn * 1000
@@ -316,8 +356,23 @@ async function loadSdk() {
 }
 type Sdk = Awaited<ReturnType<typeof loadSdk>>;
 
-/** A failure as observations: the SDK's code, category and outcome, Privy's status and code, Canton's error id. */
+/**
+ * A failure as observations: the SDK's code, category and outcome, Privy's status and code, Canton's error id, and the
+ * OAuth token step's status and error code when that step is what failed.
+ */
 function failure(sdk: Sdk, error: unknown, prefix: string): Observed {
+  return { ...failureFields(sdk, error, prefix), ...oauthFields(prefix) };
+}
+
+function oauthFields(prefix: string): Observed {
+  if (oauthFailure === null) return {};
+  return {
+    [`${prefix}OAuthStatus`]: oauthFailure.status,
+    [`${prefix}OAuthError`]: oauthFailure.error,
+  };
+}
+
+function failureFields(sdk: Sdk, error: unknown, prefix: string): Observed {
   if (sdk.root.isCantonPrivyError(error)) {
     const { privyStatus, privyCode, hint } = error.safeContext;
     return {
@@ -397,6 +452,7 @@ function statusFields(
 async function organization(
   sdk: Sdk,
   env: RequiredEnv,
+  observed: Observed,
   state: {
     readonly runId: string;
     readonly keyQuorum: PrivyKeyQuorumOwner;
@@ -431,6 +487,17 @@ async function organization(
       appId: env.PRIVY_APP_ID,
     }),
     replayStore: sdk.server.createInMemoryCantonPrivyReplayStore(),
+    // The facade reports a ledger refusal of the execute as a status (`failed`, `LEDGER_REJECTED`) without Canton's
+    // error id; the server's own report of the error it answered carries it. The op, CIP-0103 code, HTTP status and
+    // error id only: never the message, the cause or the decisions.
+    onError: (event) => {
+      const op = event.op ?? "server";
+      observed[`${op}ErrorRpcCode`] = event.code;
+      observed[`${op}ErrorHttpStatus`] = event.status;
+      if (event.cantonErrorId !== undefined) {
+        observed[`${op}CantonErrorId`] = event.cantonErrorId;
+      }
+    },
     organization: { keyQuorum: () => state.keyQuorum, maxTtlMs: DAY_MS },
     policy: {
       // No route is mounted: only the organization facade acts, in process.
@@ -560,7 +627,7 @@ async function propose(
   };
 
   const wallet = await attempt(sdk, observed, "wallet", async () => {
-    const org = await organization(sdk, env, {
+    const org = await organization(sdk, env, observed, {
       ...base,
       partyId: null,
       publicKeyDer: null,
@@ -578,7 +645,7 @@ async function propose(
   };
 
   const party = await attempt(sdk, observed, "party", async () => {
-    const org = await organization(sdk, env, partyState);
+    const org = await organization(sdk, env, observed, partyState);
     const ticket = await org.propose({ kind: "party", partyHint });
     observed.partyIntentId = ticket.intentId;
     const approved = await org.approve(ticket, { authorizationKey: true });
@@ -606,7 +673,7 @@ async function propose(
       instrumentAdmin,
       instrumentIds: [CNTN_INSTRUMENT_ID],
     });
-    const org = await organization(sdk, env, state);
+    const org = await organization(sdk, env, observed, state);
     const proposedAtMs = Date.now();
     const ticket = await org.propose({
       kind: "transaction",
@@ -676,13 +743,13 @@ async function approve(
   const ageMs = Date.now() - state.proposedAtMs;
   observed.ageHours = Math.round((ageMs / HOUR_MS) * 100) / 100;
   if (ageMs < MIN_AGE_MS || ageMs > MAX_AGE_MS) {
-    report("approve", false, observed, [
+    report("approve", null, observed, [
       `Not run: the proposal is ${String(observed.ageHours)} h old, outside the 23h to 23h50m window. It is left to expire.`,
     ]);
     return null;
   }
   const result = await attempt(sdk, observed, "approve", async () => {
-    const org = await organization(sdk, env, state);
+    const org = await organization(sdk, env, observed, state);
     const before = await org.status(state.ticket);
     statusFields(before, "before", observed);
     // Only an approval this call makes has a known time; a decided ticket is reported, and does not pass.
@@ -692,9 +759,20 @@ async function approve(
     observed.approvedAtMs = approvedAtMs;
     observed.elapsedHours =
       Math.round(((approvedAtMs - state.proposedAtMs) / HOUR_MS) * 100) / 100;
-    const approved = await org.approve(state.ticket, {
-      authorizationKey: true,
-    });
+    let approved: CantonPrivyOrganizationStatus;
+    try {
+      approved = await org.approve(state.ticket, { authorizationKey: true });
+    } catch (error) {
+      // The execute may have been submitted before the throw (a wait that timed out, an unknown outcome): read where
+      // the transaction stands once before calling it a failure, since no later run is inside the window.
+      Object.assign(observed, failure(sdk, error, "approve"));
+      const reread = await attempt(sdk, observed, "reread", () =>
+        org.status(state.ticket),
+      );
+      if (reread === undefined) return undefined;
+      statusFields(reread, "after", observed);
+      return reread;
+    }
     statusFields(approved, "approve", observed);
     const settled =
       approved.state === "pending" ? await org.status(state.ticket) : approved;
@@ -709,24 +787,40 @@ async function approve(
     observed,
     [
       "Passes when the transaction executed (afterState executed, with an updateId) on an approval 23h to 23h50m after it was proposed.",
-      "afterState failed or expired: read afterCode and approveCode (a Canton refusal past the tolerance names its error id).",
+      "afterState failed or expired: read afterCode and approveCode; a ledger refusal of the execute names Canton's error id in executeCantonErrorId (from the server's error report).",
+      "approveCode with afterState: approve threw, and the status was read again (reread*) before deciding.",
     ],
   );
 }
 
+/** Prints the result and adds it to the step summary: `passed` true, false (failed) or null (not run). */
 function report(
   step: string,
-  passed: boolean,
+  passed: true | false,
+  observed: Observed,
+  notes?: readonly string[],
+): boolean;
+function report(
+  step: string,
+  passed: null,
+  observed: Observed,
+  notes?: readonly string[],
+): null;
+function report(
+  step: string,
+  passed: boolean | null,
   observed: Observed,
   notes: readonly string[] = [],
-): boolean {
+): boolean | null {
   const result = { check: CHECK, step, passed, observed, notes };
   console.log(JSON.stringify(result, null, 2));
   const summary = process.env["GITHUB_STEP_SUMMARY"];
   if (summary) {
+    const verdict =
+      passed === null ? "not run" : passed ? "passed" : "not passed";
     appendFileSync(
       summary,
-      `### ${CHECK} ${step}: ${passed ? "passed" : "not passed"}\n\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\`\n\n`,
+      `### ${CHECK} ${step}: ${verdict}\n\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\`\n\n`,
     );
   }
   return passed;
