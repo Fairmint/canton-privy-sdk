@@ -56,9 +56,11 @@ The supported ranges are in [supported-versions.md](supported-versions.md).
 ## Releases and npm tags
 
 - A stable version is published with the npm tag `latest`. A prerelease (`1.1.0-rc.0`) is published with `next`.
-- Every merge to `main` is published from CI: `package.json`'s version when it is new, else the next patch.
+- Every merge to `main` is published from CI: `package.json`'s version when it is new, else the next patch (or, after
+  a release candidate, the next candidate: a candidate becomes stable only when a person sets the stable version).
 - The package is private on npm (`publishConfig.access` is `restricted`) until the owner decides to make it public.
-- The [changelog](../CHANGELOG.md) lists every user-visible change under its version.
+- The [changelog](../CHANGELOG.md) lists every user-visible change. Changes published in automatic patches stay under
+  `Unreleased` until the release owner gives them a version heading.
 
 ## Support window
 

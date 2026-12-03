@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   assertReleaseTagIntegrity,
-  nextPatch,
+  nextVersion,
   planRelease,
 } from "./prepare-release.mjs";
 
@@ -42,7 +42,7 @@ test("rejects recovery confirmation for a different package version", () => {
       planRelease("0.1.0-rc.1", [], {
         confirmedPublishedVersion: "0.1.0-rc.2",
       }),
-    /does not match package version/u,
+    /does not match the version to release/u,
   );
 });
 
@@ -62,36 +62,59 @@ test("promotes an explicit stable release after candidates", () => {
   });
 });
 
-test("publishes the next patch when package.json's version is already released", () => {
-  assert.deepEqual(planRelease("0.2.0", ["0.2.0-rc.0", "0.2.0"]), {
+const auto = { autoPatch: true };
+
+test("a push publishes the next patch when package.json's version is already released", () => {
+  assert.deepEqual(planRelease("0.2.0", ["0.2.0-rc.0", "0.2.0"], auto), {
     version: "0.2.1",
     shouldPublish: true,
     shouldTag: true,
   });
-  assert.deepEqual(planRelease("0.2.0", ["0.2.0", "0.2.1", "0.2.2"]), {
+  assert.deepEqual(planRelease("0.2.0", ["0.2.0", "0.2.1", "0.2.2"], auto), {
     version: "0.2.3",
     shouldPublish: true,
     shouldTag: true,
   });
 });
 
-test("publishes the release a tagged candidate was for, then patches", () => {
-  assert.deepEqual(planRelease("0.1.0-rc.1", ["0.1.0-rc.1", "0.1.0-rc.2"]), {
-    version: "0.1.0",
+test("a push after a tagged candidate publishes the next candidate, never the stable release", () => {
+  assert.deepEqual(planRelease("0.3.0-rc.0", ["0.2.5", "0.3.0-rc.0"], auto), {
+    version: "0.3.0-rc.1",
     shouldPublish: true,
     shouldTag: true,
   });
-  assert.equal(nextPatch("0.2.0-rc.0"), "0.2.0");
-  assert.equal(nextPatch("0.2.0"), "0.2.1");
-  assert.equal(nextPatch("0.2.0-rc.0", new Set(["0.2.0"])), "0.2.1");
+  assert.equal(nextVersion("0.2.0"), "0.2.1");
+  assert.equal(
+    nextVersion("0.3.0-rc.0", new Set(["0.3.0-rc.1"])),
+    "0.3.0-rc.2",
+  );
 });
 
-test("publishes an explicit minor bump as it is", () => {
-  assert.deepEqual(planRelease("0.3.0", ["0.2.0", "0.2.1"]), {
+test("an explicit minor bump is published as it is", () => {
+  assert.deepEqual(planRelease("0.3.0", ["0.2.0", "0.2.1"], auto), {
     version: "0.3.0",
     shouldPublish: true,
     shouldTag: true,
   });
+});
+
+test("a manual run without a new version releases nothing", () => {
+  assert.deepEqual(planRelease("0.2.0", ["0.2.0", "0.2.1"]), {
+    version: "0.2.0",
+    shouldPublish: false,
+    shouldTag: false,
+  });
+  assert.throws(
+    () => planRelease("0.1.0-rc.1", ["0.1.0-rc.2"]),
+    /set an explicit version newer/u,
+  );
+});
+
+test("an automatic patch npm has but whose tag push failed is tagged, not republished", () => {
+  assert.deepEqual(
+    planRelease("0.2.0", ["0.2.0"], { confirmedPublishedVersion: "0.2.1" }),
+    { version: "0.2.1", shouldPublish: false, shouldTag: true },
+  );
 });
 
 test("validates that an existing release tag points to the same package version", () => {

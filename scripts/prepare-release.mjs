@@ -4,8 +4,9 @@ import { pathToFileURL } from "node:url";
 
 import { versionSource } from "./write-version.mjs";
 
-// Every push to main publishes. When package.json's version is already released, the next patch is published instead:
-// package.json and src/core/version.ts are rewritten in the CI workspace only, never committed back.
+// Every push to main publishes (RELEASE_AUTO_PATCH=true). When package.json's version is already released, the next
+// patch is published instead: package.json and src/core/version.ts are rewritten in the CI workspace only, never
+// committed back.
 export function prepareRelease() {
   const packageUrl = new URL("../package.json", import.meta.url);
   const packageJson = JSON.parse(readFileSync(packageUrl, "utf8"));
@@ -25,6 +26,8 @@ export function prepareRelease() {
   }
   const plan = planRelease(version, taggedVersions, {
     confirmedPublishedVersion,
+    // Only a push to main takes the next patch; a manual run releases package.json's version or nothing.
+    autoPatch: process.env.RELEASE_AUTO_PATCH === "true",
   });
   if (plan.version !== version) {
     packageJson.version = plan.version;
@@ -37,9 +40,9 @@ export function prepareRelease() {
   const message =
     plan.shouldPublish || plan.shouldTag ? "Prepared" : "Already released";
   console.log(`${message} ${packageJson.name}@${plan.version}`);
-  if (confirmedPublishedVersion === version && plan.shouldTag) {
+  if (confirmedPublishedVersion === plan.version && plan.shouldTag) {
     console.log(
-      `Human-confirmed ${packageJson.name}@${version} is already published; the workflow will create only the missing tag.`,
+      `Human-confirmed ${packageJson.name}@${plan.version} is already published; the workflow will create only the missing tag.`,
     );
   }
   writeGitHubOutput("version", plan.version);
@@ -68,52 +71,70 @@ export function planRelease(currentVersion, taggedVersions, options = {}) {
   parseSemver(currentVersion);
   const tagged = new Set(taggedVersions.filter(Boolean));
   const confirmedPublishedVersion = options.confirmedPublishedVersion?.trim();
-  if (
-    confirmedPublishedVersion &&
-    confirmedPublishedVersion !== currentVersion
-  ) {
-    throw new Error(
-      `Confirmed published version ${confirmedPublishedVersion} does not match package version ${currentVersion}.`,
-    );
-  }
+  // Confirming a published version (a manual recovery) may name the patch an automatic release computed.
+  const autoPatch = options.autoPatch || Boolean(confirmedPublishedVersion);
   const latest = [...tagged].reduce(
     (selected, version) =>
       !selected || compareSemver(version, selected) > 0 ? version : selected,
     null,
   );
-  if (
-    confirmedPublishedVersion ||
-    latest === null ||
-    compareSemver(currentVersion, latest) > 0
-  ) {
-    return {
-      version: currentVersion,
-      shouldPublish:
-        !tagged.has(currentVersion) &&
-        confirmedPublishedVersion !== currentVersion,
-      shouldTag: !tagged.has(currentVersion),
-    };
+  const version =
+    latest === null || compareSemver(currentVersion, latest) > 0
+      ? currentVersion
+      : tagged.has(currentVersion) && !autoPatch
+        ? currentVersion
+        : autoPatch
+          ? nextVersion(latest, tagged)
+          : null;
+  if (version === null) {
+    throw new Error(
+      `Refusing to release ${currentVersion}; set an explicit version newer than ${latest}.`,
+    );
+  }
+  // Recovery: a version npm already has but that has no tag yet (its tag push failed) is tagged, not republished.
+  // It may be package.json's version or the patch an automatic release computes.
+  if (confirmedPublishedVersion && confirmedPublishedVersion !== version) {
+    throw new Error(
+      `Confirmed published version ${confirmedPublishedVersion} does not match the version to release, ${version}.`,
+    );
   }
   return {
-    version: nextPatch(latest, tagged),
-    shouldPublish: true,
-    shouldTag: true,
+    version,
+    shouldPublish:
+      !tagged.has(version) && confirmedPublishedVersion !== version,
+    shouldTag: !tagged.has(version),
   };
 }
 
 /**
- * The release after `latest`: a prerelease's own version (0.2.0-rc.0 → 0.2.0), else the next patch (0.2.0 → 0.2.1),
- * skipping any version already tagged.
+ * The automatic release after `latest`: the next patch (0.2.0 → 0.2.1), or the next candidate of a prerelease
+ * (0.3.0-rc.0 → 0.3.0-rc.1), so a candidate never becomes a stable `latest` release without a person setting its
+ * version. Versions already tagged are skipped.
  */
-export function nextPatch(latest, tagged = new Set()) {
+export function nextVersion(latest, tagged = new Set()) {
   const { core, prerelease } = parseSemver(latest);
-  let [major, minor, patch] = core;
-  if (prerelease === null) patch += 1;
-  let next = `${major}.${minor}.${patch}`;
-  while (tagged.has(next)) {
+  const [major, minor] = core;
+  let patch = core[2];
+  if (prerelease !== null) {
+    const match = /^(.*?)(\d+)$/u.exec(prerelease);
+    if (!match) {
+      throw new Error(
+        `Cannot pick the release after ${latest}; set an explicit version.`,
+      );
+    }
+    let counter = Number.parseInt(match[2], 10);
+    let next;
+    do {
+      counter += 1;
+      next = `${major}.${minor}.${patch}-${match[1]}${counter}`;
+    } while (tagged.has(next));
+    return next;
+  }
+  let next;
+  do {
     patch += 1;
     next = `${major}.${minor}.${patch}`;
-  }
+  } while (tagged.has(next));
   return next;
 }
 

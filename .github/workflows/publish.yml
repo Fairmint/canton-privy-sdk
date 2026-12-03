@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_published_version:
-        description: "Rare recovery only: exact version already verified as published in private npm"
+        description: "Rare recovery only: exact version already verified as published in private npm whose tag is missing"
         required: false
         type: string
 
@@ -56,6 +56,9 @@ jobs:
         run: npm run prepare-release
         env:
           CONFIRM_PUBLISHED_VERSION: ${{ inputs.confirm_published_version || '' }}
+          # A push takes the next patch when package.json's version is released; a manual run never does, so re-running
+          # one (to repair a missing tag or DAR) publishes nothing new.
+          RELEASE_AUTO_PATCH: ${{ github.event_name == 'push' }}
 
       - name: Check the generated version constant
         run: npm run check:version
