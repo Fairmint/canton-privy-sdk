@@ -383,6 +383,9 @@ export async function prepare<TAuth>(
       );
     }
     externalCalls = read.externalCalls;
+    // The app's `externalCalls` option: a call it does not allow is refused before the user is asked to sign.
+    const refused = externalCallRefusal(ctx, externalCalls);
+    if (refused !== undefined) throw refused;
   }
   try {
     return await issuer.issue<Cip103SubmissionState>({
@@ -454,6 +457,37 @@ export async function prepare<TAuth>(
       "The prepared transaction could not be issued.",
     );
   }
+}
+
+/**
+ * The refusal of a transaction making an external call the server's `externalCalls` option does not allow (-32000,
+ * `category: "not-allowed"`, `backendCode: "EXTERNAL_CALL_REFUSED"`, `submitted: false`), or undefined. The message and
+ * `data` never carry the call; the cause (for `onError` only) names its position and extension, never its bytes.
+ */
+export function externalCallRefusal<TAuth>(
+  ctx: BackendContext<TAuth>,
+  externalCalls: readonly CantonPrivyExternalCall[],
+  data?: { readonly commandId: string },
+): CantonProviderError | undefined {
+  const allowed = ctx.externalCallExtensions;
+  if (allowed === undefined) return undefined;
+  const index = externalCalls.findIndex(
+    (call) => !allowed.has(call.extensionId),
+  );
+  if (index < 0) return undefined;
+  return ctx.fail(
+    CODES.invalidInput,
+    "The prepared transaction makes an external call this server does not allow; nothing was submitted.",
+    {
+      ...data,
+      category: "not-allowed",
+      submitted: false,
+      backendCode: "EXTERNAL_CALL_REFUSED",
+    },
+    new Error(
+      `External call ${String(index + 1)} of ${String(externalCalls.length)} is to an extension externalCalls does not allow: ${JSON.stringify(externalCalls[index]!.extensionId)}.`,
+    ),
+  );
 }
 
 /** One command check: what the command policy is asked, before the backend builds its frozen input. */

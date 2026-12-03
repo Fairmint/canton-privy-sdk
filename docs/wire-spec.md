@@ -159,17 +159,17 @@ Failure is the HTTP status from the table in [Error codes on the wire](#error-co
 - `message`: one line, at most 300 characters, safe to show. Never a secret, a token, a signature or a key.
 - `data` (optional object). The fields a client reads:
 
-| Field           | Meaning                                                                                                                                                                                                                         |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `submitted`     | `false`: nothing reached the ledger; preparing again is safe. Never sent after the ledger was handed the operation, and never with `-32002`.                                                                                    |
-| `category`      | One of the categories in [errors.md](errors.md) (for example `not-allowed`, `integrity`, `ledger-rejected`).                                                                                                                    |
-| `backendCode`   | A finer reason: `MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, `PRIVY_RATE_LIMITED`, `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`, or (from a provider) the backend's numeric code. |
-| `cantonErrorId` | The Canton error ID the participant named (`[A-Z][A-Z0-9_]{2,79}`), for example `CONTRACT_NOT_FOUND`.                                                                                                                           |
-| `reason`        | The app's own reason for a refusal: one line, at most 300 characters.                                                                                                                                                           |
-| `retryAfterMs`  | How long to wait before retrying (0 to 86,400,000).                                                                                                                                                                             |
-| `commandId`     | The command a transaction failure is about.                                                                                                                                                                                     |
-| `superseded`    | `true` when an organization's signers changed after the operation was prepared (then `submitted: false`).                                                                                                                       |
-| `transport`     | Client side only: `network` or `timeout` (see [Retry and timeout](#retry-and-timeout)).                                                                                                                                         |
+| Field           | Meaning                                                                                                                                                                                                                                                  |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `submitted`     | `false`: nothing reached the ledger; preparing again is safe. Never sent after the ledger was handed the operation, and never with `-32002`.                                                                                                             |
+| `category`      | One of the categories in [errors.md](errors.md) (for example `not-allowed`, `integrity`, `ledger-rejected`).                                                                                                                                             |
+| `backendCode`   | A finer reason: `MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, `PRIVY_RATE_LIMITED`, `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`, `EXTERNAL_CALL_REFUSED`, or (from a provider) the backend's numeric code. |
+| `cantonErrorId` | The Canton error ID the participant named (`[A-Z][A-Z0-9_]{2,79}`), for example `CONTRACT_NOT_FOUND`.                                                                                                                                                    |
+| `reason`        | The app's own reason for a refusal: one line, at most 300 characters.                                                                                                                                                                                    |
+| `retryAfterMs`  | How long to wait before retrying (0 to 86,400,000).                                                                                                                                                                                                      |
+| `commandId`     | The command a transaction failure is about.                                                                                                                                                                                                              |
+| `superseded`    | `true` when an organization's signers changed after the operation was prepared (then `submitted: false`).                                                                                                                                                |
+| `transport`     | Client side only: `network` or `timeout` (see [Retry and timeout](#retry-and-timeout)).                                                                                                                                                                  |
 
 What happened to the operation (the **outcome**) is read from the code and `submitted`:
 
@@ -520,14 +520,17 @@ signed it:
 4. Checks the times above (`preparationTime` within the skew window; V3 or V4 `maxRecordTime`).
 5. Under V4, reads every external call from the same bytes and refuses a transaction whose calls cannot all be shown
    in full (see [External calls](#external-calls)).
+6. Under V4, refuses a transaction making an external call the server's `externalCalls` option does not allow.
 
-Each failure is `-32603`, `submitted: false` (`category: "integrity"` for 1 to 4). The issued `payloadHex` is the
+Each failure is `-32603`, `submitted: false` (`category: "integrity"` for 1 to 4), except 6: `-32000`,
+`category: "not-allowed"`, `backendCode: "EXTERNAL_CALL_REFUSED"`, `submitted: false`. The issued `payloadHex` is the
 recomputed hash.
 
 ### External calls
 
-Under hashing scheme V4 (Canton 3.6, a synchronizer on protocol version 36 or later) an exercise can call an extension
-service of the participant; the transaction carries each call's result so validators replay it, and the V4 hash covers
+Under hashing scheme V4 (Canton 3.6, a synchronizer on protocol version 36 or later; external calls currently need a
+dev-protocol synchronizer, see [supported-versions.md](supported-versions.md#v4-and-external-calls)) an exercise can
+call an extension service of the participant; the transaction carries each call's result so validators replay it, and the V4 hash covers
 it. The commands do not show them, so the backend reads every call of every exercise node, root or not, in node order
 (`@fairmint/canton-protocol/transaction`'s `decodePreparedTransaction`) from the bytes it hashed, and returns them in
 the prepared operation, signed with it in the binding token:
@@ -545,6 +548,16 @@ larger value, is refused at `prepare` (`-32603`, `submitted: false`) rather than
 when there are none, and always under V2 and V3, whose hash refuses a transaction that makes one. The browser shows
 every call before it signs (`describeCantonPrivySigningIntent`). `execute` reads them again and refuses an operation
 whose `externalCalls` are not the transaction's. The calls are shown as the transaction states them, never interpreted.
+
+A server may limit them with its `externalCalls` option (the TypeScript server's `createCantonPrivyServer` option; a
+server in another language offers the same choice). Omitted, every call is allowed and shown. `"refuse"` refuses a
+transaction that makes any; `{ "allowExtensions": [ids] }` refuses one that calls an extension whose `extensionId` is
+not listed, exactly (an empty list refuses every call). The check reads every call, a child node's included. A refused
+`prepare` answers `-32000` with `data: { category: "not-allowed", backendCode: "EXTERNAL_CALL_REFUSED", submitted:
+false }` before anything is signed, and `execute` checks the same option in force then, before the replay claim (same
+answer, with `commandId`), so an operation prepared before the option was tightened, or on another instance, is not
+executed. The message and `data` never carry the call; the server's own log may name its extension, never its bytes.
+The client reads the refusal as `POLICY_DENIED`.
 
 Not compared, by design:
 

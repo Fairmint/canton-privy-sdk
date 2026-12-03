@@ -13,11 +13,25 @@ and runs the whole suite. A peer range widens only after that job passes on the 
 | --------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Participant (Canton)  | 3.4 and later                               | 3.4 generates an external party's topology as one `PartyToParticipant` transaction. Canton 3.3 and earlier generate three; the backend refuses that shape before anything is signed.                                                                                                                                              |
 | Ledger API            | JSON Ledger API v2                          | Interactive submission (`/v2/interactive-submission/prepare` and `/executeAndWait`, with `/v2/commands/completions` after a duplicate), external parties (`/v2/parties/external/generate-topology` and `/allocate`), party reads (`/v2/parties`), and the reads the provider relays (`/v2/state/*`, `/v2/updates`).               |
-| Captured vectors      | Canton 3.5.10, 3.6.4 and 3.7.2              | Prepared transactions from a 3.5.10 participant (protocol version 35) under V2 and V3, and from a 3.6.4 participant (protocol version 36) under V4, with external calls. Party topology from a 3.7.2 participant (protocol version 37 synchronizer), both proto versions.                                                         |
+| Captured vectors      | Canton 3.5.10, 3.6.4 and 3.7.2              | Prepared transactions from a 3.5.10 participant (protocol version 35) under V2 and V3, and from a 3.6.4 participant (protocol version 36) under V4 (the external-call ones with dev-version support). Party topology from a 3.7.2 participant (protocol version 37 synchronizer), both proto versions.                            |
 | Topology proto        | v30 and v31                                 | v31 is the default on protocol version 37; v30 comes from protocol version 36. Decoded strictly by `@fairmint/canton-protocol/topology`; anything else is refused.                                                                                                                                                                |
-| Hashing scheme        | `HASHING_SCHEME_VERSION_V2`, `_V3`, `_V4`   | V2 is the server default; V3 and V4 are opt-in. V3 and V4 also sign `maxRecordTime`, so the synchronizer refuses the transaction after its expiry. V4 (Canton 3.6, protocol version 36 or later) also signs the transaction's external calls, which the approval shows in full (see [wire-spec.md](wire-spec.md#external-calls)). |
+| Hashing scheme        | `HASHING_SCHEME_VERSION_V2`, `_V3`, `_V4`   | V2 is the server default; V3 and V4 are opt-in. V3 and V4 also sign `maxRecordTime`, so the synchronizer refuses the transaction after its expiry. V4 needs protocol version 36 or later; its external calls currently need a dev-protocol synchronizer, and are all shown (see [V4 and external calls](#v4-and-external-calls)). |
 | Preparation tolerance | Canton's default, 24 hours                  | A prepared operation lives at most 24 hours (`MAX_PREPARED_TTL_MS`), inside CIP-0107's window for end-user CC transactions. See [wire-spec.md](wire-spec.md#times-expiry-clock-skew-and-deduplication).                                                                                                                           |
 | Command deduplication | Participant maximum above `ttl` + 5 minutes | Canton's default maximum is 7 days. Each execute asks for `ttl` or the operation's lifetime, whichever is longer, plus 5 minutes.                                                                                                                                                                                                 |
+
+### V4 and external calls
+
+- **V4 needs protocol version 36 or later.** Digital Asset's V4 vector without external calls comes from a Canton 3.6.4
+  participant on protocol version 36.
+- **External calls currently need a dev-protocol synchronizer.** `@canton-network/core-ledger-proto` 1.19.0 calls V4 a
+  "development-protocol-only hashing scheme", and Digital Asset's external-call vectors were captured with dev-version
+  support. Production networks do not offer external calls yet; the package supports them ahead of that.
+- **The SDK shows them when present.** Under V4 the backend reads every external call from the transaction it hashed
+  and the approval shows each in full before anything is signed. The server's `externalCalls` option refuses all of
+  them, or allows only listed extensions (see [wire-spec.md](wire-spec.md#external-calls)).
+- **V4 is opt-in everywhere.** The server prepares under V2 unless `hashingSchemeVersion` names another scheme, and the
+  Wallet Gateway driver tries V3 then V2 when the gateway names no scheme: it signs under V4 only when
+  `extraParams.hashingSchemeVersion` names it.
 
 ## Splice
 

@@ -189,8 +189,10 @@ What the user does not see:
 
 ### External calls
 
-Under hashing scheme V4 (Canton 3.6) an exercise can call an extension service of the participant, and the transaction
-carries the call's result. The command does not say so, so the backend reads every call from the transaction it hashed
+Under hashing scheme V4 (protocol version 36 or later) an exercise can call an extension service of the participant,
+and the transaction carries the call's result. External calls currently need a dev-protocol synchronizer (see
+[supported-versions.md](supported-versions.md#v4-and-external-calls)); the SDK shows them whenever a transaction makes
+them. The command does not say so, so the backend reads every call from the transaction it hashed
 and the prompt shows each one after the command's lines, before the submission's, in full and uninterpreted. The
 summary ends with "The transaction also makes 1 external call to the participant's extensions, shown below; the wallet
 does not interpret them." For the call Canton 3.6.4 recorded in Digital Asset's `v4-external-call` vector the lines are:
@@ -207,6 +209,12 @@ over 16,384 hex characters (an ID over 256 characters), refuses the approval rat
 other value. An app's describer cannot write a line labelled `External call`. What a call does, and whether its output
 is right, is the extension's: the wallet shows what the transaction states.
 
+The server's `externalCalls` option limits which calls get as far as the prompt: `"refuse"` refuses a transaction that
+makes any, `{ allowExtensions: [...] }` one that calls an extension not listed (by `extensionId`, exactly). A command
+policy cannot do this, since it runs before the participant prepares the transaction. `prepare` refuses before anything
+is signed (`-32000`, `category: "not-allowed"`, `data.backendCode: "EXTERNAL_CALL_REFUSED"`, `data.submitted: false`),
+and `execute` checks again, under the option in force then, before the replay claim. Neither answer quotes the call.
+
 ## Known limits
 
 - **`readAs` is not hashed or checked.** It is not in the prepared transaction at all, only in the prepare request.
@@ -222,10 +230,11 @@ is right, is the extension's: the wallet shows what the transaction states.
 - **Under V2 the ledger does not bound the operation.** V2 signs no `maxRecordTime`, so the binding token alone
   bounds it. Configure `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3"` (or `_V4` on protocol version 36 or later)
   for a ledger-enforced expiry.
-- **External calls are shown, not checked.** Under V4 the prompt shows every external call as the transaction states
-  it; the SDK does not know what an extension does, and does not limit which extensions or functions a transaction may
-  call. A command policy that should refuse them cannot see them at `prepare` (they exist only once the participant has
-  prepared the transaction); the app's managed-wallet policy receives them in `intent.prepared.externalCalls`.
+- **External calls are shown, not interpreted.** Under V4 the prompt shows every external call as the transaction
+  states it; the SDK does not know what an extension does. By default it does not limit which extensions a transaction
+  may call: the server's `externalCalls` option refuses every call or allows listed extensions only (not functions). A
+  command policy cannot see them at `prepare` (they exist only once the participant has prepared the transaction); the
+  app's managed-wallet policy receives them in `intent.prepared.externalCalls`.
 - **Identity is the app's.** `authenticate` and `policy.account` decide who the caller is and which keys they own.
 
 ## Grant M1 negative tests
