@@ -25,7 +25,8 @@ also signs for a Solana or Stellar account.
 shows no Privy UI. The consent is the app's own approval dialog (`confirm`), which runs after the backend prepared the
 operation and shows it in full. Privy is asked to sign only once the dialog resolved `true`. The SDK writes the dialog's
 text (`describeCantonPrivySigningIntent`, [token-standard.md](token-standard.md#describing-app-choices)); the app renders it
-(`useConfirmQueue`). Privy may still show its own MFA step where the app enabled MFA.
+(`useConfirmQueue`); [signing-boundary.md](signing-boundary.md#what-the-user-sees) shows a Canton Coin transfer's prompt.
+Privy may still show its own MFA step where the app enabled MFA.
 
 **Why:** `signRawHash` is the Privy call for `canton` wallets, and it takes no UI options. The operation-specific prompt
 the proposal promised exists; it is rendered by the app instead of by Privy.
@@ -74,16 +75,16 @@ transaction they approve), and on the **`/privy-node`** entry, whose signers and
 every prepared transaction before Privy signs it. The root, `/react` and `/expo` entries do not load it.
 
 Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown 1.3.4, gzip level 9,
-canton-protocol 0.3.1, measured after it replaced the SDK's own transaction reader):
+canton-protocol 0.6.0, measured after the token-standard reader and the CNTN builders moved to it):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
-| `.` (root)    | 35.8 kB  | none                                    |
-| `/browser`    | 117.4 kB | about 46 kB                             |
-| `/server`     | 162.8 kB | about 53 kB                             |
-| `/privy-node` | 109.4 kB | about 52 kB                             |
-| `/react`      | 60.5 kB  | none                                    |
-| `/expo`       | 61.2 kB  | none                                    |
+| `.` (root)    | 37.4 kB  | none                                    |
+| `/browser`    | 119.0 kB | about 46 kB                             |
+| `/server`     | 165.5 kB | about 53 kB                             |
+| `/privy-node` | 109.8 kB | about 52 kB                             |
+| `/react`      | 62.1 kB  | none                                    |
+| `/expo`       | 62.8 kB  | none                                    |
 
 `zod` accounts for about 20 to 25 kB of every entry. The "of which" column is the entry's size minus its size with
 core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction` left out.

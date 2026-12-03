@@ -70,6 +70,8 @@ export function describeTokenWalletCommand(
     case "transfer.accept":
     case "transfer.reject":
     case "transfer.withdraw": {
+      // A transfer offer of another version of the standard is shown raw.
+      if (command.standard !== "v1") return null;
       const verb =
         command.action === "transfer.accept"
           ? "Accept"

@@ -545,12 +545,11 @@ describe("token-wallet rules", () => {
         withdrawActor: nodeSdk.withdrawPreapproval({ actor: tainted }),
       };
       for (const [field, command] of Object.entries(commands)) {
-        expect([
+        expect([field, JSON.stringify(hidden), allowed(command)]).toEqual([
           field,
           JSON.stringify(hidden),
-          parseCantonTokenCommand(command),
-        ]).toEqual([field, JSON.stringify(hidden), null]);
-        expect(allowed(command)).toBe(false);
+          false,
+        ]);
       }
     }
     // The same commands without a hidden character are still allowed.
@@ -583,101 +582,6 @@ describe("token-wallet rules", () => {
         }),
       ),
     ).toBe(true);
-  });
-
-  it("refuse party ids and contract ids that are not Canton's format (whitespace other than a hint's ASCII spaces included)", () => {
-    // A hint may hold ASCII spaces (a Daml-LF Party character): canton-protocol's party rule, which managed onboarding
-    // allocates by.
-    for (const spaced of [` ${BOB}`, `bob ::1220${"3".repeat(64)}`]) {
-      expect(
-        parseCantonTokenCommand(
-          nodeSdk.transfer({ transfer: { receiver: spaced } }),
-        ),
-        spaced,
-      ).not.toBeNull();
-    }
-    const badParties = [
-      `${BOB} `,
-      `bob::1220 ${"3".repeat(64)}`,
-      `bob::1220${"3".repeat(64)}\t`,
-      `${"b".repeat(186)}::1220${"3".repeat(64)}`,
-      `bob\u00A0::1220${"3".repeat(64)}`,
-      `b\u2003ob::1220${"3".repeat(64)}`,
-      "bob",
-      `bob::1220${"G".repeat(64)}`,
-    ];
-    for (const bad of badParties) {
-      const commands: Record<string, Cip103Command> = {
-        receiver: nodeSdk.transfer({ transfer: { receiver: bad } }),
-        sender: nodeSdk.transfer({ transfer: { sender: bad } }),
-        expectedAdmin: nodeSdk.transfer({ expectedAdmin: bad }),
-        instrumentAdmin: nodeSdk.transfer({
-          expectedAdmin: bad,
-          transfer: { instrumentId: { admin: bad, id: "CNTN" } },
-        }),
-        burnHolder: nodeSdk.requestBurn({ burn: { holder: bad } }),
-        preapprovalOperator: nodeSdk.createPreapproval({ operator: bad }),
-        preapprovalReceiver: nodeSdk.createPreapproval({ receiver: bad }),
-        preapprovalAdmin: nodeSdk.createPreapproval({ instrumentAdmin: bad }),
-        withdrawActor: nodeSdk.withdrawPreapproval({ actor: bad }),
-      };
-      for (const [field, command] of Object.entries(commands)) {
-        expect([field, bad, parseCantonTokenCommand(command)]).toEqual([
-          field,
-          bad,
-          null,
-        ]);
-      }
-    }
-    for (const bad of [
-      " 00ff",
-      "00ff ",
-      "00 ff",
-      "00ff\u00A0",
-      "00FF",
-      "cid-1",
-      "",
-    ]) {
-      const commands: Record<string, Cip103Command> = {
-        contractId: {
-          ExerciseCommand: {
-            templateId: TRANSFER_INSTRUCTION,
-            contractId: bad,
-            choice: "TransferInstruction_Accept",
-            choiceArgument: { extraArgs: extraArgs() },
-          },
-        },
-        factoryId: {
-          ExerciseCommand: {
-            ...nodeSdk.transfer().ExerciseCommand!,
-            contractId: bad,
-          },
-        } as Cip103Command,
-        holding: nodeSdk.transfer({
-          transfer: {
-            inputHoldingCids: [
-              "00c100000000000000000000000000000000000000000000000000000000000000",
-              bad,
-            ],
-          },
-        }),
-        burnHolding: nodeSdk.requestBurn({ holdingCids: [bad] }),
-        preapproval: {
-          ExerciseCommand: {
-            ...nodeSdk.withdrawPreapproval().ExerciseCommand!,
-            contractId: bad,
-          },
-        } as Cip103Command,
-      };
-      for (const [field, command] of Object.entries(commands)) {
-        expect([field, bad, parseCantonTokenCommand(command)]).toEqual([
-          field,
-          bad,
-          null,
-        ]);
-      }
-    }
-    expect(parseCantonTokenCommand(nodeSdk.transfer())).not.toBeNull();
   });
 
   it("read and allow a party whose hint holds a space, as managed onboarding allocates it (canton-protocol's party rule)", async () => {
@@ -810,34 +714,6 @@ describe("token-wallet rules", () => {
     expect(
       throwing({ command: nodeSdk.acceptMintOffer(), account: ACCOUNT }),
     ).toBe(false);
-  });
-
-  it("reads each command back for apps", () => {
-    expect(parseCantonTokenCommand(nodeSdk.transfer())).toEqual(
-      expect.objectContaining({
-        action: "transfer",
-        sender: ALICE,
-        receiver: BOB,
-        amount: "12.5",
-        instrumentId: { admin: ADMIN, id: "CNTN" },
-        memo: "rent",
-        inputHoldingCids: [
-          "00c100000000000000000000000000000000000000000000000000000000000000",
-          "00c200000000000000000000000000000000000000000000000000000000000000",
-        ],
-      }),
-    );
-    expect(parseCantonTokenCommand(nodeSdk.withdrawPreapproval())).toEqual({
-      action: "preapproval.remove",
-      contractId:
-        "00e000000000000000000000000000000000000000000000000000000000000000",
-      actor: ALICE,
-    });
-    expect(
-      parseCantonTokenCommand({
-        ExerciseCommand: { templateId: "#a:B:C", contractId: "1", choice: "X" },
-      }),
-    ).toBeNull();
   });
 });
 

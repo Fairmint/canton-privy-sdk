@@ -12,7 +12,10 @@ import {
   CantonProviderError,
   CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
-import type { CantonPrivyRpcOps } from "../../core/wire.js";
+import type {
+  CantonPrivyExternalCall,
+  CantonPrivyRpcOps,
+} from "../../core/wire.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -25,11 +28,14 @@ import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
 import { readCip103Reason } from "../../internal/reason.js";
 import { cantonPrivyPolicyRefusalCause } from "../../internal/rules.js";
 import {
-  parseCantonTokenCommand,
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
-} from "../../internal/token-wallet.js";
-import type { CantonTokenCommand } from "../../core/token-actions.js";
+} from "../../internal/lifetime.js";
+import {
+  parseCantonTokenCommand,
+  type CantonTokenCommand,
+} from "@fairmint/canton-protocol/token-standard";
+import { readPreparedExternalCalls } from "../../internal/prepared-transaction.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import {
   checkPreparedTransaction,
@@ -188,7 +194,7 @@ export async function prepare<TAuth>(
     account.partyId,
   );
   // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
-  // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
+  // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 or V4 the
   // expiry goes to the participant as maxRecordTime and the transaction must carry it, so the synchronizer refuses the
   // transaction after it too. The issuer cuts it again at issuance, from the `issuedAt` it stamps, so time spent
   // preparing never carries the expiry past any of these bounds.
@@ -248,9 +254,9 @@ export async function prepare<TAuth>(
         ? { packageIdSelectionPreference: preference as string[] }
         : {}),
     };
-    // maxRecordTime exactly under V3, whose hash covers it.
+    // maxRecordTime exactly under V3 and V4, whose hash covers it.
     prepared = await ledger.prepareSubmission(
-      hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+      hashingSchemeVersion !== "HASHING_SCHEME_VERSION_V2"
         ? {
             ...common,
             hashingSchemeVersion,
@@ -296,7 +302,7 @@ export async function prepare<TAuth>(
   // bytes, refuses a mismatch before any signature (user or managed), and issues its own hash. The hash only
   // proves the participant hashed the bytes it returned. The bytes must also be this request's: acting as this party
   // only, under this command id, on this synchronizer (checked with the hash), prepared during this call, and (under
-  // V3) expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
+  // V3 or V4) expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
   // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
   const checked = await checkPreparedTransaction(
     prepared.preparedTransaction,
@@ -360,6 +366,27 @@ export async function prepare<TAuth>(
       ),
     );
   }
+  // Under V4 the transaction may make external calls, which the commands do not show: read every one from the bytes
+  // just hashed, and return them with the operation so the approval shows each in full. One that cannot be read, or
+  // shown in full, is refused before anything is signed. V2 and V3 cannot hash a transaction that makes one.
+  let externalCalls: readonly CantonPrivyExternalCall[] = [];
+  if (hashingSchemeVersion === "HASHING_SCHEME_VERSION_V4") {
+    const read = readPreparedExternalCalls(prepared.preparedTransaction);
+    if (!read.ok) {
+      throw fail(
+        CODES.internalError,
+        read.reason === "too-large"
+          ? "The prepared transaction's external calls are too large to show; nothing was signed."
+          : "The prepared transaction's external calls could not be read; nothing was signed.",
+        { submitted: false },
+        read.cause,
+      );
+    }
+    externalCalls = read.externalCalls;
+    // The app's `externalCalls` option: a call it does not allow is refused before the user is asked to sign.
+    const refused = externalCallRefusal(ctx, externalCalls);
+    if (refused !== undefined) throw refused;
+  }
   try {
     return await issuer.issue<Cip103SubmissionState>({
       requestId: commandId,
@@ -372,6 +399,7 @@ export async function prepare<TAuth>(
         commandId,
         hashingSchemeVersion,
       },
+      ...(externalCalls.length > 0 ? { externalCalls } : {}),
       state: {
         preparedTransaction: prepared.preparedTransaction,
         hashingSchemeVersion,
@@ -429,6 +457,37 @@ export async function prepare<TAuth>(
       "The prepared transaction could not be issued.",
     );
   }
+}
+
+/**
+ * The refusal of a transaction making an external call the server's `externalCalls` option does not allow (-32000,
+ * `category: "not-allowed"`, `backendCode: "EXTERNAL_CALL_REFUSED"`, `submitted: false`), or undefined. The message and
+ * `data` never carry the call; the cause (for `onError` only) names its position and extension, never its bytes.
+ */
+export function externalCallRefusal<TAuth>(
+  ctx: BackendContext<TAuth>,
+  externalCalls: readonly CantonPrivyExternalCall[],
+  data?: { readonly commandId: string },
+): CantonProviderError | undefined {
+  const allowed = ctx.externalCallExtensions;
+  if (allowed === undefined) return undefined;
+  const index = externalCalls.findIndex(
+    (call) => !allowed.has(call.extensionId),
+  );
+  if (index < 0) return undefined;
+  return ctx.fail(
+    CODES.invalidInput,
+    "The prepared transaction makes an external call this server does not allow; nothing was submitted.",
+    {
+      ...data,
+      category: "not-allowed",
+      submitted: false,
+      backendCode: "EXTERNAL_CALL_REFUSED",
+    },
+    new Error(
+      `External call ${String(index + 1)} of ${String(externalCalls.length)} is to an extension externalCalls does not allow: ${JSON.stringify(externalCalls[index]!.extensionId)}.`,
+    ),
+  );
 }
 
 /** One command check: what the command policy is asked, before the backend builds its frozen input. */

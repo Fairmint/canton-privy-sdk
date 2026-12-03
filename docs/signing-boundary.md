@@ -41,22 +41,23 @@ At `prepare` (`src/server/backend/prepare.ts`) everything below is checked befor
 any approval or signature. At `execute` (`src/server/backend/execute.ts`) the binding token is checked again before
 the replay claim, so a refused submission never uses the operation up.
 
-| Check                 | At `prepare`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | At `execute`                                                                                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Hash                  | The participant must answer under the requested scheme. The backend recomputes the hash from the transaction bytes with `@fairmint/canton-protocol/transaction` (`src/internal/prepared-transaction.ts`), refuses a different or malformed participant hash, and issues its own. A transaction longer than a binding token is refused unread.                                                                                                                                                                                | The hash is recomputed from the bytes the token carries and must be the hash the party signed. A token prepared under another scheme is refused.                                      |
-| `actAs`               | Exactly `[partyId]`: no other party, and no more than one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | The same, against the operation's party.                                                                                                                                              |
-| Command ID            | The transaction's must be the request's.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | The same, against the token's.                                                                                                                                                        |
-| Synchronizer          | The transaction's must be the resolved one, or its physical form (`<id>::<pv>-<serial>`).                                                                                                                                                                                                                                                                                                                                                                                                                                    | The same, against the operation's.                                                                                                                                                    |
-| Times                 | `preparationTime` within the prepare call, widened by 5 minutes of clock skew (`CLOCK_SKEW_MS`). Under V3, a `maxRecordTime` is required, no later than requested and after `preparationTime`; the expiry is clamped to it and must leave a second to sign (`src/server/prepared-hash.ts`). The expiry is also clamped to a transfer's or burn request's `executeBefore` and to 5 minutes before a transfer's `requestedAt` is 24 hours old, and never exceeds 24 hours (`MAX_PREPARED_TTL_MS`, `src/internal/lifetime.ts`). | `preparationTime` within `[expiresAt - 24 h - skew, issuedAt + skew]`; under V3 a `maxRecordTime` no later than the expiry. The token's expiry is checked again after every await.    |
-| Disclosed contracts   | The command policy's decision (see below). The ledger receives the policy's replacement list when it gave one.                                                                                                                                                                                                                                                                                                                                                                                                               | For an organization operation the command policy in force at `execute` decides again, on the list the token kept.                                                                     |
-| Topology multi-hash   | For onboarding (`src/internal/party-topology.ts`): one canonical `PartyToParticipant` (v30 or v31) adding `hint::fingerprint` of the caller's key, threshold 1, hosted by this participant alone with `CONFIRMATION`, whose only key is the caller's with `NAMESPACE`, `PROTOCOL` and `PROOF_OF_OWNERSHIP`. Anything else is refused, including a second mapping or a namespace delegation. The backend recomputes the multi-hash of those bytes and issues its own. At most 4096 base64 characters.                         | `allocateParty` checks the same topology and multi-hash again before it allocates.                                                                                                    |
-| Party and key binding | The account's namespace is its key's fingerprint, and `policy.account` admits it. The operation is issued for that party and key.                                                                                                                                                                                                                                                                                                                                                                                            | The submitted key and the operation's party and key must be the caller's account, and the signature must verify against the operation's key over its payload. Either refusal is 4100. |
-| Replay                | None.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | One claim per operation in the replay store, after every check. The execute asks the ledger to deduplicate for at least the operation's lifetime plus 5 minutes.                      |
+| Check                 | At `prepare`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | At `execute`                                                                                                                                                                             |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hash                  | The participant must answer under the requested scheme. The backend recomputes the hash from the transaction bytes with `@fairmint/canton-protocol/transaction` (`src/internal/prepared-transaction.ts`), refuses a different or malformed participant hash, and issues its own. A transaction longer than a binding token is refused unread.                                                                                                                                                                                      | The hash is recomputed from the bytes the token carries and must be the hash the party signed. A token prepared under another scheme is refused.                                         |
+| `actAs`               | Exactly `[partyId]`: no other party, and no more than one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | The same, against the operation's party.                                                                                                                                                 |
+| Command ID            | The transaction's must be the request's.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | The same, against the token's.                                                                                                                                                           |
+| Synchronizer          | The transaction's must be the resolved one, or its physical form (`<id>::<pv>-<serial>`).                                                                                                                                                                                                                                                                                                                                                                                                                                          | The same, against the operation's.                                                                                                                                                       |
+| Times                 | `preparationTime` within the prepare call, widened by 5 minutes of clock skew (`CLOCK_SKEW_MS`). Under V3 or V4, a `maxRecordTime` is required, no later than requested and after `preparationTime`; the expiry is clamped to it and must leave a second to sign (`src/server/prepared-hash.ts`). The expiry is also clamped to a transfer's or burn request's `executeBefore` and to 5 minutes before a transfer's `requestedAt` is 24 hours old, and never exceeds 24 hours (`MAX_PREPARED_TTL_MS`, `src/internal/lifetime.ts`). | `preparationTime` within `[expiresAt - 24 h - skew, issuedAt + skew]`; under V3 or V4 a `maxRecordTime` no later than the expiry. The token's expiry is checked again after every await. |
+| External calls        | Under V4, every external call the transaction makes (any exercise node, in node order) is read from the hashed bytes and returned with the operation as `externalCalls`, signed in the binding token, so the approval shows each one. More than 32 calls, or a value over 8 KiB, is refused (`src/internal/prepared-transaction.ts`).                                                                                                                                                                                              | Read again from the token's transaction and compared with the operation's; a difference is refused.                                                                                      |
+| Disclosed contracts   | The command policy's decision (see below). The ledger receives the policy's replacement list when it gave one.                                                                                                                                                                                                                                                                                                                                                                                                                     | For an organization operation the command policy in force at `execute` decides again, on the list the token kept.                                                                        |
+| Topology multi-hash   | For onboarding (`src/internal/party-topology.ts`): one canonical `PartyToParticipant` (v30 or v31) adding `hint::fingerprint` of the caller's key, threshold 1, hosted by this participant alone with `CONFIRMATION`, whose only key is the caller's with `NAMESPACE`, `PROTOCOL` and `PROOF_OF_OWNERSHIP`. Anything else is refused, including a second mapping or a namespace delegation. The backend recomputes the multi-hash of those bytes and issues its own. At most 4096 base64 characters.                               | `allocateParty` checks the same topology and multi-hash again before it allocates.                                                                                                       |
+| Party and key binding | The account's namespace is its key's fingerprint, and `policy.account` admits it. The operation is issued for that party and key.                                                                                                                                                                                                                                                                                                                                                                                                  | The submitted key and the operation's party and key must be the caller's account, and the signature must verify against the operation's key over its payload. Either refusal is 4100.    |
+| Replay                | None.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | One claim per operation in the replay store, after every check. The execute asks the ledger to deduplicate for at least the operation's lifetime plus 5 minutes.                         |
 
 The user's browser checks the prepared operation the backend returns (audience, party, key, purpose, request ID, and
 a lifetime within `maxPreparedTtlMs`) before `appConfirm`, and verifies Privy's signature against the party's key
-before `execute`. It does not recompute the hash: the user approves the command the app sent, and trusts the backend
-that the hash is that command's transaction. An organization member can check the hash in the browser with
+before `execute`. It does not recompute the hash: the user approves the command the app sent, and the external calls
+the backend read from the transaction (V4), and trusts the backend that the hash is that transaction's. An organization member can check the hash in the browser with
 `verifyCantonPrivyOrganizationTicket`, which recomputes it from the ticket's bytes and reads the transaction back as a
 command.
 
@@ -67,7 +68,8 @@ user path can get signed (see above).
 
 Through the backend, a signature over a prepared transaction's hash executes that one transaction, as the party, at
 most once, until the operation expires. The hash covers the transaction's nodes and its metadata: the submitting party, the command ID, the
-synchronizer, the preparation time, the input contracts and, under V3, the `maxRecordTime`.
+synchronizer, the preparation time, the input contracts, under V3 and V4 the `maxRecordTime`, and under V4 the results
+of its external calls.
 
 A signature over a topology multi-hash authorizes the one `PartyToParticipant` mapping above, and nothing else.
 
@@ -81,7 +83,7 @@ Through the backend, a signature does not authorize:
   bytes the token carries;
 - acting as another party: `actAs` is exactly the party, and the party's namespace is its key's fingerprint;
 - a second execution: the replay store and the ledger's deduplication accept it once;
-- anything after the expiry: the binding token bounds it, and under V3 the synchronizer refuses it after
+- anything after the expiry: the binding token bounds it, and under V3 or V4 the synchronizer refuses it after
   `maxRecordTime`;
 - authority over a disclosed contract (see below);
 - what the approval prompt says: the prompt is the app's rendering of the command, and the signature covers the
@@ -115,6 +117,104 @@ browser names no synchronizer, the backend uses the disclosed contracts' one.
   parsed with the same bounds; an invalid one refuses the prepare (`-32603`, `submitted: false`). An organization's
   binding token keeps the caller's list, which the policy judges again at `execute`.
 
+## What the user sees
+
+On the user path the app's dialog is the only consent: Privy's `signRawHash` shows nothing. Its text comes from
+`describeCantonPrivySigningIntent`, which `createCantonPrivyConfirmQueue` and `useConfirmQueue` call for every
+transaction. Below is the whole prompt for a Canton Coin transfer as DA's wallet-sdk 1.7.0 builds it
+(`token.v1.transfer.create` with the instrument `Amulet`, Scan as its registry): `alice` sends 25.0 to `bob` with the
+memo `dinner`, and the backend gave the operation five minutes. It is the fixture `v1.transfer.amulet` in
+`test/fixtures/token-standard/da-wallet-sdk-1.7.0.json`, built by wallet-sdk's own code with a canned Scan answer; every
+party, contract ID and amount is fake. `test/unit/core/what-the-user-sees.test.ts` checks this text against the
+describer, so it changes only with the code.
+
+The describer returns the title `Send tokens`, the button text `Send` (`buttonText`) and the description below
+(`description`). The confirm queue passes the dialog only `title` and `lines`: the labelled lines below, without the
+first sentence, and the app's dialog chooses its own button (the integration guide's shows `Approve`). An app that
+calls `describeCantonPrivySigningIntent` itself can show the sentence and `buttonText` as well. The description:
+
+```text
+Send 25.0 of instrument "Amulet" to bob::12203333333333333333333333333333333333333333333333333333333333333333.
+
+Action: Send tokens
+Amount: 25.0
+Instrument: Amulet
+Instrument admin: dso::12205555555555555555555555555555555555555555555555555555555555555555
+From: you
+To: bob::12203333333333333333333333333333333333333333333333333333333333333333
+Memo: dinner
+Requested at: 2026-11-20T11:59:00.000Z
+Offer expires: 2026-11-21T12:00:00.000Z
+Factory: 00eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea
+Input holdings: 00c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+Choice context: {"amulet-rules":{"tag":"AV_ContractId","value":"00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae"},"open-round":{"tag":"AV_ContractId","value":"00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf"},"external-party-config-state":{"tag":"AV_ContractId","value":"00ecececececececececececececececececececececececececececececececec"}}
+Disclosed contract 1: {"contractId":"00aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae","templateId":"#splice-amulet:Splice.AmuletRules:AmuletRules","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Disclosed contract 2: {"contractId":"00afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf","templateId":"#splice-amulet:Splice.Round:OpenMiningRound","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Disclosed contract 3: {"contractId":"00ecececececececececececececececececececececececececececececececec","templateId":"#splice-amulet:Splice.ExternalPartyConfigState:ExternalPartyConfigState","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Disclosed contract 4: {"contractId":"00eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea","templateId":"#splice-amulet:Splice.ExternalPartyAmuletRules:ExternalPartyAmuletRules","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Party: alice::12204444444444444444444444444444444444444444444444444444444444444444
+Expires: 2026-11-20T12:05:00.000Z
+```
+
+Where each line comes from:
+
+- **The command** (the `TransferFactory_Transfer` argument the command policy read and allowed): the summary, `Amount`,
+  `Instrument`, `Instrument admin`, `From`, `To`, `Memo` (the `splice.lfdecentralizedtrust.org/reason` metadata),
+  `Requested at`, `Offer expires` (`executeBefore`), `Factory` (the contract exercised) and `Input holdings`. The
+  signing party is written `you`. The transfer is described only when `expectedAdmin` is the instrument's admin;
+  otherwise the command is shown as raw JSON.
+- **The registry's choice context** (`extraArgs.context`, part of the signed command): `Choice context`, in full and
+  uninterpreted. Here Scan names the DSO's `AmuletRules`, the open mining round and the external-party config state.
+- **The submission**: one `Disclosed contract` line per disclosed contract (its contract ID, and the `templateId` and
+  `synchronizerId` the caller claimed), then `Party` and `Expires`, the prepared operation's expiry.
+- **External calls** (hashing scheme V4 only): none here. See [External calls](#external-calls) below.
+- **Known contracts**: not used by a transfer, whose command carries every fact. An accept, reject or withdraw names
+  only the offer's contract ID, unless the app passes `knownContracts`; the amount, instrument, parties and memo then
+  come from the app's own read of the ledger, not from the signed command.
+
+What the user does not see:
+
+- **That `Amulet` is Canton Coin.** The prompt names the instrument and its admin party; the SDK names no registry and
+  does not check that the admin is the network's DSO party. The default policy does not restrict the instrument or
+  its admin; an app that should send only some checks the admin in its own command policy.
+- **The ledger effects.** The prompt describes the command, not the transaction the participant prepared: the holdings
+  consumed, the change, the fees, and whether the transfer completes now or waits as an offer for the receiver (Scan
+  chose an offer here; that choice is not in the command). The backend does not compare the transaction's nodes with
+  the approved command (see [Known limits](#known-limits)).
+- **The hash.** The browser does not recompute it; the user approves the command and trusts the backend that the hash
+  is that command's transaction.
+- **`readAs`, the command ID and the disclosed contracts' blobs.** `readAs` is set by the ledger port and is not in the
+  prepared transaction; the command ID only deduplicates; each blob is authenticated by the participant against the
+  contract ID shown.
+
+### External calls
+
+Under hashing scheme V4 (protocol version 36 or later) an exercise can call an extension service of the participant,
+and the transaction carries the call's result. External calls currently need a dev-protocol synchronizer (see
+[supported-versions.md](supported-versions.md#v4-and-external-calls)); the SDK shows them whenever a transaction makes
+them. The command does not say so, so the backend reads every call from the transaction it hashed
+and the prompt shows each one after the command's lines, before the submission's, in full and uninterpreted. The
+summary ends with "The transaction also makes 1 external call to the participant's extensions, shown below; the wallet
+does not interpret them." For the call Canton 3.6.4 recorded in Digital Asset's `v4-external-call` vector the lines are:
+
+```text
+External call 1 of 1: Function "echo" of extension "test-extension"
+External call 1 config: 00ff
+External call 1 input: deadbeef
+External call 1 output: 594614b441f946abf428c0a0d1c2dbb5b648f65af9a5b9bdad3a38d22a3fc2d7
+```
+
+The bytes are lowercase hex, `(empty)` when there are none. More than 32 calls, or a `config`, `input` or `output`
+over 16,384 hex characters (an ID over 256 characters), refuses the approval rather than shortening it, as for every
+other value. An app's describer cannot write a line labelled `External call`. What a call does, and whether its output
+is right, is the extension's: the wallet shows what the transaction states.
+
+The server's `externalCalls` option limits which calls get as far as the prompt: `"refuse"` refuses a transaction that
+makes any, `{ allowExtensions: [...] }` one that calls an extension not listed (by `extensionId`, exactly). A command
+policy cannot do this, since it runs before the participant prepares the transaction. `prepare` refuses before anything
+is signed (`-32000`, `category: "not-allowed"`, `data.backendCode: "EXTERNAL_CALL_REFUSED"`, `data.submitted: false`),
+and `execute` checks again, under the option in force then, before the replay claim. Neither answer quotes the call.
+
 ## Known limits
 
 - **`readAs` is not hashed or checked.** It is not in the prepared transaction at all, only in the prepare request.
@@ -128,7 +228,13 @@ browser names no synchronizer, the backend uses the disclosed contracts' one.
   executed about 24 hours after its preparation. Until the live check confirms it, a lifetime near 24 hours is
   unverified; if it fails, `MAX_PREPARED_TTL_MS` and the times policy in `src/server/prepared-hash.ts` come down.
 - **Under V2 the ledger does not bound the operation.** V2 signs no `maxRecordTime`, so the binding token alone
-  bounds it. Configure `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3"` for a ledger-enforced expiry.
+  bounds it. Configure `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3"` (or `_V4` on protocol version 36 or later)
+  for a ledger-enforced expiry.
+- **External calls are shown, not interpreted.** Under V4 the prompt shows every external call as the transaction
+  states it; the SDK does not know what an extension does. By default it does not limit which extensions a transaction
+  may call: the server's `externalCalls` option refuses every call or allows listed extensions only (not functions). A
+  command policy cannot see them at `prepare` (they exist only once the participant has prepared the transaction); the
+  app's managed-wallet policy receives them in `intent.prepared.externalCalls`.
 - **Identity is the app's.** `authenticate` and `policy.account` decide who the caller is and which keys they own.
 
 ## Grant M1 negative tests

@@ -1,12 +1,14 @@
 /**
- * buildCntnRegistryCommand (D9) against the golden vector: test/vectors/submissions/node-sdk.json holds
- * @fairmint/canton-node-sdk 0.0.301's own builders' output (generate-node-sdk.mjs); for the same inputs the builder's
- * JSON is byte-identical, for every CNTN action. Anything the SDK's token reader would refuse is refused here.
+ * The SDK's buildCntnRegistryCommand: canton-protocol's builder (`./token-standard`, tested there option by option),
+ * with its `INVALID_INPUT` as this SDK's `INVALID_SIGNING_REQUEST`. Checked against the golden vector:
+ * test/vectors/submissions/node-sdk.json holds @fairmint/canton-node-sdk 0.0.301's own builders' output
+ * (generate-node-sdk.mjs); for the same inputs the JSON is byte-identical, for every CNTN action.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   CNTN_TOKEN_ACTIONS,
+  isCantonPrivyError,
   buildCntnRegistryCommand,
   type BuildCntnRegistryCommandOptions,
   type CantonRegistryChoiceContext,
@@ -146,64 +148,6 @@ describe("buildCntnRegistryCommand", () => {
     },
   );
 
-  it("writes a transfer's memo, defaults requestedAt to now, and copies the choice context", () => {
-    const values = {
-      "utility.digitalasset.com/instrument-configuration": {
-        tag: "AV_ContractId",
-        value: cid("11"),
-      },
-    };
-    const before = Date.now();
-    const { requestedAt: _omitted, ...transfer } = OPTIONS[
-      "transfer"
-    ] as Extract<BuildCntnRegistryCommandOptions, { type: "transfer" }>;
-    const built = buildCntnRegistryCommand({
-      ...transfer,
-      memo: "Invoice 7",
-      choiceContext: { ...choiceContext, choiceContextData: { values } },
-    });
-    values["utility.digitalasset.com/instrument-configuration"].value =
-      cid("99");
-    const argument = (
-      built.commands[0].ExerciseCommand as {
-        choiceArgument: {
-          transfer: { requestedAt: string; meta: unknown };
-          extraArgs: unknown;
-        };
-      }
-    ).choiceArgument;
-    expect(argument.transfer.meta).toEqual({
-      values: { "splice.lfdecentralizedtrust.org/reason": "Invoice 7" },
-    });
-    expect(Date.parse(argument.transfer.requestedAt)).toBeGreaterThanOrEqual(
-      before,
-    );
-    expect(JSON.stringify(argument.extraArgs)).toContain(cid("11"));
-  });
-
-  it("reads a registry answer with no values as node-sdk 0.0.301 does (values ?? {})", () => {
-    const fixture = golden.fixtures.find(
-      (entry) => entry.name === "mintOffer.accept",
-    );
-    // node-sdk's parseChoiceContext takes `values ?? {}`, then acceptMintOfferCommand writes that empty context.
-    const expected = JSON.parse(JSON.stringify(fixture?.submission)) as {
-      commands: { ExerciseCommand: { choiceArgument: unknown } }[];
-    };
-    expected.commands[0]!.ExerciseCommand.choiceArgument = {
-      extraArgs: { context: { values: {} }, meta: { values: {} } },
-    };
-    for (const choiceContextData of [{}, { values: null }]) {
-      const built = buildCntnRegistryCommand({
-        ...OPTIONS["mintOffer.accept"],
-        choiceContext: {
-          ...choiceContext,
-          choiceContextData,
-        } as unknown as CantonRegistryChoiceContext,
-      } as BuildCntnRegistryCommandOptions);
-      expect(JSON.stringify(built)).toBe(JSON.stringify(expected));
-    }
-  });
-
   it.each<[string, Record<string, unknown>]>([
     ["an unknown action", { type: "lock.release", contractId: cid("41") }],
     ["a malformed contract id", { contractId: "not-hex" }],
@@ -252,6 +196,19 @@ describe("buildCntnRegistryCommand", () => {
     );
   });
 
+  it("takes requestedAt from the caller: without it the options are refused", () => {
+    const { requestedAt: _omitted, ...transfer } = OPTIONS[
+      "transfer"
+    ] as Extract<BuildCntnRegistryCommandOptions, { type: "transfer" }>;
+    expect(() =>
+      buildCntnRegistryCommand(
+        transfer as unknown as BuildCntnRegistryCommandOptions,
+      ),
+    ).toThrow(
+      expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
+    );
+  });
+
   it("never echoes a throwing input into the error", () => {
     const hostile = {
       ...OPTIONS["mintOffer.accept"],
@@ -264,8 +221,12 @@ describe("buildCntnRegistryCommand", () => {
     );
     try {
       buildCntnRegistryCommand(hostile);
+      expect.unreachable();
     } catch (error) {
+      expect(isCantonPrivyError(error)).toBe(true);
       expect(String((error as Error).message)).not.toContain("secret");
+      // canton-protocol's cause (the getter's own error) is not carried along.
+      expect((error as Error).cause).toBeUndefined();
     }
   });
 

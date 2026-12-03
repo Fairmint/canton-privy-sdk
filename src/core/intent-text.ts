@@ -1,7 +1,16 @@
 /** Safe display text for approval prompts: lossless escaping, look-alike and direction-control detection. */
 
-import { INVISIBLE_CHARACTERS } from "../internal/token-wallet.js";
 import { CantonPrivyError } from "./errors.js";
+
+/**
+ * Characters an approval cannot show faithfully, as `@fairmint/canton-protocol/token-standard`'s
+ * `hasInvisibleCharacters` matches them (the same class): C0/C1 controls, line and paragraph separators, every
+ * invisible format character (Unicode `Cf`), every other default-ignorable code point, lone surrogates, private-use and
+ * unassigned code points, and the blank-glyph fillers in none of those classes (U+2800, U+16FE4, U+1D159). Kept here as
+ * a global pattern because {@link escapeHidden} replaces each match; canton-protocol exports only the test.
+ */
+const INVISIBLE_CHARACTERS =
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u{16FE4}\u{1D159}]/gu;
 
 /**
  * The writing systems one value may mix and still be shown as typed (UTS #39 "highly restrictive"): a single script, or

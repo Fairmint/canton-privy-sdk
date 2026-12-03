@@ -24,6 +24,7 @@ import {
   CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
   OFFER_DEADLINE_MARGIN_MS,
 } from "../../src/server/organization/token-actions.js";
+import { loadTokenStandardFixtures } from "../fixtures/token-standard/index.js";
 import {
   ALICE,
   CAROL,
@@ -868,4 +869,61 @@ describe("a raw submission that is a token action", () => {
       expectNothingAsked(env);
     },
   );
+
+  it("refuses CIP-56 V2 commands, allocations and other Amulet lock choices too: token commands, never ordinary ones", async () => {
+    const env = await setup({ appKeyMember: false });
+    const da = loadTokenStandardFixtures().filter(
+      (fixture) =>
+        fixture.source === "da-wallet-sdk" &&
+        fixture.action !== null &&
+        (fixture.standard === "cip56-v2" ||
+          fixture.action?.startsWith("allocation.") === true),
+    );
+    expect(da.map((fixture) => fixture.id).sort()).toEqual([
+      "v1.allocation.allocate",
+      "v1.allocation.execute",
+      "v1.allocation.withdraw",
+      "v2.allocation.allocate",
+      "v2.allocation.withdraw",
+      "v2.transfer",
+      "v2.transfer-instruction.accept",
+      "v2.transfer-instruction.reject",
+      "v2.transfer-instruction.withdraw",
+    ]);
+    for (const fixture of da) {
+      const [command] = fixture.commands;
+      // A V2 transfer or offer answer is a declared action's command: proposed only as its action (where binding then
+      // refuses it, V1 only). An allocation is no organization action.
+      await expect(
+        orgFor(env, ALICE).propose({
+          kind: "transaction",
+          submission: { commands: [command as Cip103Command] },
+        }),
+        fixture.id,
+      ).rejects.toMatchObject(
+        fixture.action?.startsWith("allocation.") === true
+          ? { code: "POLICY_DENIED", safeContext: { action: fixture.action } }
+          : { code: "SUBMISSION_MISMATCH" },
+      );
+    }
+    // A LockedAmulet choice the reader does not read (the holders' unlock) is a token command in another form.
+    await expect(
+      orgFor(env, ALICE).propose({
+        kind: "transaction",
+        submission: {
+          commands: [
+            {
+              ExerciseCommand: {
+                templateId: "#splice-amulet:Splice.Amulet:LockedAmulet",
+                contractId: cid("a7"),
+                choice: "LockedAmulet_UnlockV2",
+                choiceArgument: {},
+              },
+            },
+          ],
+        },
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    expectNothingAsked(env);
+  });
 });

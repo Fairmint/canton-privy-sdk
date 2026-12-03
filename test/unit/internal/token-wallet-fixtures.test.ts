@@ -1,16 +1,18 @@
 /**
  * The generated token-standard fixtures (`test/fixtures/token-standard`, `npm run fixtures:token-standard`) against the
- * current reader (`src/internal/token-wallet.ts`) and the default command policy.
+ * token reader (`@fairmint/canton-protocol/token-standard`'s `parseCantonTokenCommand`) and the default command policy.
  *
- * Every fixture is classified once: the reader reads it today, or it is an expected refusal today. The refusals the
- * reader rewrite must turn into reads are `it.todo` under "reader moves to canton-protocol ./token-standard (D8)": this
- * suite is green now and is the parity target of that rewrite. A new fixture fails the suite until it is classified.
+ * Every fixture is classified once: the default policy allows it (V1, node-sdk's 11), the reader reads it but no
+ * default rule allows it (CIP-56 V2 and allocations: an app opts in, never a default), or no token action names it. A
+ * new fixture fails the suite until it is classified.
  */
 import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_TOKEN_ACTIONS,
+  describeCantonPrivySigningIntent,
   parseCantonTokenCommand,
+  type CantonPrivySigningIntent,
   type Cip103Command,
 } from "../../../src/index.js";
 import {
@@ -74,9 +76,13 @@ function registryChoiceContext(entry: TokenStandardFixture): {
   };
 }
 
-/** What the current reader reads, and the default policy allows acting as the fixture's party: V1 and node-sdk's 11. */
+/**
+ * What the current reader reads, and the default policy allows acting as the fixture's party: V1 (Canton Coin's
+ * transfer among them: Amulet's transfer factory is a CIP-56 V1 `TransferFactory`) and node-sdk's 11.
+ */
 const CURRENT_READER_ACCEPTS = Object.freeze([
   "da-wallet-sdk:v1.transfer",
+  "da-wallet-sdk:v1.transfer.amulet",
   "da-wallet-sdk:v1.transfer-instruction.accept",
   "da-wallet-sdk:v1.transfer-instruction.reject",
   "da-wallet-sdk:v1.transfer-instruction.withdraw",
@@ -94,10 +100,10 @@ const CURRENT_READER_ACCEPTS = Object.freeze([
 ]);
 
 /**
- * Reader moves to canton-protocol ./token-standard (D8): commands of a frozen token action the current reader refuses
- * (CIP-56 V2, and allocations). The rewrite reads each as its `action`.
+ * Commands of a frozen token action the reader reads (D8) but no default rule allows: CIP-56 V2, and allocations. The
+ * default policy and the describers stay V1; a later rule pack opts in.
  */
-const READER_MOVES_TO_D8 = Object.freeze([
+const READ_NOT_DEFAULT = Object.freeze([
   "da-wallet-sdk:v2.transfer",
   "da-wallet-sdk:v2.transfer-instruction.accept",
   "da-wallet-sdk:v2.transfer-instruction.reject",
@@ -157,14 +163,14 @@ describe("generated token-standard fixtures", () => {
   it("are classified exactly once", () => {
     const classified = [
       ...CURRENT_READER_ACCEPTS,
-      ...READER_MOVES_TO_D8,
+      ...READ_NOT_DEFAULT,
       ...NO_TOKEN_ACTION,
     ];
     expect(new Set(classified).size).toBe(classified.length);
     expect([...classified].sort()).toEqual(FIXTURES.map(key).sort());
     expect(byKey.size).toBe(FIXTURES.length);
     for (const name of NO_TOKEN_ACTION) expect(fixture(name).action).toBe(null);
-    for (const name of [...CURRENT_READER_ACCEPTS, ...READER_MOVES_TO_D8]) {
+    for (const name of [...CURRENT_READER_ACCEPTS, ...READ_NOT_DEFAULT]) {
       expect([name, fixture(name).action]).not.toEqual([name, null]);
     }
   });
@@ -181,6 +187,7 @@ describe("generated token-standard fixtures", () => {
         fake("operator", "2"),
         fake("bob", "3"),
         fake("alice", "4"),
+        fake("dso", "5"),
         fake("executor", "6"),
         fake("fixture-synchronizer", "7"),
       ].sort(),
@@ -244,7 +251,7 @@ describe("generated token-standard fixtures", () => {
   });
 });
 
-describe("the current reader on the generated fixtures", () => {
+describe("the token reader on the generated fixtures", () => {
   const allow = ruleCheck(Object.values(TOKEN_WALLET_ACTIONS), {
     now: () => Date.parse("2026-11-20T12:00:00.000Z"),
   });
@@ -295,7 +302,8 @@ describe("the current reader on the generated fixtures", () => {
      * (`#fixture-registry:Fixture.Registry:*`), and node-sdk's transfer discloses
      * `Utility.Registry.App.V0.Service.TransferRule:TransferRule`, which no DevNet package defines (DA's transfer rule
      * is `utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule`). The default policy refuses those
-     * disclosures, and only those: without them it allows the same commands.
+     * disclosures, and only those: without them it allows the same commands. The Canton Coin transfer discloses
+     * Scan's Amulet templates (`AMULET_REGISTRY_DISCLOSURES`), so the default policy allows it as built.
      */
     const REFUSED_FOR_DISCLOSURE = Object.freeze([
       "da-wallet-sdk:v1.transfer",
@@ -314,6 +322,7 @@ describe("the current reader on the generated fixtures", () => {
         (name) => !REFUSED_FOR_DISCLOSURE.includes(name),
       );
       expect(allowed).toEqual([
+        "da-wallet-sdk:v1.transfer.amulet",
         "node-sdk:mint-offer.reject",
         "node-sdk:burn.request",
         "node-sdk:burn.cancel",
@@ -354,13 +363,148 @@ describe("the current reader on the generated fixtures", () => {
     );
   });
 
-  describe("reader moves to canton-protocol ./token-standard (D8)", () => {
-    it.each(READER_MOVES_TO_D8)(
-      "expected refusal today: %s (the current reader has no V2 or allocation read)",
+  describe("CIP-56 V2 and allocations: read, never allowed by default", () => {
+    const ALICE = "alice::1220" + "4".repeat(64);
+    const BOB = "bob::1220" + "3".repeat(64);
+    const REGISTRAR = "registrar::1220" + "1".repeat(64);
+    const EXECUTOR = "executor::1220" + "6".repeat(64);
+    const cid = (byte: string) => `00${byte.repeat(32)}`;
+    const TOKEN = { admin: REGISTRAR, id: "TOKEN" };
+    const account = (owner: string) => ({ owner, provider: null, id: "" });
+    const REQUESTED_AT = "2026-11-20T11:59:00.000Z";
+
+    /** Each fixture's read, field by field: every argument it signs, bound. */
+    const READS: Readonly<
+      Record<string, (entry: TokenStandardFixture) => unknown>
+    > = {
+      "da-wallet-sdk:v2.transfer": (entry) => ({
+        action: "transfer",
+        standard: "v2",
+        factoryId: cid("fa"),
+        actors: [ALICE],
+        sender: ALICE,
+        receiver: BOB,
+        senderAccount: account(ALICE),
+        receiverAccount: account(BOB),
+        amount: "12.5",
+        instrumentId: TOKEN,
+        requestedAt: REQUESTED_AT,
+        executeBefore: "2026-11-21T12:00:00.000Z",
+        inputHoldingCids: [cid("c1"), cid("c2")],
+        choiceContext: entry.choiceContext,
+        memo: "rent",
+        meta: { "splice.lfdecentralizedtrust.org/reason": "rent" },
+      }),
+      "da-wallet-sdk:v2.transfer-instruction.accept": (entry) => ({
+        action: "transfer.accept",
+        standard: "v2",
+        contractId: cid("f1"),
+        actors: [BOB],
+        choiceContext: entry.choiceContext,
+      }),
+      "da-wallet-sdk:v2.transfer-instruction.reject": (entry) => ({
+        action: "transfer.reject",
+        standard: "v2",
+        contractId: cid("f1"),
+        actors: [BOB],
+        choiceContext: entry.choiceContext,
+      }),
+      "da-wallet-sdk:v2.transfer-instruction.withdraw": (entry) => ({
+        action: "transfer.withdraw",
+        standard: "v2",
+        contractId: cid("f1"),
+        actors: [ALICE],
+        choiceContext: entry.choiceContext,
+      }),
+      "da-wallet-sdk:v1.allocation.allocate": (entry) => ({
+        action: "allocation.allocate",
+        standard: "v1",
+        factoryId: cid("a1"),
+        expectedAdmin: REGISTRAR,
+        settlement: {
+          executor: EXECUTOR,
+          settlementRef: { id: "fixture-settlement-1", cid: null },
+          requestedAt: REQUESTED_AT,
+          allocateBefore: "2026-11-21T12:00:00.000Z",
+          settleBefore: "2026-11-22T12:00:00.000Z",
+        },
+        transferLegId: "leg-0",
+        transferLeg: {
+          sender: ALICE,
+          receiver: BOB,
+          amount: "12.5",
+          instrumentId: TOKEN,
+        },
+        requestedAt: REQUESTED_AT,
+        inputHoldingCids: [cid("c1")],
+        choiceContext: entry.choiceContext,
+      }),
+      "da-wallet-sdk:v1.allocation.execute": (entry) => ({
+        action: "allocation.execute",
+        standard: "v1",
+        contractId: cid("a2"),
+        choiceContext: entry.choiceContext,
+      }),
+      "da-wallet-sdk:v1.allocation.withdraw": (entry) => ({
+        action: "allocation.withdraw",
+        standard: "v1",
+        contractId: cid("a2"),
+        choiceContext: entry.choiceContext,
+      }),
+      "da-wallet-sdk:v2.allocation.allocate": (entry) => ({
+        action: "allocation.allocate",
+        standard: "v2",
+        factoryId: cid("a1"),
+        actors: [ALICE],
+        settlement: {
+          executors: [EXECUTOR],
+          id: "fixture-settlement-2",
+          cid: null,
+        },
+        allocation: {
+          admin: REGISTRAR,
+          authorizer: account(ALICE),
+          transferLegSides: [
+            {
+              transferLegId: "leg-0",
+              side: "SenderSide",
+              otherside: account(BOB),
+              amount: "12.5",
+              instrumentId: "TOKEN",
+            },
+          ],
+          settlementDeadline: "2026-11-22T12:00:00.000Z",
+          nextIterationFunding: null,
+          committed: false,
+        },
+        requestedAt: REQUESTED_AT,
+        inputHoldingCids: [cid("c1")],
+        choiceContext: entry.choiceContext,
+      }),
+      "da-wallet-sdk:v2.allocation.withdraw": (entry) => ({
+        action: "allocation.withdraw",
+        standard: "v2",
+        contractId: cid("a2"),
+        actors: [ALICE],
+        choiceContext: entry.choiceContext,
+      }),
+    };
+
+    it("has a read for every such fixture", () => {
+      expect(Object.keys(READS).sort()).toEqual([...READ_NOT_DEFAULT].sort());
+    });
+
+    it.each(READ_NOT_DEFAULT)(
+      "reads %s as its action with every argument bound; the default command rules refuse it",
       async (name) => {
         const entry = fixture(name);
         const command = onlyCommand(entry);
-        expect(parseCantonTokenCommand(command)).toBeNull();
+        const read = parseCantonTokenCommand(command);
+        expect(read).toEqual(READS[name]?.(entry));
+        expect(read?.action).toBe(entry.action);
+        expect(read && "standard" in read ? read.standard : undefined).toBe(
+          entry.standard === "cip56-v2" ? "v2" : "v1",
+        );
         const party = entry.actAs[0];
         if (party === undefined) throw new Error(`${name}: no actAs`);
         expect(
@@ -372,11 +516,30 @@ describe("the current reader on the generated fixtures", () => {
         ).toBe(false);
       },
     );
-    for (const name of READER_MOVES_TO_D8) {
-      it.todo(
-        `reads ${name} as ${String(fixture(name).action)}, binds its arguments and gets a readable prompt`,
-      );
-    }
+
+    it.each(READ_NOT_DEFAULT)(
+      "shows %s raw: no built-in describer reads V2 or allocations yet",
+      (name) => {
+        const entry = fixture(name);
+        const party = entry.actAs[0];
+        if (party === undefined) throw new Error(`${name}: no actAs`);
+        const described = describeCantonPrivySigningIntent({
+          kind: "transaction",
+          partyId: party,
+          commandId: "cmd-1",
+          commands: entry.commands as [Cip103Command],
+          disclosedContracts: entry.disclosedContracts,
+          prepared: {
+            expiresAt: "2026-11-20T12:05:00.000Z",
+          } as Extract<
+            CantonPrivySigningIntent,
+            { kind: "transaction" }
+          >["prepared"],
+        });
+        expect(described.title).toBe("Approve Canton transaction");
+        expect(described.description).toMatch(/cannot describe this command/u);
+      },
+    );
   });
 
   it.each(NO_TOKEN_ACTION)(

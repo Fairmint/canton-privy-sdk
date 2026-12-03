@@ -126,12 +126,36 @@ export async function createAuthorizationKey() {
 }
 
 export type TestHashingScheme =
-  "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
+  | "HASHING_SCHEME_VERSION_V2"
+  | "HASHING_SCHEME_VERSION_V3"
+  | "HASHING_SCHEME_VERSION_V4";
+
+/** An external call as a test transaction makes it: the bytes as lowercase hex. */
+export interface TestExternalCall {
+  readonly extensionId: string;
+  readonly functionId: string;
+  readonly config: string;
+  readonly input: string;
+  readonly output: string;
+}
+
+/**
+ * An external call shaped like the one Canton 3.6.4 recorded in Digital Asset's `v4-external-call` vector
+ * (`test/vectors/prepared-transactions.ts`): the `echo` function of `test-extension`.
+ */
+export const TEST_EXTERNAL_CALL: TestExternalCall = Object.freeze({
+  extensionId: "test-extension",
+  functionId: "echo",
+  config: "00ff",
+  input: "deadbeef",
+  output: "594614b441f946abf428c0a0d1c2dbb5b648f65af9a5b9bdad3a38d22a3fc2d7",
+});
 
 /**
  * A real prepared transaction (one create node acting as `partyId`), as the JSON API returns it, with its Canton hash
  * computed by `@canton-network/core-tx-hashing`. A different `note` or `commandId` gives a different hash, as Canton's
- * prepared transactions differ per prepare.
+ * prepared transactions differ per prepare. With `externalCalls` (V4 only) a second root, a non-consuming exercise of
+ * Daml-LF 3 (as Canton 3.6 records one), makes them; with `childExternalCalls` an exercise below that root makes those.
  */
 export async function buildPreparedTransaction(input: {
   readonly partyId: string;
@@ -147,6 +171,10 @@ export async function buildPreparedTransaction(input: {
   readonly maxRecordTimeMicros?: bigint;
   /** The metadata's `preparationTime` in milliseconds (defaults to `Date.now()`, as a participant prepares now). */
   readonly preparationTimeMs?: number;
+  /** External calls made by a second root exercise (hashing scheme V4 only). */
+  readonly externalCalls?: readonly TestExternalCall[];
+  /** External calls made by an exercise below that second root, its one child (hashing scheme V4 only). */
+  readonly childExternalCalls?: readonly TestExternalCall[];
 }): Promise<{
   preparedTransaction: string;
   preparedTransactionHashHex: string;
@@ -158,11 +186,56 @@ export async function buildPreparedTransaction(input: {
     moduleName: "Test",
     entityName: "Note",
   };
+  const calls = input.externalCalls ?? [];
+  const childCalls = input.childExternalCalls ?? [];
+  const callingNodes = calls.length > 0 || childCalls.length > 0;
+  const exerciseNode = (
+    nodeId: string,
+    made: readonly TestExternalCall[],
+    children: readonly string[],
+  ) => ({
+    nodeId,
+    versionedNode: {
+      oneofKind: "v1" as const,
+      v1: {
+        nodeType: {
+          oneofKind: "exercise" as const,
+          exercise: {
+            lfVersion: "3",
+            contractId: `00${"ce".repeat(33)}`,
+            packageName: "test",
+            templateId,
+            signatories: [input.partyId],
+            stakeholders: [input.partyId],
+            actingParties: [input.partyId],
+            choiceId: "Call",
+            consuming: false,
+            children: [...children],
+            choiceObservers: [],
+            byKey: false,
+            chosenValue: { sum: { oneofKind: "unit" as const, unit: {} } },
+            externalCallResults: made.map((call) => ({
+              extensionId: call.extensionId,
+              functionId: call.functionId,
+              config: fromHex(call.config),
+              input: fromHex(call.input),
+              output: fromHex(call.output),
+            })),
+          },
+        },
+      },
+    },
+  });
+  const callerNodes = !callingNodes
+    ? []
+    : childCalls.length > 0
+      ? [exerciseNode("1", calls, ["2"]), exerciseNode("2", childCalls, [])]
+      : [exerciseNode("1", calls, [])];
   const bytes = PreparedTransaction.toBinary(
     PreparedTransaction.create({
       transaction: {
-        version: "2.1",
-        roots: ["0"],
+        version: callingNodes ? "3" : "2.1",
+        roots: callingNodes ? ["0", "1"] : ["0"],
         nodes: [
           {
             nodeId: "0",
@@ -211,8 +284,15 @@ export async function buildPreparedTransaction(input: {
               },
             },
           },
+          ...callerNodes,
         ],
-        nodeSeeds: [{ nodeId: 0, seed: new Uint8Array(32).fill(1) }],
+        nodeSeeds: [
+          { nodeId: 0, seed: new Uint8Array(32).fill(1) },
+          ...callerNodes.map((node) => ({
+            nodeId: Number(node.nodeId),
+            seed: new Uint8Array(32).fill(1 + Number(node.nodeId)),
+          })),
+        ],
       },
       metadata: {
         submitterInfo: {
@@ -246,13 +326,17 @@ export async function buildPreparedTransaction(input: {
 
 /**
  * A participant in memory, as a mocked {@link CantonLedgerPort}. Like a real ledger port, it prepares under the requested scheme (or `scheme`, a
- * participant answering another) and, under V3, writes the backend's required `maxRecordTime` into the transaction's
+ * participant answering another) and, under V3 or V4, writes the backend's required `maxRecordTime` into the transaction's
  * metadata. It prepares at `now()` (the backend's clock in tests with a fixed one).
  */
 export function createTestLedger(
   options: {
     readonly scheme?: TestHashingScheme;
     readonly now?: () => number;
+    /** External calls every prepared transaction makes (a V4 participant). */
+    readonly externalCalls?: readonly TestExternalCall[];
+    /** External calls an exercise below the calling root makes, in every prepared transaction. */
+    readonly childExternalCalls?: readonly TestExternalCall[];
   } = {},
 ) {
   const now = options.now ?? Date.now;
@@ -268,8 +352,14 @@ export function createTestLedger(
         note: String(hashes),
         scheme: options.scheme ?? input.hashingSchemeVersion,
         preparationTimeMs: now(),
-        ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+        ...(input.hashingSchemeVersion !== "HASHING_SCHEME_VERSION_V2"
           ? { maxRecordTime: input.maxRecordTime }
+          : {}),
+        ...(options.externalCalls !== undefined
+          ? { externalCalls: options.externalCalls }
+          : {}),
+        ...(options.childExternalCalls !== undefined
+          ? { childExternalCalls: options.childExternalCalls }
           : {}),
       });
     },
@@ -454,6 +544,9 @@ export async function createTestBackend(
     readonly onError?: CantonPrivyServerOptions<TestAuth>["onError"];
     readonly ttlMs?: number;
     readonly hashingSchemeVersion?: TestHashingScheme;
+    readonly externalCalls?: CantonPrivyServerOptions<TestAuth>["externalCalls"];
+    /** The replay store (defaults to a new in-memory one), so two instances can share one. */
+    readonly replayStore?: CantonPrivyServerOptions<TestAuth>["replayStore"];
     /** Use the server's default command policy instead of the token-wallet rules alone. */
     readonly defaultPolicy?: boolean;
   } = {},
@@ -474,7 +567,7 @@ export async function createTestBackend(
     audience: AUDIENCE,
     networkId: NETWORK_ID,
     secret: SECRET,
-    replayStore: createInMemoryCantonPrivyReplayStore(),
+    replayStore: options.replayStore ?? createInMemoryCantonPrivyReplayStore(),
     ...(options.now ? { now: options.now } : {}),
     ledger,
     parties: partyLedger,
@@ -483,6 +576,9 @@ export async function createTestBackend(
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     ...(options.hashingSchemeVersion !== undefined
       ? { hashingSchemeVersion: options.hashingSchemeVersion }
+      : {}),
+    ...(options.externalCalls !== undefined
+      ? { externalCalls: options.externalCalls }
       : {}),
     synchronizerId: SYNCHRONIZER,
   });

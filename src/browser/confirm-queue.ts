@@ -3,6 +3,7 @@
  * with `settle(request.id, approved)`. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
  */
 import {
+  type CantonChoiceDescriber,
   type CantonKnownContracts,
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
@@ -65,6 +66,12 @@ export interface CantonPrivyConfirmQueue {
 /** The options of {@link createCantonPrivyConfirmQueue}. */
 export interface CantonPrivyConfirmQueueOptions {
   readonly knownContracts?: () => CantonKnownContracts | null | undefined;
+  /**
+   * The app's describers for its own choices, as `describeCantonPrivySigningIntent` takes them: the dialog shows an
+   * app command with the app's prompt instead of raw JSON. They never apply to a token-standard, Amulet or DA Utility
+   * Registry command.
+   */
+  readonly describers?: readonly CantonChoiceDescriber[];
 }
 
 /**
@@ -128,10 +135,10 @@ export function createCantonPrivyConfirmQueue(
       } catch {
         knownContracts = undefined;
       }
-      const described = describeCantonPrivySigningIntent(
-        intent,
-        knownContracts ? { knownContracts } : {},
-      );
+      const described = describeCantonPrivySigningIntent(intent, {
+        ...(knownContracts ? { knownContracts } : {}),
+        ...(options.describers ? { describers: options.describers } : {}),
+      });
       content = { title: described.title, lines: described.lines };
     } catch {
       // Too large to show in full (or not describable): the signature is declined rather than shown cut.

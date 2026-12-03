@@ -18,20 +18,29 @@ import {
   type CantonPrivyIntentDescription,
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
-import type { CantonPrivyPreparedOperation } from "../core/wire.js";
+import type {
+  CantonPrivyExternalCall,
+  CantonPrivyPreparedOperation,
+} from "../core/wire.js";
 import type {
   PrivyAuthorizationJson,
   PrivyAuthorizationRequest,
 } from "../core/wire-organization.js";
-import { parseCantonTokenCommand } from "./token-wallet.js";
+import { parseCantonTokenCommand } from "@fairmint/canton-protocol/token-standard";
 import type { CantonTokenCommand } from "../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
 import { cantonPublicKeyFingerprint } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { checkPartyTopology } from "./party-topology.js";
-import { PRIVY_HASHING_SCHEMES } from "./hashing-schemes.js";
+import {
+  isPrivyHashingScheme,
+  type PrivyHashingScheme,
+} from "./hashing-schemes.js";
 import { readPreparedCommands } from "./prepared-command.js";
-import { checkPreparedTransaction } from "./prepared-transaction.js";
+import {
+  checkPreparedTransaction,
+  externalCallsToShow,
+} from "./prepared-transaction.js";
 import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
 
 /**
@@ -39,10 +48,12 @@ import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
  *
  * - `input`: an argument other than the ticket is malformed (the intent, the wallet, the party, the participant).
  * - `ticket`: the ticket is not an organization ticket of this package (shape, version, its binding token, its state),
- *   or its visible operation is not the one its binding token carries.
+ *   or its visible operation is not the one its binding token carries, or names other external calls than the
+ *   transaction makes.
  * - `wallet`, `intent`, `party`: it names another wallet, Privy intent or party than the app expects.
  * - `hash`: the intent's hash, the ticket's payload and the hash recomputed from the transaction (or topology) differ.
- * - `transaction`: the prepared transaction cannot be verified (undecodable, too large, a platform without WebCrypto).
+ * - `transaction`: the prepared transaction cannot be verified (undecodable, too large, a platform without WebCrypto),
+ *   or its external calls cannot be shown in full (hashing scheme V4).
  * - `command`: the transaction is not 1 to 8 commands that read back (root creates or exercises, labelled values).
  * - `topology`: the party topology is not this party's onboarding, hosted on `participantUid` alone with the wallet's
  *   key, or cannot be read.
@@ -85,17 +96,21 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly synchronizerId: string;
       /** The recomputed hash, lowercase hex: what the member's approval lets Privy sign. */
       readonly hashHex: string;
-      readonly hashingScheme:
-        "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
+      readonly hashingScheme: PrivyHashingScheme;
       /** When the proposal (and its Privy intent) expire, in Unix milliseconds. */
       readonly expiresAtMs: number;
-      /** The ledger's own deadline for the transaction (hashing scheme V3 only), in Unix milliseconds. */
+      /** The ledger's own deadline for the transaction (hashing scheme V3 or V4), in Unix milliseconds. */
       readonly maxRecordTimeMs?: number;
       /**
        * The transaction's commands, in order, read back from its root nodes (Ledger JSON API encoding): one for an
        * action proposal, 1 to 8 for a raw submission. Approving signs all of them as one transaction.
        */
       readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+      /**
+       * Every external call the transaction makes (hashing scheme V4), read from its bytes, in node order; empty when
+       * none. The description shows each in full.
+       */
+      readonly externalCalls: readonly CantonPrivyExternalCall[];
       /** The transaction as a token-wallet action when it is exactly one such command, else null. */
       readonly tokenWalletCommand: CantonTokenCommand | null;
       /** The approval prompt (`describeCantonPrivySigningIntent`), with the registry contracts the transaction consumes. */
@@ -117,7 +132,6 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly description: CantonPrivyIntentDescription;
     };
 
-const HASHING_SCHEMES = PRIVY_HASHING_SCHEMES;
 const INTENT_HASH_HEX = /^(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{4})?$/u;
 const MAX_IDENTIFIER_LENGTH = 512;
 
@@ -327,7 +341,28 @@ async function checkTransaction(
     );
   }
   const commands = Object.freeze([first, ...rest] as const);
-  const { bindingToken: _bindingToken, ...shown } = operation;
+  // The external calls come from the bytes too; the ticket's own list must name exactly them.
+  const externalCalls = externalCallsToShow(read.externalCalls);
+  if (externalCalls === null) {
+    throw invalid(
+      "transaction",
+      "The prepared transaction's external calls are too large to show.",
+    );
+  }
+  if (
+    JSON.stringify(externalCalls) !==
+    JSON.stringify(operation.externalCalls ?? [])
+  ) {
+    throw invalid(
+      "ticket",
+      "The ticket's external calls are not the ones its prepared transaction makes.",
+    );
+  }
+  const {
+    bindingToken: _bindingToken,
+    externalCalls: _ticketCalls,
+    ...shown
+  } = operation;
   const description = describeCantonPrivySigningIntent(
     {
       kind: "transaction",
@@ -336,7 +371,10 @@ async function checkTransaction(
       commands: read.commands,
       disclosedContracts: [],
       synchronizerId: checked.metadata.synchronizerId,
-      prepared: shown,
+      prepared: {
+        ...shown,
+        ...(externalCalls.length > 0 ? { externalCalls } : {}),
+      },
     },
     { knownContracts: read.knownContracts },
   );
@@ -355,6 +393,7 @@ async function checkTransaction(
       ? { maxRecordTimeMs: msOfMicros(maxRecordTime) }
       : {}),
     commands,
+    externalCalls,
     tokenWalletCommand:
       rest.length === 0 ? parseCantonTokenCommand(first) : null,
     description,
@@ -598,10 +637,8 @@ function readBindingToken(prepared: CantonPrivyPreparedOperation): {
   return { operation, state: decoded["state"] };
 }
 
-function isHashingScheme(
-  value: unknown,
-): value is (typeof HASHING_SCHEMES)[number] {
-  return HASHING_SCHEMES.some((scheme) => scheme === value);
+function isHashingScheme(value: unknown): value is PrivyHashingScheme {
+  return isPrivyHashingScheme(value);
 }
 
 /** Microseconds since the epoch as ISO-8601 (millisecond precision, floored); a time no `Date` holds is refused. */

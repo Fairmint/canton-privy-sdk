@@ -45,6 +45,7 @@ import {
   createEd25519Key,
   createTestLedger,
   createTestPartyLedger,
+  type TestHashingScheme,
   type TestKey,
 } from "./index.js";
 
@@ -674,8 +675,7 @@ export async function setup(
     readonly commands?: CantonPrivyCommandPolicy<Auth>;
     /** The wallet's policy for the organization's party; defaults to one that allows everything. */
     readonly policy?: (partyId: string) => PrivyServerWalletPolicy;
-    readonly hashingSchemeVersion?:
-      "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
+    readonly hashingSchemeVersion?: TestHashingScheme;
     /** The backend's `organization.maxPartyTtlMs`. */
     readonly maxPartyTtlMs?: number;
     /** The server's `policy.account`; defaults to admitting the claimed account, unmarked. */

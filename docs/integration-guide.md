@@ -126,6 +126,11 @@ What each option does:
 
 For more than one server instance, also pass a shared `replayStore` ([replay-stores.md](replay-stores.md)).
 
+Under `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"` a transaction may make external calls, which the approval
+shows ([supported-versions.md](supported-versions.md#v4-and-external-calls)). `policy.commands` runs before the
+participant prepares, so it cannot see them; `externalCalls` limits them after: `"refuse"`, or
+`{ allowExtensions: ["my-extension"] }` to allow only those extensions. Omitted, every call is allowed and shown.
+
 ## Browser-approved user wallet
 
 The user's key is their Privy `canton` embedded wallet. Your page shows each prepared transaction in your own approval
@@ -185,7 +190,8 @@ SDK's describer, `describeCantonPrivySigningIntent`, called without app describe
 SDK's words and your own choices as raw JSON. To show your choices in your rules' words, pass your own `confirm` that
 renders `describeCantonPrivySigningIntent(intent, { describers })`
 ([token-standard.md](token-standard.md#describing-app-choices)). A transaction of 2 to 8 commands shows one section per
-command, in order (`Command i of n`); more than 8 is refused, never submitted.
+command, in order (`Command i of n`); more than 8 is refused, never submitted. A Canton Coin transfer's whole prompt,
+and what it does not show, is in [signing-boundary.md](signing-boundary.md#what-the-user-sees).
 
 ### Without React
 
@@ -245,7 +251,7 @@ const result = await provider.request({
 Build `transferCommand` with any builder: `@canton-network/wallet-sdk`'s token-standard helpers, or
 node-sdk's token wallet for the CNTN registry actions, or `buildCntnRegistryCommand` (root entry, browser-safe, no I/O)
 over the registry's choice context (see [token-standard.md](token-standard.md#fetching-a-registrys-choice-context);
-it may move to canton-protocol with the token-standard reader). The SDK sets `actAs` to the user's party and `readAs` to
+canton-protocol's builder from `@fairmint/canton-protocol/token-standard`, which also works without this SDK). The SDK sets `actAs` to the user's party and `readAs` to
 `[]`; the browser cannot change either.
 
 ## Policy-managed server wallet
@@ -415,7 +421,7 @@ Every wallet kind runs the same two calls against the backend.
    proposal carries exactly one, its raw submission 1 to 8) and disclosed contracts. A refusal never reaches the ledger.
 3. The server asks the participant to prepare, with `actAs` the caller's party and `readAs` `[]`.
 4. It recomputes the prepared transaction's hash from its bytes and refuses a mismatch. It checks the party, command ID,
-   synchronizer and times.
+   synchronizer and times, and under V4 refuses an external call the `externalCalls` option does not allow.
 5. It returns the prepared operation and a binding token: an HMAC over the operation, valid 5 minutes by default.
 
 **Approve and sign** (in the browser, or the server wallet's policy):
@@ -427,7 +433,8 @@ Every wallet kind runs the same two calls against the backend.
 
 1. The server checks the binding token's MAC, its audience, party, key and expiry.
 2. It verifies the signature over the hash the token carries.
-3. It claims the operation once. A second execute of the same operation is refused as a replay.
+3. It checks the transaction again (its external calls under the `externalCalls` option in force now included), then
+   claims the operation once. A second execute of the same operation is refused as a replay.
 4. It asks the participant to execute those exact bytes, deduplicated for the backend's `ttlMs` or the operation's
    lifetime, whichever is longer, plus 5 minutes (see the
    [wire spec's Times table](wire-spec.md#times-expiry-clock-skew-and-deduplication)).

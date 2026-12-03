@@ -17,7 +17,9 @@ import {
   parseCip103DisclosedContracts,
 } from "../../internal/cip103.js";
 import type { VerifiedCantonPrivySubmission } from "../../internal/issuer.js";
+import { signsMaxRecordTime } from "../../internal/hashing-schemes.js";
 import { MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
+import { readPreparedExternalCalls } from "../../internal/prepared-transaction.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import { checkPreparedTransaction, microsOf } from "../prepared-hash.js";
 import { readSubmission } from "./authenticate.js";
@@ -35,7 +37,11 @@ import {
   assertAttributed,
   supersededOperation,
 } from "./organization-op.js";
-import { assertCommandAllowed, type CommandCheck } from "./prepare.js";
+import {
+  assertCommandAllowed,
+  externalCallRefusal,
+  type CommandCheck,
+} from "./prepare.js";
 import { tracedStep } from "./decisions.js";
 
 /**
@@ -43,7 +49,7 @@ import { tracedStep } from "./decisions.js";
  * does not fit or undefined. Prepare issued the operation after the participant answered, and its expiry is at most
  * the prepare request's time plus a lifetime of at most {@link MAX_PREPARED_TTL_MS} (another instance may
  * have prepared it), so a genuine `preparationTime` lies in `[expiresAt - MAX_PREPARED_TTL_MS - skew,
- * issuedAt + skew]`. Under this backend's V3 the transaction must carry a `maxRecordTime`, and any `maxRecordTime`
+ * issuedAt + skew]`. Under this backend's V3 or V4 the transaction must carry a `maxRecordTime`, and any `maxRecordTime`
  * must be no later than the operation's expiry (prepare clamped the expiry to it, to the millisecond).
  */
 export function preparedOperationTimesMismatch<TAuth>(
@@ -67,7 +73,7 @@ export function preparedOperationTimesMismatch<TAuth>(
   }
   const maxRecordTime = metadata.maxRecordTimeMicros;
   if (maxRecordTime === undefined) {
-    return hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+    return signsMaxRecordTime(hashingSchemeVersion)
       ? "maxRecordTime"
       : undefined;
   }
@@ -83,7 +89,8 @@ export function preparedOperationTimesMismatch<TAuth>(
 /**
  * Why a verified operation's binding token cannot be executed, or undefined. Asked before the replay claim, so a
  * refusal (`submitted: false`) never spends it. Defense in depth: `prepare` already checked all of it, so this fails
- * only on a forged binding token (a leaked secret) or a bug, and the participant would refuse the pair anyway.
+ * only on a forged binding token (a leaked secret) or a bug, and the participant would refuse the pair anyway; or on an
+ * external call the server's `externalCalls` option, as it is now, does not allow.
  */
 export async function transactionMismatch<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -118,7 +125,7 @@ export async function transactionMismatch<TAuth>(
   }
   // The transaction executed is the one whose hash the party signed, and what it says is the operation's: this party
   // only, this command, the operation's synchronizer (checked with the hash), a preparationTime the operation's own
-  // times allow, and a ledger bound no later than the operation's expiry (required under V3, as at prepare).
+  // times allow, and a ledger bound no later than the operation's expiry (required under V3 and V4, as at prepare).
   const checked = await checkPreparedTransaction(
     state.preparedTransaction,
     state.hashingSchemeVersion,
@@ -149,6 +156,28 @@ export async function transactionMismatch<TAuth>(
         `The prepared transaction's ${mismatch} differs from the operation's.`,
       ),
     );
+  }
+  // The external calls the operation showed are the transaction's, every one (V4; none under V2 or V3, whose hash
+  // refuses a transaction that makes one).
+  if (state.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V4") {
+    const read = readPreparedExternalCalls(state.preparedTransaction);
+    if (
+      !read.ok ||
+      JSON.stringify(read.externalCalls) !==
+        JSON.stringify(operation.externalCalls ?? [])
+    ) {
+      return fail(
+        CODES.internalError,
+        "The prepared operation does not match its transaction.",
+        { commandId, submitted: false, category: "integrity" },
+        new Error(
+          "The prepared transaction's external calls differ from the operation's.",
+        ),
+      );
+    }
+    // The `externalCalls` option in force now decides too, not only the one at prepare (another instance, or an
+    // option tightened since).
+    return externalCallRefusal(ctx, read.externalCalls, { commandId });
   }
   return undefined;
 }

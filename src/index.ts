@@ -5,6 +5,7 @@ export type { Cip103Provider } from "./provider/core.js";
 export {
   type CantonSigningPurpose,
   type CantonPrivyPreparedOperation,
+  type CantonPrivyExternalCall,
   type CantonPrivyOperationReceipt,
   type CantonPrivySignedSubmission,
   PROTOCOL_VERSION,
@@ -76,14 +77,12 @@ export {
   type CantonTokenCommand,
   type CantonTokenCommandOf,
   type CantonTokenActionRequest,
-} from "./core/token-actions.js";
-export { parseCantonTokenCommand } from "./internal/token-wallet.js";
-export {
+  parseCantonTokenCommand,
   buildCntnRegistryCommand,
   type BuildCntnRegistryCommandOptions,
   type CantonRegistryChoiceContext,
   type CntnRegistrySubmission,
-} from "./internal/cntn-builders.js";
+} from "./core/token-actions.js";
 export {
   type CantonPrivyApprovalPrompt,
   type CantonPrivySigningIntent,

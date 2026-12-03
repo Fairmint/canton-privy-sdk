@@ -4,6 +4,7 @@
  */
 
 import { CantonPrivyError } from "../../core/errors.js";
+import { MAX_EXTERNAL_CALL_ID_LENGTH } from "../../core/wire.js";
 import type { CantonPrivyPolicy } from "../../core/policy-types.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
 import {
@@ -118,9 +119,13 @@ export async function createCantonPrivyServer<TCaller>(
       : options.hashingSchemeVersion;
   if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
     throw invalidOption(
-      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2, HASHING_SCHEME_VERSION_V3 or HASHING_SCHEME_VERSION_V4.",
     );
   }
+  const externalCallExtensions = readExternalCallsOption(
+    options.externalCalls,
+    invalidOption,
+  );
   if (options.onError !== undefined && typeof options.onError !== "function") {
     throw invalidOption("onError must be a function.");
   }
@@ -375,6 +380,7 @@ export async function createCantonPrivyServer<TCaller>(
   const ctx: BackendContext<TCaller> = {
     replayStore,
     hashingSchemeVersion,
+    externalCallExtensions,
     onboarding,
     organization,
     organizationMaxTtlMs,
@@ -569,4 +575,33 @@ function resolvePorts<TCaller>(
         ...(identityProviderId !== "" ? { identityProviderId } : {}),
       }),
   };
+}
+
+/**
+ * `externalCalls` as the extensions a transaction may call: undefined (omitted) allows every call, `"refuse"` none,
+ * `{ allowExtensions }` the extension IDs it lists. Anything else is an invalid option.
+ */
+function readExternalCallsOption(
+  given: unknown,
+  invalidOption: (message: string) => CantonPrivyError,
+): ReadonlySet<string> | undefined {
+  if (given === undefined) return undefined;
+  if (given === "refuse") return new Set();
+  const allowed = isRecord(given) ? given["allowExtensions"] : undefined;
+  if (
+    !isRecord(given) ||
+    Object.keys(given).some((key) => key !== "allowExtensions") ||
+    !Array.isArray(allowed) ||
+    !allowed.every(
+      (id) =>
+        typeof id === "string" &&
+        id.length > 0 &&
+        id.length <= MAX_EXTERNAL_CALL_ID_LENGTH,
+    )
+  ) {
+    throw invalidOption(
+      `externalCalls must be "refuse" or { allowExtensions }, a list of extension IDs of 1 to ${String(MAX_EXTERNAL_CALL_ID_LENGTH)} characters.`,
+    );
+  }
+  return new Set(allowed as readonly string[]);
 }

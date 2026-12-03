@@ -51,7 +51,7 @@ export async function ledgerRequest(
  *
  * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
  *   [partyId]`, `readAs: []`), with the commands in order, under the backend's `hashingSchemeVersion`, forwarding the
- *   V3 `maxRecordTime` (the operation's expiry; V2 has none). The hash comes back as hex; the backend recomputes it
+ *   V3 or V4 `maxRecordTime` (the operation's expiry; V2 has none). The hash comes back as hex; the backend recomputes it
  *   before anything is signed. A read: a transport may retry it.
  * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same user with the party's
  *   Ed25519 signature (`SIGNATURE_FORMAT_RAW`) and the backend's deduplication period, so the participant refuses a
@@ -96,9 +96,9 @@ export function createBuiltInLedgerPort(
               input.packageIdSelectionPreference ?? [],
             verboseHashing: false,
             hashingSchemeVersion: input.hashingSchemeVersion,
-            // The operation's expiry, required under V3, whose hash covers it: the synchronizer refuses the
+            // The operation's expiry, required under V3 and V4, whose hash covers it: the synchronizer refuses the
             // transaction recorded after it.
-            ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+            ...(input.hashingSchemeVersion !== "HASHING_SCHEME_VERSION_V2"
               ? { maxRecordTime: input.maxRecordTime }
               : {}),
           },

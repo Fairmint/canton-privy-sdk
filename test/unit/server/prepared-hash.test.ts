@@ -991,9 +991,9 @@ describe("binding the prepared transaction's subject and times", () => {
     }
   });
 
-  it("refuses a hashingSchemeVersion other than V2 or V3 when the backend is built", async () => {
+  it("refuses a hashingSchemeVersion other than V2, V3 or V4 when the backend is built", async () => {
     for (const hashingSchemeVersion of [
-      "HASHING_SCHEME_VERSION_V4",
+      "HASHING_SCHEME_VERSION_V5",
       "V3",
       "hashing_scheme_version_v3",
       "",
@@ -1007,7 +1007,7 @@ describe("binding the prepared transaction's subject and times", () => {
       ).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
         message:
-          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2, HASHING_SCHEME_VERSION_V3 or HASHING_SCHEME_VERSION_V4.",
       });
     }
   });

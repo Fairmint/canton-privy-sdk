@@ -1,16 +1,21 @@
 /**
- * The SDK's contract-ID, amount and command-ID checks are canton-protocol's `./daml` (0.4.0): V1 contract IDs only,
- * positive `Numeric 10` amounts (Daml-LF's `100.` form too), `LedgerString` command IDs without surrounding spaces.
+ * The SDK's contract-ID, amount and command-ID checks are canton-protocol's `./daml` (0.4.0) and its token reader
+ * (`./token-standard`, 0.6.0): V1 contract IDs only, positive `Numeric 10` amounts (Daml-LF's `100.` form too),
+ * `LedgerString` command IDs without surrounding spaces.
  */
 import { describe, expect, it } from "vitest";
 
 import { isCip103CommandId } from "../../../src/internal/cip103.js";
 import { decimalUnits } from "../../../src/server/organization/token-actions.js";
+import { parseNumeric } from "@fairmint/canton-protocol/daml";
 import {
-  isAmount,
   parseCantonTokenCommand,
   TRANSFER_INSTRUCTION_INTERFACE,
-} from "../../../src/internal/token-wallet.js";
+} from "@fairmint/canton-protocol/token-standard";
+
+/** A token amount as canton-protocol's token reader takes it: a positive `Numeric 10`. */
+const isAmount = (value: string): boolean =>
+  (parseNumeric(value)?.units ?? 0n) > 0n;
 
 const accept = (contractId: string): unknown =>
   parseCantonTokenCommand({

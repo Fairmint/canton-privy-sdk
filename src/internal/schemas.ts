@@ -5,6 +5,12 @@
 import { isCantonHash } from "@fairmint/canton-protocol/party";
 import { z } from "zod";
 
+import {
+  MAX_EXTERNAL_CALL_HEX_LENGTH,
+  MAX_EXTERNAL_CALL_ID_LENGTH,
+  MAX_EXTERNAL_CALLS,
+} from "../core/wire.js";
+
 /**
  * Upper bound for an opaque binding token. The backend may carry its own signed state (for example a prepared Canton
  * transaction) in the token, so the bound is generous.
@@ -44,3 +50,25 @@ export const purposeSchema = z.enum([
   "external-party-topology",
   "interactive-submission",
 ]);
+
+/** Bytes as canton-protocol writes them: lowercase hex, possibly empty, at most what an approval shows. */
+const externalCallHexSchema = z
+  .string()
+  .max(MAX_EXTERNAL_CALL_HEX_LENGTH)
+  .regex(/^(?:[0-9a-f]{2})*$/u, "Expected lowercase hexadecimal bytes.");
+const externalCallIdSchema = z.string().min(1).max(MAX_EXTERNAL_CALL_ID_LENGTH);
+/** A prepared operation's `externalCalls`: 1 to `MAX_EXTERNAL_CALLS` calls, each shown whole (never trimmed). */
+export const externalCallsSchema = z
+  .array(
+    z
+      .object({
+        extensionId: externalCallIdSchema,
+        functionId: externalCallIdSchema,
+        config: externalCallHexSchema,
+        input: externalCallHexSchema,
+        output: externalCallHexSchema,
+      })
+      .strict(),
+  )
+  .min(1)
+  .max(MAX_EXTERNAL_CALLS);

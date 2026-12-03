@@ -10,6 +10,109 @@
   `memberAuthorizationPublicKeysDer` never matched, and organization approvals by key were not counted. They are now
   the same base64 DER SPKI the SDK sends. The test fake Privy now answers keys as PEM, as Privy does.
 
+### Fixed: a policy refusal of a key export without Privy's code
+
+- **`exportPrivyCantonKey` takes a bare HTTP 400 on the export as `PRIVY_POLICY_DENIED`** (`safeContext.privyStatus`
+  400), as `rawSign` does: Privy refuses canton policy violations with a 400 that may carry no `policy_violation` code,
+  which was `PRIVY_UNAVAILABLE` before. Nothing was exported, and the error is not retryable.
+
+### Added: hashing scheme V4, with every external call shown before signing
+
+- **`hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"`** (Canton 3.6, a synchronizer on protocol version 36 or later)
+  is accepted by `createCantonPrivyServer`, the signers (`signPreparedTransaction`, `submit`), the Wallet Gateway
+  driver (only when `extraParams.hashingSchemeVersion` names it) and the organization ticket check.
+  V2 stays the server default; V4 is opt-in. Under V4 the backend sends the operation's expiry as `maxRecordTime` and
+  requires it in the transaction, exactly as under V3 (V4 hashes the metadata as V3 does). `CantonHashingScheme` and
+  `CantonLedgerPort.prepareSubmission`'s input gain V4; a port of your own forwards `maxRecordTime` under V4 too.
+- **External calls are read and shown.** A V4 transaction can carry the results of calls its exercises made to the
+  participant's extension services, which the commands do not show. The backend reads every one from the bytes it
+  hashed (canton-protocol's `decodePreparedTransaction`) and returns them in the prepared operation as
+  `externalCalls` (new type `CantonPrivyExternalCall`: `extensionId`, `functionId`, and `config`, `input` and `output`
+  as lowercase hex), signed in the binding token and checked again at `execute`. The signers and the organization
+  ticket check read them from the transaction themselves (`CantonPrivyOrganizationTicketCheck.externalCalls`).
+  `describeCantonPrivySigningIntent` shows each one after the commands (`External call i of n`, then its config,
+  input and output), and says so in the summary; an app's describer cannot write a line labelled `External call`.
+  More than 32 calls, or a value over 16,384 hex characters (an ID over 256), is refused, never shortened: at
+  `prepare` (`-32603`, `submitted: false`), by the signers (`UNSUPPORTED_TRANSACTION`) and by the describer
+  (`INVALID_SIGNING_REQUEST`). `externalCalls` is absent when there are none, so always under V2 and V3. A browser
+  older than this release refuses a prepared operation that carries `externalCalls` (an unknown field), so it never
+  signs one without showing it.
+- `@fairmint/canton-protocol` 0.6.0 (was 0.4.0): 0.5.0's `decodePreparedTransaction` reads the external calls.
+- `docs/signing-boundary.md` ("External calls"), `docs/wire-spec.md` ("External calls") and
+  `docs/supported-versions.md` describe V4. Tests use Digital Asset's V4 vectors from a Canton 3.6.4 participant
+  (`test/vectors/prepared-transactions.ts`).
+
+### Added: the server's `externalCalls` option; V4 stays opt-in in the Wallet Gateway driver
+
+- **`createCantonPrivyServer({ externalCalls })`** limits the external calls a V4 transaction may make, which a command
+  policy cannot see (it runs before the participant prepares). `"refuse"` refuses a transaction that makes any;
+  `{ allowExtensions: [...] }` refuses one that calls an extension not listed (by `extensionId`, exactly; an empty list
+  refuses every call). Every call is checked, a child node's included. `prepare` refuses before anything is signed
+  (`-32000`, `category: "not-allowed"`, `data.backendCode: "EXTERNAL_CALL_REFUSED"`, `submitted: false`; the client
+  reads it as `POLICY_DENIED`), and `execute` checks again under the option in force then, before the replay claim.
+  Neither answer quotes the call. Omitted, every call is allowed and shown, as before. Any other value is refused when
+  the server is created (`INVALID_SIGNING_REQUEST`).
+- **The Wallet Gateway driver no longer tries V4 when the gateway names no scheme**: it tries V3 then V2, as before
+  V4 support. Pass `extraParams.hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"` to sign a V4 transaction. The
+  server default stays V2.
+- `docs/supported-versions.md` ("V4 and external calls") says plainly that V4 needs protocol version 36 or later and
+  that external calls currently need a dev-protocol synchronizer (`@canton-network/core-ledger-proto` 1.19.0 calls V4
+  "development-protocol-only"; Digital Asset's external-call vectors were captured with dev-version support).
+  `docs/wire-spec.md`, `docs/signing-boundary.md`, `docs/integration-guide.md` and `docs/ledger-clients.md` say the
+  same and describe the option.
+
+### Changed: the token reader and CNTN builders come from canton-protocol 0.6.0
+
+- **`parseCantonTokenCommand`, `buildCntnRegistryCommand` and the token types are `@fairmint/canton-protocol`
+  0.6.0's `./token-standard`** (owner decisions D8 and D9), re-exported from the root entry under the same names
+  (`CNTN_TOKEN_ACTIONS`, `CantonTokenAction`, `CantonTokenCommand`, `CantonTokenCommandOf`, `CantonInstrumentId`,
+  `BuildCntnRegistryCommandOptions`, `CantonRegistryChoiceContext`, `CntnRegistrySubmission`). The SDK's own copies
+  are gone. `DEFAULT_TOKEN_ACTIONS` and `CantonTokenActionRequest` stay this SDK's. The dependency is pinned at 0.6.0
+  (was 0.4.0).
+- **`buildCntnRegistryCommand` needs `requestedAt`** for a transfer and a burn request (was: defaults to now). The
+  builder reads no clock: pass `requestedAt: new Date()` when you build, just before you propose (Splice refuses a
+  transfer whose `requestedAt` is over 24 hours old). A refusal is still `INVALID_SIGNING_REQUEST` (canton-protocol's
+  `INVALID_INPUT`, rethrown by the SDK; the message never echoes the input).
+- **The reader reads CIP-56 V2 and allocations.** `CantonTokenCommand` gains them: `transfer.accept`, `.reject` and
+  `.withdraw` now carry `standard: "v1" | "v2"` (and V2 `actors`), a V2 `transfer` carries `actors`, `senderAccount`
+  and `receiverAccount`, and `allocation.allocate`, `.withdraw` and `.execute` carry every argument they sign. A
+  `switch` over `CantonTokenCommand` may need these cases. Times are also checked as calendar dates.
+- **The defaults stay V1.** The default rules, the organization actions and the built-in descriptions accept only V1:
+  a V2 transfer or transfer-instruction answer and every allocation are refused by `tokenStandardPolicy()` and the
+  organization default, and shown as raw JSON, unless an app rule (`tokenStandardPolicy({ rules })`) allows it. The
+  backend now also ends a V2 transfer's operation before its `requestedAt` turns 24 hours old, as for V1.
+- **An organization's raw submission refuses more token commands.** A raw transaction proposal (`propose` with no
+  `action`) is refused for any command that names a CIP-56 V1 or V2 transfer or allocation interface, a DA Utility
+  Registry template or Splice's `LockedAmulet` (or one of their choices) in a form the reader does not read
+  (`SUBMISSION_MISMATCH`), or that the reader reads as an action the organization does not declare (`POLICY_DENIED`:
+  allocations, `lock.release`). V2 transfers and transfer-instruction answers were already refused by their choice
+  names; CIP-56 allocations and `LockedAmulet` choices other than the owner's lock release (such as
+  `LockedAmulet_UnlockV2`) went to the server's command policy like the app's own commands, and no longer do. Submit
+  those through the backend with an app rule, not as organization raw submissions.
+- The approval prompt's hidden-character class is canton-protocol's (`hasInvisibleCharacters`); the prompt keeps its
+  own copy as a global pattern, since it rewrites each match as `\u{XXXX}`.
+
+### Added: describers in the browser confirm queue
+
+- **`createCantonPrivyConfirmQueue({ describers })`** passes the app's describers to
+  `describeCantonPrivySigningIntent`, so the browser dialog shows an app's own choice with the app's prompt instead of
+  raw JSON, as the server and the signers already do. Token-standard, Amulet and DA Utility Registry commands are never
+  relabelled.
+
+### Docs: what the user sees
+
+- **`docs/signing-boundary.md` has a "What the user sees" section**: the whole approval prompt of a Canton Coin
+  transfer (title, summary and every line), which lines come from the command, the registry's choice context and the
+  submission, and what the prompt does not show (that `Amulet` is Canton Coin, the ledger effects, the hash, `readAs`).
+  `test/unit/core/what-the-user-sees.test.ts` checks the page's text against `describeCantonPrivySigningIntent`. No
+  API change.
+- **A Canton Coin transfer fixture from DA's wallet-sdk 1.7.0** (`v1.transfer.amulet` in
+  `test/fixtures/token-standard/da-wallet-sdk-1.7.0.json`): wallet-sdk's transfer of the instrument `Amulet` through
+  Scan's transfer factory, with fake parties and a canned Scan answer. The current reader reads it as `transfer`, and
+  the default policy allows it with its disclosed contracts.
+
+## 0.2.0
+
 ### Changed: Daml value checks from canton-protocol 0.4.0
 
 - **Contract IDs, amounts and command IDs are checked by `@fairmint/canton-protocol/daml`** (0.4.0) instead of the
@@ -17,12 +120,6 @@
   suffix of 0 to 94 bytes; the only version on DevNet and MainNet), where any lowercase hex was accepted before. Amounts
   are positive Daml `Numeric 10` values (`parseNumeric`), now also in Daml-LF's `100.` form. Command IDs are Daml-LF
   `LedgerString`s with no leading or trailing space, as before.
-
-### Fixed: a policy refusal of a key export without Privy's code
-
-- **`exportPrivyCantonKey` takes a bare HTTP 400 on the export as `PRIVY_POLICY_DENIED`** (`safeContext.privyStatus`
-  400), as `rawSign` does: Privy refuses canton policy violations with a 400 that may carry no `policy_violation` code,
-  which was `PRIVY_UNAVAILABLE` before. Nothing was exported, and the error is not retryable.
 
 ### Fixed: a user's canton wallet is created owned by the user
 

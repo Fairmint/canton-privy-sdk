@@ -58,8 +58,11 @@ A raw `{ kind: "transaction", submission }` (no `action`, 1 to 8 commands, one t
 none) is for the app's own templates. It is judged by the server's command policy only, about every command, at prepare
 and again at execute; nine or more are `INVALID_SIGNING_REQUEST`. A CNTN command among them is refused: propose it as
 its action, on its own (an action proposal is always exactly one command). So is any command that names a token
-template or choice in a form the SDK does not read (its template by package ID, or an argument of another shape):
-`SUBMISSION_MISMATCH`, and a ticket carrying one is refused at `status` and `approve` too. The member's browser check
+template, interface or choice the reader knows, in a form it does not read (its template by package ID, or an argument
+of another shape): `SUBMISSION_MISMATCH`, and a ticket carrying one is refused at `status` and `approve` too. That
+covers CIP-56 V1 and V2 transfers and instructions, V1 and V2 allocations, the DA Utility Registry templates and
+Splice's `LockedAmulet` (an allocation or `lock.release` the reader reads is `POLICY_DENIED`, being no organization
+action; a V2 transfer or transfer-instruction answer is never bound to an action, which is V1). The member's browser check
 (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
 
 Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
@@ -105,7 +108,9 @@ const ticket = await org.propose({
 ```
 
 Burns, preapprovals and rejects take their own options (`partyId`, the organization's party, where the command names
-it); a command the SDK's reader would refuse is `INVALID_SIGNING_REQUEST` at build time.
+it); a transfer and a burn request also take `requestedAt`, the app's own time (required: the builder reads no clock;
+Splice refuses a transfer whose `requestedAt` is over 24 hours old, so stamp it when you build, just before you
+propose). A command the SDK's reader would refuse is `INVALID_SIGNING_REQUEST` at build time.
 
 Transfers from DA's wallet SDK pass `sdk.token.transfer.create(...)`'s `[command, disclosedContracts]` as
 `{ commands: [command], disclosedContracts }`.

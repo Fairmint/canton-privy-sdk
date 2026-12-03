@@ -11,8 +11,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
  * The packages the core entries may depend on at runtime: `@fairmint/canton-protocol` (Canton's formats, hashes and
- * cryptography, and the prepared-transaction decoder the server and the browser's organization-ticket check read
- * transactions back with), `@noble/hashes` (synchronous SHA-256) and zod.
+ * cryptography, the token-standard reader and CNTN builders of `./token-standard`, and the prepared-transaction decoder
+ * the server and the browser's organization-ticket check read transactions back with), `@noble/hashes` (synchronous
+ * SHA-256) and zod.
  */
 export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
   "@fairmint/canton-protocol",
