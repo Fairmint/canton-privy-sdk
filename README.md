@@ -368,7 +368,8 @@ operation may have executed: look it up before retrying. Every code: [docs/error
 - [**DevNet evidence**](docs/devnet-evidence.md): update IDs of transactions run on Canton DevNet, per wallet kind.
 - **Live checks**: this repository's CI runs the SDK against the SDK's own Privy dev app (`test/live`, and
   `npm run live:privy-user` with a test account's email OTP) and, on a schedule, against Canton DevNet
-  (`npm run live:devnet-record-time`). How to run them: [CONTRIBUTING.md](CONTRIBUTING.md#live-checks).
+  (`npm run live:devnet-record-time`, and `npm run live:devnet-raw-key`: whether a RAW Ed25519 key's party
+  topology survives on the participant). How to run them: [CONTRIBUTING.md](CONTRIBUTING.md#live-checks).
 
 ## Documentation and examples
 

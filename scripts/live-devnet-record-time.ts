@@ -60,8 +60,13 @@
  * The script prints statuses, SDK error codes, HTTP statuses, OAuth error codes, Canton error ids and ids only: never a
  * token, a key, a secret or a Privy, OAuth or ledger error body.
  *
+ * Before either step does anything else, a preflight gets a token and reads the participant id
+ * (scripts/live-devnet-shared.ts `preflight`), so a runner the DevNet hosts refuse creates no Privy key quorum or wallet
+ * (Privy cannot delete them) and is reported as blocked, not as a ledger failure.
+ *
  * Exit codes: 0 passed, 1 failed, 2 missing environment or bad arguments, 3 not run (approve: the proposal is outside
- * the 23h to 23h50m window, so it cannot tell anything; the workflow reports it as a warning).
+ * the 23h to 23h50m window, so it cannot tell anything; the workflow reports it as a warning), 4 blocked (the token
+ * endpoint or the participant refused this runner with a plain 403 before OAuth or Canton answered: an IP allowlist).
  */
 import {
   createHmac,
@@ -69,7 +74,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 import type {
   CantonPrivyOrganization,
@@ -77,6 +82,25 @@ import type {
   CantonPrivyOrganizationTicket,
   PrivyKeyQuorumOwner,
 } from "../dist/server.js";
+import {
+  BLOCKED_NOTE,
+  EXIT_BLOCKED,
+  EXIT_FAILED,
+  EXIT_NOT_RUN,
+  EXIT_PASSED,
+  ScriptError,
+  createLedgerClient,
+  createOAuthToken,
+  isObject,
+  loadConfigFile,
+  oauthObserved,
+  preflight,
+  readRequired,
+  report as printReport,
+  setting,
+  type ConfigSetting,
+  type Observed,
+} from "./live-devnet-shared.ts";
 
 const CHECK = "record-time-tolerance";
 const HOUR_MS = 60 * 60_000;
@@ -107,24 +131,6 @@ async function throwawayPublicKeyDer(): Promise<string> {
   return Buffer.from(spki).toString("base64");
 }
 
-/**
- * The public settings: each is the environment variable (it wins) or the key of `test/live/config.json` (`privy` for
- * the Privy app id, `devnet` for the rest). A null in the file means "not configured".
- */
-const CONFIG_SETTINGS = {
-  CANTON_LEDGER_API_URL: ["devnet", "ledgerApiUrl"],
-  CANTON_LEDGER_USER_ID: ["devnet", "ledgerUserId"],
-  CANTON_OAUTH_TOKEN_URL: ["devnet", "oauthTokenUrl"],
-  CANTON_OAUTH_CLIENT_ID: ["devnet", "oauthClientId"],
-  CANTON_OAUTH_AUDIENCE: ["devnet", "oauthAudience"],
-  CANTON_OAUTH_SCOPE: ["devnet", "oauthScope"],
-  CANTON_SYNCHRONIZER_ID: ["devnet", "synchronizerId"],
-  CANTON_CNTN_ISSUER_PARTY: ["devnet", "cntnIssuerParty"],
-  CANTON_CNTN_REGISTRY_URL: ["devnet", "cntnRegistryUrl"],
-  PRIVY_APP_ID: ["privy", "appId"],
-} as const;
-type ConfigSetting = keyof typeof CONFIG_SETTINGS;
-
 /** Required settings: the audience is optional (a Keycloak client-credentials client needs none). */
 const REQUIRED_SETTINGS = [
   "CANTON_LEDGER_API_URL",
@@ -144,9 +150,6 @@ type RequiredEnv = Record<
   (typeof REQUIRED_SETTINGS)[number] | (typeof REQUIRED_SECRETS)[number],
   string
 >;
-
-type ObservedValue = string | number | boolean | null;
-type Observed = Record<string, ObservedValue>;
 
 /** Everything the approve step needs from the propose step: ids, public keys and the ticket. No secret. */
 interface RunState {
@@ -175,11 +178,6 @@ interface Caller {
   readonly subject: string;
 }
 
-/** An error this script makes: its message is its own text, never a remote body. */
-class ScriptError extends Error {
-  override readonly name = "ScriptError";
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Arguments and environment
 
@@ -201,49 +199,15 @@ function readArgs(): {
   return { step, statePath };
 }
 
-type ConfigFile = Record<
-  "privy" | "devnet",
-  Readonly<Record<string, string | null | undefined>>
->;
-
-/** The checked-in public configuration. Read with fs: this script runs under type stripping, without import attributes. */
-const CONFIG = JSON.parse(
-  readFileSync(new URL("../test/live/config.json", import.meta.url), "utf8"),
-) as ConfigFile;
-
-/** A public setting: the environment variable, else the config file; undefined when neither is set. */
-function setting(name: ConfigSetting): string | undefined {
-  const fromEnv = process.env[name]?.trim();
-  if (fromEnv) return fromEnv;
-  const [section, key] = CONFIG_SETTINGS[name];
-  return CONFIG[section][key]?.trim() || undefined;
-}
+/** The checked-in public configuration. */
+const CONFIG = loadConfigFile();
 
 function optionalEnv(name: ConfigSetting): string | undefined {
-  return setting(name);
+  return setting(name, CONFIG);
 }
 
 function readEnv(): RequiredEnv {
-  const missing: string[] = [];
-  const values: Record<string, string> = {};
-  for (const name of REQUIRED_SETTINGS) {
-    const value = setting(name);
-    if (value === undefined) {
-      const [section, key] = CONFIG_SETTINGS[name];
-      missing.push(`${name} (or test/live/config.json ${section}.${key})`);
-    } else values[name] = value;
-  }
-  for (const name of REQUIRED_SECRETS) {
-    const value = process.env[name]?.trim();
-    if (!value) missing.push(`${name} (secret: environment only)`);
-    else values[name] = value;
-  }
-  if (missing.length > 0) {
-    // Names only, never a value.
-    console.error(`Missing configuration: ${missing.join(", ")}.`);
-    process.exit(2);
-  }
-  return values as RequiredEnv;
+  return readRequired(CONFIG, REQUIRED_SETTINGS, REQUIRED_SECRETS);
 }
 
 /** A 32-byte key for `purpose`, derived from the app's authorization key (both steps derive the same one). */
@@ -264,90 +228,16 @@ function derivedKey(env: RequiredEnv, purpose: string): Uint8Array {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The participant user's token: OAuth2 client credentials, cached until a minute before it expires
+// The participant user's token (scripts/live-devnet-shared.ts): one per run, so a failure is read where it is reported
 
-/**
- * The token step's last failure, until a token is obtained again. The SDK's ledger transport wraps whatever the token
- * function throws (only its `cause` keeps it), so `failure()` reads it from here: the HTTP status and the OAuth `error`
- * code (RFC 6749, a bounded identifier), never the response body or the secret.
- */
-let oauthFailure: {
-  readonly status: number | null;
-  readonly error: string | null;
-} | null = null;
-
-/** RFC 6749's `error`, when the body is JSON with an identifier-like `error`; null otherwise (never the body). */
-async function oauthErrorCode(response: Response): Promise<string | null> {
-  const body: unknown = await response.json().catch(() => null);
-  const error = isObject(body) ? body["error"] : undefined;
-  return typeof error === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(error)
-    ? error
-    : null;
-}
-
-function oauthToken(env: RequiredEnv): () => Promise<string> {
-  let cached: { readonly token: string; readonly refreshAtMs: number } | null =
-    null;
-  return async () => {
-    if (cached !== null && Date.now() < cached.refreshAtMs) return cached.token;
-    const form = new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: env.CANTON_OAUTH_CLIENT_ID,
-      client_secret: env.CANTON_OAUTH_CLIENT_SECRET,
-    });
-    const audience = optionalEnv("CANTON_OAUTH_AUDIENCE");
-    if (audience !== undefined) form.set("audience", audience);
-    const scope = optionalEnv("CANTON_OAUTH_SCOPE");
-    if (scope !== undefined) form.set("scope", scope);
-    let response: Response;
-    try {
-      response = await fetch(env.CANTON_OAUTH_TOKEN_URL, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: form,
-        signal: AbortSignal.timeout(30_000),
-      });
-    } catch (error) {
-      oauthFailure = {
-        status: null,
-        error: error instanceof Error ? error.name : "fetch-failed",
-      };
-      throw new ScriptError("The OAuth token endpoint could not be reached.");
-    }
-    // The status and OAuth's error code only: an OAuth error body can echo the request.
-    if (!response.ok) {
-      oauthFailure = {
-        status: response.status,
-        error: await oauthErrorCode(response),
-      };
-      throw new ScriptError(
-        `The OAuth token endpoint answered ${String(response.status)}.`,
-      );
-    }
-    const body: unknown = await response.json().catch(() => null);
-    const token = isObject(body) ? body["access_token"] : undefined;
-    const expiresIn = isObject(body) ? body["expires_in"] : undefined;
-    if (typeof token !== "string" || !token) {
-      oauthFailure = { status: response.status, error: "no-access-token" };
-      throw new ScriptError(
-        "The OAuth token endpoint answered no access_token.",
-      );
-    }
-    oauthFailure = null;
-    const lifetimeMs =
-      typeof expiresIn === "number" && expiresIn > 0
-        ? expiresIn * 1000
-        : 5 * 60_000;
-    cached = {
-      token,
-      refreshAtMs: Date.now() + Math.max(lifetimeMs - 60_000, 10_000),
-    };
-    return token;
-  };
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object";
+function oauthFor(env: RequiredEnv) {
+  return createOAuthToken({
+    tokenUrl: env.CANTON_OAUTH_TOKEN_URL,
+    clientId: env.CANTON_OAUTH_CLIENT_ID,
+    clientSecret: env.CANTON_OAUTH_CLIENT_SECRET,
+    audience: optionalEnv("CANTON_OAUTH_AUDIENCE"),
+    scope: optionalEnv("CANTON_OAUTH_SCOPE"),
+  });
 }
 
 /** DA's Utility Registry operator party: the preapproval's observer (public, read from DA's registry). */
@@ -386,14 +276,9 @@ type Sdk = Awaited<ReturnType<typeof loadSdk>>;
  * OAuth token step's status and error code when that step is what failed.
  */
 function failure(sdk: Sdk, error: unknown, prefix: string): Observed {
-  return { ...failureFields(sdk, error, prefix), ...oauthFields(prefix) };
-}
-
-function oauthFields(prefix: string): Observed {
-  if (oauthFailure === null) return {};
   return {
-    [`${prefix}OAuthStatus`]: oauthFailure.status,
-    [`${prefix}OAuthError`]: oauthFailure.error,
+    ...failureFields(sdk, error, prefix),
+    ...oauthObserved(oauth.failure(), prefix),
   };
 }
 
@@ -500,7 +385,7 @@ async function organization(
   const server = await sdk.server.createCantonPrivyServer<Caller>({
     ledgerApi: sdk.server.createLedgerApiFetch({
       url: env.CANTON_LEDGER_API_URL,
-      token: oauthToken(env),
+      token: oauth.token,
     }),
     userId: env.CANTON_LEDGER_USER_ID,
     ...(synchronizerId !== undefined ? { synchronizerId } : {}),
@@ -844,26 +729,43 @@ function report(
   observed: Observed,
   notes: readonly string[] = [],
 ): boolean | null {
-  const result = { check: CHECK, step, passed, observed, notes };
-  console.log(JSON.stringify(result, null, 2));
-  const summary = process.env["GITHUB_STEP_SUMMARY"];
-  if (summary) {
-    const verdict =
-      passed === null ? "not run" : passed ? "passed" : "not passed";
-    appendFileSync(
-      summary,
-      `### ${CHECK} ${step}: ${verdict}\n\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\`\n\n`,
-    );
-  }
+  printReport(CHECK, step, passed, observed, notes);
   return passed;
+}
+
+/**
+ * Before a step creates or approves anything, the runner must get a token and the participant must answer it (Privy
+ * key quorums and wallets cannot be deleted, so a propose that would fail at the ledger never makes them). Returns the
+ * exit code to stop with, or null to go on.
+ */
+async function preflightExit(
+  env: RequiredEnv,
+  step: string,
+  observed: Observed,
+): Promise<number | null> {
+  const checked = await preflight(
+    createLedgerClient(env.CANTON_LEDGER_API_URL, oauth),
+    oauth,
+  );
+  if (checked.ok) return null;
+  Object.assign(observed, checked.observed);
+  report(step, false, observed, checked.blocked ? [BLOCKED_NOTE] : []);
+  return checked.blocked ? EXIT_BLOCKED : EXIT_FAILED;
 }
 
 const { step, statePath } = readArgs();
 const env = readEnv();
+const oauth = oauthFor(env);
 const sdk = await loadSdk();
+const stop = await preflightExit(env, step, {});
+if (stop !== null) process.exit(stop);
 if (step === "propose") {
-  process.exit((await propose(sdk, env, statePath)) ? 0 : 1);
+  process.exit(
+    (await propose(sdk, env, statePath)) ? EXIT_PASSED : EXIT_FAILED,
+  );
 } else {
   const passed = await approve(sdk, env, statePath);
-  process.exit(passed === null ? 3 : passed ? 0 : 1);
+  process.exit(
+    passed === null ? EXIT_NOT_RUN : passed ? EXIT_PASSED : EXIT_FAILED,
+  );
 }

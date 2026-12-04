@@ -67,15 +67,22 @@ app that uses the SDK.
 | Server wallets: raw sign, key-quorum intents, DENY export, delegated override, archive, webhooks                     | `npx vitest run test/live`                                                        | `live-privy` (`ci.yml`): every push to `main`, weekly, manual runs    |
 | User wallets, by a test account's email OTP: browser signer, provider, token checks, approvals, access-token subject | `npm run live:privy-user`                                                         | `live-privy-user` (`ci.yml`): manual runs only (Privy's login limits) |
 | An organization transaction approved 23.5 hours after it was proposed still executes on Canton DevNet                | `npm run live:devnet-record-time -- propose --state <file>`, then `approve` later | `live-devnet.yml`: twice daily, manual runs                           |
+| A party topology generated for a RAW Ed25519 key: accepted, the key format stored, canton-protocol's reading         | `npm run live:devnet-raw-key`                                                     | `live-devnet.yml` (`raw-key`): weekly, manual runs                    |
 
 Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
-`scripts/live-devnet-record-time.ts`) lists what it reads. The public, non-secret configuration is in code:
+`scripts/live-devnet-record-time.ts`, `scripts/live-devnet-raw-key.ts`) lists what it reads. The public, non-secret configuration is in code:
 [`test/live/config.json`](test/live/config.json) (the Privy app id, the DevNet endpoints, user, synchronizer and CNTN
 issuer party; `null` means not configured) and, for the playground's app id, `demo/privy.config.json`. Environment
 variables of the same setting (`PRIVY_APP_ID`, `CANTON_LEDGER_API_URL` and the other `CANTON_*` names in the
 `live-devnet-record-time.ts` header) override the file, so a local run can point at another dev app or network. Never
 put a secret, a login email or an OTP in the file. Without its secrets `test/live` skips; a script exits 2 on a
 missing secret or a required setting that is still `null`.
+
+The DevNet validator in `test/live/config.json` answers only source IPs its operator allows: its proxy refuses anyone
+else with a plain `403 Forbidden`, GitHub-hosted runners included. The DevNet scripts check that first, before they
+create anything, and exit 4 ("blocked") when refused. To run the DevNet jobs, set the repository variable
+`LIVE_DEVNET_RUNNER` (Settings, Variables) to the label of a runner whose egress IP is allowed; they run on
+`ubuntu-latest` without it.
 
 The secrets live in the `live-checks` GitHub environment (Settings, Environments), and it holds nothing else:
 `PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP` and `CANTON_OAUTH_CLIENT_SECRET`
