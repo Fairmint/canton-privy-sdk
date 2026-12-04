@@ -1,17 +1,24 @@
-import nodeSdkPageVerifier from "../integrations/node-sdk/pageVerifier.ts?raw";
-import nodeSdkServer from "../integrations/node-sdk/server.ts?raw";
-import nodeSdkWallet from "../integrations/node-sdk/wallet.ts?raw";
-import walletSdkClient from "../integrations/wallet-sdk/client.ts?raw";
-import walletSdkRoutes from "../integrations/wallet-sdk/routes.ts?raw";
-import walletSdkServer from "../integrations/wallet-sdk/server.ts?raw";
-import walletSdkWallet from "../integrations/wallet-sdk/wallet.ts?raw";
-import livePrivyWallet from "./useLivePrivyWallet.ts?raw";
 import {
-  SDK_IDS,
-  SDK_LABELS,
-  type SdkId,
-} from "../integrations/tokenWallet.js";
-import { sdkChoiceHref } from "./sdkChoice";
+  Box,
+  Button,
+  Code,
+  CopyButton,
+  ScrollArea,
+  SegmentedControl,
+  Stack,
+  Text,
+} from "@mantine/core";
+import { useState, type ReactNode } from "react";
+
+import nodeSdkPageVerifier from "../../integrations/node-sdk/pageVerifier.ts?raw";
+import nodeSdkServer from "../../integrations/node-sdk/server.ts?raw";
+import nodeSdkWallet from "../../integrations/node-sdk/wallet.ts?raw";
+import walletSdkClient from "../../integrations/wallet-sdk/client.ts?raw";
+import walletSdkRoutes from "../../integrations/wallet-sdk/routes.ts?raw";
+import walletSdkServer from "../../integrations/wallet-sdk/server.ts?raw";
+import walletSdkWallet from "../../integrations/wallet-sdk/wallet.ts?raw";
+import livePrivyWallet from "../useLivePrivyWallet.ts?raw";
+import { SDK_LABELS, type SdkId } from "../../integrations/tokenWallet.js";
 
 const BROWSER_CODE = `import { connectCantonPrivy, userWallet } from "@fairmint/canton-privy-sdk/browser";
 import { useCantonPrivy } from "@fairmint/canton-privy-sdk/react";
@@ -138,53 +145,108 @@ function codeLines(source: string): number {
   return count;
 }
 
-/** The exact integrator code behind the panels above, for a real app (not the playground). */
+type Snippet = "browser" | "live" | "server" | "token";
+
+const SNIPPETS: { value: Snippet; label: string }[] = [
+  { value: "browser", label: "Browser" },
+  { value: "live", label: "Live Privy" },
+  { value: "server", label: "App server" },
+  { value: "token", label: "Token wallet" },
+];
+
+/** The integrator code behind the wallet tab, for a real app: one snippet at a time. */
 export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
+  const [snippet, setSnippet] = useState<Snippet>("browser");
   const sources = TOKEN_WALLET_SOURCES[sdk];
-  const counted = sources.filter(({ standIn }) => !standIn);
-  const lines = counted.reduce((sum, { source }) => sum + codeLines(source), 0);
-  const other = SDK_IDS.find((id) => id !== sdk) ?? sdk;
+  const lines = sources
+    .filter(({ standIn }) => !standIn)
+    .reduce((sum, { source }) => sum + codeLines(source), 0);
   return (
-    <details className="panel code-panel">
-      <summary>
-        <span className="section-number">{"</>"}</span>
-        <span>
-          <strong>The integrator code ({SDK_LABELS[sdk]})</strong>
-          <small>What these panels do, written for a real app</small>
-        </span>
-      </summary>
-      <h3>Browser</h3>
-      <pre>{BROWSER_CODE}</pre>
-      <p className="code-caption">
-        In live Privy mode this page builds the wallet as above, with{" "}
-        <code>userWallet</code> over Privy&apos;s own hooks, in{" "}
-        <code>demo/src/useLivePrivyWallet.ts</code>:
-      </p>
-      <pre>{livePrivyWallet}</pre>
-      <h3>App server</h3>
-      <pre>{serverCode(sdk)}</pre>
-      <h3>Token wallet with {SDK_LABELS[sdk]}</h3>
-      <p className="code-caption">
-        {lines} lines of code (comments and blank lines left out) in{" "}
-        {counted.map(({ file }) => file).join(", ")}.{" "}
-        <a href={sdkChoiceHref(other)}>Open the {SDK_LABELS[other]} path</a> to
-        compare.
-      </p>
-      {sources.map(({ file, source, standIn }) => (
-        <div key={file}>
-          <p className="code-caption">
-            <code>{file}</code>
-            {standIn
-              ? " (static build only: a stand-in for the app server, not counted)"
-              : null}
-          </p>
-          <pre>{source}</pre>
-        </div>
-      ))}
-      <p className="quiet-copy">
-        This page is a playground (simulation). For runs against a real DevNet,
-        see <code>docs/devnet-evidence.md</code> in the repository.
-      </p>
-    </details>
+    <Stack>
+      <SegmentedControl
+        data={SNIPPETS}
+        onChange={(value) => setSnippet(value as Snippet)}
+        style={{ alignSelf: "flex-start" }}
+        value={snippet}
+      />
+      {snippet === "browser" ? (
+        <CodeBlock code={BROWSER_CODE} />
+      ) : snippet === "live" ? (
+        <>
+          <Context>
+            This page&apos;s live wallet: <code>userWallet</code> over
+            Privy&apos;s own hooks.
+          </Context>
+          <CodeBlock
+            code={livePrivyWallet}
+            file="demo/src/useLivePrivyWallet.ts"
+          />
+        </>
+      ) : snippet === "server" ? (
+        <CodeBlock code={serverCode(sdk)} />
+      ) : (
+        <>
+          <Context>
+            {lines} lines with {SDK_LABELS[sdk]}, comments and blank lines left
+            out.
+          </Context>
+          {sources.map(({ file, source, standIn }) => (
+            <CodeBlock
+              code={source}
+              file={
+                standIn ? `${file} (static build stand-in, not counted)` : file
+              }
+              key={file}
+            />
+          ))}
+        </>
+      )}
+    </Stack>
+  );
+}
+
+function Context({ children }: { readonly children: ReactNode }) {
+  return (
+    <Text c="dimmed" size="sm">
+      {children}
+    </Text>
+  );
+}
+
+/** A copyable code block, with its file name when it has one. */
+function CodeBlock({
+  code,
+  file,
+}: {
+  readonly code: string;
+  readonly file?: string;
+}) {
+  return (
+    <div>
+      {file ? (
+        <Text ff="monospace" mb={4} size="xs">
+          {file}
+        </Text>
+      ) : null}
+      <Box pos="relative">
+        <ScrollArea.Autosize mah={480}>
+          <Code block>{code}</Code>
+        </ScrollArea.Autosize>
+        <CopyButton value={code}>
+          {({ copied, copy }) => (
+            <Button
+              onClick={copy}
+              pos="absolute"
+              right={8}
+              size="compact-xs"
+              top={8}
+              variant="default"
+            >
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          )}
+        </CopyButton>
+      </Box>
+    </div>
   );
 }
