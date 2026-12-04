@@ -406,7 +406,7 @@ export function App({
         : null;
 
   return (
-    <Container py="xl" size="md">
+    <Container py="xl" size="lg">
       <header>
         <Group justify="space-between" mb="xl">
           <Group gap="xs">
