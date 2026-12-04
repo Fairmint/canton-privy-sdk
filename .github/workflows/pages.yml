@@ -1,4 +1,4 @@
-name: Deploy playground (simulation) to GitHub Pages
+name: Deploy playground to GitHub Pages
 
 on:
   push:

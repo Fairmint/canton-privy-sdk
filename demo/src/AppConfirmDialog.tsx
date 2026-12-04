@@ -59,6 +59,13 @@ export function AppConfirmDialog({
             </div>
           ))}
         </dl>
+        {intent.kind === "message" ? (
+          <div className="dialog-note">
+            A message, not a transaction: signing it moves nothing. A Network
+            line in it is a label the app chose; signing does not show the party
+            is on that network.
+          </div>
+        ) : null}
         <div className="dialog-note warning">
           This dialog is your app&apos;s UI and the only consent before signing:
           Privy signs without showing anything. Check the arguments above; they

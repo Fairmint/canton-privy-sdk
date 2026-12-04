@@ -526,7 +526,7 @@ export function App({
                     disabled={busy}
                     maxLength={32}
                     onChange={(event) => setPartyHint(event.target.value)}
-                    pattern="[a-z][a-z0-9-]{1,31}"
+                    pattern="[a-z][a-z0-9\-]{1,31}"
                     value={partyHint}
                   />
                   <small>2–32 lowercase letters, digits, or hyphens.</small>

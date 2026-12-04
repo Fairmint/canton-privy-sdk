@@ -188,6 +188,9 @@ export function TokenWalletPanel({
             ? "a stand-in in the page checks it (simulation: node-sdk's challenger is Node-only by design; a real app verifies on its server)."
             : "the server verifies it with node-sdk's challenger (createWalletOwnershipChallenger)."
           : "the app server verifies it by hand (wallet-sdk has no ownership proof)."}
+        {sdk === "node-sdk"
+          ? " node-sdk's message names a DA network, so it reads canton:devnet here: a label, not a sign that this party is on DevNet."
+          : null}
       </p>
       <button
         className="button button-secondary"
