@@ -19,10 +19,17 @@ import {
   soleSynchronizer,
 } from "../../../scripts/live-devnet-raw-key-topology.ts";
 import {
+  allocatedPartyMatches,
+  isPartyNotFound,
+  readPartyBack,
+  resolveSynchronizer,
+} from "../../../scripts/live-devnet-raw-key-ledger.ts";
+import {
   cantonErrorCode,
   createLedgerClient,
   createOAuthToken,
   isBlockedRefusal,
+  LedgerHttpError,
   oauthErrorCode,
   preflight,
   tokenRequestForm,
@@ -315,7 +322,7 @@ describe("reading the generated topology", () => {
     const transaction = encodePartyTopology({
       partyId,
       participants: [{ participantUid: TEST_PARTICIPANT_UID }],
-      keys: [{ format: 2, publicKeyDer: forms.raw }],
+      keys: [{ format: 3, publicKeyDer: forms.raw }],
     });
     const multiHash = Buffer.from(
       await oracleMultiHashHex([transaction]),
@@ -332,7 +339,7 @@ describe("reading the generated topology", () => {
     );
     expect(reading.observed).toMatchObject({
       partyIdAsExpected: true,
-      storedKeyFormat: 2,
+      storedKeyFormat: 3,
       storedKeyFormatName: "RAW",
       storedKeyBytes: "raw",
       multiHashMatches: true,
@@ -340,6 +347,37 @@ describe("reading the generated topology", () => {
     });
     // The hash is still Canton's, so the check signs it and asks the participant to allocate.
     expect(reading.multiHashHex).toBe(await oracleMultiHashHex([transaction]));
+  });
+
+  it("names the legacy DER format (2) as DER, not RAW", async () => {
+    const raw = freshRawKey();
+    const forms = publicKeyForms(raw);
+    const partyId = `privy-live-derkey-x::${forms.fingerprint}`;
+    const transaction = encodePartyTopology({
+      partyId,
+      participants: [{ participantUid: TEST_PARTICIPANT_UID }],
+      keys: [{ format: 2, publicKeyDer: forms.der }],
+    });
+    const multiHash = Buffer.from(
+      await oracleMultiHashHex([transaction]),
+      "hex",
+    ).toString("base64");
+    const reading = readGeneratedTopology(
+      { partyId, topologyTransactions: [transaction], multiHash },
+      {
+        variant: "DER",
+        partyHint: "privy-live-derkey-x",
+        rawPublicKey: raw,
+        participantUid: TEST_PARTICIPANT_UID,
+      },
+    );
+    expect(reading.observed).toMatchObject({
+      storedKeyFormat: 2,
+      storedKeyFormatName: "DER",
+      storedKeyBytes: "der-spki",
+      multiHashMatches: true,
+      protocolVerify: "UNEXPECTED:partySigningKeys.keys[0].format",
+    });
   });
 
   it("signs nothing when the participant's multi-hash is not the transactions'", () => {
@@ -421,5 +459,174 @@ describe("reading the participant back", () => {
       }),
     ).toBeNull();
     expect(soleSynchronizer({})).toBeNull();
+  });
+});
+
+describe("the RAW-key check's ledger steps", () => {
+  const ledgerUrl = "https://ledger.example";
+  const token: readonly [number, string] = [200, '{"access_token":"t"}'];
+  const partyId = `privy-live-derkey-x::1220${"cd".repeat(32)}`;
+  const partyUrl = `${ledgerUrl}/v2/parties/${encodeURIComponent(partyId)}`;
+  const synchronizersUrl = `${ledgerUrl}/v2/state/connected-synchronizers`;
+
+  function clients(
+    answers: Readonly<Record<string, readonly [number, string]>>,
+  ) {
+    const fetchImpl = fakeFetch({ [OAUTH.tokenUrl]: token, ...answers });
+    const oauth = createOAuthToken(OAUTH, fetchImpl);
+    return { oauth, ledger: createLedgerClient(ledgerUrl, oauth, fetchImpl) };
+  }
+
+  /** A clock the fake sleep advances, so a read-back times out without waiting. */
+  function clock() {
+    let t = 0;
+    return {
+      now: () => t,
+      sleep: async (ms: number) => {
+        t += ms;
+      },
+    };
+  }
+
+  it("takes only a 404 or PARTY_NOT_FOUND as not found", () => {
+    expect(isPartyNotFound(new LedgerHttpError("/p", 404, null, false))).toBe(
+      true,
+    );
+    expect(
+      isPartyNotFound(new LedgerHttpError("/p", 400, "PARTY_NOT_FOUND", false)),
+    ).toBe(true);
+    expect(isPartyNotFound(new LedgerHttpError("/p", 403, null, true))).toBe(
+      false,
+    );
+    expect(
+      isPartyNotFound(
+        new LedgerHttpError("/p", 403, "PERMISSION_DENIED", false),
+      ),
+    ).toBe(false);
+    expect(isPartyNotFound(new Error("network"))).toBe(false);
+  });
+
+  it("reads the party back once it is listed", async () => {
+    const { oauth, ledger } = clients({
+      [partyUrl]: [
+        200,
+        JSON.stringify({ partyDetails: [{ party: partyId, isLocal: true }] }),
+      ],
+    });
+    expect(
+      await readPartyBack(ledger, oauth, partyId, {
+        timeoutMs: 10,
+        intervalMs: 1,
+        ...clock(),
+      }),
+    ).toEqual({ listed: true, isLocal: true, blocked: false, failure: null });
+  });
+
+  it("reports a party never found as not listed, with no failure", async () => {
+    const { oauth, ledger } = clients({
+      [partyUrl]: [404, '{"code":"PARTY_NOT_FOUND"}'],
+    });
+    expect(
+      await readPartyBack(ledger, oauth, partyId, {
+        timeoutMs: 10,
+        intervalMs: 5,
+        ...clock(),
+      }),
+    ).toEqual({ listed: false, isLocal: null, blocked: false, failure: null });
+  });
+
+  it("stops a read-back the proxy refuses as blocked, not as absent", async () => {
+    const { oauth, ledger } = clients({ [partyUrl]: [403, "Forbidden"] });
+    expect(
+      await readPartyBack(ledger, oauth, partyId, {
+        timeoutMs: 10,
+        intervalMs: 5,
+        ...clock(),
+      }),
+    ).toEqual({
+      listed: false,
+      isLocal: null,
+      blocked: true,
+      failure: {
+        readBackHttpStatus: 403,
+        readBackCantonErrorId: null,
+        readBackBlocked: true,
+      },
+    });
+  });
+
+  it("keeps a read-back refused by Canton as a failure, not as absent", async () => {
+    const { oauth, ledger } = clients({
+      [partyUrl]: [403, '{"code":"PERMISSION_DENIED"}'],
+    });
+    expect(
+      await readPartyBack(ledger, oauth, partyId, {
+        timeoutMs: 10,
+        intervalMs: 5,
+        ...clock(),
+      }),
+    ).toEqual({
+      listed: false,
+      isLocal: null,
+      blocked: false,
+      failure: {
+        readBackHttpStatus: 403,
+        readBackCantonErrorId: "PERMISSION_DENIED",
+      },
+    });
+  });
+
+  it("counts an allocation only when its answer names the signed party", () => {
+    expect(allocatedPartyMatches({ partyId }, partyId)).toBe(true);
+    expect(allocatedPartyMatches({ partyId: "other::1220ab" }, partyId)).toBe(
+      false,
+    );
+    expect(allocatedPartyMatches({}, partyId)).toBe(false);
+    expect(allocatedPartyMatches(null, partyId)).toBe(false);
+  });
+
+  it("takes the configured synchronizer without asking", async () => {
+    const { oauth, ledger } = clients({});
+    expect(await resolveSynchronizer(ledger, oauth, "global::1220aa")).toEqual({
+      ok: true,
+      synchronizerId: "global::1220aa",
+    });
+  });
+
+  it("reports a blocked synchronizer discovery as blocked", async () => {
+    const { oauth, ledger } = clients({
+      [synchronizersUrl]: [403, "Forbidden"],
+    });
+    expect(await resolveSynchronizer(ledger, oauth, undefined)).toEqual({
+      ok: false,
+      blocked: true,
+      observed: {
+        synchronizersHttpStatus: 403,
+        synchronizersCantonErrorId: null,
+        synchronizersBlocked: true,
+      },
+    });
+  });
+
+  it("asks for CANTON_SYNCHRONIZER_ID only when the participant names no single synchronizer", async () => {
+    const { oauth, ledger } = clients({
+      [synchronizersUrl]: [
+        200,
+        JSON.stringify({
+          connectedSynchronizers: [
+            { synchronizerId: "a::1220aa" },
+            { synchronizerId: "b::1220bb" },
+          ],
+        }),
+      ],
+    });
+    expect(await resolveSynchronizer(ledger, oauth, undefined)).toEqual({
+      ok: false,
+      blocked: false,
+      observed: {
+        synchronizerError:
+          "not exactly one connected synchronizer: set CANTON_SYNCHRONIZER_ID",
+      },
+    });
   });
 });

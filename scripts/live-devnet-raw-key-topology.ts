@@ -27,12 +27,14 @@ export const LEDGER_KEY_FORMAT: Readonly<Record<KeyVariant, string>> = {
 
 /**
  * Canton's `CryptoKeyFormat` in a topology transaction (`com.digitalasset.canton.crypto.v30`), by number: what the
- * participant stored for the key. Its numbers are not the Ledger API's.
+ * participant stored for the key (`@canton-network/core-ledger-proto` 1.19.0: DER 2 is the legacy format, RAW 3, DER
+ * SubjectPublicKeyInfo 4; 1 is unused). Its numbers are not the Ledger API's (`com.daml.ledger.api.v2`: DER 1, RAW 2,
+ * DER SubjectPublicKeyInfo 3), which the request uses by name.
  */
 export const TOPOLOGY_KEY_FORMAT_NAMES: Readonly<Record<number, string>> = {
   0: "UNSPECIFIED",
-  1: "DER",
-  2: "RAW",
+  2: "DER",
+  3: "RAW",
   4: "DER_X509_SUBJECT_PUBLIC_KEY_INFO",
   5: "DER_PKCS8_PRIVATE_KEY_INFO",
   10000: "SYMBOLIC",

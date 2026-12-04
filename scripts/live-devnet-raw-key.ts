@@ -18,11 +18,14 @@
  *      DER_X509_SUBJECT_PUBLIC_KEY_INFO, `storedKeyBytes` raw or der-spki), whether `computeTopologyMultiHash` equals the
  *      participant's multi-hash, and what `verifyPartyOnboardingTopology` answers with the raw key as the expectation.
  *   3. When the multi-hash matches, the key signs it (raw Ed25519 of the multi-hash bytes) and the party is allocated
- *      (`/v2/parties/external/allocate`, no `userId`: no user gets rights over the party). A refusal is recorded.
+ *      (`/v2/parties/external/allocate`, no `userId`: no user gets rights over the party). A refusal is recorded; an
+ *      answer that does not name the signed party is not an allocation.
  *   4. The party read back (`GET /v2/parties/{party}`, polled for up to a minute while topology settles): listed, and
- *      local. A topology transaction is stored as signed, so what step 2 decoded is what the participant keeps.
+ *      local. Only a 404 or `PARTY_NOT_FOUND` is "not listed yet"; another failure is recorded, and a blocked one makes
+ *      the run blocked. A topology transaction is stored as signed, so what step 2 decoded is what the participant
+ *      keeps.
  *
- * The check passes when the DER control allocated and every variant got an answer (generated or refused, allocated or
+ * The check passes when the DER control allocated and was read back, and every variant got an answer (generated or refused, allocated or
  * refused): the RAW outcome is an observation, read from the report (`rawGenerated`, `rawStoredKeyFormatName`,
  * `rawProtocolVerify`, `rawAllocated`, `rawListed`), not a pass condition.
  *
@@ -49,10 +52,13 @@ import {
   partyHint,
   publicKeyForms,
   readGeneratedTopology,
-  readPartyDetails,
-  soleSynchronizer,
   type KeyVariant,
 } from "./live-devnet-raw-key-topology.ts";
+import {
+  allocatedPartyMatches,
+  readPartyBack,
+  resolveSynchronizer,
+} from "./live-devnet-raw-key-ledger.ts";
 import {
   BLOCKED_NOTE,
   EXIT_BLOCKED,
@@ -61,7 +67,6 @@ import {
   createLedgerClient,
   createOAuthToken,
   isBlocked,
-  isObject,
   loadConfigFile,
   preflight,
   readRequired,
@@ -82,6 +87,8 @@ const READ_BACK_INTERVAL_MS = 3_000;
 interface VariantOutcome {
   readonly answered: boolean;
   readonly allocated: boolean;
+  /** The allocated party was read back, listed by the participant. */
+  readonly listed: boolean;
   readonly blocked: boolean;
 }
 
@@ -103,27 +110,6 @@ function hexToBytes(hex: string): Uint8Array {
   return Uint8Array.from(hex.match(/../gu) ?? [], (pair) =>
     Number.parseInt(pair, 16),
   );
-}
-
-async function readBack(
-  ledger: LedgerClient,
-  partyId: string,
-): Promise<{ readonly listed: boolean; readonly isLocal: boolean | null }> {
-  const deadline = Date.now() + READ_BACK_TIMEOUT_MS;
-  for (;;) {
-    let answer: unknown = null;
-    try {
-      answer = await ledger.request(
-        "GET",
-        `/v2/parties/${encodeURIComponent(partyId)}`,
-      );
-    } catch {
-      // Not found yet (404), or a passing failure: asked again until the deadline.
-    }
-    const read = readPartyDetails(answer, partyId);
-    if (read.listed || Date.now() >= deadline) return read;
-    await new Promise((resolve) => setTimeout(resolve, READ_BACK_INTERVAL_MS));
-  }
 }
 
 async function runVariant(
@@ -168,6 +154,7 @@ async function runVariant(
     return {
       answered: !blocked && observed[`${prefix}GenerateHttpStatus`] != null,
       allocated: false,
+      listed: false,
       blocked,
     };
   }
@@ -181,12 +168,13 @@ async function runVariant(
   put(reading.observed);
   if (reading.multiHashHex === null || reading.partyId === null) {
     // Nothing is signed that canton-protocol could not recompute: the mismatch is the finding.
-    return { answered: true, allocated: false, blocked: false };
+    return { answered: true, allocated: false, listed: false, blocked: false };
   }
   put({ partyId: reading.partyId });
 
+  let allocated: unknown;
   try {
-    const allocated = await ledger.request(
+    allocated = await ledger.request(
       "POST",
       "/v2/parties/external/allocate",
       allocateBody({
@@ -196,24 +184,38 @@ async function runVariant(
         publicKeyFingerprint: forms.fingerprint,
       }),
     );
-    put({
-      allocated: true,
-      allocatedPartyIdAsGenerated:
-        isObject(allocated) && allocated["partyId"] === reading.partyId,
-    });
   } catch (error) {
     put({ allocated: false, ...requestObserved(error, oauth, "allocate") });
     const blocked = isBlocked(error, oauth);
     return {
       answered: !blocked && observed[`${prefix}AllocateHttpStatus`] != null,
       allocated: false,
+      listed: false,
       blocked,
     };
   }
+  // A 2xx counts only when it names the party that was signed (as the SDK's party port requires).
+  if (!allocatedPartyMatches(allocated, reading.partyId)) {
+    put({ allocated: false, allocatedPartyIdAsGenerated: false });
+    return { answered: true, allocated: false, listed: false, blocked: false };
+  }
+  put({ allocated: true, allocatedPartyIdAsGenerated: true });
 
-  const read = await readBack(ledger, reading.partyId);
-  put({ listed: read.listed, isLocal: read.isLocal });
-  return { answered: true, allocated: true, blocked: false };
+  const read = await readPartyBack(ledger, oauth, reading.partyId, {
+    timeoutMs: READ_BACK_TIMEOUT_MS,
+    intervalMs: READ_BACK_INTERVAL_MS,
+  });
+  put({
+    listed: read.listed,
+    isLocal: read.isLocal,
+    ...(read.failure ?? {}),
+  });
+  return {
+    answered: true,
+    allocated: true,
+    listed: read.listed,
+    blocked: read.blocked,
+  };
 }
 
 async function main(): Promise<number> {
@@ -251,22 +253,23 @@ async function main(): Promise<number> {
   }
   observed["participantId"] = checked.participantId;
 
-  let synchronizerId = setting("CANTON_SYNCHRONIZER_ID", config) ?? null;
-  if (synchronizerId === null) {
-    try {
-      synchronizerId = soleSynchronizer(
-        await ledger.request("GET", "/v2/state/connected-synchronizers"),
-      );
-    } catch (error) {
-      Object.assign(observed, requestObserved(error, oauth, "synchronizers"));
-    }
+  const synchronizer = await resolveSynchronizer(
+    ledger,
+    oauth,
+    setting("CANTON_SYNCHRONIZER_ID", config),
+  );
+  if (!synchronizer.ok) {
+    Object.assign(observed, synchronizer.observed);
+    report(
+      CHECK,
+      "run",
+      false,
+      observed,
+      synchronizer.blocked ? [BLOCKED_NOTE] : [],
+    );
+    return synchronizer.blocked ? EXIT_BLOCKED : EXIT_FAILED;
   }
-  if (synchronizerId === null) {
-    observed["synchronizerError"] =
-      "not exactly one connected synchronizer: set CANTON_SYNCHRONIZER_ID";
-    report(CHECK, "run", false, observed);
-    return EXIT_FAILED;
-  }
+  const { synchronizerId } = synchronizer;
   observed["synchronizerId"] = synchronizerId;
 
   const nowMs = Date.now();
@@ -291,9 +294,10 @@ async function main(): Promise<number> {
   const passed =
     !blocked &&
     outcomes.get("DER")?.allocated === true &&
+    outcomes.get("DER")?.listed === true &&
     [...outcomes.values()].every((outcome) => outcome.answered);
   report(CHECK, "run", passed, observed, [
-    "Passes when the DER control allocated and the RAW variant got an answer; the RAW result is an observation.",
+    "Passes when the DER control allocated (the answer naming its party) and was read back, and the RAW variant got an answer; the RAW result is an observation.",
     "RAW accepted by the participant: rawGenerated and rawAllocated true, rawListed true. Its stored key: rawStoredKeyFormatName (RAW, or DER_X509_SUBJECT_PUBLIC_KEY_INFO when the participant converted it) and rawStoredKeyBytes.",
     "canton-protocol: rawMultiHashMatches (computeTopologyMultiHash equals the participant's) and rawProtocolVerify (verifyPartyOnboardingTopology with the raw key: ok, or code:field).",
     "RAW refused: rawGenerateHttpStatus and rawGenerateCantonErrorId, or rawAllocateHttpStatus and rawAllocateCantonErrorId.",
