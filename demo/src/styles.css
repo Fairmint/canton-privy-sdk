@@ -273,6 +273,8 @@ svg {
 .side-column {
   display: grid;
   gap: 18px;
+  /* One track no wider than the column: an open code panel's long lines scroll inside it instead of widening it. */
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 
@@ -459,6 +461,10 @@ svg {
   display: flex;
   flex-wrap: wrap;
   gap: 9px;
+}
+
+.button-row {
+  align-items: center;
 }
 
 .button {
@@ -1385,16 +1391,35 @@ svg {
   overflow: auto;
 }
 
+/* A long request scrolls its rows, never the dialog: the note and Confirm stay on screen. */
 .app-confirm-dialog {
   border-radius: 6px;
   border-top: 4px solid #319365;
+  display: flex;
+  flex-direction: column;
   max-width: 520px;
+  overflow: hidden;
+}
+
+.app-confirm-dialog > * {
+  flex: none;
 }
 
 .intent-rows {
   display: grid;
   gap: 6px;
   margin: 14px 0 0;
+}
+
+.app-confirm-dialog > .intent-rows {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.app-confirm-dialog > .intent-rows:focus-visible {
+  outline: 2px solid #319365;
+  outline-offset: 2px;
 }
 
 .intent-rows div {
@@ -1422,6 +1447,10 @@ svg {
 
 .dialog-note.warning {
   color: #8a6212;
+}
+
+.dialog-note + .dialog-note {
+  margin-top: 0;
 }
 
 @media (max-width: 780px) {

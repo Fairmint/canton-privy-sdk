@@ -182,8 +182,8 @@ export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
         </div>
       ))}
       <p className="quiet-copy">
-        This page is a playground (simulation). For runs against a real DevNet,
-        see <code>docs/devnet-evidence.md</code> in the repository.
+        The Canton side of this page is simulated. For runs against a real
+        DevNet, see <code>docs/devnet-evidence.md</code> in the repository.
       </p>
     </details>
   );

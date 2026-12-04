@@ -41,7 +41,12 @@ export function AppConfirmDialog({
       >
         <span className="dialog-badge app">Your app</span>
         <h2 id="app-confirm-title">{summary.title}</h2>
-        <dl className="intent-rows">
+        {/* The rows scroll on their own when the request is long: focusable, so the keyboard can scroll them too. */}
+        <dl
+          aria-label="What will be signed"
+          className="intent-rows"
+          tabIndex={0}
+        >
           {summary.rows.map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>
@@ -59,6 +64,13 @@ export function AppConfirmDialog({
             </div>
           ))}
         </dl>
+        {intent.kind === "message" ? (
+          <div className="dialog-note">
+            A message, not a transaction: signing it moves nothing. A Network
+            line in it is a label the app chose; signing does not show the party
+            is on that network.
+          </div>
+        ) : null}
         <div className="dialog-note warning">
           This dialog is your app&apos;s UI and the only consent before signing:
           Privy signs without showing anything. Check the arguments above; they
@@ -67,6 +79,7 @@ export function AppConfirmDialog({
         <div className="dialog-actions">
           <button
             className="button button-secondary"
+            data-initial-focus
             onClick={() => onAnswer(false)}
             type="button"
           >

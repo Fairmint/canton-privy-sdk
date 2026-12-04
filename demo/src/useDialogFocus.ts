@@ -4,8 +4,8 @@ const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
- * Modal focus for a consent dialog: focus moves into it (to its first control, Cancel/Reject, the safe default), Tab
- * and Shift+Tab stay inside it, Escape cancels, and focus returns to the control that opened it when it closes.
+ * Modal focus for a consent dialog: focus moves into it (to the element marked `data-initial-focus`, else its first
+ * control; Cancel/Reject, the safe default), Tab and Shift+Tab stay inside it, Escape cancels, and focus returns to the control that opened it when it closes.
  */
 export function useDialogFocus<T extends HTMLElement>(onCancel: () => void) {
   const ref = useRef<T>(null);
@@ -19,7 +19,9 @@ export function useDialogFocus<T extends HTMLElement>(onCancel: () => void) {
         ? document.activeElement
         : null;
     const items = () => [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    items()[0]?.focus();
+    (
+      dialog.querySelector<HTMLElement>("[data-initial-focus]") ?? items()[0]
+    )?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
