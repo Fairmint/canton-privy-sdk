@@ -15,7 +15,7 @@ import {
   Textarea,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import {
@@ -27,7 +27,7 @@ import {
 import { SIMULATION_NETWORK_ID } from "../server/simulationService.js";
 import { SIMULATION_AUDIENCE } from "./api";
 import { createDemoBackend } from "./backend";
-import { ActivityDrawer } from "./components/ActivityDrawer";
+import { ActivityDrawer, type Signer } from "./components/ActivityDrawer";
 import { AppConfirmDialog } from "./components/AppConfirmDialog";
 import { CardTitle } from "./components/CardTitle";
 import { CodePanel } from "./components/CodePanel";
@@ -47,7 +47,6 @@ import type {
   ActivityItem,
   ControlMode,
   ManagedOperationResult,
-  OperationSummary,
   SimulationState,
 } from "./types";
 import { privyModeHref, type PrivyMode } from "./privyMode";
@@ -68,10 +67,8 @@ type ReplayAction =
       readonly note: string;
     };
 
-interface LatestResult {
-  readonly mode: ControlMode;
-  readonly operation: OperationSummary;
-}
+/** Where a failure is shown: next to the control that failed, or (page) in the one Alert. */
+type ErrorPlace = "page" | "party" | "note" | "token" | "provider" | "reset";
 
 /** The CIP-0103 provider for one party, key and simulation generation. */
 interface Connection {
@@ -80,6 +77,9 @@ interface Connection {
 }
 
 const REPO_URL = "https://github.com/Fairmint/canton-privy-sdk";
+
+const REPLAY_INFO =
+  "Replay sends the last request again with the same request ID: nothing new is created or signed.";
 
 const emptyState: SimulationState = {
   simulationOnly: true,
@@ -105,25 +105,32 @@ export function App({
   const [mode, setMode] = useState<ControlMode>("browser");
   const [activity, setActivity] = useState<readonly ActivityItem[]>([]);
 
+  // Set when Privy signs during an action, so that action's entry can say so.
+  const privySigned = useRef(false);
+
   const addActivity = useCallback(
     (title: string, detail: string, tone: ActivityItem["tone"] = "success") => {
+      const signed = privySigned.current && tone === "success";
+      privySigned.current = false;
+      const text = signed
+        ? [detail, "Privy signed after your approval"]
+            .filter(Boolean)
+            .join(" · ")
+        : detail;
       setActivity((items) =>
-        [{ id: crypto.randomUUID(), title, detail, tone }, ...items].slice(
-          0,
-          10,
-        ),
+        [
+          { id: crypto.randomUUID(), title, detail: text, tone },
+          ...items,
+        ].slice(0, 10),
       );
     },
     [],
   );
 
   const wallet = usePrivyWallet({
-    onSilentSign: () =>
-      addActivity(
-        "Privy signed the hash",
-        "Privy raw-signed the hash with no UI of its own — the only consent was your app's dialog.",
-        "warning",
-      ),
+    onSilentSign: () => {
+      privySigned.current = true;
+    },
   });
   const [browserHint, setBrowserHint] = useState("browser-party");
   const [managedHint, setManagedHint] = useState("managed-party");
@@ -131,8 +138,14 @@ export function App({
   const [state, setState] = useState<SimulationState>(emptyState);
   const [busy, setBusy] = useState(false);
   const [loadingState, setLoadingState] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [latest, setLatest] = useState<LatestResult | null>(null);
+  const [error, setError] = useState<{
+    readonly place: ErrorPlace;
+    readonly message: string;
+  } | null>(null);
+  const fail = (place: ErrorPlace, cause: unknown) =>
+    setError({ place, message: describeError(cause) });
+  const errorIn = (place: ErrorPlace) =>
+    error?.place === place ? error.message : null;
   const [lastAction, setLastAction] = useState<ReplayAction | null>(null);
   const [managedSigner, setManagedSigner] = useState<
     ManagedOperationResult["signer"] | null
@@ -148,7 +161,7 @@ export function App({
 
   useEffect(() => {
     void refreshState()
-      .catch((cause: unknown) => setError(describeError(cause)))
+      .catch((cause: unknown) => fail("page", cause))
       .finally(() => setLoadingState(false));
   }, [refreshState]);
 
@@ -170,7 +183,6 @@ export function App({
         .find((party) => party.controlMode === "managed"),
     [state.parties],
   );
-  const activeParty = mode === "browser" ? browserParty : managedParty;
   const browserPartyId = browserParty?.partyId ?? null;
 
   // The CIP-0103 provider, rebuilt for each party, key and reset.
@@ -194,7 +206,7 @@ export function App({
         });
       },
       (cause: unknown) => {
-        if (live) setError(describeError(cause));
+        if (live) fail("page", cause);
       },
     );
     return () => {
@@ -202,36 +214,44 @@ export function App({
     };
   }, [backend, browserPartyId, generation, wallet.wallet]);
 
-  /** Runs one page action: busy while it runs, its outcome in the activity list, the server state refreshed. */
-  const run: RunAction = useCallback(
-    async (label, action, detail) => {
-      setBusy(true);
-      setError(null);
-      try {
-        const value = await action();
-        addActivity(label, detail ? detail(value) : "Done.");
-        return value;
-      } catch (cause) {
-        const message = describeError(cause);
-        setError(message);
-        addActivity(label, message, "neutral");
-        return undefined;
-      } finally {
-        // Still busy while the state refreshes, so a Reset or another action cannot start and then be overwritten
-        // by this older snapshot.
-        await refreshState().catch(() => undefined);
-        setBusy(false);
-      }
-    },
+  /**
+   * Runs one action of a card: busy while it runs, its outcome in the activity list, a failure shown in that card, the
+   * server state refreshed.
+   */
+  const runIn = useCallback(
+    (place: ErrorPlace): RunAction =>
+      async (label, action, detail) => {
+        setBusy(true);
+        setError(null);
+        privySigned.current = false;
+        try {
+          const value = await action();
+          addActivity(label, detail ? detail(value) : "");
+          return value;
+        } catch (cause) {
+          const message = describeError(cause);
+          setError({ place, message });
+          addActivity(label, message, "failure");
+          return undefined;
+        } finally {
+          // Still busy while the state refreshes, so a Reset or another action cannot start and then be overwritten
+          // by this older snapshot.
+          await refreshState().catch(() => undefined);
+          setBusy(false);
+        }
+      },
     [addActivity, refreshState],
   );
+  const runToken = useMemo(() => runIn("token"), [runIn]);
+  const runProvider = useMemo(() => runIn("provider"), [runIn]);
 
   const runAction = useCallback(
     async (action: ReplayAction, replay: boolean) => {
       setBusy(true);
       setError(null);
+      privySigned.current = false;
       try {
-        let result: LatestResult;
+        let operation: ManagedOperationResult["operation"];
         if (action.mode === "browser") {
           const userWallet = wallet.wallet;
           if (!userWallet) {
@@ -248,17 +268,14 @@ export function App({
             requestId: action.requestId,
             partyHint: action.partyHint,
           });
-          result = {
-            mode: "browser",
-            operation: {
-              kind: "party",
-              partyId: party.partyId,
-              // A recovered party was found on the ledger: nothing was signed, so there is no receipt.
-              reference: party.recovered
-                ? party.partyId
-                : party.receipt.operationId,
-              outcome: party.outcome,
-            },
+          operation = {
+            kind: "party",
+            partyId: party.partyId,
+            // A recovered party was found on the ledger: nothing was signed, so there is no receipt.
+            reference: party.recovered
+              ? party.partyId
+              : party.receipt.operationId,
+            outcome: party.outcome,
           };
         } else {
           if (!backend.managed) {
@@ -278,24 +295,24 @@ export function App({
                   note: action.note,
                 });
           setManagedSigner(managed.signer);
-          result = { mode: "managed", operation: managed.operation };
+          operation = managed.operation;
         }
-        setLatest(result);
         setLastAction(action);
         await refreshState();
         addActivity(
           replay ? "Replay answered" : labelFor(action.action),
           replay
-            ? `${short(result.operation.reference)} · ${result.operation.outcome}${result.operation.updateId ? ` (${result.operation.updateId})` : ""}`
-            : `${modeLabel(action.mode)} · ${result.operation.outcome}`,
+            ? `${short(operation.reference)} · ${operation.outcome}`
+            : `${modeLabel(action.mode)} · ${operation.outcome}`,
         );
       } catch (cause) {
         const message = describeError(cause);
-        setError(message);
+        const place = action.action === "create-party" ? "party" : "note";
+        setError({ place, message });
         addActivity(
-          action.action === "create-party" ? "Create party" : "Sign note",
+          replay ? "Replay" : place === "party" ? "Create party" : "Sign note",
           message,
-          "neutral",
+          "failure",
         );
       } finally {
         setBusy(false);
@@ -340,7 +357,6 @@ export function App({
       const next = await backend.resetSimulation();
       await wallet.rotate();
       setState(next);
-      setLatest(null);
       setLastAction(null);
       setManagedSigner(null);
       setActivity([]);
@@ -350,7 +366,7 @@ export function App({
         "neutral",
       );
     } catch (cause) {
-      setError(describeError(cause));
+      fail("reset", cause);
     } finally {
       // Sync even when the reset failed: the provider is rebuilt for the bumped generation.
       setGeneration(backend.generation);
@@ -358,13 +374,11 @@ export function App({
     }
   };
 
-  const latestForMode = latest?.mode === mode ? latest : null;
   const replayAvailable =
     lastAction?.mode === mode && lastAction.action === "create-party";
   const replay = replayAvailable
     ? () => lastAction && void runAction(lastAction, true)
     : null;
-  const connecting = browserPartyId !== null && connection === null;
   // The page's one status element, coloured by state only; it opens the activity drawer.
   const status = busy
     ? { color: "gray", label: "Working…" }
@@ -376,6 +390,20 @@ export function App({
             label: `${plural(state.operationCount, "operation")} verified`,
           }
         : { color: "gray", label: "Activity" };
+  const signer: Signer | null =
+    mode === "browser"
+      ? wallet.address
+        ? {
+            address: wallet.address,
+            kind: live ? "Privy embedded wallet" : "Simulated key (in memory)",
+          }
+        : null
+      : managedSigner
+        ? {
+            address: managedSigner.address,
+            kind: `Server wallet, policy ${managedSigner.policyId}`,
+          }
+        : null;
 
   return (
     <Container py="xl" size="md">
@@ -385,10 +413,10 @@ export function App({
             <Text fw={600}>
               Canton + Privy{" "}
               <Text c="dimmed" fw={400} span visibleFrom="sm">
-                Privy wallets on Canton
+                Wallet SDK playground
               </Text>
             </Text>
-            <Badge color="gray" variant="light">
+            <Badge color="gray" tt="none" variant="light">
               Simulated
             </Badge>
             <InfoTip label="What is simulated">
@@ -456,14 +484,9 @@ export function App({
                 </InfoTip>
               </Group>
 
-              {error ? (
-                <Alert
-                  color="red"
-                  onClose={() => setError(null)}
-                  title="Operation stopped"
-                  withCloseButton
-                >
-                  {error}
+              {error?.place === "page" ? (
+                <Alert color="red" title="The playground could not start">
+                  {error.message} Reload the page to try again.
                 </Alert>
               ) : null}
 
@@ -473,45 +496,43 @@ export function App({
                     account={wallet.account}
                     busy={busy}
                     disabled={!wallet.wallet}
+                    error={errorIn("party")}
                     hint={browserHint}
                     info={
                       <>
                         <code>onboardCantonPrivyParty</code>, the one call
                         outside CIP-0103: the backend prepares the party
                         topology, you approve it in the app&apos;s dialog, and
-                        Privy signs its hash. Hint: 2 to 32 lowercase letters,
-                        digits or hyphens.
+                        Privy signs its hash. {REPLAY_INFO}
                       </>
                     }
                     onCreate={handleCreateParty}
                     onHint={setBrowserHint}
                     onReplay={replay}
                     party={browserParty}
-                    signer={
-                      wallet.address
-                        ? `Signer ${short(wallet.address, 22)} · ${live ? "Privy embedded" : "Ephemeral"}`
-                        : (wallet.status ?? "No signer")
-                    }
+                    status={wallet.status}
                     title="Party"
                     working={busy && !wallet.pendingConfirm}
                   />
-                  <TokenWalletPanel
-                    backend={backend}
-                    busy={busy}
-                    connecting={connecting}
-                    partyId={connection?.partyId ?? null}
-                    provider={connection?.provider ?? null}
-                    run={run}
-                    sdk={sdk}
-                  />
                   {browserPartyId !== null ? (
-                    <ProviderPanel
-                      busy={busy}
-                      connecting={connecting}
-                      partyId={connection?.partyId ?? null}
-                      provider={connection?.provider ?? null}
-                      run={run}
-                    />
+                    <>
+                      <TokenWalletPanel
+                        backend={backend}
+                        busy={busy}
+                        error={errorIn("token")}
+                        partyId={connection?.partyId ?? null}
+                        provider={connection?.provider ?? null}
+                        run={runToken}
+                        sdk={sdk}
+                      />
+                      <ProviderPanel
+                        busy={busy}
+                        error={errorIn("provider")}
+                        partyId={connection?.partyId ?? null}
+                        provider={connection?.provider ?? null}
+                        run={runProvider}
+                      />
+                    </>
                   ) : null}
                 </>
               ) : backend.managed ? (
@@ -520,27 +541,26 @@ export function App({
                     account={null}
                     busy={busy}
                     disabled={false}
+                    error={errorIn("party")}
                     hint={managedHint}
-                    info="The server finds or creates an in-memory managed wallet. Its policy approves the prepared topology before Privy signs: no dialog."
+                    info={`The server finds or creates an in-memory managed wallet. Its policy approves the prepared topology before Privy signs: no dialog. ${REPLAY_INFO}`}
                     onCreate={handleCreateParty}
                     onHint={setManagedHint}
                     onReplay={replay}
                     party={managedParty}
-                    signer={
-                      managedSigner
-                        ? `Signer ${short(managedSigner.address, 22)} · ${managedSigner.policyId}`
-                        : "Signer created on first request"
-                    }
+                    status={null}
                     title="Server party"
                     working={busy}
                   />
-                  <ManagedNoteCard
-                    busy={busy}
-                    note={note}
-                    onNote={setNote}
-                    onSign={handleRecordManagedNote}
-                    ready={managedParty !== undefined}
-                  />
+                  {managedParty ? (
+                    <ManagedNoteCard
+                      busy={busy}
+                      error={errorIn("note")}
+                      note={note}
+                      onNote={setNote}
+                      onSign={handleRecordManagedNote}
+                    />
+                  ) : null}
                 </>
               ) : (
                 <Card padding="lg" withBorder>
@@ -562,7 +582,7 @@ export function App({
       <footer>
         <Stack align="center" gap={4} mt={64}>
           <Text c="dimmed" size="xs" ta="center">
-            The Canton side runs in memory: nothing reaches a Canton network.
+            An example app for canton-privy-sdk.
           </Text>
           <Group gap="md" justify="center">
             <Anchor
@@ -584,11 +604,12 @@ export function App({
       <ActivityDrawer
         activity={activity}
         busy={busy}
-        latest={latestForMode?.operation ?? null}
         loading={loadingState}
         onClose={drawer.close}
         onReset={() => void handleReset()}
         opened={drawerOpened}
+        resetError={errorIn("reset")}
+        signer={signer}
         simulated={backend.simulated}
         state={state}
       />
@@ -603,17 +624,16 @@ export function App({
 /** A note signed by the server wallet: the same CIP-0103 path, on the server. */
 function ManagedNoteCard({
   busy,
+  error,
   note,
   onNote,
   onSign,
-  ready,
 }: {
   readonly busy: boolean;
+  readonly error: string | null;
   readonly note: string;
   readonly onNote: (note: string) => void;
   readonly onSign: () => void;
-  /** The server party exists. */
-  readonly ready: boolean;
 }) {
   return (
     <Card padding="lg" withBorder>
@@ -622,15 +642,10 @@ function ManagedNoteCard({
           info="The same CIP-0103 path on the server: the policy approves the prepared note, Privy signs it, the backend executes it. The Privy policy and your command policy are the consent."
           title="Note"
         />
-        {ready ? null : (
-          <Text c="dimmed" size="sm">
-            Create a server party first.
-          </Text>
-        )}
         <Textarea
           aria-label="Note"
           description={`${String(note.length)}/280`}
-          disabled={busy || !ready}
+          disabled={busy}
           inputWrapperOrder={["input", "description"]}
           maxLength={280}
           onChange={(event) => onNote(event.currentTarget.value)}
@@ -638,10 +653,15 @@ function ManagedNoteCard({
           value={note}
         />
         <Group>
-          <Button disabled={busy || !ready || !note.trim()} onClick={onSign}>
+          <Button disabled={busy || !note.trim()} onClick={onSign}>
             Sign note
           </Button>
         </Group>
+        {error ? (
+          <Text c="red" size="sm">
+            {error}
+          </Text>
+        ) : null}
       </Stack>
     </Card>
   );

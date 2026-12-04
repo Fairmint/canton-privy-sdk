@@ -41,7 +41,7 @@ const SDK_SUMMARY: Readonly<Record<SdkId, string>> = {
 export function TokenWalletPanel({
   backend,
   busy,
-  connecting,
+  error,
   partyId,
   provider,
   run,
@@ -49,8 +49,8 @@ export function TokenWalletPanel({
 }: {
   readonly backend: DemoBackend;
   readonly busy: boolean;
-  /** The party exists and the provider is being (re)built. */
-  readonly connecting: boolean;
+  /** This card's last action failed: why. */
+  readonly error: string | null;
   readonly partyId: string | null;
   readonly provider: Cip103Provider | null;
   readonly run: RunAction;
@@ -224,9 +224,7 @@ export function TokenWalletPanel({
           </Text>
         ) : !wallet ? (
           <Text c="dimmed" size="sm">
-            {connecting || (provider && partyId)
-              ? "Connecting…"
-              : "Create a party first."}
+            Connecting…
           </Text>
         ) : (
           <>
@@ -337,13 +335,18 @@ export function TokenWalletPanel({
               </InfoTip>
             </Group>
             {verdict ? (
-              <Text c={verdict.verified ? "teal" : "red"} size="sm">
+              <Text c={verdict.verified ? "bright" : "red"} size="sm">
                 {verdict.verified
                   ? `Ownership verified by the ${checkedBy}.`
                   : `Not verified (${verdict.reason}, checked by the ${checkedBy}): ${verdict.message}`}
               </Text>
             ) : null}
 
+            {error ? (
+              <Text c="red" size="sm">
+                {error}
+              </Text>
+            ) : null}
             <OfferList disabled={!ready} offers={offers} />
           </>
         )}

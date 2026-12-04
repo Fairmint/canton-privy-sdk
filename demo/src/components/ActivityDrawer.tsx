@@ -11,35 +11,44 @@ import {
 import type { ReactNode } from "react";
 
 import { formatTime, modeLabel } from "../format";
-import type { ActivityItem, OperationSummary, SimulationState } from "../types";
+import type { ActivityItem, SimulationState } from "../types";
 import { InfoTip } from "./InfoTip";
 
 const TONE_COLOR: Readonly<Record<ActivityItem["tone"], string>> = {
   success: "teal",
-  warning: "yellow",
-  neutral: "red",
+  failure: "red",
+  neutral: "gray",
 };
 
-/** Everything behind the status button: the latest operation, what just happened, the simulated ledger, and Reset. */
+/** The key that signs for the selected wallet. */
+export interface Signer {
+  readonly address: string;
+  readonly kind: string;
+}
+
+/** Everything behind the status button: what just happened, the signer, the simulated ledger, and Reset. */
 export function ActivityDrawer({
   activity,
   busy,
-  latest,
   loading,
   onClose,
   onReset,
   opened,
+  resetError,
+  signer,
   simulated,
   state,
 }: {
   readonly activity: readonly ActivityItem[];
   readonly busy: boolean;
-  /** The latest party or note operation of the selected wallet. */
-  readonly latest: OperationSummary | null;
   readonly loading: boolean;
   readonly onClose: () => void;
   readonly onReset: () => void;
   readonly opened: boolean;
+  /** The last Reset all failed: why. */
+  readonly resetError: string | null;
+  /** The selected wallet's signer, once there is one. */
+  readonly signer: Signer | null;
   /** The simulation runs in the page (static build) rather than on the local server. */
   readonly simulated: boolean;
   readonly state: SimulationState;
@@ -52,31 +61,6 @@ export function ActivityDrawer({
       title={<Text fw={600}>Activity</Text>}
     >
       <Stack gap="lg">
-        {latest ? (
-          <Section title="Latest operation">
-            <DataList labelWidth={90} size="sm">
-              <Row
-                label="Kind"
-                value={
-                  latest.kind === "party"
-                    ? "Party (topology)"
-                    : "Transaction (CIP-0103)"
-                }
-              />
-              <Row
-                label={latest.kind === "party" ? "Operation" : "Command"}
-                mono
-                value={latest.reference}
-              />
-              <Row label="Party" mono value={latest.partyId} />
-              <Row label="Outcome" value={latest.outcome} />
-              {latest.updateId ? (
-                <Row label="Update" mono value={latest.updateId} />
-              ) : null}
-            </DataList>
-          </Section>
-        ) : null}
-
         <Section title="Recent">
           {activity.length === 0 ? (
             <Text c="dimmed" size="sm">
@@ -94,16 +78,31 @@ export function ActivityDrawer({
                 />
                 <div style={{ minWidth: 0 }}>
                   <Text size="sm">{item.title}</Text>
-                  <Text
-                    c="dimmed"
-                    size="xs"
-                    style={{ overflowWrap: "anywhere" }}
-                  >
-                    {item.detail}
-                  </Text>
+                  {item.detail ? (
+                    <Text
+                      c="dimmed"
+                      size="xs"
+                      style={{ overflowWrap: "anywhere" }}
+                    >
+                      {item.detail}
+                    </Text>
+                  ) : null}
                 </div>
               </Group>
             ))
+          )}
+        </Section>
+
+        <Section title="Signer">
+          {signer ? (
+            <DataList labelWidth={90} size="sm">
+              <Row label="Address" mono value={signer.address} />
+              <Row label="Kind" value={signer.kind} />
+            </DataList>
+          ) : (
+            <Text c="dimmed" size="sm">
+              None yet.
+            </Text>
           )}
         </Section>
 
@@ -120,9 +119,9 @@ export function ActivityDrawer({
               value={String(state.tokens.transferOffers)}
             />
           </DataList>
-          <Text fw={500} mt="xs" size="sm">
-            Parties
-          </Text>
+        </Section>
+
+        <Section title="Parties">
           <List empty={loading ? "Loading…" : "None yet."}>
             {state.parties.map((party) => (
               <div key={party.partyId}>
@@ -130,7 +129,7 @@ export function ActivityDrawer({
                 <Text
                   ff="monospace"
                   size="xs"
-                  style={{ overflowWrap: "anywhere" }}
+                  style={{ wordBreak: "break-all" }}
                 >
                   {party.partyId}
                 </Text>
@@ -140,9 +139,9 @@ export function ActivityDrawer({
               </div>
             ))}
           </List>
-          <Text fw={500} mt="xs" size="sm">
-            Notes
-          </Text>
+        </Section>
+
+        <Section title="Notes">
           <List empty={loading ? "Loading…" : "None yet."}>
             {state.notes.map((note) => (
               <div key={note.noteId}>
@@ -165,6 +164,11 @@ export function ActivityDrawer({
             record, and starts a new simulated key. A live Privy wallet stays.
           </InfoTip>
         </Group>
+        {resetError ? (
+          <Text c="red" size="sm">
+            {resetError}
+          </Text>
+        ) : null}
       </Stack>
     </Drawer>
   );
@@ -207,7 +211,7 @@ function Row({
       <DataList.ItemValue
         ff={mono ? "monospace" : "text"}
         miw={0}
-        style={{ overflowWrap: "anywhere" }}
+        style={mono ? { wordBreak: "break-all" } : undefined}
       >
         {value}
       </DataList.ItemValue>

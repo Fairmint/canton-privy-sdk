@@ -1,23 +1,28 @@
 import { Button, Card, Group, Stack, Text, TextInput } from "@mantine/core";
-import type { ReactNode } from "react";
+import { useDisclosure } from "@mantine/hooks";
+import { useEffect, type ReactNode } from "react";
 
 import { short } from "../format";
 import type { PrivyAccount } from "../privyWallet";
 import type { SimulationParty } from "../types";
 import { CardTitle } from "./CardTitle";
 
-/** The signer, its party, and the form that creates one: the same card for the user and the server wallet. */
+/** The hint rule of the playground's backends, also the input's `pattern`. */
+const HINT_PATTERN = "[a-z][a-z0-9-]{1,31}";
+
+/** The party, and the form that creates one: the same card for the user and the server wallet. */
 export function PartyCard({
   account,
   busy,
   disabled,
+  error,
   hint,
   info,
   onCreate,
   onHint,
   onReplay,
   party,
-  signer,
+  status,
   title,
   working,
 }: {
@@ -26,6 +31,8 @@ export function PartyCard({
   readonly busy: boolean;
   /** Creating is not possible (no wallet yet, or no server). */
   readonly disabled: boolean;
+  /** This card's last request failed: why. */
+  readonly error: string | null;
   readonly hint: string;
   readonly info: ReactNode;
   readonly onCreate: () => void;
@@ -33,68 +40,94 @@ export function PartyCard({
   /** Replays the last create request, when there is one. */
   readonly onReplay: (() => void) | null;
   readonly party: SimulationParty | undefined;
-  /** The signer's address and kind, or what to show while there is none. */
-  readonly signer: string;
+  /** Why there is no wallet yet (loading, a Privy failure), or null. */
+  readonly status: string | null;
   readonly title: string;
   /** This card's request is running (and no dialog is waiting for the user). */
   readonly working: boolean;
 }) {
+  const [formOpened, form] = useDisclosure(false);
+  // A new party closes the form again.
+  const { close } = form;
+  useEffect(close, [close, party?.partyId]);
+  // The sign-in button says what to do when signed out: no status line under it.
+  const shownStatus = account && !account.signedIn ? null : status;
+  // A refused hint: say how to fix it rather than the backend's refusal.
+  const shownError =
+    error && !new RegExp(`^${HINT_PATTERN}$`, "u").test(hint.trim())
+      ? "Use 2 to 32 lowercase letters, digits or hyphens, starting with a letter."
+      : error;
   return (
     <Card padding="lg" withBorder>
       <Stack>
         <CardTitle info={info} title={title}>
           {account ? <AccountControl account={account} busy={busy} /> : null}
         </CardTitle>
-        <div>
-          {party ? (
+        {party ? (
+          <Group gap="xs" justify="space-between">
             <Text ff="monospace" size="md" style={{ overflowWrap: "anywhere" }}>
               {shortParty(party.partyId)}
             </Text>
-          ) : (
-            <Text size="md">No party yet</Text>
-          )}
-          <Text c="dimmed" size="sm">
-            {signer}
-          </Text>
-        </div>
-        <form
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault();
-            onCreate();
-          }}
-        >
-          <Group align="flex-end" gap="xs">
-            <TextInput
-              autoComplete="off"
-              disabled={busy}
-              label="Party hint"
-              maxLength={32}
-              onChange={(event) => onHint(event.currentTarget.value)}
-              pattern="[a-z][a-z0-9-]{1,31}"
-              value={hint}
-              w={200}
-            />
-            <Button
-              disabled={busy || disabled}
-              loading={working}
-              type="submit"
-              variant={party ? "default" : "filled"}
-            >
-              Create party
-            </Button>
-            {onReplay ? (
-              <Button
-                disabled={busy}
-                onClick={onReplay}
-                type="button"
-                variant="subtle"
-              >
-                Replay request
+            {formOpened ? null : (
+              <Button onClick={form.open} size="xs" variant="subtle">
+                Create another
               </Button>
-            ) : null}
+            )}
           </Group>
-        </form>
+        ) : (
+          <div>
+            <Text size="md">No party yet</Text>
+            {shownStatus ? (
+              <Text c="dimmed" size="sm">
+                {shownStatus}
+              </Text>
+            ) : null}
+          </div>
+        )}
+        {!party || formOpened ? (
+          <form
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              onCreate();
+            }}
+          >
+            <Group align="flex-end" gap="xs">
+              <TextInput
+                autoComplete="off"
+                disabled={busy}
+                label="Party hint"
+                maxLength={32}
+                onChange={(event) => onHint(event.currentTarget.value)}
+                pattern={HINT_PATTERN}
+                value={hint}
+                w={200}
+              />
+              <Button
+                disabled={busy || disabled}
+                loading={working}
+                type="submit"
+              >
+                Create party
+              </Button>
+              {onReplay ? (
+                <Button
+                  disabled={busy}
+                  onClick={onReplay}
+                  type="button"
+                  variant="subtle"
+                >
+                  Replay
+                </Button>
+              ) : null}
+            </Group>
+          </form>
+        ) : null}
+        {shownError ? (
+          <Text c="red" size="sm">
+            {shownError}
+          </Text>
+        ) : null}
       </Stack>
     </Card>
   );

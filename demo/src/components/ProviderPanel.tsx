@@ -34,14 +34,14 @@ const LEDGER_END = { requestMethod: "get", resource: "/v2/state/ledger-end" };
  */
 export function ProviderPanel({
   busy,
-  connecting,
+  error,
   partyId,
   provider,
   run,
 }: {
   readonly busy: boolean;
-  /** The party exists and the provider is being (re)built, e.g. after an approval-mode change. */
-  readonly connecting: boolean;
+  /** This card's last call failed: why. */
+  readonly error: string | null;
   readonly partyId: string | null;
   readonly provider: Cip103Provider | null;
   readonly run: RunAction;
@@ -63,7 +63,7 @@ export function ProviderPanel({
     const result = await run(
       label,
       () => provider.request(request as Parameters<typeof provider.request>[0]),
-      () => request.method,
+      () => "",
     );
     if (result !== undefined) setLast({ request: text, result });
   };
@@ -132,7 +132,7 @@ export function ProviderPanel({
         />
         {!provider ? (
           <Text c="dimmed" size="sm">
-            {connecting ? "Connecting…" : "Create a party first."}
+            Connecting…
           </Text>
         ) : (
           <>
@@ -194,7 +194,7 @@ export function ProviderPanel({
                 disabled={!ready || !note.trim()}
                 onClick={() => {
                   if (!partyId) return;
-                  void call("Record a note", {
+                  void call("Sign note", {
                     method: "prepareExecuteAndWait",
                     params: {
                       commands: [noteCommand(partyId, note)],
@@ -207,6 +207,11 @@ export function ProviderPanel({
                 Sign note
               </Button>
             </Group>
+            {error ? (
+              <Text c="red" size="sm">
+                {error}
+              </Text>
+            ) : null}
             {last ? (
               <>
                 <JsonBlock label="Request" text={last.request} />

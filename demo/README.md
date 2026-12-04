@@ -86,8 +86,8 @@ alone: anyone can sign in to it from the hosted page, and its users' `canton` wa
   offer to alice and its withdrawal, incoming offers, and a wallet ownership proof. The registrar and
   alice are simulated; their faucet buttons act outside CIP-0103.
 - A managed (server) wallet and a local note, on the local server only.
-- The status button (top right) opens the activity: the latest operation, recent results, the
-  simulated ledger's contents, and Reset.
+- The status button (top right) opens the activity: recent results, the signer, the simulated
+  ledger's contents, and Reset.
 
 The page is built with [Mantine](https://mantine.dev) components and their defaults, with no custom CSS: the
 presentation is in [`src/components/`](src/components), the logic in the `src/*.ts` files and `integrations/`.

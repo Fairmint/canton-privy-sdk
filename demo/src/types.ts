@@ -52,6 +52,8 @@ export interface ManagedOperationResult {
 export interface ActivityItem {
   readonly id: string;
   readonly title: string;
+  /** What adds to the title, or empty. */
   readonly detail: string;
-  readonly tone: "success" | "neutral" | "warning";
+  /** Teal, red or gray in the activity drawer. */
+  readonly tone: "success" | "failure" | "neutral";
 }

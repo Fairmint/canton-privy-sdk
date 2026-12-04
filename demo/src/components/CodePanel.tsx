@@ -1,8 +1,8 @@
 import {
-  Box,
   Button,
   Code,
   CopyButton,
+  Group,
   ScrollArea,
   SegmentedControl,
   Stack,
@@ -157,7 +157,11 @@ const SNIPPETS: { value: Snippet; label: string }[] = [
 /** The integrator code behind the wallet tab, for a real app: one snippet at a time. */
 export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
   const [snippet, setSnippet] = useState<Snippet>("browser");
+  const [fileIndex, setFileIndex] = useState(0);
   const sources = TOKEN_WALLET_SOURCES[sdk];
+  // The SDK switch can leave fewer files than the index.
+  const index = Math.min(fileIndex, sources.length - 1);
+  const shown = sources[index]!;
   const lines = sources
     .filter(({ standIn }) => !standIn)
     .reduce((sum, { source }) => sum + codeLines(source), 0);
@@ -190,15 +194,25 @@ export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
             {lines} lines with {SDK_LABELS[sdk]}, comments and blank lines left
             out.
           </Context>
-          {sources.map(({ file, source, standIn }) => (
-            <CodeBlock
-              code={source}
-              file={
-                standIn ? `${file} (static build stand-in, not counted)` : file
-              }
-              key={file}
-            />
-          ))}
+          <SegmentedControl
+            aria-label="File"
+            data={sources.map(({ file }, index) => ({
+              value: String(index),
+              label: file.split("/").pop() ?? file,
+            }))}
+            onChange={(value) => setFileIndex(Number(value))}
+            size="xs"
+            style={{ alignSelf: "flex-start" }}
+            value={String(index)}
+          />
+          <CodeBlock
+            code={shown.source}
+            file={
+              shown.standIn
+                ? `${shown.file} (static build stand-in, not counted)`
+                : shown.file
+            }
+          />
         </>
       )}
     </Stack>
@@ -223,30 +237,21 @@ function CodeBlock({
 }) {
   return (
     <div>
-      {file ? (
-        <Text ff="monospace" mb={4} size="xs">
+      <Group justify="space-between" mb={4} wrap="nowrap">
+        <Text ff="monospace" size="xs" style={{ wordBreak: "break-all" }}>
           {file}
         </Text>
-      ) : null}
-      <Box pos="relative">
-        <ScrollArea.Autosize mah={480}>
-          <Code block>{code}</Code>
-        </ScrollArea.Autosize>
         <CopyButton value={code}>
           {({ copied, copy }) => (
-            <Button
-              onClick={copy}
-              pos="absolute"
-              right={8}
-              size="compact-xs"
-              top={8}
-              variant="default"
-            >
+            <Button onClick={copy} size="compact-xs" variant="default">
               {copied ? "Copied" : "Copy"}
             </Button>
           )}
         </CopyButton>
-      </Box>
+      </Group>
+      <ScrollArea.Autosize mah={480}>
+        <Code block>{code}</Code>
+      </ScrollArea.Autosize>
     </div>
   );
 }
