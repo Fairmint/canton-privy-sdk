@@ -1417,6 +1417,11 @@ svg {
   overflow: auto;
 }
 
+.app-confirm-dialog > .intent-rows:focus-visible {
+  outline: 2px solid #319365;
+  outline-offset: 2px;
+}
+
 .intent-rows div {
   display: grid;
   gap: 10px;

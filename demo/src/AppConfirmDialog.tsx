@@ -41,7 +41,12 @@ export function AppConfirmDialog({
       >
         <span className="dialog-badge app">Your app</span>
         <h2 id="app-confirm-title">{summary.title}</h2>
-        <dl className="intent-rows">
+        {/* The rows scroll on their own when the request is long: focusable, so the keyboard can scroll them too. */}
+        <dl
+          aria-label="What will be signed"
+          className="intent-rows"
+          tabIndex={0}
+        >
           {summary.rows.map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>
@@ -74,6 +79,7 @@ export function AppConfirmDialog({
         <div className="dialog-actions">
           <button
             className="button button-secondary"
+            data-initial-focus
             onClick={() => onAnswer(false)}
             type="button"
           >

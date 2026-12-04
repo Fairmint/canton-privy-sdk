@@ -29,6 +29,63 @@
   `-` at the end of a class, so the field was not validated), and "Signed in as" lines up with Sign out.
 - The Pages workflow is named "Deploy playground to GitHub Pages", without "(simulation)": the page runs with live Privy.
 
+### Changed: the default token rules accept CIP-56 V2; `allocationPack` for allocations
+
+- **Behaviour change: `tokenStandardPolicy()` (the backend default) now allows CIP-56 V2 transfers and V2
+  transfer-instruction accept, reject and withdraw** (owner decision D11), next to V1. `tokenStandardPack.rules` holds
+  each action's V1 rule, then its V2 rule. The V2 rules check what the V1 rules do, adapted to V2: a transfer's sender
+  account is the caller's and the caller is its only actor, with `requestedAt` fresh and `executeBefore` ahead within
+  a year; an answer's only actor is the caller. They expect the same registry disclosures as V1.
+  `tokenStandardPolicy({ actions: ["transfer"] })` and `packs: [tokenStandardPack]` include V2 too. To keep V1 only,
+  refuse `action.standard === "v2"` in `authorize`, or use `allowChoices(Object.values(TOKEN_WALLET_ACTIONS))`, which
+  stays V1.
+- **`allocationPack`** (`./server`, new export; owner decision D10): opt-in rules for `allocation.allocate` (V1 and
+  V2), `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1). Allocating needs the caller to be the V1 leg's
+  sender, or the V2 authorizer account's owner and only actor; `requestedAt` fresh; V1 `allocateBefore` and
+  `settleBefore` ahead, within a year; V2 a `settlementDeadline`, when it has one, ahead within a year. No stricter
+  than the standard: a V2 allocation without a `settlementDeadline` is allowed (the standard allows none), V1's
+  `settleBefore` need not be after `allocateBefore` (a SHOULD there), and the V2 leg sides are bounded only by the
+  token reader's own bound (100, canton-protocol's `MAX_TOKEN_LIST_LENGTH`). No default
+  includes it, and `tokenStandardPolicy({ actions })` still throws for an allocation. Allocation cancels,
+  allocation-instruction withdrawals and allocation requests stay refused.
+- **The backend bounds an allocation's operation** by its `allocateBefore` (V1) or `settlementDeadline` (V2, when it
+  has one; without one, only the `requestedAt` bound and the operation's TTL apply) and ends
+  it before its `requestedAt` turns 24 hours old, as for a transfer; the refusals name the field ("The command's
+  allocateBefore leaves no time to sign or approve it.", "The allocation's requestedAt is too old to sign or approve
+  it.").
+- **`describeCantonPrivySigningIntent` describes V2 transfers, V2 transfer-instruction answers and allocations**
+  (were raw JSON): each V2 account's provider and ID, the `Actors`, and an allocation's settlement, deadlines and every
+  leg. A V2 allocation's prompt says plainly when it has no settlement deadline (the tokens stay allocated until it is
+  withdrawn or settled; a committed one cannot be withdrawn at all) and whether iterated settlement is enabled (a null
+  `nextIterationFunding` disables it; any map, an empty one too, enables it), with the funding reserved for the next
+  iteration.
+- **Prepared transactions read back V2 and allocation commands by their interface**: the prepared-transaction reader
+  (standalone signers, the organization ticket check, the Wallet Gateway driver) now knows the CIP-56 V2 transfer
+  interfaces and the V1 and V2 allocation interfaces, as it knew the V1 transfer ones, so those commands reach their
+  describers instead of showing as raw JSON under their interface's package ID.
+- The organization actions, `bindingMatches` and the organization's wallet policy stay V1.
+
+### Changed: `@fairmint/canton-protocol` 0.7.0; DA's real V2 allocations and allocation metadata
+
+- **`@fairmint/canton-protocol` 0.7.0** (was 0.6.0, exact pin). Its token reader reads the CIP-56 V2
+  iterated-settlement allocations DA's Utility Registry receives on DevNet (an automated market maker's
+  `AllocationFactory_Allocate` with no transfer leg sides, `nextIterationFunding` and its own metadata), which read as
+  null before and showed as raw JSON. `parseCantonTokenCommand` (re-exported) now returns an allocation's metadata:
+  `meta` on V1 and V2 settlements, V1 transfer legs, V2 leg sides and the V2 allocation itself (additive). A V2
+  allocation may have no leg sides when `nextIterationFunding` is not null (`{}` included), and funding amounts may be
+  zero.
+- **`allocationPack` allows such an allocation** with the same checks as any V2 allocation (the authorizer account's
+  owner is the caller and its only actor, `requestedAt` fresh, a deadline, when there is one, ahead within a year): no
+  stricter than the standard. The default policy still refuses every allocation.
+- **The allocation prompts show every metadata entry** as its own line, key and value quoted
+  (`Settlement metadata "<key>": "<value>"`, `Transfer leg metadata` (V1), `Leg 1 metadata` (V2),
+  `Allocation metadata`); an allocation whose metadata adds up to more than 65,536 characters is refused
+  (`INVALID_SIGNING_REQUEST`) rather than cut. A V1 settlement's `cip-112/extra-executors` entry (party IDs joined by
+  `,`; a registry that implements token standard V2 treats them as executors too) also gets an `Extra executors` line
+  and a mention next to the executor in the summary. A V2 allocation with no leg sides says so: "no transfer legs yet:
+  its executor ... adds them at settlement, funded by the amount it reserves for the next iteration (listed below)",
+  or that it reserves no funding (`{}`); zero amounts show as signed.
+
 ### Added: hashing scheme V4, with every external call shown before signing
 
 - **`hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"`** (Canton 3.6, a synchronizer on protocol version 36 or later)
@@ -90,10 +147,10 @@
   `.withdraw` now carry `standard: "v1" | "v2"` (and V2 `actors`), a V2 `transfer` carries `actors`, `senderAccount`
   and `receiverAccount`, and `allocation.allocate`, `.withdraw` and `.execute` carry every argument they sign. A
   `switch` over `CantonTokenCommand` may need these cases. Times are also checked as calendar dates.
-- **The defaults stay V1.** The default rules, the organization actions and the built-in descriptions accept only V1:
-  a V2 transfer or transfer-instruction answer and every allocation are refused by `tokenStandardPolicy()` and the
-  organization default, and shown as raw JSON, unless an app rule (`tokenStandardPolicy({ rules })`) allows it. The
-  backend now also ends a V2 transfer's operation before its `requestedAt` turns 24 hours old, as for V1.
+- **The organization actions stay V1.** A V2 transfer or transfer-instruction answer and every allocation are refused by
+  the organization default. (The backend default now allows V2 transfers and answers, and `allocationPack` the
+  allocations: see "Changed: the default token rules accept CIP-56 V2" above.) The backend also ends a V2 transfer's
+  operation before its `requestedAt` turns 24 hours old, as for V1.
 - **An organization's raw submission refuses more token commands.** A raw transaction proposal (`propose` with no
   `action`) is refused for any command that names a CIP-56 V1 or V2 transfer or allocation interface, a DA Utility
   Registry template or Splice's `LockedAmulet` (or one of their choices) in a form the reader does not read

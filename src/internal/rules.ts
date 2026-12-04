@@ -17,14 +17,21 @@ import type {
 } from "../core/policy-types.js";
 import { cip103CommandParts, isRecord } from "./cip103.js";
 import {
+  ALLOCATION_FACTORY_INTERFACE,
+  ALLOCATION_FACTORY_V2_INTERFACE,
+  ALLOCATION_INTERFACE,
+  ALLOCATION_V2_INTERFACE,
   AMULET_LOCKED_AMULET_TEMPLATE,
   AMULET_OWNER_EXPIRE_LOCK_CHOICE,
   DA_ALLOCATION_FACTORY_TEMPLATE,
   DA_BURN_REQUEST_TEMPLATE,
   DA_MINT_OFFER_TEMPLATE,
   DA_TRANSFER_PREAPPROVAL_TEMPLATE,
+  MAX_TOKEN_LIST_LENGTH,
   TRANSFER_FACTORY_INTERFACE,
+  TRANSFER_FACTORY_V2_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
+  TRANSFER_INSTRUCTION_V2_INTERFACE,
   parseCantonTokenCommand,
 } from "@fairmint/canton-protocol/token-standard";
 import {
@@ -185,7 +192,8 @@ const REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] = Object.freeze([
 
 /**
  * One rule per token-wallet action of `@fairmint/canton-node-sdk`'s `createWallet`, each with its argument check: the
- * exact shape node-sdk builds, acting for the caller's own party.
+ * exact shape node-sdk builds, acting for the caller's own party. These are the V1 rules: the CIP-56 V2 rules of the
+ * transfer actions are in `tokenStandardPack.rules` (and the default policy), next to these.
  */
 export const TOKEN_WALLET_ACTIONS: Readonly<
   Record<DefaultTokenAction, CantonRule>
@@ -285,41 +293,267 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
   }),
 } satisfies Record<DefaultTokenAction, CantonRule>);
 
-/** Every token-wallet rule (see {@link TOKEN_WALLET_ACTIONS}). */
-const TOKEN_WALLET_RULES: readonly CantonRule[] = Object.freeze(
-  DEFAULT_TOKEN_ACTIONS.map((action) => TOKEN_WALLET_ACTIONS[action]),
+/** Whether `actors` is exactly the caller: the only party a submission signed by the caller alone can act as. */
+function onlyCaller(
+  actors: readonly string[] | undefined,
+  input: CantonRuleInput,
+): boolean {
+  return (
+    actors !== undefined &&
+    actors.length === 1 &&
+    actors[0] === input.account.partyId
+  );
+}
+
+/** A V2 transfer instruction's answer (accept, reject, withdraw): the caller is its only actor. */
+function v2Answer(
+  action: "transfer.accept" | "transfer.reject" | "transfer.withdraw",
+  choice: string,
+): CantonRule {
+  return Object.freeze({
+    templateId: TRANSFER_INSTRUCTION_V2_INTERFACE,
+    choice,
+    disclosed: REGISTRY_DISCLOSURES,
+    allows: (input: CantonRuleInput) => {
+      const answer = parsed(input, action);
+      return answer?.standard === "v2" && onlyCaller(answer.actors, input);
+    },
+  });
+}
+
+/**
+ * The CIP-56 V2 rules of the token-standard actions (`tokenStandardPack`, in the default), next to the V1 rules of
+ * {@link TOKEN_WALLET_ACTIONS}: the V2 interfaces, with the V1 checks adapted to V2's accounts and `actors`. The sender
+ * account's owner and every actor are the caller: a submission the caller signs alone acts for no one else.
+ */
+const TOKEN_STANDARD_V2_ACTIONS: Readonly<
+  Record<
+    "transfer" | "transfer.accept" | "transfer.reject" | "transfer.withdraw",
+    CantonRule
+  >
+> = Object.freeze({
+  transfer: Object.freeze({
+    templateId: TRANSFER_FACTORY_V2_INTERFACE,
+    choice: "TransferFactory_Transfer",
+    disclosed: REGISTRY_DISCLOSURES,
+    allows: (input: CantonRuleInput) => {
+      const transfer = parsed(input, "transfer");
+      return (
+        transfer !== null &&
+        transfer.standard === "v2" &&
+        transfer.senderAccount?.owner === input.account.partyId &&
+        transfer.sender === input.account.partyId &&
+        onlyCaller(transfer.actors, input) &&
+        saneTimes(transfer.requestedAt, transfer.executeBefore, input.now, true)
+      );
+    },
+  }),
+  "transfer.accept": v2Answer("transfer.accept", "TransferInstruction_Accept"),
+  "transfer.reject": v2Answer("transfer.reject", "TransferInstruction_Reject"),
+  "transfer.withdraw": v2Answer(
+    "transfer.withdraw",
+    "TransferInstruction_Withdraw",
+  ),
+});
+
+/** The allocation actions: opt-in through {@link allocationPack} only (owner decision D10), never a default. */
+type AllocationAction =
+  "allocation.allocate" | "allocation.withdraw" | "allocation.execute";
+
+/** An action with a published rule: the default actions and the allocations. */
+type PublishedTokenAction = DefaultTokenAction | AllocationAction;
+
+/**
+ * `requestedAt` fresh and not in the future: Splice refuses one over 24 hours old (the margin leaves an approval window
+ * before then), and one ahead of the ledger's time (a few minutes of skew are tolerated).
+ */
+function freshRequestedAt(requestedAt: string, now: number): boolean {
+  const requested = Date.parse(requestedAt);
+  return (
+    requested +
+      SPLICE_REQUESTED_AT_MAX_AGE_MS -
+      SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS >
+      now && requested <= now + REQUESTED_AT_SKEW_MS
+  );
+}
+
+/** A deadline not already past, and not further ahead than a token-wallet rule accepts (a year). */
+function deadlineAhead(deadline: string, now: number): boolean {
+  const at = Date.parse(deadline);
+  return at > now && at <= now + MAX_EXECUTE_BEFORE_MS;
+}
+
+/**
+ * A V1 allocation's times: `requestedAt` fresh, and `allocateBefore` and `settleBefore` ahead, within a year. No
+ * stricter than the standard: `settleBefore` after `allocateBefore` is only a SHOULD there, and the settlement's
+ * `requestedAt` is for display, so neither is checked.
+ */
+function saneSettlementV1(
+  allocation: Extract<
+    CantonTokenCommandOf<"allocation.allocate">,
+    { readonly standard: "v1" }
+  >,
+  now: number,
+): boolean {
+  const { settlement } = allocation;
+  return (
+    saneTimes(allocation.requestedAt, settlement.allocateBefore, now, true) &&
+    deadlineAhead(settlement.settleBefore, now)
+  );
+}
+
+/**
+ * The CIP-56 allocation rules (`allocationPack`, opt-in): allocating the caller's own holdings to a settlement, V1 and
+ * V2; withdrawing an allocation, V1 and V2; and a V1 allocation's execution by its executor. An allocation locks the
+ * sender's holdings until the executor settles it, it is withdrawn, or its deadline (when it has one) passes.
+ */
+const ALLOCATION_ACTIONS: Readonly<
+  Record<AllocationAction, readonly CantonRule[]>
+> = Object.freeze({
+  "allocation.allocate": Object.freeze([
+    // V1: the transfer leg's sender is the caller, the factory expects the instrument's own admin, and the deadlines are
+    // sane. One leg per allocation.
+    Object.freeze({
+      templateId: ALLOCATION_FACTORY_INTERFACE,
+      choice: "AllocationFactory_Allocate",
+      disclosed: REGISTRY_DISCLOSURES,
+      allows: (input: CantonRuleInput) => {
+        const allocation = parsed(input, "allocation.allocate");
+        return (
+          allocation?.standard === "v1" &&
+          allocation.transferLeg.sender === input.account.partyId &&
+          allocation.expectedAdmin ===
+            allocation.transferLeg.instrumentId.admin &&
+          saneSettlementV1(allocation, input.now)
+        );
+      },
+    }),
+    // V2: the authorizer account's owner is the caller and its only actor, the leg sides within the reader's bound
+    // (none at all with iterated settlement on: the executors add the legs at settlement), `requestedAt` fresh, and
+    // the settlement deadline, when there is one, ahead and within a year. The standard allows none: the holdings then
+    // stay allocated until the allocation is withdrawn or settled.
+    Object.freeze({
+      templateId: ALLOCATION_FACTORY_V2_INTERFACE,
+      choice: "AllocationFactory_Allocate",
+      disclosed: REGISTRY_DISCLOSURES,
+      allows: (input: CantonRuleInput) => {
+        const allocation = parsed(input, "allocation.allocate");
+        if (allocation?.standard !== "v2") return false;
+        const { authorizer, transferLegSides, settlementDeadline } =
+          allocation.allocation;
+        return (
+          authorizer.owner === input.account.partyId &&
+          onlyCaller(allocation.actors, input) &&
+          transferLegSides.length <= MAX_TOKEN_LIST_LENGTH &&
+          (settlementDeadline === null
+            ? freshRequestedAt(allocation.requestedAt, input.now)
+            : saneTimes(
+                allocation.requestedAt,
+                settlementDeadline,
+                input.now,
+                true,
+              ))
+        );
+      },
+    }),
+  ]),
+  // V1: the argument's shape (the ledger's controller is the sender). V2: the caller is its only actor.
+  "allocation.withdraw": Object.freeze([
+    Object.freeze({
+      templateId: ALLOCATION_INTERFACE,
+      choice: "Allocation_Withdraw",
+      disclosed: REGISTRY_DISCLOSURES,
+      allows: (input: CantonRuleInput) =>
+        parsed(input, "allocation.withdraw")?.standard === "v1",
+    }),
+    Object.freeze({
+      templateId: ALLOCATION_V2_INTERFACE,
+      choice: "Allocation_Withdraw",
+      disclosed: REGISTRY_DISCLOSURES,
+      allows: (input: CantonRuleInput) => {
+        const withdraw = parsed(input, "allocation.withdraw");
+        return (
+          withdraw?.standard === "v2" && onlyCaller(withdraw.actors, input)
+        );
+      },
+    }),
+  ]),
+  // V1 only (V2 settles through a settlement factory): the argument's shape; the ledger's controller is the executor.
+  "allocation.execute": Object.freeze([
+    Object.freeze({
+      templateId: ALLOCATION_INTERFACE,
+      choice: "Allocation_ExecuteTransfer",
+      disclosed: REGISTRY_DISCLOSURES,
+      allows: (input: CantonRuleInput) =>
+        parsed(input, "allocation.execute")?.standard === "v1",
+    }),
+  ]),
+});
+
+/** Each published action's rules, in order: V1 first, then V2 (the token-standard actions and the allocations). */
+function rulesOf(action: PublishedTokenAction): readonly CantonRule[] {
+  if (
+    action === "allocation.allocate" ||
+    action === "allocation.withdraw" ||
+    action === "allocation.execute"
+  ) {
+    return ALLOCATION_ACTIONS[action];
+  }
+  const v2 =
+    action === "transfer" ||
+    action === "transfer.accept" ||
+    action === "transfer.reject" ||
+    action === "transfer.withdraw"
+      ? [TOKEN_STANDARD_V2_ACTIONS[action]]
+      : [];
+  return [TOKEN_WALLET_ACTIONS[action], ...v2];
+}
+
+/** Every published rule: the token-wallet rules, V1 and V2, and the allocation rules. */
+const PUBLISHED_RULES: readonly CantonRule[] = Object.freeze(
+  [
+    ...DEFAULT_TOKEN_ACTIONS,
+    "allocation.allocate",
+    "allocation.withdraw",
+    "allocation.execute",
+  ].flatMap((action) => rulesOf(action as PublishedTokenAction)),
 );
 
 /** Brands the SDK's own packs: an app cannot build a value of this type without a cast. */
 declare const cantonRulePackBrand: unique symbol;
 
 /**
- * A named rule pack: a frozen list of token actions with their rules from {@link TOKEN_WALLET_ACTIONS}, in order.
- * `tokenStandardPolicy({ packs })` allows the packs' actions (with `actions`, the union). Only the SDK's own packs
- * (`tokenStandardPack`, `cntnRegistryPack`, `amuletPack`) are accepted: the type is branded, so an app cannot build
- * one, and the policy refuses any other object at runtime.
+ * A named rule pack: a frozen list of token actions with their published rules, in order. `tokenStandardPolicy({ packs
+ * })` allows the packs' actions (with `actions`, the union). Only the SDK's own packs (`tokenStandardPack`,
+ * `cntnRegistryPack`, `amuletPack`, `allocationPack`) are accepted: the type is branded, so an app cannot build one,
+ * and the policy refuses any other object at runtime.
  */
 export interface CantonRulePack {
   readonly [cantonRulePackBrand]: true;
   readonly name: string;
   readonly actions: readonly CantonTokenAction[];
-  /** `TOKEN_WALLET_ACTIONS[action]` for each of `actions`, in the same order. */
+  /**
+   * Each action's published rules, in the order of `actions`: `TOKEN_WALLET_ACTIONS[action]` (V1), then the action's
+   * CIP-56 V2 rule when it has one (the token-standard actions); an allocation's V1 rule, then its V2 rule.
+   */
   readonly rules: readonly CantonRule[];
 }
 
 function rulePack(
   name: string,
-  actions: readonly DefaultTokenAction[],
+  actions: readonly PublishedTokenAction[],
 ): CantonRulePack {
   // The brand is type-only: no runtime property carries it.
   return Object.freeze({
     name,
     actions: Object.freeze([...actions]),
-    rules: Object.freeze(actions.map((action) => TOKEN_WALLET_ACTIONS[action])),
+    rules: Object.freeze(actions.flatMap((action) => rulesOf(action))),
   }) as unknown as CantonRulePack;
 }
 
-/** The CIP-56 token standard: a transfer and a transfer offer's accept, reject and withdraw (V1 today). Default. */
+/**
+ * The CIP-56 token standard: a transfer and a transfer offer's accept, reject and withdraw, V1 and V2. Default.
+ */
 export const tokenStandardPack: CantonRulePack = rulePack("tokenStandard", [
   "transfer",
   "transfer.accept",
@@ -346,15 +580,28 @@ export const cntnRegistryPack: CantonRulePack = rulePack("cntnRegistry", [
  */
 export const amuletPack: CantonRulePack = rulePack("amulet", ["lock.release"]);
 
+/**
+ * CIP-56 allocations, opt-in (owner decision D10: never in a default, as an allocation locks the sender's holdings for a
+ * settlement): `allocation.allocate` (V1 and V2: the caller's own holdings, deadlines not past),
+ * `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1, by the executor). Allocation cancels, allocation
+ * instruction withdrawals and allocation requests' answers stay refused.
+ */
+export const allocationPack: CantonRulePack = rulePack("allocation", [
+  "allocation.allocate",
+  "allocation.withdraw",
+  "allocation.execute",
+]);
+
 /** The packs `tokenStandardPolicy({ packs })` accepts: these objects only, so an app cannot pass rules as a pack. */
 const PUBLISHED_PACKS: ReadonlySet<unknown> = new Set<unknown>([
   tokenStandardPack,
   cntnRegistryPack,
   amuletPack,
+  allocationPack,
 ]);
 
 /** The actions of `packs`, refusing anything but the SDK's own packs. */
-function packActions(packs: unknown): readonly DefaultTokenAction[] {
+function packActions(packs: unknown): readonly PublishedTokenAction[] {
   if (packs === undefined) return [];
   if (!Array.isArray(packs)) {
     throw new CantonPrivyError(
@@ -363,16 +610,18 @@ function packActions(packs: unknown): readonly DefaultTokenAction[] {
       "packs must be an array of the SDK's rule packs.",
     );
   }
-  const actions: DefaultTokenAction[] = [];
+  const actions: PublishedTokenAction[] = [];
   for (const pack of packs as readonly unknown[]) {
     if (!PUBLISHED_PACKS.has(pack)) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
         "input",
-        "Unknown rule pack: pass tokenStandardPack, cntnRegistryPack or amuletPack. For the app's own commands, use rules.",
+        "Unknown rule pack: pass tokenStandardPack, cntnRegistryPack, amuletPack or allocationPack. For the app's own commands, use rules.",
       );
     }
-    actions.push(...((pack as CantonRulePack).actions as DefaultTokenAction[]));
+    actions.push(
+      ...((pack as CantonRulePack).actions as PublishedTokenAction[]),
+    );
   }
   return actions;
 }
@@ -392,7 +641,7 @@ function ruleKey(rule: CantonRule): string {
  * override that rule's argument check. Refuse the combination instead of silently widening the policy.
  */
 function assertNoLooseDuplicates(rules: readonly CantonRule[]): void {
-  const published = new Set<CantonRule>(TOKEN_WALLET_RULES);
+  const published = new Set<CantonRule>(PUBLISHED_RULES);
   const guarded = new Set<string>();
   for (const rule of rules) {
     if (isRecord(rule) && published.has(rule) && rule.allows !== undefined) {
@@ -643,7 +892,11 @@ export interface CantonLedgerReader {
 
 /** The options of {@link tokenStandardPolicy}. */
 export interface TokenStandardPolicyOptions<TCaller = unknown> {
-  /** The actions to allow, each with its published rule. Defaults to `DEFAULT_TOKEN_ACTIONS` when `packs` is also absent. */
+  /**
+   * The actions to allow, each with its published rules (V1 and V2 for the CIP-56 transfer actions). Defaults to
+   * `DEFAULT_TOKEN_ACTIONS` when `packs` is also absent. Only actions of `DEFAULT_TOKEN_ACTIONS`: an allocation throws
+   * here, and is allowed through `packs: [allocationPack]` only.
+   */
   readonly actions?: readonly CantonTokenAction[];
   /**
    * Named packs (see {@link CantonRulePack}). Only the SDK's own packs are accepted: anything else throws when the
@@ -677,7 +930,7 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
 
 /**
  * The opinionated default command policy: exactly `@fairmint/canton-node-sdk`'s token-wallet actions, each with its
- * argument check, deny by default. The server uses it when `policy.commands` is left out. Every command of a
+ * argument check (the CIP-56 transfer actions in V1 and V2), deny by default. The server uses it when `policy.commands` is left out. Every command of a
  * submission must pass, in order.
  *
  * - `actions` and `packs` choose the allowed actions: either alone is the whole list, both are their union, and with
@@ -698,7 +951,7 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
 export function tokenStandardPolicy<TCaller = unknown>(
   options: TokenStandardPolicyOptions<TCaller> = {},
 ): CantonPrivyCommandPolicy<TCaller> {
-  const actions = new Set<DefaultTokenAction>();
+  const actions = new Set<PublishedTokenAction>();
   const listed =
     options.actions ??
     (options.packs === undefined ? DEFAULT_TOKEN_ACTIONS : []);
@@ -707,7 +960,9 @@ export function tokenStandardPolicy<TCaller = unknown>(
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
         "input",
-        `Unknown token-wallet action: ${String(action)}.`,
+        typeof action === "string" && action.startsWith("allocation.")
+          ? `${action} is opt-in: pass packs: [allocationPack].`
+          : `Unknown token-wallet action: ${String(action)}.`,
       );
     }
     actions.add(action);
@@ -737,7 +992,7 @@ export function tokenStandardPolicy<TCaller = unknown>(
   const now = options.now ?? Date.now;
   const match = ruleMatcher(
     [
-      ...[...actions].map((action) => TOKEN_WALLET_ACTIONS[action]),
+      ...[...actions].flatMap((action) => rulesOf(action)),
       ...(options.rules ?? []),
     ],
     options.now ? { now: options.now } : {},
