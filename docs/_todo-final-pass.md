@@ -46,11 +46,11 @@ the docs say so; each needs its doc line updated when it lands:
       `DA_UTILITY_REGISTRY_DISCLOSURES`. Owner decisions on the rules: a V2 allocation with no `settlementDeadline` is
       allowed (DA's real ones have none), V1's `settleBefore` need not follow `allocateBefore`, and the leg sides are
       bounded by the reader's `MAX_TOKEN_LIST_LENGTH` (100), not by privy.
-- [ ] canton-protocol's reader refuses DA's real V2 allocation commands on DevNet: their allocation `meta` is not
-      empty, and some have empty `transferLegSides` funded by `nextIterationFunding`. A canton-protocol fix is in
-      progress in a separate PR; pick up its release here (no workaround in privy), then add a real-shaped fixture.
-      The reader also refuses a `0.0` `nextIterationFunding` amount, which the standard allows ("MUST be
-      non-negative"): check that the fix covers it.
+- [x] canton-protocol's reader refused DA's real V2 allocation commands on DevNet (allocation `meta` not empty,
+      empty `transferLegSides` funded by `nextIterationFunding`, `0.0` funding amounts). canton-protocol 0.7.0 reads
+      them (PR 13), pinned here; `test/unit/internal/token-wallet-allocation-iterated.test.ts` has a command in the
+      real DevNet shape (fake parties and contracts), allowed by `allocationPack` and refused by default, and the
+      describers show every metadata entry, a V1 settlement's extra executors and an allocation with no legs yet.
 - [ ] `amuletDevNetTapPack`: not built. `supported-versions.md` (Amulet row) and `mainnet-checklist.md` (funding row)
       say the tap is not allowed.
 - [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.1 still verifies with `crypto.subtle`, so

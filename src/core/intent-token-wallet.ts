@@ -3,6 +3,7 @@
 import {
   MAX_TOKEN_LIST_LENGTH,
   type CantonTokenAccount,
+  type CantonTokenMetadata,
 } from "@fairmint/canton-protocol/token-standard";
 
 import { CantonPrivyError } from "./errors.js";
@@ -322,11 +323,17 @@ function describeAllocateV1(
 ): DescribedCommand | null {
   const { settlement, transferLeg: leg } = command;
   if (command.expectedAdmin !== leg.instrumentId.admin) return null;
+  checkMetadataSize(settlement.meta, leg.meta);
   const party = (value: string) => (value === partyId ? "you" : show(value));
   const mine = leg.sender === partyId;
+  const extraExecutors = settlement.meta[EXTRA_EXECUTORS_META_KEY];
   return {
     title: mine ? "Allocate tokens" : "Allocate another party's tokens",
-    summary: `Lock ${amountOf(show, leg.amount, leg.instrumentId)}${mine ? "" : ` of ${party(leg.sender)}`} for a settlement: its executor ${party(settlement.executor)} can send it to ${party(leg.receiver)} until ${show(settlement.settleBefore)}.`,
+    summary: `Lock ${amountOf(show, leg.amount, leg.instrumentId)}${mine ? "" : ` of ${party(leg.sender)}`} for a settlement: its executor ${party(settlement.executor)}${
+      extraExecutors === undefined
+        ? ""
+        : ", with the extra executors its metadata names (listed below),"
+    } can send it to ${party(leg.receiver)} until ${show(settlement.settleBefore)}.`,
     buttonText: "Allocate",
     details: [
       { label: "Amount", value: show(leg.amount) },
@@ -334,8 +341,13 @@ function describeAllocateV1(
       { label: "From", value: party(leg.sender) },
       { label: "To", value: party(leg.receiver) },
       { label: "Executor", value: party(settlement.executor) },
+      ...(extraExecutors === undefined
+        ? []
+        : [{ label: "Extra executors", value: show(extraExecutors) }]),
       ...settlementLines(show, settlement.settlementRef),
+      ...metadataLines(show, "Settlement metadata", settlement.meta),
       { label: "Transfer leg", value: show(command.transferLegId) },
+      ...metadataLines(show, "Transfer leg metadata", leg.meta),
       {
         label: "Settlement requested at",
         value: show(settlement.requestedAt),
@@ -355,10 +367,12 @@ function describeAllocateV1(
 
 /**
  * A V2 allocation: the authorizer's account, each transfer leg side it funds or receives, the settlement and its
- * deadline. Every leg side is listed (the prompt scrolls), up to the token reader's own bound
- * ({@link MAX_TOKEN_LIST_LENGTH}, which it already enforces). With no settlement deadline (the standard allows none),
- * the summary says plainly that the holdings stay allocated until the allocation is withdrawn or settled (or, committed,
- * that it cannot be withdrawn at all). Whether iterated settlement is enabled is always shown: a null
+ * deadline, and every metadata entry (the settlement's, each leg side's, the allocation's own). Every leg side is listed
+ * (the prompt scrolls), up to the token reader's own bound ({@link MAX_TOKEN_LIST_LENGTH}, which it already enforces).
+ * An allocation with no leg sides (iterated settlement only, which the standard allows) says so: its executors add the
+ * legs at settlement, funded by what it reserves for the next iteration. With no settlement deadline (the standard
+ * allows none), the summary says plainly that the holdings stay allocated until the allocation is withdrawn or settled
+ * (or, committed, that it cannot be withdrawn at all). Whether iterated settlement is enabled is always shown: a null
  * `nextIterationFunding` disables it, any map (an empty one too) enables it.
  */
 function describeAllocateV2(
@@ -375,17 +389,38 @@ function describeAllocateV2(
       "The allocation has too many transfer legs to show in full, so it cannot be approved.",
     );
   }
+  checkMetadataSize(
+    settlement.meta,
+    allocation.meta,
+    ...sides.map((side) => side.meta),
+  );
   const party = (value: string) => (value === partyId ? "you" : show(value));
   const mine = allocation.authorizer.owner === partyId;
-  const legs =
-    sides.length === 1
-      ? "1 transfer leg"
-      : `${String(sides.length)} transfer legs`;
   const { settlementDeadline: deadline, committed } = allocation;
   // `nextIterationFunding`: null disables iterated settlement (settled once, with exactly these legs); a map, even an
   // empty one, enables it, reserving these amounts for the next iteration (splice-api-token-allocation-v2).
   const iterated = allocation.nextIterationFunding !== null;
   const funding = Object.entries(allocation.nextIterationFunding ?? {});
+  const executors = settlement.executors.map(party).join(", ");
+  const before = deadline === null ? "" : ` before ${show(deadline)}`;
+  // With no leg sides (only with iterated settlement on, as the standard requires), the executors name the legs when
+  // they settle (`extraTransferLegSides`), funded by the amounts reserved for the next iteration.
+  const what =
+    sides.length === 0
+      ? `a settlement with no transfer legs yet: ${
+          settlement.executors.length === 1
+            ? `its executor ${executors} adds them`
+            : `its executors ${executors} add them`
+        } at settlement${before}, ${
+          funding.length === 0
+            ? "and it reserves no funding for the next iteration."
+            : `funded by the ${funding.length === 1 ? "amount" : "amounts"} it reserves for the next iteration (listed below).`
+        }`
+      : `a settlement: ${
+          sides.length === 1
+            ? "1 transfer leg"
+            : `${String(sides.length)} transfer legs`
+        } (listed below), settled by ${executors}${before}.`;
   // When it can be withdrawn: a committed allocation not before its deadline, so never when it has none.
   const until =
     deadline === null
@@ -397,12 +432,12 @@ function describeAllocateV2(
         : "";
   return {
     title: mine ? "Allocate tokens" : "Allocate another party's tokens",
-    summary: `Allocate ${mine ? "your" : `${party(allocation.authorizer.owner)}'s`} tokens to a settlement: ${legs} (listed below), settled by ${settlement.executors.map(party).join(", ")}${
-      deadline === null ? "." : ` before ${show(deadline)}.`
-    }${until}${
-      iterated
-        ? " Iterated settlement is enabled: it can be settled in further iterations, not only once with exactly these legs."
-        : ""
+    summary: `Allocate ${mine ? "your" : `${party(allocation.authorizer.owner)}'s`} tokens to ${what}${until}${
+      !iterated
+        ? ""
+        : sides.length === 0
+          ? " Iterated settlement is enabled: it can be settled in several iterations."
+          : " Iterated settlement is enabled: it can be settled in further iterations, not only once with exactly these legs."
     }`,
     buttonText: "Allocate",
     details: [
@@ -410,6 +445,14 @@ function describeAllocateV2(
       ...accountLines(show, "Authorizer", allocation.authorizer),
       ...actorLines(party, command.actors),
       { label: "Instrument admin", value: show(allocation.admin) },
+      ...(sides.length === 0
+        ? [
+            {
+              label: "Transfer legs",
+              value: "None yet: the executors add them at settlement",
+            },
+          ]
+        : []),
       ...sides.flatMap((side, index) => {
         const leg = `Leg ${String(index + 1)}`;
         const sends = side.side === "SenderSide";
@@ -428,13 +471,12 @@ function describeAllocateV2(
           { label: `${leg} counterparty`, value: party(side.otherside.owner) },
           ...accountLines(show, `${leg} counterparty`, side.otherside),
           { label: `${leg} ID`, value: show(side.transferLegId) },
+          ...metadataLines(show, `${leg} metadata`, side.meta),
         ];
       }),
-      {
-        label: "Executors",
-        value: settlement.executors.map(party).join(", "),
-      },
+      { label: "Executors", value: executors },
       ...settlementLines(show, settlement),
+      ...metadataLines(show, "Settlement metadata", settlement.meta),
       {
         label: "Settlement deadline",
         value: deadline === null ? "None" : show(deadline),
@@ -459,6 +501,7 @@ function describeAllocateV2(
             : "Yes: it cannot be withdrawn before the settlement deadline"
           : "No",
       },
+      ...metadataLines(show, "Allocation metadata", allocation.meta),
       { label: "Requested at", value: show(command.requestedAt) },
       { label: "Factory", value: show(command.factoryId) },
       {
@@ -468,6 +511,54 @@ function describeAllocateV2(
       ...contextLines(show, command.choiceContext),
     ],
   };
+}
+
+/**
+ * The metadata key a V1 settlement names its extra executors under (Splice's `extraExecutorsMetaKey`, `cip-112/` +
+ * `extra-executors`): party IDs joined by `,`. A registry that implements token standard V2 reads a V1 allocation's
+ * executors as its executor followed by these (`executorsFromSettlementInfoV1`), and by default settling then needs the
+ * instrument admin and every executor, cancelling every executor. V2 has no such key: its settlement names `executors`
+ * itself, and Splice's `isValidSettlementInfoV2` refuses this key in a V2 settlement's metadata.
+ */
+const EXTRA_EXECUTORS_META_KEY = "cip-112/extra-executors";
+
+/**
+ * The most characters (keys and values together) of the metadata one allocation shows. The token reader bounds each
+ * map (100 entries, each key and value at most 512 characters), not their sum over a settlement and 100 leg sides, so a
+ * larger total is refused rather than cut.
+ */
+const MAX_METADATA_DISPLAY_LENGTH = 65_536;
+
+/** Refuses an allocation whose metadata, in all, is too large to show in full. */
+function checkMetadataSize(...metas: readonly CantonTokenMetadata[]): void {
+  let length = 0;
+  for (const meta of metas) {
+    for (const [key, value] of Object.entries(meta)) {
+      length += key.length + value.length;
+    }
+  }
+  if (length > MAX_METADATA_DISPLAY_LENGTH) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The allocation's metadata is too large to show in full, so it cannot be approved.",
+    );
+  }
+}
+
+/**
+ * Every metadata entry, as signed, one line each: the key (an identifier, written in ASCII) and the value (possibly
+ * empty), both quoted so neither reads as more text, in the order the command lists them.
+ */
+function metadataLines(
+  show: Show,
+  label: string,
+  meta: CantonTokenMetadata,
+): CantonPrivyApprovalDetail[] {
+  return Object.entries(meta).map(([key, value]) => ({
+    label: `${label} ${show(key, { quote: true, ascii: true })}`,
+    value: show(value, { quote: true }),
+  }));
 }
 
 /** A settlement's reference: its ID (quoted, so it never reads as more text) and its contract, when it names one. */

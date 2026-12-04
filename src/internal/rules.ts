@@ -428,9 +428,10 @@ const ALLOCATION_ACTIONS: Readonly<
         );
       },
     }),
-    // V2: the authorizer account's owner is the caller and its only actor, the leg sides within the reader's bound,
-    // `requestedAt` fresh, and the settlement deadline, when there is one, ahead and within a year. The standard
-    // allows none: the holdings then stay allocated until the allocation is withdrawn or settled.
+    // V2: the authorizer account's owner is the caller and its only actor, the leg sides within the reader's bound
+    // (none at all with iterated settlement on: the executors add the legs at settlement), `requestedAt` fresh, and
+    // the settlement deadline, when there is one, ahead and within a year. The standard allows none: the holdings then
+    // stay allocated until the allocation is withdrawn or settled.
     Object.freeze({
       templateId: ALLOCATION_FACTORY_V2_INTERFACE,
       choice: "AllocationFactory_Allocate",

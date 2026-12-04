@@ -52,6 +52,27 @@
   describers instead of showing as raw JSON under their interface's package ID.
 - The organization actions, `bindingMatches` and the organization's wallet policy stay V1.
 
+### Changed: `@fairmint/canton-protocol` 0.7.0; DA's real V2 allocations and allocation metadata
+
+- **`@fairmint/canton-protocol` 0.7.0** (was 0.6.0, exact pin). Its token reader reads the CIP-56 V2
+  iterated-settlement allocations DA's Utility Registry receives on DevNet (an automated market maker's
+  `AllocationFactory_Allocate` with no transfer leg sides, `nextIterationFunding` and its own metadata), which read as
+  null before and showed as raw JSON. `parseCantonTokenCommand` (re-exported) now returns an allocation's metadata:
+  `meta` on V1 and V2 settlements, V1 transfer legs, V2 leg sides and the V2 allocation itself (additive). A V2
+  allocation may have no leg sides when `nextIterationFunding` is not null (`{}` included), and funding amounts may be
+  zero.
+- **`allocationPack` allows such an allocation** with the same checks as any V2 allocation (the authorizer account's
+  owner is the caller and its only actor, `requestedAt` fresh, a deadline, when there is one, ahead within a year): no
+  stricter than the standard. The default policy still refuses every allocation.
+- **The allocation prompts show every metadata entry** as its own line, key and value quoted
+  (`Settlement metadata "<key>": "<value>"`, `Transfer leg metadata` (V1), `Leg 1 metadata` (V2),
+  `Allocation metadata`); an allocation whose metadata adds up to more than 65,536 characters is refused
+  (`INVALID_SIGNING_REQUEST`) rather than cut. A V1 settlement's `cip-112/extra-executors` entry (party IDs joined by
+  `,`; a registry that implements token standard V2 treats them as executors too) also gets an `Extra executors` line
+  and a mention next to the executor in the summary. A V2 allocation with no leg sides says so: "no transfer legs yet:
+  its executor ... adds them at settlement, funded by the amount it reserves for the next iteration (listed below)",
+  or that it reserves no funding (`{}`); zero amounts show as signed.
+
 ### Added: hashing scheme V4, with every external call shown before signing
 
 - **`hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"`** (Canton 3.6, a synchronizer on protocol version 36 or later)

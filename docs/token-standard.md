@@ -2,7 +2,7 @@
 
 The token actions the backend's default command policy allows, the packs they come in, and how an app adds its own
 choices. It describes `src/core/token-actions.ts`, `src/internal/rules.ts` and `src/internal/disclosed-contracts.ts`,
-over the token reader and CNTN builders of `@fairmint/canton-protocol/token-standard` (0.6.0); where this page and the
+over the token reader and CNTN builders of `@fairmint/canton-protocol/token-standard` (0.7.0); where this page and the
 code disagree, the code wins and this page is wrong.
 For what the backend checks around the policy, see [Signing boundary](signing-boundary.md).
 
@@ -94,6 +94,13 @@ An allocation locks the sender's holdings for a settlement (delivery versus paym
 is withdrawn, or its deadline passes. A V2 allocation may have no deadline (the standard allows none, and DA's own
 have none): its holdings then stay allocated until it is withdrawn or settled, and the prompt says so. No default allows one (owner decision D10): add `allocationPack`.
 
+A V2 allocation may also have no transfer leg sides, when iterated settlement is on (`nextIterationFunding` not null,
+`{}` included, as Splice's `isValidAllocationSpecificationV2` requires): its executors add the legs when they settle it
+(`extraTransferLegSides`), funded by the amounts it reserves for the next iteration (each zero or more). DA's Utility
+Registry receives such allocations on DevNet from an automated market maker (committed, no deadline, the
+allocation's own metadata). They pass the same rule as any V2 allocation, and the prompt says there are no transfer
+legs yet.
+
 <!-- docs-typecheck: prelude
 import { tokenStandardPolicy, tokenStandardPack, cntnRegistryPack, amuletPack, allocationPack } from "@fairmint/canton-privy-sdk/server"; -->
 
@@ -115,7 +122,8 @@ Allocation cancels, allocation-instruction withdrawals and allocation requests' 
 token action and stay refused, with or without the pack. The rules are no stricter than the standard: they check
 what it requires and what guards the signer (deadlines not already past and within a year, `requestedAt` fresh), not
 its SHOULDs (V1's `settleBefore` after `allocateBefore`, the settlement's display-only `requestedAt` in the past). A V2
-allocation's leg sides are bounded only by the token reader (100, canton-protocol's `MAX_TOKEN_LIST_LENGTH`). The
+allocation's leg sides are bounded only by the token reader (100, canton-protocol's `MAX_TOKEN_LIST_LENGTH`), and may
+be none with iterated settlement on. The
 backend ends an allocation's prepared operation by its deadline (`allocateBefore` for V1, `settlementDeadline` for V2
 when it has one) and before its `requestedAt` turns 24 hours old, as for a transfer. The organization actions never include allocations.
 
@@ -257,7 +265,17 @@ provider and ID (`Default account` for the owner's default, any other ID quoted)
 its settlement (executor or executors, settlement ID and contract, deadlines) and each transfer leg (sender, receiver,
 amount, instrument), every leg listed. A V2 allocation's summary says when it has no settlement deadline (and, when
 committed, that it cannot be withdrawn), and its prompt shows whether iterated settlement is enabled (`nextIterationFunding`
-null: disabled; any map, an empty one too: enabled) and each amount reserved for the next iteration.
+null: disabled; any map, an empty one too: enabled) and each amount reserved for the next iteration (a zero amount as
+signed); with no leg sides, it says the executors add the legs at settlement, funded by those amounts. Every metadata
+entry an allocation signs (the settlement's, each leg's, and a V2 allocation's own) is shown as its own line, key and
+value quoted (`Settlement metadata "<key>": "<value>"`, `Transfer leg metadata ...` for V1, `Leg 1 metadata ...` for
+V2, `Allocation metadata ...`); an allocation whose metadata adds up to more than 65,536 characters is refused rather
+than cut. A V1 settlement's `cip-112/extra-executors` entry (Splice's `extraExecutorsMetaKey`: party IDs joined by
+`,`) also gets an `Extra executors` line, shown as written, and the summary mentions them next to the executor: a
+registry that implements token standard V2 reads a V1 allocation's executors as its executor followed by these, and
+by default then needs the instrument admin and every executor to settle it, and every executor to cancel it. V2 has
+no such key (its settlement names its `executors`; Splice's `isValidSettlementInfoV2` refuses the key in a V2
+settlement's metadata), so there it is shown as any other entry.
 
 ## Fetching a registry's choice context
 
