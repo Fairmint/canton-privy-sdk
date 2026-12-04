@@ -82,6 +82,7 @@ export {
   tokenStandardPack,
   cntnRegistryPack,
   amuletPack,
+  allocationPack,
 } from "./internal/rules.js";
 export {
   AMULET_REGISTRY_DISCLOSURES,

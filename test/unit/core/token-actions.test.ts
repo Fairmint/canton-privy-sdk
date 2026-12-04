@@ -89,7 +89,7 @@ describe("the action lists", () => {
     expectTypeOf<"allocation.execute">().toMatchTypeOf<CantonTokenAction>();
   });
 
-  it("the default command policy refuses an action it has no rule for (allocations are opt-in)", () => {
+  it("actions takes no allocation: allocations are opt-in through allocationPack only", () => {
     for (const action of [
       "allocation.allocate",
       "allocation.withdraw",

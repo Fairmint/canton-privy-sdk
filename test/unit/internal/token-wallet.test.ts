@@ -3314,6 +3314,114 @@ describe("prepared-operation lifetime", () => {
     expect(ledger.prepareSubmission).not.toHaveBeenCalled();
   });
 
+  it("clamps an allocation's expiry to its deadline and to 24 hours after its requestedAt, and refuses one with no time left", async () => {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend({
+      ttlMs: DAY,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+      now: () => NOW,
+      policy: { commands: decide(async () => true) },
+    });
+    const fixtures = loadTokenStandardFixtures();
+    /** The DA fixture's one command, with its choice argument changed. */
+    const allocation = (
+      id: "v1.allocation.allocate" | "v2.allocation.allocate",
+      change: (argument: Record<string, any>) => void,
+    ): Cip103Command => {
+      const entry = fixtures.find(
+        (candidate) =>
+          candidate.source === "da-wallet-sdk" && candidate.id === id,
+      );
+      const command = structuredClone(entry?.commands[0]) as
+        | { ExerciseCommand: { choiceArgument: Record<string, any> } }
+        | undefined;
+      if (command === undefined) throw new Error(`No fixture ${id}`);
+      change(command.ExerciseCommand.choiceArgument);
+      return command as unknown as Cip103Command;
+    };
+    const v1 = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        allocation("v1.allocation.allocate", (argument) => {
+          argument["requestedAt"] = iso(-60_000);
+          argument["allocation"]["settlement"]["allocateBefore"] = iso(
+            3 * 60_000,
+          );
+        }),
+        "allocate-v1",
+      ),
+    );
+    expect(v1.expiresAt).toBe(iso(3 * 60_000));
+    const v2 = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        allocation("v2.allocation.allocate", (argument) => {
+          argument["requestedAt"] = iso(-60_000);
+          argument["allocation"]["settlementDeadline"] = iso(4 * 60_000);
+        }),
+        "allocate-v2",
+      ),
+    );
+    expect(v2.expiresAt).toBe(iso(4 * 60_000));
+    // No deadline (V2 allows none): requestedAt still bounds it, as a transfer's.
+    const open = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        allocation("v2.allocation.allocate", (argument) => {
+          argument["requestedAt"] = iso(-60_000);
+          argument["allocation"]["settlementDeadline"] = null;
+        }),
+        "allocate-open",
+      ),
+    );
+    expect(open.expiresAt).toBe(
+      new Date(NOW - 60_000 + DAY - 5 * 60_000).toISOString(),
+    );
+    const calls = ledger.prepareSubmission.mock.calls.length;
+    await expect(
+      prepareWith(
+        backend,
+        key,
+        allocation("v1.allocation.allocate", (argument) => {
+          argument["allocation"]["settlement"]["allocateBefore"] = iso(-1);
+        }),
+        "allocate-late",
+      ),
+    ).resolves.toMatchObject({
+      status: 400,
+      body: {
+        error: {
+          message:
+            "The command's allocateBefore leaves no time to sign or approve it.",
+          data: { submitted: false },
+        },
+      },
+    });
+    await expect(
+      prepareWith(
+        backend,
+        key,
+        allocation("v2.allocation.allocate", (argument) => {
+          argument["requestedAt"] = iso(-DAY);
+        }),
+        "allocate-stale",
+      ),
+    ).resolves.toMatchObject({
+      status: 400,
+      body: {
+        error: {
+          message:
+            "The allocation's requestedAt is too old to sign or approve it.",
+          data: { submitted: false },
+        },
+      },
+    });
+    expect(ledger.prepareSubmission.mock.calls.length).toBe(calls);
+  });
+
   it("refuses a past executeBefore before preparing, even under a permissive policy", async () => {
     const key = await createEd25519Key();
     const { backend, ledger } = await createTestBackend({

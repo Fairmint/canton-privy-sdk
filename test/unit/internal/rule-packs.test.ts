@@ -9,6 +9,7 @@ import {
 } from "../../../src/index.js";
 import {
   TOKEN_WALLET_ACTIONS,
+  allocationPack,
   amuletPack,
   cntnRegistryPack,
   tokenStandardPack,
@@ -96,15 +97,79 @@ describe("rule packs", () => {
       "preapproval.remove",
     ]);
     expect(amuletPack.actions).toEqual(["lock.release"]);
-    for (const pack of PACKS) {
+    expect(allocationPack.name).toBe("allocation");
+    expect(allocationPack.actions).toEqual([
+      "allocation.allocate",
+      "allocation.withdraw",
+      "allocation.execute",
+    ]);
+    for (const pack of [...PACKS, allocationPack]) {
       expect(Object.isFrozen(pack)).toBe(true);
       expect(Object.isFrozen(pack.actions)).toBe(true);
       expect(Object.isFrozen(pack.rules)).toBe(true);
-      pack.actions.forEach((action, index) => {
-        expect(pack.rules[index]).toBe(
-          TOKEN_WALLET_ACTIONS[action as keyof typeof TOKEN_WALLET_ACTIONS],
-        );
-      });
+      for (const rule of pack.rules) expect(Object.isFrozen(rule)).toBe(true);
+    }
+    // The CNTN registry and Amulet packs: exactly the published V1 rule of each action.
+    for (const pack of [cntnRegistryPack, amuletPack]) {
+      expect(pack.rules).toEqual(
+        pack.actions.map(
+          (action) =>
+            TOKEN_WALLET_ACTIONS[action as keyof typeof TOKEN_WALLET_ACTIONS],
+        ),
+      );
+    }
+  });
+
+  it("carry each CIP-56 action's V1 rule, then its V2 rule (token standard), and the allocations' V1 and V2 rules", () => {
+    const v1 =
+      "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1";
+    const v2 =
+      "#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2";
+    expect(
+      tokenStandardPack.rules.map((rule) => [rule.templateId, rule.choice]),
+    ).toEqual([
+      [`${v1}:TransferFactory`, "TransferFactory_Transfer"],
+      [`${v2}:TransferFactory`, "TransferFactory_Transfer"],
+      [`${v1}:TransferInstruction`, "TransferInstruction_Accept"],
+      [`${v2}:TransferInstruction`, "TransferInstruction_Accept"],
+      [`${v1}:TransferInstruction`, "TransferInstruction_Reject"],
+      [`${v2}:TransferInstruction`, "TransferInstruction_Reject"],
+      [`${v1}:TransferInstruction`, "TransferInstruction_Withdraw"],
+      [`${v2}:TransferInstruction`, "TransferInstruction_Withdraw"],
+    ]);
+    tokenStandardPack.actions.forEach((action, index) => {
+      expect(tokenStandardPack.rules[2 * index]).toBe(
+        TOKEN_WALLET_ACTIONS[action as keyof typeof TOKEN_WALLET_ACTIONS],
+      );
+    });
+    expect(
+      allocationPack.rules.map((rule) => [rule.templateId, rule.choice]),
+    ).toEqual([
+      [
+        "#splice-api-token-allocation-instruction-v1:Splice.Api.Token.AllocationInstructionV1:AllocationFactory",
+        "AllocationFactory_Allocate",
+      ],
+      [
+        "#splice-api-token-allocation-instruction-v2:Splice.Api.Token.AllocationInstructionV2:AllocationFactory",
+        "AllocationFactory_Allocate",
+      ],
+      [
+        "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation",
+        "Allocation_Withdraw",
+      ],
+      [
+        "#splice-api-token-allocation-v2:Splice.Api.Token.AllocationV2:Allocation",
+        "Allocation_Withdraw",
+      ],
+      [
+        "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation",
+        "Allocation_ExecuteTransfer",
+      ],
+    ]);
+    // Allocations are no published token-wallet action: an app's allowChoices(Object.values(TOKEN_WALLET_ACTIONS))
+    // gains none of them.
+    for (const rule of allocationPack.rules) {
+      expect(Object.values(TOKEN_WALLET_ACTIONS)).not.toContain(rule);
     }
   });
 
@@ -154,6 +219,7 @@ describe("rule packs", () => {
       [copy],
       [{ ...tokenStandardPack }],
       [{ name: "allocation", actions: ["allocation.allocate"], rules: [] }],
+      [{ ...allocationPack }],
       [null],
       ["tokenStandard"],
       tokenStandardPack,

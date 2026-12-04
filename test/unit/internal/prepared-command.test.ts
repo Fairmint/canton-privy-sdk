@@ -21,7 +21,11 @@ import {
   MAX_PREPARED_ROOTS,
   readPreparedCommands,
 } from "../../../src/internal/prepared-command.js";
-import { TRANSFER_INSTRUCTION_INTERFACE } from "@fairmint/canton-protocol/token-standard";
+import {
+  TRANSFER_INSTRUCTION_INTERFACE,
+  parseCantonTokenCommand,
+} from "@fairmint/canton-protocol/token-standard";
+import { tokenStandardFixture } from "../../fixtures/token-standard/index.js";
 import {
   CAPTURED_MULTI_ROOT_PREPARED_TRANSACTION,
   CAPTURED_V4_PREPARED_TRANSACTIONS,
@@ -468,5 +472,93 @@ describe("readPreparedCommands: multi-root transactions", () => {
       preparationTimeMicros: 1_792_889_563_069_281n,
     });
     expect(result?.knownContracts.mintOffers).toEqual([]);
+  });
+
+  describe("the token-standard interfaces the reader knows, V1 and V2", () => {
+    /**
+     * A Ledger JSON API value as a Daml value that reads back to it: `{ tag, value }` a variant, `null` an empty
+     * optional, an object a record (a text map reads back the same), a string text.
+     */
+    const valueOf = (json: unknown): Value => {
+      if (json === null)
+        return { sum: { oneofKind: "optional", optional: {} } };
+      if (typeof json === "string") return text(json);
+      if (typeof json === "boolean") {
+        return { sum: { oneofKind: "bool", bool: json } };
+      }
+      if (Array.isArray(json)) {
+        return {
+          sum: { oneofKind: "list", list: { elements: json.map(valueOf) } },
+        };
+      }
+      if (typeof json === "object") {
+        const entries = Object.entries(json as Record<string, unknown>);
+        const keys = entries.map(([label]) => label).sort();
+        if (keys.length === 2 && keys[0] === "tag" && keys[1] === "value") {
+          const { tag, value } = json as { tag: string; value: unknown };
+          return {
+            sum: {
+              oneofKind: "variant",
+              variant: { constructor: tag, value: valueOf(value) },
+            },
+          };
+        }
+        return record(
+          Object.fromEntries(
+            entries.map(([label, value]) => [label, valueOf(value)]),
+          ),
+        );
+      }
+      throw new Error(`No Daml value for ${typeof json}`);
+    };
+
+    it.each([
+      "v2.transfer",
+      "v2.transfer-instruction.accept",
+      "v2.transfer-instruction.reject",
+      "v2.transfer-instruction.withdraw",
+      "v1.allocation.allocate",
+      "v1.allocation.withdraw",
+      "v1.allocation.execute",
+      "v2.allocation.allocate",
+      "v2.allocation.withdraw",
+    ])(
+      "reads DA's %s exercised by its interface back as the command the token reader reads",
+      (id) => {
+        const entry = tokenStandardFixture(`da-wallet-sdk:${id}`);
+        const [command] = entry.commands;
+        if (command === undefined || !("ExerciseCommand" in command)) {
+          throw new Error(`${id}: no exercise`);
+        }
+        const { templateId, contractId, choice, choiceArgument } = (
+          command as {
+            ExerciseCommand: {
+              templateId: string;
+              contractId: string;
+              choice: string;
+              choiceArgument: unknown;
+            };
+          }
+        ).ExerciseCommand;
+        const result = read([
+          {
+            exercise: {
+              // The implementing template, in another package: the interface names the command.
+              template: "#registry-impl:Registry.Impl:Factory",
+              choice,
+              contractId,
+              argument: valueOf(choiceArgument),
+              interfaceRef: templateId,
+            },
+          },
+        ]);
+        expect(result?.commands).toEqual([command]);
+        const [readBack] = result?.commands ?? [];
+        expect(parseCantonTokenCommand(readBack)).toEqual(
+          parseCantonTokenCommand(command),
+        );
+        expect(parseCantonTokenCommand(readBack)?.action).toBe(entry.action);
+      },
+    );
   });
 });

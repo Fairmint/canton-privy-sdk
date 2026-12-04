@@ -42,8 +42,14 @@ import {
   DA_BURN_REQUEST_TEMPLATE,
   DA_MINT_OFFER_TEMPLATE,
   DA_TRANSFER_PREAPPROVAL_TEMPLATE,
+  ALLOCATION_FACTORY_INTERFACE,
+  ALLOCATION_FACTORY_V2_INTERFACE,
+  ALLOCATION_INTERFACE,
+  ALLOCATION_V2_INTERFACE,
   TRANSFER_FACTORY_INTERFACE,
+  TRANSFER_FACTORY_V2_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
+  TRANSFER_INSTRUCTION_V2_INTERFACE,
   TRANSFER_REASON_META_KEY,
 } from "@fairmint/canton-protocol/token-standard";
 import type { CantonInstrumentId } from "../core/token-actions.js";
@@ -147,11 +153,25 @@ function templateReference(
   return `#${packageName}:${id.moduleName}:${id.entityName}`;
 }
 
-/** The token-standard interfaces the token-wallet reader knows, by `Module:Entity`. */
+/**
+ * The token-standard interfaces the token-wallet reader knows, by `Module:Entity` (each version's module is its own:
+ * `...TransferInstructionV1`, `...TransferInstructionV2`): the CIP-56 transfer interfaces and the allocation
+ * interfaces, V1 and V2.
+ */
 const KNOWN_INTERFACES: ReadonlyMap<string, string> = new Map(
-  [TRANSFER_FACTORY_INTERFACE, TRANSFER_INSTRUCTION_INTERFACE].map(
-    (reference) => [reference.slice(reference.indexOf(":") + 1), reference],
-  ),
+  [
+    TRANSFER_FACTORY_INTERFACE,
+    TRANSFER_INSTRUCTION_INTERFACE,
+    TRANSFER_FACTORY_V2_INTERFACE,
+    TRANSFER_INSTRUCTION_V2_INTERFACE,
+    ALLOCATION_FACTORY_INTERFACE,
+    ALLOCATION_INTERFACE,
+    ALLOCATION_FACTORY_V2_INTERFACE,
+    ALLOCATION_V2_INTERFACE,
+  ].map((reference) => [
+    reference.slice(reference.indexOf(":") + 1),
+    reference,
+  ]),
 );
 
 function interfaceReference(id: PreparedIdentifier): string {
