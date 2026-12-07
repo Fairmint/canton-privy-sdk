@@ -63,6 +63,14 @@ const provider = await canton.connect(wallet, { partyId }); // a CIP-0103 provid
 `connectCantonPrivy` reads the route's config `GET` once, so you never pass audience or network by hand. `onboard`
 recovers an existing party without signing; otherwise the user approves a new party's topology in your dialog.
 
+> **A user's linked `canton` wallets include organization wallets.** Privy lists every `canton` wallet owned by a key
+> quorum the user is a member of in that user's `linked_accounts`, with the same fields as the user's own embedded
+> wallet (`wallet_index: 0`, `user_can_sign: true`), and the user can sign with it alone when the quorum's threshold
+> is 1. Never treat "linked" as "the user's own". Have your backend classify each linked wallet (no policy, no
+> external id, owned by a quorum of only that user: `classifyPrivyCantonWallet` in `/privy-node`) and pass the others
+> as `excludedWalletAddresses` to `useCantonPrivy` (or the session's `update()`), `userWallet` and
+> `assertPrivyIdentityLinkedCantonKey`.
+
 ## Flow 1: a user wallet in React
 
 `/react` wires Privy's own hooks for you. Render it under Privy's `PrivyProvider`:
@@ -158,6 +166,12 @@ wallet-sdk or canton-node-sdk, and CI checks that the two calls differ in that l
 organizations also need the `privy` option (Flow 2). `onError` receives the real cause of every refusal, for your
 logs; the browser never sees it. The default command policy, `tokenStandardPolicy()`, allows only
 the token-standard and CNTN actions; anything else needs a rule in `policy.commands`.
+
+The same applies on the server: `assertPrivyIdentityLinkedCantonKey` accepts any linked `canton` wallet, an
+organization's included, unless you pass the organization wallets as `excludedWalletAddresses` (or classify the
+matched wallet, whose `walletId` it returns, with `classifyPrivyCantonWallet`). `verifyPrivyRequest({ client,
+personalWalletsOnly: true })` keeps only the user's own wallets in `identity.cantonWallets`; it costs Privy calls per
+wallet (4 at a time, each verdict kept a minute), and a Privy outage while classifying is answered 503, not 401.
 
 ### Ledger clients
 

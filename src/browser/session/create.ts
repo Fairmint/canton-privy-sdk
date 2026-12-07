@@ -141,6 +141,8 @@ export function createCantonPrivySessionCore<
     restoreBusyRetries: 0,
     snapshot: null,
     derivedWallets: EMPTY_WALLETS,
+    filteredWallets: EMPTY_WALLETS,
+    personalUserMemo: null,
     keyMemo: { address: null, publicKey: undefined, value: null },
     choicesMemo: null,
   };

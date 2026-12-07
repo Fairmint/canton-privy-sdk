@@ -1,5 +1,6 @@
 /** The session's contexts: wallet selection, login changes, the provider build and the restore, plus the remembered hint. */
 
+import { CantonPrivyError } from "../../core/errors.js";
 import {
   type CantonPrivyStorageLike,
   notifyListeners,
@@ -98,8 +99,9 @@ export function logOut<TWallet extends PrivyCantonBrowserWallet>(
 export function autoSelect<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
 ): void {
-  if (!session.hook || !session.hook.walletsReady || holdingSelection(session))
-    return;
+  if (!session.hook) return;
+  dropExcluded(session, session.hook.excluded);
+  if (!session.hook.walletsReady || holdingSelection(session)) return;
   // A current create step selects its own wallet: re-selecting a listed one now would supersede it. Once the step
   // was superseded (a logout, another user, a wallet change), or ends, `autoSelect` runs as usual.
   if (session.createStep !== null && !session.createStep.aborted) return;
@@ -142,6 +144,28 @@ export function autoSelect<TWallet extends PrivyCantonBrowserWallet>(
         isCantonEmbeddedWallet(wallet) && walletKey(session, wallet) !== null,
     )?.address ?? null;
   if (next !== session.selectedAddress) selectWallet(session, next);
+}
+
+/**
+ * Forgets every hold on a wallet `excludedWalletAddresses` now names (an organization's): its selection (aborting the
+ * wallet scope, so a step in flight for it, such as a party creation waiting for the user's confirmation, never signs
+ * with it), its pending-create selection and this login's created-wallet hold (so `createWallet()` is offered again).
+ * Runs before every other rule, whether or not Privy's list is ready and while a create step runs.
+ */
+function dropExcluded<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+  excluded: ReadonlySet<string>,
+): void {
+  if (excluded.size === 0) return;
+  if (session.createdWallet !== null && excluded.has(session.createdWallet))
+    session.createdWallet = null;
+  if (
+    session.pendingCreatedAddress !== null &&
+    excluded.has(session.pendingCreatedAddress)
+  )
+    session.pendingCreatedAddress = null;
+  if (session.selectedAddress !== null && excluded.has(session.selectedAddress))
+    selectWallet(session, null);
 }
 
 /** Whether another owner (an earlier login) has a recorded wallet: the page's first login is unchanged. */
@@ -324,6 +348,20 @@ export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(
     signRawHash: (signInput: PrivyCantonSignRawHashInput) => {
       if (!session.hook) {
         return Promise.reject(new Error("Privy is not available."));
+      }
+      // A provider or signer the app kept from before an exclusion outlives its teardown: the list is read at the
+      // moment of signing, so a wallet the app's backend now calls an organization's never signs (fail closed).
+      if (
+        session.hook.excluded.has(signInput.address) ||
+        session.hook.excluded.has(privyWallet.address)
+      ) {
+        return Promise.reject(
+          new CantonPrivyError(
+            "PRIVY_LINKED_WALLET_REQUIRED",
+            "identity",
+            "This wallet is excluded (excludedWalletAddresses): only the user's own wallet signs.",
+          ),
+        );
       }
       return session.hook.signRawHash(signInput);
     },

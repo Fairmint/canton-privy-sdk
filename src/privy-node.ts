@@ -39,6 +39,12 @@ export type {
   PrivyNodeWebhooks,
 } from "./privy-node/client.js";
 export {
+  classifyPrivyCantonWallet,
+  type ClassifyPrivyCantonWalletOptions,
+  type PrivyCantonWalletClassification,
+  type PrivyCantonWalletNotPersonalReason,
+} from "./privy-node/classify.js";
+export {
   privyServerWallets,
   type PrivyServerWalletsOptions,
 } from "./privy-node/wallet-adapter.js";

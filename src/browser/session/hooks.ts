@@ -74,6 +74,27 @@ export interface UseCantonPrivyOptions {
     | Promise<Readonly<Record<string, string>>>;
   /** Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof fetch;
+  /**
+   * `canton` wallet addresses that are not the user's own: an organization's wallets the user is a member of, which
+   * Privy lists among the user's linked accounts. Passed to the session as `excludedWalletAddresses` at every render
+   * (see `CantonPrivyHookState`): they are never listed, selected, held or counted as the user's wallet. Read at every
+   * render, so a list fetched after mount applies once it arrives. Must be an array of strings: anything else makes
+   * the session's `update` throw `INVALID_SIGNING_REQUEST`.
+   */
+  readonly excludedWalletAddresses?: readonly string[];
+}
+
+/** The state `useCantonPrivy` passes to the session's `update`: Privy's, with the app's `excludedWalletAddresses`. */
+export function hookSessionState(
+  options: UseCantonPrivyOptions,
+  inputs: PrivyHookInputs,
+): PrivyHookInputs["state"] {
+  return options.excludedWalletAddresses === undefined
+    ? inputs.state
+    : {
+        ...inputs.state,
+        excludedWalletAddresses: options.excludedWalletAddresses,
+      };
 }
 
 /** What `useCantonPrivy` returns. */

@@ -203,6 +203,62 @@ export function createServerRpc<TCaller>(
     );
   };
 
+  /**
+   * `authenticate` could not ask Privy (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`): 503, never 401, so a client does
+   * not take a Privy outage for a signed-out user. Undefined for any other failure.
+   */
+  const privyOutage = (
+    context: Context,
+    cause: unknown,
+  ): Refusal | undefined => {
+    if (!(cause instanceof CantonPrivyError)) return undefined;
+    // Privy's own `Retry-After` (a 429, or a 5xx that sent one), forwarded as the delay and the header.
+    const retryAfterMs = cause.retryAfterMs;
+    const retryAfter =
+      retryAfterMs !== undefined
+        ? {
+            headers: {
+              "retry-after": String(Math.ceil(retryAfterMs / 1_000)),
+            },
+          }
+        : {};
+    if (cause.code === "PRIVY_UNAVAILABLE") {
+      return refuse(
+        context,
+        503,
+        CODES.internalError,
+        "Privy is unavailable; try again.",
+        {
+          cause,
+          data: {
+            category: "unavailable",
+            backendCode: "PRIVY_UNAVAILABLE",
+            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          },
+          ...retryAfter,
+        },
+      );
+    }
+    if (cause.code === "PRIVY_RATE_LIMITED") {
+      return refuse(
+        context,
+        503,
+        CODES.limitExceeded,
+        "Privy rate-limited the request; try again later.",
+        {
+          cause,
+          data: {
+            category: "rate-limited",
+            backendCode: "PRIVY_RATE_LIMITED",
+            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          },
+          ...retryAfter,
+        },
+      );
+    }
+    return undefined;
+  };
+
   /** The caller `handle` was given, else `authenticate`'s; and its subject, which the rate limit needs. */
   const identify = async (
     request: Request,
@@ -221,9 +277,12 @@ export function createServerRpc<TCaller>(
       try {
         caller = await options.authenticate(request);
       } catch (cause) {
-        return refuse(context, 401, CODES.unauthorized, "Unauthorized.", {
-          cause,
-        });
+        return (
+          privyOutage(context, cause) ??
+          refuse(context, 401, CODES.unauthorized, "Unauthorized.", {
+            cause,
+          })
+        );
       }
       if (caller === null || caller === undefined) {
         return refuse(context, 401, CODES.unauthorized, "Unauthorized.");

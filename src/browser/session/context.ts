@@ -11,6 +11,7 @@ import {
   listCantonPrivyParties,
   onboardCantonPrivyParty,
   type PrivyCantonBrowserWallet,
+  type PrivyUserLike,
 } from "../user-wallet.js";
 import type { WalletKey, WalletOwner } from "./helpers.js";
 import type {
@@ -80,7 +81,7 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
    * selection hold above: a wallet change never clears it, and neither does any list that leaves it out (an empty one,
    * or one that momentarily drops the embedded wallet while
    * `linkedAccounts` is stale). Set when Privy's create resolves, even when a wallet change superseded the step;
-   * cleared only on logout or another user.
+   * cleared on logout or another user, and when `excludedWalletAddresses` names it (never set for such an address).
    */
   createdWallet: string | null;
   /**
@@ -139,6 +140,14 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
    * The last list derived from `user.linkedAccounts`, reused while its wallets are the same objects.
    */
   derivedWallets: readonly TWallet[];
+  /** The last app-supplied list with its excluded wallets dropped, reused while its wallets are the same objects. */
+  filteredWallets: readonly TWallet[];
+  /** The last user with its excluded wallets removed, reused while the user and the excluded list are the same. */
+  personalUserMemo: {
+    user: PrivyUserLike | null;
+    key: string;
+    value: PrivyUserLike | null;
+  } | null;
   keyMemo: {
     address: string | null;
     publicKey: unknown;

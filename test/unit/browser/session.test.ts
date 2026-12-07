@@ -3896,3 +3896,444 @@ describe("dispose", () => {
     });
   });
 });
+
+/** Overrides the fake hook's list with none, so the session derives it from `user.linkedAccounts`. */
+const LINKED_LIST = undefined as never;
+
+describe("excludedWalletAddresses (ENG-3268: an organization's wallet is never the user's)", () => {
+  it("drops an excluded wallet from the default list and selects the user's own", async () => {
+    const [org, own] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("own"),
+    ];
+    const t = await setup({ keys: [org!, own!] });
+    const user = linkedUser("u1", org!, own!);
+    t.session.update(
+      t.hook({
+        user,
+        wallets: LINKED_LIST,
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    const snapshot = t.session.getSnapshot();
+    expect(snapshot.wallets.map((w) => w.address)).toEqual([own!.address]);
+    expect(snapshot.wallet?.address).toBe(own!.address);
+    expect(snapshot.walletStep).toBe("select");
+  });
+
+  it("offers and runs a create when the only linked wallet is excluded", async () => {
+    const [org, created] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("new"),
+    ];
+    const t = await setup({ keys: [org!, created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    const user = linkedUser("u1", org!);
+    // Without the option, the linked organization wallet holds off the create (an app-passed empty list).
+    t.session.update(t.hook({ user, wallets: [], createWallet }));
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    // With it, the user has no wallet of their own: create.
+    t.session.update(
+      t.hook({
+        user,
+        wallets: LINKED_LIST,
+        createWallet,
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "create",
+      wallet: null,
+      wallets: [],
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+    expect(createWallet).toHaveBeenCalledWith({ chainType: "canton" });
+  });
+
+  it("filters an app-passed list", async () => {
+    const [org, own] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("own"),
+    ];
+    const t = await setup({ keys: [org!, own!] });
+    t.session.update(
+      t.hook({
+        user: linkedUser("u1", org!, own!),
+        wallets: [embedded(org!), embedded(own!)],
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    expect(t.session.getSnapshot().wallets.map((w) => w.address)).toEqual([
+      own!.address,
+    ]);
+    expect(t.session.getSnapshot().wallet?.address).toBe(own!.address);
+  });
+
+  it("never selects an excluded wallet by setWallet, and deselects one a later update excludes", async () => {
+    const [org, own] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("own"),
+    ];
+    const t = await setup({ keys: [org!, own!] });
+    const user = linkedUser("u1", org!, own!);
+    const excluded = [org!.address];
+    t.session.update(
+      t.hook({ user, wallets: LINKED_LIST, excludedWalletAddresses: excluded }),
+    );
+    t.session.setWallet(org!.address);
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      phase: "wallet",
+      keyFingerprint: null,
+    });
+    // Before the backend answered, the organization wallet was selected and its provider built.
+    const late = await setup({ keys: [org!, own!] });
+    late.session.update(late.hook({ user, wallets: LINKED_LIST }));
+    expect(late.session.getSnapshot().wallet?.address).toBe(org!.address);
+    await late.session.load();
+    await late.session.create("orgparty");
+    await waitForPhase(late.session, "ready");
+    const provider = late.session.getSnapshot().provider;
+    expect(provider).not.toBeNull();
+    late.session.update(
+      late.hook({
+        user,
+        wallets: LINKED_LIST,
+        excludedWalletAddresses: excluded,
+      }),
+    );
+    const snapshot = late.session.getSnapshot();
+    expect(snapshot.wallet?.address).toBe(own!.address);
+    expect(snapshot.partyId).toBeNull();
+    expect(snapshot.provider).toBeNull();
+  });
+
+  it("never holds an excluded wallet over the list it left empty", async () => {
+    const org = await createEd25519Key("org");
+    const t = await setup({ keys: [org!] });
+    const user = linkedUser("u1", org!);
+    t.session.update(t.hook({ user, wallets: LINKED_LIST }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(org!.address);
+    t.session.update(
+      t.hook({
+        user,
+        wallets: LINKED_LIST,
+        excludedWalletAddresses: [org!.address],
+        createWallet: async () => ({}),
+      }),
+    );
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "create",
+    });
+  });
+
+  it("records no excluded wallet as a later login's own, and lets that login create", async () => {
+    const [first, org, created] = [
+      await createEd25519Key("first"),
+      await createEd25519Key("org"),
+      await createEd25519Key("new"),
+    ];
+    const t = await setup({ keys: [first!, org!, created!] });
+    t.session.update(
+      t.hook({ user: linkedUser("u1", first!), wallets: LINKED_LIST }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(first!.address);
+    t.session.update(t.hook({ authenticated: false, user: null, wallets: [] }));
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    const second = linkedUser("u2", org!);
+    t.session.update(
+      t.hook({
+        user: second,
+        wallets: LINKED_LIST,
+        createWallet,
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "create",
+      wallet: null,
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the same snapshot for the same hook state and excluded list", async () => {
+    const [org, own] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("own"),
+    ];
+    const t = await setup({ keys: [org!, own!] });
+    const user = linkedUser("u1", org!, own!);
+    t.session.update(
+      t.hook({
+        user,
+        wallets: LINKED_LIST,
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    const before = t.session.getSnapshot();
+    t.session.update(
+      t.hook({
+        user,
+        wallets: LINKED_LIST,
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    expect(t.session.getSnapshot()).toBe(before);
+  });
+
+  it("refuses an excluded list that is not an array of strings", async () => {
+    const t = await setup();
+    expect(() =>
+      t.session.update(t.hook({ excludedWalletAddresses: "1220abc" as never })),
+    ).toThrow(/excludedWalletAddresses/u);
+  });
+
+  it("does not keep a just-created wallet selected once it is excluded", async () => {
+    const [own, created] = [
+      await createEd25519Key("own"),
+      await createEd25519Key("new"),
+    ];
+    const t = await setup({ keys: [own!, created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    t.session.update(
+      t.hook({
+        wallets: [embedded(created!), embedded(own!)],
+        createWallet,
+        excludedWalletAddresses: [created!.address],
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(own!.address);
+  });
+});
+
+describe("excludedWalletAddresses: a retained signer after exclusion (ENG-3268 review)", () => {
+  it("refuses to sign for an address excluded after the provider was built, and signs again once it is not", async () => {
+    const [org, own] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("own"),
+    ];
+    let retained: { signRawHash: (i: never) => Promise<unknown> } | null = null;
+    const t = await setup({
+      keys: [org!, own!],
+      deps: {
+        buildProvider: (options) => {
+          retained = (options as { wallet: typeof retained }).wallet;
+          return createCantonPrivyProvider(options);
+        },
+      },
+    });
+    const user = linkedUser("u1", org!, own!);
+    t.session.update(t.hook({ user, wallets: LINKED_LIST }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(org!.address);
+    await t.session.load();
+    await t.session.create("orgparty");
+    await waitForPhase(t.session, "ready");
+    const provider = t.session.getSnapshot().provider;
+    expect(provider).not.toBeNull();
+    expect(retained).not.toBeNull();
+    const input = {
+      address: org!.address,
+      chainType: "canton",
+      hash: `0x${"00".repeat(32)}`,
+    } as never;
+    // Before the exclusion the retained signer reaches Privy.
+    await expect(retained!.signRawHash(input)).resolves.toBeDefined();
+    t.signRawHash.mockClear();
+
+    t.session.update(
+      t.hook({
+        user,
+        wallets: LINKED_LIST,
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    expect(t.session.getSnapshot().provider).toBeNull();
+    // The signer an app kept from before the list arrived is refused, and Privy is never asked.
+    await expect(retained!.signRawHash(input)).rejects.toMatchObject({
+      code: "PRIVY_LINKED_WALLET_REQUIRED",
+    });
+    expect(t.signRawHash).not.toHaveBeenCalled();
+    // The provider the app kept answers no signing either: it was disconnected with the wallet.
+    await expect(
+      provider!.request({ method: "isConnected" }),
+    ).resolves.toMatchObject({ isConnected: false });
+
+    // The list is read at the moment of signing: a list without the address signs again.
+    t.session.update(t.hook({ user, wallets: LINKED_LIST }));
+    await expect(retained!.signRawHash(input)).resolves.toBeDefined();
+  });
+});
+
+describe("excludedWalletAddresses: holds a later exclusion drops (ENG-3268 review)", () => {
+  it("supersedes a pending party creation for a wallet excluded while Privy's list is loading", async () => {
+    const [org, own] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("own"),
+    ];
+    const t = await setup({ keys: [org!, own!] });
+    const user = linkedUser("u1", org!, own!);
+    t.session.update(t.hook({ user, wallets: LINKED_LIST }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(org!.address);
+    await t.session.load();
+    const answer = deferred<boolean>();
+    t.confirm.mockImplementationOnce(() => answer.promise);
+    const pending = t.session.create("orgparty");
+    await vi.waitFor(() => expect(t.confirm).toHaveBeenCalledTimes(1));
+    // The backend answers while Privy's list is loading again: the organization wallet is dropped at once.
+    t.session.update(
+      t.hook({
+        user,
+        wallets: LINKED_LIST,
+        walletsReady: false,
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      partyId: null,
+    });
+    answer.resolve(true);
+    await expect(pending).resolves.toEqual({ status: "superseded" });
+    expect(t.signRawHash).not.toHaveBeenCalled();
+    expect(t.session.getSnapshot().provider).toBeNull();
+  });
+
+  it("drops the created-wallet hold once its address is excluded, so a create is offered again", async () => {
+    const [made, next] = [
+      await createEd25519Key("made"),
+      await createEd25519Key("next"),
+    ];
+    const t = await setup({ keys: [made!, next!] });
+    const createWallet = vi
+      .fn()
+      .mockResolvedValueOnce({ address: made!.address })
+      .mockResolvedValueOnce({ address: next!.address });
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    t.session.update(
+      t.hook({
+        wallets: [],
+        createWallet,
+        excludedWalletAddresses: [made!.address],
+      }),
+    );
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "create",
+      wallet: null,
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(2);
+  });
+
+  it("sets no hold and no selection for a create that finishes after its address was excluded", async () => {
+    const made = await createEd25519Key("made");
+    const t = await setup({ keys: [made!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    const result = t.session.createWallet();
+    await flush();
+    expect(createWallet).toHaveBeenCalledTimes(1);
+    // Excluded while the create step runs (an update `autoSelect` otherwise leaves alone).
+    t.session.update(
+      t.hook({
+        wallets: [],
+        createWallet,
+        excludedWalletAddresses: [made!.address],
+      }),
+    );
+    gate.resolve({ address: made!.address });
+    await result;
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "create",
+      wallet: null,
+    });
+  });
+
+  it("sets no hold for a superseded create Privy finishes after its address was excluded", async () => {
+    const [other, made, next] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("made"),
+      await createEd25519Key("next"),
+    ];
+    const t = await setup({ keys: [other!, made!, next!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi
+      .fn()
+      .mockImplementationOnce(() => gate.promise)
+      .mockResolvedValueOnce({ address: next!.address });
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    t.session.setWallet(null);
+    const result = t.session.createWallet();
+    await flush();
+    t.session.setWallet(other!.address);
+    await expect(result).resolves.toEqual({ status: "superseded" });
+    t.session.update(
+      t.hook({
+        wallets: [external(other!)],
+        createWallet,
+        excludedWalletAddresses: [made!.address],
+      }),
+    );
+    // Privy finishes the superseded create after the exclusion: no `update()` or step follows to drop a hold.
+    gate.resolve({ address: made!.address });
+    await flush();
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the same snapshot when the app passes an identical list holding an excluded wallet", async () => {
+    const [org, own] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("own"),
+    ];
+    const t = await setup({ keys: [org!, own!] });
+    const user = linkedUser("u1", org!, own!);
+    const wallets = [embedded(org!), embedded(own!)];
+    const listener = vi.fn();
+    t.session.update(
+      t.hook({
+        user,
+        wallets: [...wallets],
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    const before = t.session.getSnapshot();
+    t.session.subscribe(listener);
+    t.session.update(
+      t.hook({
+        user,
+        wallets: [...wallets],
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    expect(t.session.getSnapshot()).toBe(before);
+    expect(listener).not.toHaveBeenCalled();
+  });
+});

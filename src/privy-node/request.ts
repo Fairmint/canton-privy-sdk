@@ -3,7 +3,16 @@
 import type { Wallet } from "@privy-io/node";
 import { CantonPrivyError } from "../core/errors.js";
 import { canonicalPrivyUserId } from "../core/privy-keys.js";
-import type { PrivyNodeUtils, PrivyNodeWallets } from "./client.js";
+import {
+  classifyPrivyCantonWallet,
+  classifyPrivyCantonWalletRecord,
+  type PrivyCantonWalletClassification,
+} from "./classify.js";
+import type {
+  PrivyNodeKeyQuorums,
+  PrivyNodeUtils,
+  PrivyNodeWallets,
+} from "./client.js";
 import { isRecord, privyFailure } from "./records.js";
 
 /** A Privy `canton` embedded wallet of the verified user. */
@@ -33,11 +42,32 @@ export interface PrivyVerifiedCaller {
 
 /** {@link verifyPrivyRequest}'s options. */
 export interface VerifyPrivyRequestOptions {
-  /** The app's `PrivyClient` (`utils().auth()` and `wallets().list` are called). */
+  /**
+   * The app's `PrivyClient` (`utils().auth()` and `wallets().list` are called; with `personalWalletsOnly`, also
+   * `wallets().get` and `keyQuorums().get`).
+   */
   readonly client: {
     utils(): PrivyNodeUtils;
-    wallets(): Pick<PrivyNodeWallets, "list">;
+    wallets(): Pick<PrivyNodeWallets, "list"> &
+      Partial<Pick<PrivyNodeWallets, "get">>;
+    keyQuorums?(): Pick<PrivyNodeKeyQuorums, "get">;
   };
+  /**
+   * Keep only the user's own `canton` wallets in `cantonWallets`: each wallet (from the identity token or the listing)
+   * is classified with `classifyPrivyCantonWallet`, and an organization's wallet (a key-quorum wallet the user is a
+   * member of, which Privy lists among the user's linked accounts) is dropped. Needs `keyQuorums()` and
+   * `wallets().get` on `client` (both checked at construction).
+   *
+   * Cost: each wallet not classified in the last minute costs a `wallets().get` (or a lookup by address) and, for a
+   * wallet with an owner, a `keyQuorums().get`, at most 4 at a time. A verdict is kept for one minute per user and
+   * wallet (up to 1,000 per `verifyPrivyRequest`, in memory), so a wallet moved to an organization's key quorum is
+   * dropped within a minute. When the
+   * identity token names `canton` wallets and none of them is the user's own, the listing is read too (a personal wallet
+   * created since the token was issued). A Privy failure while classifying throws `PRIVY_UNAVAILABLE` or
+   * `PRIVY_RATE_LIMITED` (never "not the user's own"), which `createCantonPrivyServer` answers 503. Defaults to false:
+   * every linked `canton` embedded wallet is kept.
+   */
+  readonly personalWalletsOnly?: boolean;
   /** The request's access token. Default: `Authorization: Bearer <token>`. */
   readonly accessToken?: (request: Request) => string | null;
   /** The request's identity token. Default: the `privy-id-token` header. */
@@ -50,6 +80,12 @@ const MAX_LISTED_WALLETS = 100;
 const MAX_LISTED_PAGES = 10;
 /** The longest token this reads: Privy's are far shorter. */
 const MAX_TOKEN_LENGTH = 16_384;
+/** `personalWalletsOnly`: the most wallets classified at once, per request. */
+const PERSONAL_CLASSIFY_CONCURRENCY = 4;
+/** `personalWalletsOnly`: how long a wallet's verdict is kept. */
+const PERSONAL_CACHE_TTL_MS = 60_000;
+/** `personalWalletsOnly`: the most verdicts kept per `verifyPrivyRequest`. */
+const PERSONAL_CACHE_MAX_ENTRIES = 1_000;
 
 /**
  * A server's `authenticate` over Privy: `createCantonPrivyServer({ authenticate: verifyPrivyRequest({ client }) })`.
@@ -61,8 +97,9 @@ const MAX_TOKEN_LENGTH = 16_384;
  *
  * Returns `{ subject, identity }`, or null (the server answers 401) when a token is missing, malformed, expired or
  * invalid, or the two name different users. A failure to list the wallets throws the mapped Privy failure
- * (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED` with `retryAfterMs`, ...), without Privy's error as its cause; the server
- * answers it as 401. Tokens are never logged, kept or put in an error.
+ * (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED` with `retryAfterMs`, ...), without Privy's error as its cause;
+ * `createCantonPrivyServer` answers those two 503, anything else 401. Tokens are never logged, kept or put in an
+ * error.
  */
 export function verifyPrivyRequest(
   options: VerifyPrivyRequestOptions,
@@ -79,6 +116,29 @@ export function verifyPrivyRequest(
       "client must be a PrivyClient from @privy-io/node.",
     );
   }
+  if (
+    options.personalWalletsOnly !== undefined &&
+    typeof options.personalWalletsOnly !== "boolean"
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "personalWalletsOnly must be a boolean.",
+    );
+  }
+  if (
+    options.personalWalletsOnly === true &&
+    (typeof options.client.keyQuorums !== "function" ||
+      !hasWalletGet(options.client))
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "personalWalletsOnly needs a client with keyQuorums() and wallets().get: a PrivyClient from @privy-io/node.",
+    );
+  }
+  const personalOnly = options.personalWalletsOnly === true;
+  const verdicts = createVerdictCache();
   const readers = [options.accessToken, options.identityToken];
   if (
     readers.some(
@@ -119,9 +179,30 @@ export function verifyPrivyRequest(
     if (!isRecord(user) || typeof user.id !== "string") return null;
     const subject = canonicalPrivyUserId(accessUserId);
     if (!subject || subject !== canonicalPrivyUserId(user.id)) return null;
-    let cantonWallets = linkedCantonWallets(user.linked_accounts);
+    const tokenWallets = linkedCantonWallets(user.linked_accounts);
+    let cantonWallets = tokenWallets;
+    if (personalOnly && tokenWallets.length > 0) {
+      cantonWallets = await personalTokenWallets(
+        client,
+        verdicts,
+        subject,
+        tokenWallets,
+        request,
+      );
+    }
+    // The listing when the token names no wallet, or (personalWalletsOnly) none of the user's own: a personal wallet
+    // created since the token was issued is not in it yet.
     if (cantonWallets.length === 0) {
-      cantonWallets = await listedCantonWallets(client, accessUserId, request);
+      const listed = await listedCantonWallets(client, accessUserId, request);
+      cantonWallets = personalOnly
+        ? await personalListedWallets(
+            client,
+            verdicts,
+            subject,
+            listed,
+            request,
+          )
+        : listed.map((entry) => entry.wallet);
     }
     return Object.freeze({
       subject,
@@ -183,13 +264,179 @@ function linkedCantonWallets(accounts: unknown): PrivyVerifiedCantonWallet[] {
   return wallets;
 }
 
+/** Whether `client.wallets()` has `get` (a `PrivyClient`'s `wallets()` is a cheap accessor). */
+function hasWalletGet(client: VerifyPrivyRequestOptions["client"]): boolean {
+  try {
+    const wallets: unknown = client.wallets();
+    return isRecord(wallets) && typeof wallets["get"] === "function";
+  } catch {
+    return false;
+  }
+}
+
+/** The client `personalWalletsOnly` classifies with (`wallets().get` and `keyQuorums()` checked at construction). */
+function classifyingClient(client: VerifyPrivyRequestOptions["client"]) {
+  return {
+    wallets: () => {
+      const wallets = client.wallets();
+      return {
+        get: wallets.get!.bind(wallets),
+        list: wallets.list.bind(wallets),
+      };
+    },
+    keyQuorums: () => client.keyQuorums!(),
+  };
+}
+
+/** A wallet's verdict for one user: whether it is the user's own. */
+interface VerdictCache {
+  get(key: string): boolean | undefined;
+  set(key: string, personal: boolean): void;
+}
+
+/** Verdicts kept {@link PERSONAL_CACHE_TTL_MS}, at most {@link PERSONAL_CACHE_MAX_ENTRIES} (the oldest dropped first). */
+function createVerdictCache(): VerdictCache {
+  const entries = new Map<string, { personal: boolean; until: number }>();
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (entry === undefined) return undefined;
+      if (entry.until <= Date.now()) {
+        entries.delete(key);
+        return undefined;
+      }
+      return entry.personal;
+    },
+    set(key, personal) {
+      entries.delete(key);
+      while (entries.size >= PERSONAL_CACHE_MAX_ENTRIES) {
+        const oldest = entries.keys().next();
+        if (oldest.done === true) break;
+        entries.delete(oldest.value);
+      }
+      entries.set(key, { personal, until: Date.now() + PERSONAL_CACHE_TTL_MS });
+    },
+  };
+}
+
+/** The cache key of a user's wallet: the user, Privy's wallet ID (when known) and the address. */
+function verdictKey(
+  subject: string,
+  wallet: PrivyVerifiedCantonWallet,
+): string {
+  return `${subject}\n${wallet.walletId ?? ""}\n${wallet.address}`;
+}
+
+/**
+ * `classify` over `items`, at most {@link PERSONAL_CLASSIFY_CONCURRENCY} at a time, cached verdicts reused. The first
+ * failure stops the remaining items from starting and is thrown once the running ones settle. A verdict is cached only
+ * when it is evidence about a Privy record: "not found" is the record's absence at that moment (the lookup 404s while
+ * the listing may still return it), so it is never cached and a later read decides again. It still counts as not
+ * personal for this request (fail closed).
+ */
+async function personalVerdicts<T>(
+  items: readonly T[],
+  cache: VerdictCache,
+  keyOf: (item: T) => string,
+  classify: (item: T) => Promise<PrivyCantonWalletClassification>,
+): Promise<boolean[]> {
+  const verdicts: boolean[] = items.map(() => false);
+  const pending: number[] = [];
+  items.forEach((item, index) => {
+    const cached = cache.get(keyOf(item));
+    if (cached === undefined) pending.push(index);
+    else verdicts[index] = cached;
+  });
+  let next = 0;
+  let failure: { readonly error: unknown } | undefined;
+  const worker = async () => {
+    while (failure === undefined && next < pending.length) {
+      const index = pending[next++] as number;
+      const item = items[index] as T;
+      try {
+        const verdict = await classify(item);
+        verdicts[index] = verdict.personal;
+        if (verdict.personal || verdict.reason !== "privy-not-found")
+          cache.set(keyOf(item), verdict.personal);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(PERSONAL_CLASSIFY_CONCURRENCY, pending.length) },
+      worker,
+    ),
+  );
+  if (failure !== undefined) throw failure.error;
+  return verdicts;
+}
+
+/** The identity token's wallets that Privy reports as the user's own (`personalWalletsOnly`). */
+async function personalTokenWallets(
+  client: VerifyPrivyRequestOptions["client"],
+  cache: VerdictCache,
+  subject: string,
+  wallets: readonly PrivyVerifiedCantonWallet[],
+  request: Request,
+): Promise<PrivyVerifiedCantonWallet[]> {
+  const classifier = classifyingClient(client);
+  const verdicts = await personalVerdicts(
+    wallets,
+    cache,
+    (wallet) => verdictKey(subject, wallet),
+    (wallet) =>
+      classifyPrivyCantonWallet({
+        client: classifier,
+        userId: subject,
+        wallet,
+        signal: request.signal,
+      }),
+  );
+  return wallets.filter((_, index) => verdicts[index] === true);
+}
+
+/** The listed wallets that Privy reports as the user's own (`personalWalletsOnly`): only owners are fetched. */
+async function personalListedWallets(
+  client: VerifyPrivyRequestOptions["client"],
+  cache: VerdictCache,
+  subject: string,
+  listed: readonly ListedCantonWallet[],
+  request: Request,
+): Promise<PrivyVerifiedCantonWallet[]> {
+  const classifier = classifyingClient(client);
+  const verdicts = await personalVerdicts(
+    listed,
+    cache,
+    (entry) => verdictKey(subject, entry.wallet),
+    (entry) =>
+      classifyPrivyCantonWalletRecord(
+        classifier,
+        subject,
+        entry.wallet.address,
+        entry.record,
+        { signal: request.signal },
+      ),
+  );
+  return listed
+    .filter((_, index) => verdicts[index] === true)
+    .map((entry) => entry.wallet);
+}
+
+/** A listed wallet: what the identity carries, and Privy's record of it. */
+interface ListedCantonWallet {
+  readonly wallet: PrivyVerifiedCantonWallet;
+  readonly record: Wallet;
+}
+
 /** The user's unarchived `canton` wallets from Privy's listing, every page up to {@link MAX_LISTED_WALLETS}. */
 async function listedCantonWallets(
   client: VerifyPrivyRequestOptions["client"],
   userId: string,
   request: Request,
-): Promise<PrivyVerifiedCantonWallet[]> {
-  const wallets: PrivyVerifiedCantonWallet[] = [];
+): Promise<ListedCantonWallet[]> {
+  const wallets: ListedCantonWallet[] = [];
   let cursor: string | undefined;
   let read = 0;
   let pages = 0;
@@ -245,9 +492,10 @@ async function listedCantonWallets(
       ) {
         continue;
       }
-      wallets.push(
-        Object.freeze({ address: wallet.address, walletId: wallet.id }),
-      );
+      wallets.push({
+        wallet: Object.freeze({ address: wallet.address, walletId: wallet.id }),
+        record: wallet as unknown as Wallet,
+      });
     }
     const next: unknown = page.next_cursor;
     cursor = typeof next === "string" && next ? next : undefined;

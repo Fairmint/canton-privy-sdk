@@ -8,6 +8,11 @@ import { cantonPublicKeyFingerprint } from "../internal/keys.js";
 export interface PrivyLinkedCantonWallet {
   /** The wallet's Canton fingerprint (Privy's `canton` address). */
   readonly address: string;
+  /**
+   * Privy's wallet ID, when the identity names it: the linked account's `id`, or the `walletId` of
+   * `verifyPrivyRequest`'s `cantonWallets`. Absent when Privy left it out.
+   */
+  readonly walletId?: string;
   readonly raw: unknown;
 }
 
@@ -15,6 +20,13 @@ export interface PrivyLinkedCantonWallet {
 export interface FindPrivyIdentityLinkedCantonKeyOptions {
   readonly verifiedIdentity: unknown;
   readonly publicKeyDer: string;
+  /**
+   * Linked `canton` wallets that are not the user's own (an organization's key-quorum wallet the user is a member of,
+   * as the app's backend classified them; Canton fingerprints, compared exactly). Privy lists such a wallet among the
+   * user's linked accounts like the user's own embedded wallet, so a key at one of these addresses is taken as not
+   * linked. Defaults to none.
+   */
+  readonly excludedWalletAddresses?: readonly string[];
 }
 
 /**
@@ -27,6 +39,10 @@ export function findPrivyIdentityLinkedCantonKey(
   input: FindPrivyIdentityLinkedCantonKeyOptions,
 ): PrivyLinkedCantonWallet | null {
   const expectedAddress = cantonPublicKeyFingerprint(input.publicKeyDer);
+  if (
+    excludedAddresses(input.excludedWalletAddresses).includes(expectedAddress)
+  )
+    return null;
   // `verifyPrivyRequest`'s identity (`/privy-node`): its `cantonWallets` were read from verified Privy answers.
   const verified: unknown = isRecord(input.verifiedIdentity)
     ? input.verifiedIdentity.cantonWallets
@@ -34,7 +50,12 @@ export function findPrivyIdentityLinkedCantonKey(
   if (Array.isArray(verified)) {
     for (const wallet of verified as readonly unknown[]) {
       if (isRecord(wallet) && wallet.address === expectedAddress) {
-        return { address: expectedAddress, raw: wallet };
+        const walletId = readString(wallet, "walletId");
+        return {
+          address: expectedAddress,
+          ...(walletId !== null ? { walletId } : {}),
+          raw: wallet,
+        };
       }
     }
   }
@@ -55,7 +76,12 @@ export function findPrivyIdentityLinkedCantonKey(
       walletClientType === "privy" &&
       address === expectedAddress
     ) {
-      return { address, raw: account };
+      const walletId = readString(account, "id");
+      return {
+        address,
+        ...(walletId !== null ? { walletId } : {}),
+        raw: account,
+      };
     }
   }
   return null;
@@ -65,11 +91,15 @@ export function findPrivyIdentityLinkedCantonKey(
 export interface AssertPrivyIdentityLinkedCantonKeyOptions {
   readonly verifiedIdentity: unknown | null | undefined;
   readonly publicKeyDer: string;
+  /** As {@link FindPrivyIdentityLinkedCantonKeyOptions.excludedWalletAddresses}. */
+  readonly excludedWalletAddresses?: readonly string[];
 }
 
 /**
  * {@link findPrivyIdentityLinkedCantonKey}, or throws: `PRIVY_IDENTITY_REQUIRED` without an identity,
- * `PRIVY_LINKED_WALLET_REQUIRED` when no linked `canton` embedded wallet has the key's fingerprint.
+ * `PRIVY_LINKED_WALLET_REQUIRED` when no linked `canton` embedded wallet has the key's fingerprint
+ * (`safeContext.reason` `not-linked`), or when the key's wallet is one of `excludedWalletAddresses`
+ * (`safeContext.reason` `not-personal`: not the user's own).
  */
 export function assertPrivyIdentityLinkedCantonKey(
   input: AssertPrivyIdentityLinkedCantonKeyOptions,
@@ -81,18 +111,46 @@ export function assertPrivyIdentityLinkedCantonKey(
       "A verified Privy identity is required.",
     );
   }
+  const excluded = excludedAddresses(input.excludedWalletAddresses);
   const linked = findPrivyIdentityLinkedCantonKey({
     verifiedIdentity: input.verifiedIdentity,
     publicKeyDer: input.publicKeyDer,
   });
+  if (linked && excluded.includes(linked.address)) {
+    throw new CantonPrivyError(
+      "PRIVY_LINKED_WALLET_REQUIRED",
+      "identity",
+      "The submitted Ed25519 key is not the user's own Privy canton wallet.",
+      { safeContext: { reason: "not-personal" } },
+    );
+  }
   if (!linked) {
     throw new CantonPrivyError(
       "PRIVY_LINKED_WALLET_REQUIRED",
       "identity",
       "The submitted Ed25519 key is not a Privy canton wallet linked to the verified Privy identity.",
+      { safeContext: { reason: "not-linked" } },
     );
   }
   return linked;
+}
+
+/** `excludedWalletAddresses`, checked: anything but an array of strings is refused, never read as "none". */
+function excludedAddresses(
+  value: readonly string[] | undefined,
+): readonly string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    !(value as readonly unknown[]).every((entry) => typeof entry === "string")
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "excludedWalletAddresses must be an array of canton addresses.",
+    );
+  }
+  return value;
 }
 
 function readLinkedAccounts(identity: unknown): readonly unknown[] {
