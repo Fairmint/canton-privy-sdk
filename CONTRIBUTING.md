@@ -81,8 +81,9 @@ CANTON_LOCALNET_AUTH_MODE=shared-secret \
 CANTON_LOCALNET_COMPOSE_OVERRIDE="$PWD/.github/localnet/record-time.compose.yaml" \
   npx --yes @fairmint/canton-dev-tools@0.2.1 start
 npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
-# Splice applies the lowered tolerance through its reconciler; run the check only after it has.
-timeout 180 bash -c 'until docker logs splice 2>&1 | grep -q "Successfully reconciled DynamicSynchronizerParameters"; do sleep 5; done'
+# A fresh LocalNet is created with the lowered tolerance. One that ran before without the override (teardown keeps
+# its volumes) gets it from Splice's reconciler within a minute; there, wait for this line first:
+#   docker logs splice 2>&1 | grep "Successfully reconciled DynamicSynchronizerParameters"
 npm --prefix demo run localnet:record-time
 npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
 ```

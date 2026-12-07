@@ -376,14 +376,12 @@ jobs:
           npm install --package-lock=false
           npm --prefix demo install --package-lock=false
 
+      # A fresh LocalNet: Splice's SV creates the synchronizer with the override's tolerance, so there is nothing for its
+      # reconciler to change (or log). The check's v2-outside case fails if the tolerance is not in force.
       - name: Start LocalNet with the lowered tolerance
         run: |
           npx --yes @fairmint/canton-dev-tools@0.2.1 start
           npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
-
-      - name: Wait for Splice to apply the tolerance
-        # Splice's reconciler sets the synchronizer's parameters from its config within one 30-second poll.
-        run: timeout 180 bash -c 'until docker logs splice 2>&1 | grep -q "Successfully reconciled DynamicSynchronizerParameters"; do sleep 5; done'
 
       - name: Record-time check
         run: |
