@@ -126,7 +126,8 @@ export function createWallet<TWallet extends PrivyCantonBrowserWallet>(
         settled();
         if (!current()) return;
         const address = readWalletAddress(created);
-        if (address !== null) {
+        // A wallet the app excluded meanwhile (an organization's) is not this login's own: it holds off no create.
+        if (address !== null && !session.hook?.excluded.has(address)) {
           session.createdWallet = address;
           recordOwnWallet(session, address);
         }
@@ -153,7 +154,7 @@ export function createWallet<TWallet extends PrivyCantonBrowserWallet>(
     }
     scope.check();
     const address = readWalletAddress(created);
-    if (address !== null) {
+    if (address !== null && !session.hook?.excluded.has(address)) {
       session.pendingCreatedAddress = address;
       session.createdWallet = address;
       recordOwnWallet(session, address);

@@ -212,6 +212,16 @@ export function createServerRpc<TCaller>(
     cause: unknown,
   ): Refusal | undefined => {
     if (!(cause instanceof CantonPrivyError)) return undefined;
+    // Privy's own `Retry-After` (a 429, or a 5xx that sent one), forwarded as the delay and the header.
+    const retryAfterMs = cause.retryAfterMs;
+    const retryAfter =
+      retryAfterMs !== undefined
+        ? {
+            headers: {
+              "retry-after": String(Math.ceil(retryAfterMs / 1_000)),
+            },
+          }
+        : {};
     if (cause.code === "PRIVY_UNAVAILABLE") {
       return refuse(
         context,
@@ -220,12 +230,16 @@ export function createServerRpc<TCaller>(
         "Privy is unavailable; try again.",
         {
           cause,
-          data: { category: "unavailable", backendCode: "PRIVY_UNAVAILABLE" },
+          data: {
+            category: "unavailable",
+            backendCode: "PRIVY_UNAVAILABLE",
+            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          },
+          ...retryAfter,
         },
       );
     }
     if (cause.code === "PRIVY_RATE_LIMITED") {
-      const retryAfterMs = cause.retryAfterMs;
       return refuse(
         context,
         503,
@@ -238,13 +252,7 @@ export function createServerRpc<TCaller>(
             backendCode: "PRIVY_RATE_LIMITED",
             ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
           },
-          ...(retryAfterMs !== undefined
-            ? {
-                headers: {
-                  "retry-after": String(Math.ceil(retryAfterMs / 1_000)),
-                },
-              }
-            : {}),
+          ...retryAfter,
         },
       );
     }

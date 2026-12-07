@@ -391,9 +391,17 @@ describe("createCantonPrivyServer request pipeline", () => {
       "identity",
       "Privy answered nonsense.",
     );
+    // A Privy 503 that sent `Retry-After: 30`.
+    const backingOff = new CantonPrivyError(
+      "PRIVY_UNAVAILABLE",
+      "identity",
+      "Privy is down for maintenance.",
+      { retryable: true, retryAfterMs: 30_000 },
+    );
     const { server, key, events } = await setup({
       authenticate: async (request) => {
         const token = request.headers.get("authorization");
+        if (token === "Bearer backoff") throw backingOff;
         if (token === "Bearer down") throw unavailable;
         if (token === "Bearer busy") throw limited;
         throw other;
@@ -403,6 +411,7 @@ describe("createCantonPrivyServer request pipeline", () => {
       post(ledgerEndBody(key), { token: "down" }),
     );
     expect(down.status).toBe(503);
+    expect(down.headers.get("retry-after")).toBeNull();
     expect(await bodyOf(down)).toEqual({
       error: {
         code: -32603,
@@ -433,7 +442,25 @@ describe("createCantonPrivyServer request pipeline", () => {
     });
     const bad = await server.handle(post(ledgerEndBody(key), { token: "bad" }));
     expect(bad.status).toBe(401);
-    expect(events.map((event) => event.status)).toEqual([503, 503, 401]);
+    // Privy's own backoff on an outage is forwarded, as for a rate limit.
+    const backoff = await server.handle(
+      post(ledgerEndBody(key), { token: "backoff" }),
+    );
+    expect(backoff.status).toBe(503);
+    expect(backoff.headers.get("retry-after")).toBe("30");
+    expect(await bodyOf(backoff)).toEqual({
+      error: {
+        code: -32603,
+        message: "Privy is unavailable; try again.",
+        data: {
+          category: "unavailable",
+          backendCode: "PRIVY_UNAVAILABLE",
+          retryAfterMs: 30_000,
+          submitted: false,
+        },
+      },
+    });
+    expect(events.map((event) => event.status)).toEqual([503, 503, 401, 503]);
     expect(events[0]?.cause).toBe(unavailable);
     expect(events[1]?.cause).toBe(limited);
   });

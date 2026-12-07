@@ -98,8 +98,9 @@ export function logOut<TWallet extends PrivyCantonBrowserWallet>(
 export function autoSelect<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
 ): void {
-  if (!session.hook || !session.hook.walletsReady || holdingSelection(session))
-    return;
+  if (!session.hook) return;
+  dropExcluded(session, session.hook.excluded);
+  if (!session.hook.walletsReady || holdingSelection(session)) return;
   // A current create step selects its own wallet: re-selecting a listed one now would supersede it. Once the step
   // was superseded (a logout, another user, a wallet change), or ends, `autoSelect` runs as usual.
   if (session.createStep !== null && !session.createStep.aborted) return;
@@ -114,8 +115,7 @@ export function autoSelect<TWallet extends PrivyCantonBrowserWallet>(
   }
   if (
     session.pendingCreatedAddress !== null &&
-    session.selectedAddress === session.pendingCreatedAddress &&
-    !session.hook.excluded.has(session.pendingCreatedAddress)
+    session.selectedAddress === session.pendingCreatedAddress
   ) {
     return;
   }
@@ -143,6 +143,28 @@ export function autoSelect<TWallet extends PrivyCantonBrowserWallet>(
         isCantonEmbeddedWallet(wallet) && walletKey(session, wallet) !== null,
     )?.address ?? null;
   if (next !== session.selectedAddress) selectWallet(session, next);
+}
+
+/**
+ * Forgets every hold on a wallet `excludedWalletAddresses` now names (an organization's): its selection (aborting the
+ * wallet scope, so a step in flight for it, such as a party creation waiting for the user's confirmation, never signs
+ * with it), its pending-create selection and this login's created-wallet hold (so `createWallet()` is offered again).
+ * Runs before every other rule, whether or not Privy's list is ready and while a create step runs.
+ */
+function dropExcluded<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+  excluded: ReadonlySet<string>,
+): void {
+  if (excluded.size === 0) return;
+  if (session.createdWallet !== null && excluded.has(session.createdWallet))
+    session.createdWallet = null;
+  if (
+    session.pendingCreatedAddress !== null &&
+    excluded.has(session.pendingCreatedAddress)
+  )
+    session.pendingCreatedAddress = null;
+  if (session.selectedAddress !== null && excluded.has(session.selectedAddress))
+    selectWallet(session, null);
 }
 
 /** Whether another owner (an earlier login) has a recorded wallet: the page's first login is unchanged. */

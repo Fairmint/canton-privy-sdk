@@ -302,6 +302,67 @@ describe("classifyPrivyCantonWallet", () => {
     expect(several.list).toHaveBeenCalledTimes(1);
   });
 
+  it("follows the lookup by address past an empty page that still names a further one", async () => {
+    const key = await createEd25519Key("own");
+    const wallet = walletOf(key);
+    // One match, an empty page with a cursor, then a second match: several, never the user's own.
+    const gap = fakePrivy([wallet]);
+    gap.list
+      .mockResolvedValueOnce({ data: [wallet], next_cursor: "page-2" })
+      .mockResolvedValueOnce({ data: [], next_cursor: "page-3" })
+      .mockResolvedValueOnce({
+        data: [{ ...wallet, id: "wallet-twin" }],
+        next_cursor: null,
+      });
+    await expect(
+      classifyPrivyCantonWallet({
+        client: gap.client,
+        userId: USER,
+        wallet: { address: key.address },
+      }),
+    ).resolves.toEqual({ personal: false, reason: "privy-not-found" });
+    expect(gap.list).toHaveBeenCalledTimes(3);
+    expect(gap.list).toHaveBeenLastCalledWith(
+      {
+        address: key.address,
+        chain_type: "canton",
+        include_archived: true,
+        cursor: "page-3",
+      },
+      {},
+    );
+    // The match only on a later page, after an empty one: still the one wallet.
+    const late = fakePrivy([wallet]);
+    late.list
+      .mockResolvedValueOnce({ data: [], next_cursor: "page-2" })
+      .mockResolvedValueOnce({ data: [wallet], next_cursor: null });
+    await expect(
+      classifyPrivyCantonWallet({
+        client: late.client,
+        userId: USER,
+        wallet: { address: key.address },
+      }),
+    ).resolves.toEqual({ personal: true, walletId: wallet.id });
+    // A listing that never stops paging fails closed: a failure, never personal.
+    const endless = fakePrivy([wallet]);
+    let page = 0;
+    endless.list.mockImplementation(async () => {
+      page += 1;
+      return {
+        data: page === 1 ? [wallet] : [],
+        next_cursor: `page-${page + 1}`,
+      };
+    });
+    await expect(
+      classifyPrivyCantonWallet({
+        client: endless.client,
+        userId: USER,
+        wallet: { address: key.address },
+      }),
+    ).rejects.toMatchObject({ code: "PRIVY_INVALID_RESPONSE" });
+    expect(endless.list).toHaveBeenCalledTimes(10);
+  });
+
   it("throws Privy's failures, never answering them as not the user's own", async () => {
     const key = await createEd25519Key("own");
     const wallet = walletOf(key);

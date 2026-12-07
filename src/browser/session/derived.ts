@@ -133,15 +133,20 @@ export function resolveHookState<TWallet extends PrivyCantonBrowserWallet>(
   let wallets = state.wallets;
   if (wallets !== undefined && excluded.size > 0) {
     const kept = wallets.filter((wallet) => !excluded.has(wallet.address));
-    if (kept.length !== wallets.length) wallets = Object.freeze(kept);
+    if (kept.length !== wallets.length) {
+      // The same array while its wallets are the same objects, as for the default list: an identical update with an
+      // excluded wallet in the app's list never republishes.
+      wallets = sameWallets(session.filteredWallets, kept)
+        ? session.filteredWallets
+        : Object.freeze(kept);
+      session.filteredWallets = wallets;
+    }
   }
   if (wallets === undefined) {
     const derived = linkedCantonWallets(user) as readonly TWallet[];
-    wallets =
-      session.derivedWallets.length === derived.length &&
-      derived.every((wallet, index) => wallet === session.derivedWallets[index])
-        ? session.derivedWallets
-        : Object.freeze([...derived]);
+    wallets = sameWallets(session.derivedWallets, derived)
+      ? session.derivedWallets
+      : Object.freeze([...derived]);
     session.derivedWallets = wallets;
   }
   return {
@@ -159,6 +164,17 @@ export function resolveHookState<TWallet extends PrivyCantonBrowserWallet>(
     walletsReady: state.walletsReady ?? state.ready,
     excluded,
   };
+}
+
+/** Whether two lists hold the same wallet objects in the same order. */
+function sameWallets<TWallet>(
+  previous: readonly TWallet[],
+  next: readonly TWallet[],
+): boolean {
+  return (
+    previous.length === next.length &&
+    next.every((wallet, index) => wallet === previous[index])
+  );
 }
 
 /** `user` without its excluded linked wallets: the same object while the user and the excluded list are unchanged. */

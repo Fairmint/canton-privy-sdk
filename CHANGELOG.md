@@ -13,7 +13,11 @@ unchanged.
 - **`excludedWalletAddresses`** on the session's hook state (`update()`), `userWallet` and
   `findPrivyIdentityLinkedCantonKey` / `assertPrivyIdentityLinkedCantonKey`: the linked wallets the app's backend
   says are not the user's own. The session never lists, selects, signs with or records them, and they never hold off
-  a create; a selected wallet a later `update()` excludes is deselected and its provider dropped. `userWallet` never
+  a create; a selected wallet a later `update()` excludes is deselected and its provider dropped, at once, even while
+  Privy's list is loading or a create step runs (a step in flight for it, such as a party creation waiting for the
+  user's confirmation, is superseded and never signs), and a wallet this login created that is later excluded (or
+  whose create finishes after it was) no longer holds off a create. An identical update whose app-passed list holds
+  an excluded wallet keeps the same snapshot. `userWallet` never
   picks one (`address` naming one throws `NO_CANTON_WALLET`); the server checks take one as not linked
   (`PRIVY_LINKED_WALLET_REQUIRED`, "not the user's own Privy canton wallet"). An excluded list that is not an array of
   strings is refused (`INVALID_SIGNING_REQUEST`). The server checks' error carries `safeContext.reason`:
@@ -34,9 +38,12 @@ unchanged.
   minute per user and wallet.
 - **`createCantonPrivyServer` answers 503 when `authenticate` could not ask Privy**: a `CantonPrivyError` with code
   `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED` (as `verifyPrivyRequest` throws) is answered 503 with category
-  `unavailable` or `rate-limited` (`retry-after` when the error has `retryAfterMs`), no longer 401, so a client does
+  `unavailable` or `rate-limited` (both with `retryAfterMs` and `retry-after` when the error has `retryAfterMs`, as
+  for a Privy 5xx that sent `Retry-After`), no longer 401, so a client does
   not take a Privy outage for a signed-out user. Any other throw is still 401.
-- The address lookup of `classifyPrivyCantonWallet` reads a further page when Privy returns one match and a cursor.
+- The address lookup of `classifyPrivyCantonWallet` reads every further page (empty ones included) until the cursor
+  runs out or a second match turns up; a listing still paging after 10 pages throws `PRIVY_INVALID_RESPONSE`, never
+  "the user's own".
 - README: a warning that a user's linked `canton` wallets include organization wallets.
 
 ### Fixed: key approvals counted with the PEM public keys Privy returns

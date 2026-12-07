@@ -210,19 +210,36 @@ async function readWallet(
     chain_type: "canton" as const,
     include_archived: true as const,
   };
-  const first = await readAddressPage(client, query, requestOptions);
-  if (first.data.length !== 1) return null;
-  // One match on the first page. A cursor may still name a further page: read it, and a further match means several.
-  if (first.cursor !== undefined) {
-    const second = await readAddressPage(
+  // Every page is read until the cursor runs out or a second match turns up (several wallets: none is the one). A
+  // page may be empty and still name a further one, so an empty page never ends the lookup early. Bounded: a listing
+  // still paging after MAX_ADDRESS_PAGES pages fails the classification (never taken as one wallet).
+  let found: Wallet | null = null;
+  let cursor: string | undefined;
+  for (let pages = 0; pages < MAX_ADDRESS_PAGES; pages += 1) {
+    const page = await readAddressPage(
       client,
-      { ...query, cursor: first.cursor },
+      cursor === undefined ? query : { ...query, cursor },
       requestOptions,
     );
-    if (second.data.length > 0) return null;
+    for (const wallet of page.data) {
+      if (found !== null) return null;
+      found = wallet;
+    }
+    if (page.cursor === undefined) return found;
+    cursor = page.cursor;
   }
-  return first.data[0] ?? null;
+  throw new CantonPrivyError(
+    "PRIVY_INVALID_RESPONSE",
+    "identity",
+    `Privy's wallet listing by address still had more pages after ${MAX_ADDRESS_PAGES}.`,
+  );
 }
+
+/**
+ * How many pages the lookup by address reads at most. An address names one wallet: a listing with one match that
+ * keeps paging past this is not trusted as one.
+ */
+const MAX_ADDRESS_PAGES = 10;
 
 /** One page of the lookup by address: its wallets and the next page's cursor (undefined when none). */
 async function readAddressPage(
