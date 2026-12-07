@@ -11,6 +11,6 @@
     "ledgerUserId": "5",
     "synchronizerId": null,
     "cntnIssuerParty": "on-chain-transfer-agent-devnet::1220ea70ea2cbfe6be431f34c7323e249c624a02fb2209d2b73fabd7eea1fe84df34",
-    "cntnRegistryUrl": null
+    "cntnRegistryUrl": "https://api.utilities.digitalasset-dev.com"
   }
 }

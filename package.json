@@ -72,6 +72,7 @@
     "fixtures:token-standard": "node scripts/generate-token-standard-fixtures.mjs",
     "live:privy-user": "npm run build && node scripts/live-privy-user-checks.mjs",
     "live:devnet-record-time": "npm run build && node --experimental-strip-types scripts/live-devnet-record-time.ts",
+    "live:devnet-raw-key": "node --experimental-strip-types scripts/live-devnet-raw-key.ts",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
     "pack:check": "npm pack --dry-run --json",
