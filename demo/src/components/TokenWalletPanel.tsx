@@ -203,11 +203,19 @@ export function TokenWalletPanel({
                 void run(
                   "Refresh",
                   async () => {
-                    const loaded = await wallet!.load();
-                    setState(loaded);
-                    // A wallet whose first load failed shows its controls again.
-                    setLoadError(null);
-                    return loaded;
+                    try {
+                      const loaded = await wallet!.load();
+                      setState(loaded);
+                      // A wallet whose first load failed shows its controls again.
+                      setLoadError(null);
+                      return loaded;
+                    } catch (cause) {
+                      // While only the load failure shows, it says why this retry failed.
+                      setLoadError((shown) =>
+                        shown === null ? null : describeError(cause),
+                      );
+                      throw cause;
+                    }
                   },
                   (loaded) => `${String(loaded.holdings)} holdings`,
                 )

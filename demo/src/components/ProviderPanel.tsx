@@ -131,9 +131,15 @@ export function ProviderPanel({
           title="CIP-0103 provider"
         />
         {!provider ? (
-          <Text c="dimmed" size="sm">
-            Connecting…
-          </Text>
+          error ? (
+            <Text c="red" role="alert" size="sm">
+              Could not connect: {error}
+            </Text>
+          ) : (
+            <Text c="dimmed" size="sm">
+              Connecting…
+            </Text>
+          )
         ) : (
           <>
             <Group gap="xs">

@@ -55,11 +55,11 @@ export function PartyCard({
   useEffect(close, [close, party?.partyId]);
   // The sign-in button says what to do when signed out: no status line under it.
   const shownStatus = account && !account.signedIn ? null : status;
-  // A refused hint: say how to fix it rather than the backend's refusal.
-  const shownError =
+  // After a failure, a hint that breaks the rule also says how to fix it.
+  const hintProblem =
     error && !new RegExp(`^${HINT_PATTERN}$`, "u").test(hint.trim())
       ? "Use 2 to 32 lowercase letters, digits or hyphens, starting with a letter."
-      : error;
+      : null;
   return (
     <Card padding="lg" withBorder>
       <Stack>
@@ -99,6 +99,7 @@ export function PartyCard({
               <TextInput
                 autoComplete="off"
                 disabled={busy}
+                error={hintProblem}
                 label="Party hint"
                 maxLength={32}
                 onChange={(event) => onHint(event.currentTarget.value)}
@@ -126,9 +127,9 @@ export function PartyCard({
             </Group>
           </form>
         ) : null}
-        {shownError ? (
+        {error ? (
           <Text c="red" role="alert" size="sm">
-            {shownError}
+            {error}
           </Text>
         ) : null}
       </Stack>

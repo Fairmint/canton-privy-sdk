@@ -206,9 +206,12 @@ export function App({
           partyId: browserPartyId,
           provider,
         });
+        // A connection that succeeds after one that failed clears that failure.
+        setError((current) => (current?.place === "provider" ? null : current));
       },
+      // Shown in the provider card: the page itself started.
       (cause: unknown) => {
-        if (live) fail("page", cause);
+        if (live) fail("provider", cause);
       },
     );
     return () => {
