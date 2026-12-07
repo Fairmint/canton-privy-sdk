@@ -34,14 +34,20 @@ const LEDGER_END = { requestMethod: "get", resource: "/v2/state/ledger-end" };
  */
 export function ProviderPanel({
   busy,
+  connectError,
   error,
+  onReconnect,
   partyId,
   provider,
   run,
 }: {
   readonly busy: boolean;
+  /** The provider could not connect: why. */
+  readonly connectError: string | null;
   /** This card's last call failed: why. */
   readonly error: string | null;
+  /** Connects again after a failed connection. */
+  readonly onReconnect: () => void;
   readonly partyId: string | null;
   readonly provider: Cip103Provider | null;
   readonly run: RunAction;
@@ -131,10 +137,15 @@ export function ProviderPanel({
           title="CIP-0103 provider"
         />
         {!provider ? (
-          error ? (
-            <Text c="red" role="alert" size="sm">
-              Could not connect: {error}
-            </Text>
+          connectError ? (
+            <Group gap="xs">
+              <Text c="red" role="alert" size="sm">
+                Could not connect: {connectError}
+              </Text>
+              <Button onClick={onReconnect} size="xs" variant="default">
+                Try again
+              </Button>
+            </Group>
           ) : (
             <Text c="dimmed" size="sm">
               Connecting…

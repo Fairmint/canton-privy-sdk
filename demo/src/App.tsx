@@ -155,6 +155,10 @@ export function App({
   const [generation, setGeneration] = useState(backend.generation);
   const [connection, setConnection] = useState<Connection | null>(null);
   const [sdk, setSdk] = useSdkChoice();
+  // Why the provider could not connect (kept apart from the cards' errors, which other actions clear), and a
+  // counter that Try again bumps to connect again.
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectAttempt, setConnectAttempt] = useState(0);
   const [drawerOpened, drawer] = useDisclosure(false);
 
   const refreshState = useCallback(async () => {
@@ -190,6 +194,7 @@ export function App({
   // The CIP-0103 provider, rebuilt for each party, key and reset.
   useEffect(() => {
     setConnection(null);
+    setConnectError(null);
     const userWallet = wallet.wallet;
     if (!userWallet || !browserPartyId) return;
     let live = true;
@@ -206,18 +211,16 @@ export function App({
           partyId: browserPartyId,
           provider,
         });
-        // A connection that succeeds after one that failed clears that failure.
-        setError((current) => (current?.place === "provider" ? null : current));
       },
       // Shown in the provider card: the page itself started.
       (cause: unknown) => {
-        if (live) fail("provider", cause);
+        if (live) setConnectError(describeError(cause));
       },
     );
     return () => {
       live = false;
     };
-  }, [backend, browserPartyId, generation, wallet.wallet]);
+  }, [backend, browserPartyId, connectAttempt, generation, wallet.wallet]);
 
   /**
    * Runs one action of a card: busy while it runs, its outcome in the activity list, a failure shown in that card, the
@@ -534,7 +537,9 @@ export function App({
                       />
                       <ProviderPanel
                         busy={busy}
+                        connectError={connectError}
                         error={errorIn("provider")}
+                        onReconnect={() => setConnectAttempt((n) => n + 1)}
                         partyId={connection?.partyId ?? null}
                         provider={connection?.provider ?? null}
                         run={runProvider}
