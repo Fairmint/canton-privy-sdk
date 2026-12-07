@@ -23,6 +23,8 @@
     "@canton-network/wallet-sdk": "1.7.0",
     "@fairmint/canton-node-sdk": "0.0.308",
     "@fairmint/canton-protocol": "0.4.0",
+    "@mantine/core": "9.8.1",
+    "@mantine/hooks": "9.8.1",
     "@privy-io/react-auth": "3.52.1",
     "decimal.js": "10.6.0",
     "react": "19.3.1",

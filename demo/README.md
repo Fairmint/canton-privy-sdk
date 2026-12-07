@@ -10,8 +10,8 @@ registry and the app backend run in memory and contact no Canton network. Privy 
 
 Keys and ledger state live in memory and clear on reload. A live Privy wallet is the user's own and stays.
 
-Hosted at <https://privy.canton.fairmint.com>. The header links switch between the two modes when the build has a
-Privy app ID.
+Hosted at <https://privy.canton.fairmint.com>. When the build has a Privy app ID, the balloon next to the header's
+"Simulated" badge links to the other mode.
 
 ## Run it locally
 
@@ -81,11 +81,16 @@ alone: anyone can sign in to it from the hosted page, and its users' `canton` wa
 ## What the page shows
 
 - A user wallet: sign in, create a party, connect a CIP-0103 provider, submit a command through the
-  approval dialog. The "integrator code" panel shows the 1.0 API behind it.
+  approval dialog. The Code tab shows the 1.0 API behind it.
 - A token wallet over that provider, built with the SDK you pick (below): mint offers, a transfer
   offer to alice and its withdrawal, incoming offers, and a wallet ownership proof. The registrar and
   alice are simulated; their faucet buttons act outside CIP-0103.
 - A managed (server) wallet and a local note, on the local server only.
+- The status button (top right) opens the activity: recent results, the signer, the simulated
+  ledger's contents, and Reset.
+
+The page is built with [Mantine](https://mantine.dev) components and their defaults, with no custom CSS: the
+presentation is in [`src/components/`](src/components), the logic in the `src/*.ts` files and `integrations/`.
 
 ## Two SDK paths
 
