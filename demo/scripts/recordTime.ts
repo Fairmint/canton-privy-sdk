@@ -56,9 +56,13 @@ function text(
   return raw === undefined || raw === "" ? fallback : raw;
 }
 
-/** The V3/V4 cases: a 90-second lifetime approved at 60 s, and a 60-second one approved at 75 s. */
+/**
+ * The V3/V4 cases: a 90-second lifetime approved at 60 s, and a 60-second one approved at 75 s through a server whose
+ * clock lags 120 s. The lag keeps the SDK's own expiry (which starts before the prepare) open however slow the prepare
+ * and the approval's ledger reads are, up to 105 s together, and stays inside the SDK's 5-minute clock-skew allowance.
+ */
 const LATE_SCHEME_BEFORE = { ttlS: 90, approveAfterS: 60 } as const;
-const LATE_SCHEME_AFTER = { ttlS: 60, approveAfterS: 75, lagS: 60 } as const;
+const LATE_SCHEME_AFTER = { ttlS: 60, approveAfterS: 75, lagS: 120 } as const;
 
 /**
  * Reads the settings, with LocalNet's defaults, and refuses a set whose cases would not test what they say: every

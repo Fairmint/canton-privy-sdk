@@ -11,7 +11,7 @@
  *   v2-inside    V2, Bob approves INSIDE_S after the proposal (inside the tolerance)   -> executed
  *   v2-outside   V2, Bob approves OUTSIDE_S after it; the SDK's own expiry is later     -> PREPARATION_TIME_OUT_OF_BOUND
  *   v3/v4-before V3 or V4, 90 s lifetime, Bob approves at 60 s                          -> executed
- *   v3/v4-after  V3 or V4, 60 s lifetime, Bob approves at 75 s through a server whose clock lags 60 s, so the SDK still
+ *   v3/v4-after  V3 or V4, 60 s lifetime, Bob approves at 75 s through a server whose clock lags 120 s, so the SDK still
  *                thinks the proposal is open: the ledger checks the signed maxRecordTime -> MAX_RECORD_TIME_EXCEEDED
  *
  * No Privy and no secrets: the wallet is the playground's in-memory Privy (real Ed25519 keys, signed in process), and
