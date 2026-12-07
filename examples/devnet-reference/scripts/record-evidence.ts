@@ -1,5 +1,5 @@
 /**
- * Records the DevNet evidence: reads the steps' update ids from the page's log (its `EVIDENCE {...}` lines, saved with
+ * Records evidence of a run against your participant (DevNet or LocalNet): reads the steps' update ids from the page's log (its `EVIDENCE {...}` lines, saved with
  * "Download the log") or from arguments, confirms each on the ledger through the row's own wiring (and on Scan where the
  * update is public), and writes evidence.json with one row per step: `{ step, walletKind, updateId, wiring, ... }`.
  * A party step's update id is the topology update that hosted the party on the participant: the page logs none (the

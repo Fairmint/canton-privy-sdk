@@ -172,7 +172,7 @@ the registry on the server.
 
 The ledger does not record a submission's disclosed-contract list, but each token-standard choice records the choice
 context it was given, and the registry discloses the contracts that context names. The templates behind every choice
-context on DevNet, read through Canton Ops:
+context on DevNet, read from DevNet ledger updates:
 
 - **DA Utility Registry** (mint-offer accept, burn request, transfers through the allocation factory or the receiver's
   preapproval, transfer-offer accept): only `InstrumentConfiguration`, `Credential` and `TransferRule`, all in
@@ -180,7 +180,7 @@ context on DevNet, read through Canton Ops:
   template such as `FeaturedAppRight`.
 - **Canton Coin** (external-party transfers and transfer-instruction accepts): `AmuletRules` and `TransferPreapproval`,
   plus context entries named `open-round`, `external-party-config-state` and `featured-app-right`, whose templates
-  Canton Ops cannot resolve, as it does not ingest those contracts. Their names match `OpenMiningRound`,
+  were not resolved. Their names match `OpenMiningRound`,
   `ExternalPartyConfigState` and `FeaturedAppRight`, all in `AMULET_REGISTRY_DISCLOSURES`.
 - The factory or offer contract a choice runs on (`AllocationFactory`, `TransferPreapproval`, `ExternalPartyAmuletRules`)
   and holdings the party cannot see are disclosed outside the choice context, so this check cannot confirm them; the

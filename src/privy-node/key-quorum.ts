@@ -17,7 +17,7 @@ import {
   readKeyQuorum,
 } from "./records.js";
 
-/** The longest key quorum display name Privy accepted (apiv2's organizations, DevNet). */
+/** The longest key quorum display name Privy accepted (seen live). */
 export const MAX_KEY_QUORUM_DISPLAY_NAME = 50;
 
 /** The most members one quorum takes here (users and keys together). */

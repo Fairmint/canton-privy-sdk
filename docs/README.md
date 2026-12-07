@@ -39,7 +39,6 @@ These pages are the package's public documentation. They replace the old project
 | Page                                                    | What it covers                                                          |
 | ------------------------------------------------------- | ----------------------------------------------------------------------- |
 | [Versioning](versioning.md)                             | Semver rules, the Privy-break rule, the support window, who to contact. |
-| [DevNet evidence](devnet-evidence.md)                   | Ledger update IDs from live DevNet runs, with the wallet kind of each.  |
 | [Differences from the grant](differences-from-grant.md) | Where 1.0 differs from the Canton Dev Fund proposal, and why.           |
 | [Security policy](../SECURITY.md)                       | How to report a vulnerability.                                          |
 | [Contributing](../CONTRIBUTING.md)                      | Setup, checks and rules for a change.                                   |
@@ -60,4 +59,6 @@ against the built package. `conformance-python` is a Python server: the CI confo
 | [`conformance-python`](../examples/conformance-python/)             | A Python server written from the wire spec alone, which passes the runner. |
 
 The [playground](../demo/) is a simulation. It runs the SDK's real backend over an in-memory participant and a stand-in
-Privy wallet. It is not evidence of a live integration; [DevNet evidence](devnet-evidence.md) is.
+Privy wallet. It is not evidence of a live integration: the reference backend's LocalNet smoke
+([`devnet-reference`](../examples/devnet-reference/)) runs against a real participant, and the
+[live checks](../CONTRIBUTING.md#live-checks) run against Privy.

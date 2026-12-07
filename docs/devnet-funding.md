@@ -1,7 +1,7 @@
 # DevNet funding
 
 A user's external party needs Canton Coin (CC) to send, and the validator hosting it needs traffic to submit its
-transactions. This page lists the DevNet sources this repository uses, and marks what it has not verified.
+transactions. This page lists the DevNet sources an integrator can use, and marks what it has not verified.
 
 On MainNet none of this applies: there is no tap, and CC comes from a real transfer. Never reuse DevNet keys there.
 
@@ -48,8 +48,7 @@ Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet
 4. The tap names the template by package name (`#splice-amulet:...`), not by the package ID Scan answers, because the
    policy matches package-name references only. The participant resolves it to the vetted version.
 
-Status: built and typechecked against wallet-sdk 1.7.0; the DevNet run is pending (no DevNet evidence yet). On
-LocalNet, `npm run smoke:localnet` (the opt-in `devnet-reference-localnet` CI job) builds this tap and submits it through
+Status: built and typechecked against wallet-sdk 1.7.0. On LocalNet, `npm run smoke:localnet` (the opt-in `devnet-reference-localnet` CI job) builds this tap and submits it through
 the server's `prepare` and `execute` on both wirings, signed by a local key instead of a Privy wallet. It passed on
 both wirings on LocalNet (CI run 46712740124, 1 December 2026).
 

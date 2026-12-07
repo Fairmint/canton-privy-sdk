@@ -24,8 +24,8 @@
  *   window-open      With `window-approve` a day later: does an intent approved near the end of its 24-hour window
  *   window-approve   still execute at Privy? Open: prints the intent ID and its deadline. Approve (pass the ID as
  *                    `--intent <id>`), between 23 and 24 hours later: authorizes it and checks the signature. The Canton
- *                    side (a prepared transaction executed ~24 hours after it was prepared) is apiv2's live check 8
- *                    (`live-checks/record-time-tolerance`); it needs a ledger, which this script does not drive.
+ *                    side (a prepared transaction executed near the end of the record-time tolerance) is a LocalNet
+ *                    check (CONTRIBUTING.md, Live checks); it needs a ledger, which this script does not drive.
  *
  * Regression checks of facts answered on 30 November 2026 (live facts 3 to 7):
  *   policy-enforced  A canton wallet whose Privy policy allows nothing yet: raw sign refused with 400

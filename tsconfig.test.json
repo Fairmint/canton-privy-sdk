@@ -2,12 +2,7 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
-    // The live DevNet scripts run under Node's type stripping, which needs the `.ts` extension in their own imports.
-    "allowImportingTsExtensions": true,
     "rootDir": ".",
-    // scripts/live-devnet-record-time.ts imports the built package (../dist/*.js): rootDirs resolves those imports to
-    // src/*.ts, so it typechecks against the source without a build.
-    "rootDirs": ["./src", "./dist"],
     // The organization-approvals example imports the published entry point; its tests run it against src.
     "paths": {
       "@fairmint/canton-privy-sdk": ["./src/index.ts"],
@@ -19,7 +14,6 @@
     "src/**/*.ts",
     "test/**/*.ts",
     "examples/daml/**/*.ts",
-    "scripts/live-devnet-*.ts",
     "vitest.config.ts"
   ]
 }

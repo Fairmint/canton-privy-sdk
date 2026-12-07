@@ -114,7 +114,7 @@ names a finer SDK code (`MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_M
 
 ## Privy failures
 
-Checked live on DevNet on 30 November 2026:
+Checked live against Privy on 30 November 2026:
 
 - `PRIVY_POLICY_DENIED`: Privy's policy refused. A synchronous raw sign answered HTTP 400, or an intent ended `failed`
   with `action_result.status_code` 400. A provider rejects with `-32000`, `data.backendCode: "PRIVY_POLICY_DENIED"`

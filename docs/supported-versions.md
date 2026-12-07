@@ -55,7 +55,7 @@ All Privy packages are optional peer dependencies. Install only the ones your en
 | `@noble/curves`        | `>=1.9.7 <2`       | 1.9.7              | `/expo` (`installCantonPrivyExpoCrypto`) | Ed25519 verify where React Native has no WebCrypto (canton-protocol 0.2.1 still verifies with `crypto.subtle`). `@privy-io/expo` 0.80 already depends on this range. |
 
 The wallets must be Privy `canton` embedded wallets (chain type `canton`). The SDK refuses a wallet of another chain
-type or wallet client. Privy's limits the SDK stays inside are in [wire-spec.md](wire-spec.md#verified-on-devnet)
+type or wallet client. Privy's limits the SDK stays inside are in [wire-spec.md](wire-spec.md#verified-against-privy)
 and [privy-setup.md](privy-setup.md): intent expiry at most 72 hours, a policy rule name at most 50 characters.
 
 The SDK does not use the legacy `@privy-io/server-auth` package.

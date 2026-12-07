@@ -597,12 +597,6 @@ export function App({
             An example app for canton-privy-sdk.
           </Text>
           <Group gap="md" justify="center">
-            <Anchor
-              href={`${REPO_URL}/blob/main/docs/devnet-evidence.md`}
-              size="xs"
-            >
-              DevNet evidence
-            </Anchor>
             <Anchor href={`${REPO_URL}/tree/main/demo#readme`} size="xs">
               Run locally
             </Anchor>

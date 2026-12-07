@@ -52,44 +52,56 @@ Run the checks that match your change. CI runs all of them.
   (`@fairmint/canton-node-sdk`, `@privy-io/*`) are imported only by the entries that need them.
 - **Strict TypeScript.** No `any`. Avoid `unknown` unless the value really is unknown at that point.
 - **Tests do not call the network.** Use the fakes in `test/support`. Never put real party IDs, keys, tokens or
-  amounts in a test, a fixture or a doc. The one exception: `test/live/config.json` names Fairmint's public DevNet
-  issuer party and DevNet endpoints, by owner decision (3 December 2026). Nothing from MainNet goes in it.
+  amounts in a test, a fixture or a doc.
+- **No real Canton network in CI or the playground.** The playground simulates Canton, and this repository's checks
+  run Canton on LocalNet; none of them, and no configuration here, reaches DevNet, TestNet or MainNet (owner decision,
+  7 December 2026). DevNet and MainNet appear only as networks an integrator points the SDK, or an example, at with
+  their own validator. End-to-end DevNet runs belong to the apps that use the SDK.
 - **Dependencies.** Adding a runtime dependency is an owner decision. Dev dependencies are exact versions.
 
 ## Live checks
 
 The unit and integration tests never reach the network. The live checks do: they run the SDK against a real Privy app
-and a real Canton network, and they run in this repository's own CI. Testing a change live needs no pull request in an
+and a Canton LocalNet, and they run in this repository's own CI. Testing a change live needs no pull request in an
 app that uses the SDK.
 
-| Check                                                                                                                | Command                                                                           | CI                                                                    |
-| -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Server wallets: raw sign, key-quorum intents, DENY export, delegated override, archive, webhooks                     | `npx vitest run test/live`                                                        | `live-privy` (`ci.yml`): every push to `main`, weekly, manual runs    |
-| User wallets, by a test account's email OTP: browser signer, provider, token checks, approvals, access-token subject | `npm run live:privy-user`                                                         | `live-privy-user` (`ci.yml`): manual runs only (Privy's login limits) |
-| An organization transaction approved 23.5 hours after it was proposed still executes on Canton DevNet                | `npm run live:devnet-record-time -- propose --state <file>`, then `approve` later | `live-devnet.yml`: twice daily, manual runs                           |
-| A party topology generated for a RAW Ed25519 key: accepted, the key format stored, canton-protocol's reading         | `npm run live:devnet-raw-key`                                                     | `live-devnet.yml` (`raw-key`): weekly, manual runs                    |
+| Check                                                                                                                                 | Command                                      | CI                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- |
+| Server wallets: raw sign, key-quorum intents, DENY export, delegated override, archive, webhooks                                      | `npx vitest run test/live`                   | `live-privy` (`ci.yml`): every push to `main`, weekly, manual runs                |
+| User wallets, by a test account's email OTP: browser signer, provider, token checks, approvals, access-token subject                  | `npm run live:privy-user`                    | `live-privy-user` (`ci.yml`): manual runs only (Privy's login limits)             |
+| Record-time tolerance on LocalNet: an organization's late approval, inside and outside the tolerance and past a V3/V4 `maxRecordTime` | `npm --prefix demo run localnet:record-time` | `localnet-record-time` (`ci.yml`): manual runs, pull requests labelled `localnet` |
+
+The Canton checks run on LocalNet: the reference backend's smoke (`npm run smoke:localnet` in
+[`examples/devnet-reference`](examples/devnet-reference), the opt-in `devnet-reference-localnet` job in `ci.yml`) and
+the record-time check. The record-time check needs LocalNet started with its override, which lowers the tolerance to
+180 seconds, and no Privy app or secret:
+
+```sh
+CANTON_LOCALNET_AUTH_MODE=shared-secret \
+CANTON_LOCALNET_COMPOSE_OVERRIDE="$PWD/.github/localnet/record-time.compose.yaml" \
+  npx --yes @fairmint/canton-dev-tools@0.2.1 start
+npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
+# Splice applies the lowered tolerance through its reconciler; run the check only after it has.
+timeout 180 bash -c 'until docker logs splice 2>&1 | grep -q "Successfully reconciled DynamicSynchronizerParameters"; do sleep 5; done'
+npm --prefix demo run localnet:record-time
+npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
+```
+
+It shows at minute scale what the SDK's 24-hour lifetime cap assumes of a network's tolerance (Splice's default is 24
+hours); it says nothing about the tolerance a given network runs.
 
 Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
-`scripts/live-devnet-record-time.ts`, `scripts/live-devnet-raw-key.ts`) lists what it reads. The public, non-secret configuration is in code:
-[`test/live/config.json`](test/live/config.json) (the Privy app id, the DevNet endpoints, user, synchronizer and CNTN
-issuer party; `null` means not configured) and, for the playground's app id, `demo/privy.config.json`. Environment
-variables of the same setting (`PRIVY_APP_ID`, `CANTON_LEDGER_API_URL` and the other `CANTON_*` names in the
-`live-devnet-record-time.ts` header) override the file, so a local run can point at another dev app or network. Never
-put a secret, a login email or an OTP in the file. Without its secrets `test/live` skips; a script exits 2 on a
-missing secret or a required setting that is still `null`.
-
-The DevNet validator in `test/live/config.json` answers only source IPs its operator allows: its proxy refuses anyone
-else with a plain `403 Forbidden`, GitHub-hosted runners included. The DevNet scripts check that first, before they
-create anything, and exit 4 ("blocked") when refused. To run the DevNet jobs, set the repository variable
-`LIVE_DEVNET_RUNNER` (Settings, Variables) to the label of a runner whose egress IP is allowed; they run on
-`ubuntu-latest` without it.
+`demo/scripts/localnet-record-time.ts`) lists what it reads. The public,
+non-secret configuration is in code: [`test/live/config.json`](test/live/config.json) (the Privy app id; `null` means
+not configured) and, for the playground's app id, `demo/privy.config.json`. `PRIVY_APP_ID` overrides the file, so a
+local run can point at another dev app. Never put a secret, a login email or an OTP in the file. Without its secrets
+`test/live` skips; a script exits 2 on a missing secret or a required setting that is still `null`.
 
 The secrets live in the `live-checks` GitHub environment (Settings, Environments), and it holds nothing else:
-`PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP` and `CANTON_OAUTH_CLIENT_SECRET`
-(optional: `PRIVY_WEBHOOK_SECRET`). They belong to the SDK's own Privy dev app and a DevNet validator user, never to a
-production app or MainNet. No `pull_request` job uses the environment, and pull
+`PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP`
+(optional: `PRIVY_WEBHOOK_SECRET`). They belong to the SDK's own Privy dev app, never to a production app. No `pull_request` job uses the environment, and pull
 requests from forks never get secrets. To test a branch live before it merges, push it to this repository and start
-the workflow on it with "Run workflow" (Actions, CI or Live DevNet), or run the command locally against your own dev
+the workflow on it with "Run workflow" (Actions, CI), or run the command locally against your own dev
 app.
 
 Rules for live checks:
