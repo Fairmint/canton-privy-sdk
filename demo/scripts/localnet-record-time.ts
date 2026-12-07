@@ -134,11 +134,26 @@ async function main(settings: RecordTimeSettings): Promise<number> {
   });
   const secret = globalThis.crypto.getRandomValues(new Uint8Array(32));
 
-  /** One server, with its own record of the Canton error ids it reported. */
+  /**
+   * One server, with its own record of the Canton error ids it reported and of when it last posted a transaction for
+   * execution (the lateness that counts: the approval's ledger reads come before it).
+   */
   async function server(scheme: CaseScheme, lagMs: number) {
     const cantonErrorIds: string[] = [];
+    const sent = { executeAtMs: null as number | null };
     const instance = await createCantonPrivyServer<Auth>({
-      ledgerApi,
+      ledgerApi: {
+        request: (args, options) => {
+          if (
+            args.params.resource.startsWith(
+              "/v2/interactive-submission/execute",
+            )
+          ) {
+            sent.executeAtMs = Date.now();
+          }
+          return ledgerApi.request(args, options);
+        },
+      },
       userId: settings.ledgerUserId,
       audience: "canton-privy-sdk:localnet-record-time",
       networkId: "canton:localnet",
@@ -177,7 +192,7 @@ async function main(settings: RecordTimeSettings): Promise<number> {
         },
       },
     });
-    return { instance, cantonErrorIds };
+    return { instance, cantonErrorIds, sent };
   }
   type Server = Awaited<ReturnType<typeof server>>;
 
@@ -262,7 +277,8 @@ async function main(settings: RecordTimeSettings): Promise<number> {
       await sleep(
         Math.max(0, proposedAtMs + testCase.approveAfterS * 1000 - Date.now()),
       );
-      const elapsedS = (Date.now() - proposedAtMs) / 1000;
+      const approvedAtMs = Date.now();
+      approver.sent.executeAtMs = null;
       let updateId: string | null = null;
       try {
         const status = await approve(approver, BOB, ticket);
@@ -272,13 +288,16 @@ async function main(settings: RecordTimeSettings): Promise<number> {
       } catch {
         // A refusal throws; the Canton error id the server reported says which.
       }
+      // Timed from the execute request; a refusal before one is timed from the approval.
+      const elapsedS =
+        ((approver.sent.executeAtMs ?? approvedAtMs) - proposedAtMs) / 1000;
       const verdict = judgeCase(testCase, {
         elapsedS,
         updateId,
         cantonErrorIds: approver.cantonErrorIds,
       });
       log(
-        `${testCase.name}: second approval after ${elapsedS.toFixed(1)} s: ${verdict.result.toUpperCase()} ${verdict.detail}`,
+        `${testCase.name}: second approval reached the ledger ${elapsedS.toFixed(1)} s after the proposal: ${verdict.result.toUpperCase()} ${verdict.detail}`,
       );
       return verdict;
     }),

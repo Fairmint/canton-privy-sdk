@@ -1,7 +1,9 @@
 name: CI
 
 on:
+  # `labeled` too, so adding the `localnet` label starts the opt-in LocalNet jobs (any label reruns the workflow).
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches:
       - main
