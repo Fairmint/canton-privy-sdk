@@ -231,9 +231,11 @@ export function TokenWalletPanel({
         ) : (
           <>
             <div>
-              <Title
-                order={2}
-              >{`${trimAmount(state?.unlocked ?? "0")} DEMO`}</Title>
+              <Text
+                fz="h2"
+                fw={700}
+                lh="h2"
+              >{`${trimAmount(state?.unlocked ?? "0")} DEMO`}</Text>
               <Text c="dimmed" size="sm">
                 {plural(state?.holdings ?? 0, "holding")}
               </Text>

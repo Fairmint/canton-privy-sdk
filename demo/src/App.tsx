@@ -682,7 +682,14 @@ function simulationCopy(live: boolean, inPage: boolean): string {
 
 /** The operation's IDs, in full, for the activity drawer. */
 function operationIds(operation: OperationSummary): string[] {
-  const reference = `${operation.kind === "party" ? "operation" : "command"} ${operation.reference}`;
+  // A recovered party was found, not created: its reference is the party ID.
+  const label =
+    operation.kind !== "party"
+      ? "command"
+      : operation.outcome === "recovered"
+        ? "party"
+        : "operation";
+  const reference = `${label} ${operation.reference}`;
   return operation.updateId
     ? [reference, `update ${operation.updateId}`]
     : [reference];
