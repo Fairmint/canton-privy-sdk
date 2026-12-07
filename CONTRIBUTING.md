@@ -21,7 +21,9 @@ There is no lockfile, on purpose. Do not commit `package-lock.json` (it is in `.
 
 ## Checks
 
-Run the checks that match your change. CI runs all of them.
+Run `npm run verify` before leaving draft; it runs what required CI runs, read-only (no `--fix` or `--write`).
+It leaves out the Python conformance stub, the per-example installs, the replay recipes, the Example DAR (needs
+`dpm`), the LocalNet job and the live Privy checks (need secrets or infra). The table lists each check on its own.
 
 | Command                    | What it checks                                                                          |
 | -------------------------- | --------------------------------------------------------------------------------------- |
