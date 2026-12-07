@@ -1,5 +1,6 @@
 /** The session's contexts: wallet selection, login changes, the provider build and the restore, plus the remembered hint. */
 
+import { CantonPrivyError } from "../../core/errors.js";
 import {
   type CantonPrivyStorageLike,
   notifyListeners,
@@ -347,6 +348,20 @@ export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(
     signRawHash: (signInput: PrivyCantonSignRawHashInput) => {
       if (!session.hook) {
         return Promise.reject(new Error("Privy is not available."));
+      }
+      // A provider or signer the app kept from before an exclusion outlives its teardown: the list is read at the
+      // moment of signing, so a wallet the app's backend now calls an organization's never signs (fail closed).
+      if (
+        session.hook.excluded.has(signInput.address) ||
+        session.hook.excluded.has(privyWallet.address)
+      ) {
+        return Promise.reject(
+          new CantonPrivyError(
+            "PRIVY_LINKED_WALLET_REQUIRED",
+            "identity",
+            "This wallet is excluded (excludedWalletAddresses): only the user's own wallet signs.",
+          ),
+        );
       }
       return session.hook.signRawHash(signInput);
     },

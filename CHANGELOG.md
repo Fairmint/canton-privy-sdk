@@ -22,6 +22,9 @@ unchanged.
   (`PRIVY_LINKED_WALLET_REQUIRED`, "not the user's own Privy canton wallet"). An excluded list that is not an array of
   strings is refused (`INVALID_SIGNING_REQUEST`). The server checks' error carries `safeContext.reason`:
   `not-personal` for an excluded wallet, `not-linked` for a key linked to no wallet of the user.
+- A signer or provider the app kept from before the list arrived (or changed) is refused too: the session's signer
+  reads the excluded list at the moment of signing and rejects (`PRIVY_LINKED_WALLET_REQUIRED`) an excluded address
+  without asking Privy, so teardown on exclusion is not the only barrier.
 - **`useCantonPrivy({ excludedWalletAddresses })`** (`/react`, `/expo`): the same list, passed to the session at every
   render.
 - **`personalPrivyUser(user, excludedWalletAddresses)`** (`/browser`): the user without those linked `canton`

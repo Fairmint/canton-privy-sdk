@@ -4121,6 +4121,64 @@ describe("excludedWalletAddresses (ENG-3268: an organization's wallet is never t
   });
 });
 
+describe("excludedWalletAddresses: a retained signer after exclusion (ENG-3268 review)", () => {
+  it("refuses to sign for an address excluded after the provider was built, and signs again once it is not", async () => {
+    const [org, own] = [
+      await createEd25519Key("org"),
+      await createEd25519Key("own"),
+    ];
+    let retained: { signRawHash: (i: never) => Promise<unknown> } | null = null;
+    const t = await setup({
+      keys: [org!, own!],
+      deps: {
+        buildProvider: (options) => {
+          retained = (options as { wallet: typeof retained }).wallet;
+          return createCantonPrivyProvider(options);
+        },
+      },
+    });
+    const user = linkedUser("u1", org!, own!);
+    t.session.update(t.hook({ user, wallets: LINKED_LIST }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(org!.address);
+    await t.session.load();
+    await t.session.create("orgparty");
+    await waitForPhase(t.session, "ready");
+    const provider = t.session.getSnapshot().provider;
+    expect(provider).not.toBeNull();
+    expect(retained).not.toBeNull();
+    const input = {
+      address: org!.address,
+      chainType: "canton",
+      hash: `0x${"00".repeat(32)}`,
+    } as never;
+    // Before the exclusion the retained signer reaches Privy.
+    await expect(retained!.signRawHash(input)).resolves.toBeDefined();
+    t.signRawHash.mockClear();
+
+    t.session.update(
+      t.hook({
+        user,
+        wallets: LINKED_LIST,
+        excludedWalletAddresses: [org!.address],
+      }),
+    );
+    expect(t.session.getSnapshot().provider).toBeNull();
+    // The signer an app kept from before the list arrived is refused, and Privy is never asked.
+    await expect(retained!.signRawHash(input)).rejects.toMatchObject({
+      code: "PRIVY_LINKED_WALLET_REQUIRED",
+    });
+    expect(t.signRawHash).not.toHaveBeenCalled();
+    // The provider the app kept answers no signing either: it was disconnected with the wallet.
+    await expect(
+      provider!.request({ method: "isConnected" }),
+    ).resolves.toMatchObject({ isConnected: false });
+
+    // The list is read at the moment of signing: a list without the address signs again.
+    t.session.update(t.hook({ user, wallets: LINKED_LIST }));
+    await expect(retained!.signRawHash(input)).resolves.toBeDefined();
+  });
+});
+
 describe("excludedWalletAddresses: holds a later exclusion drops (ENG-3268 review)", () => {
   it("supersedes a pending party creation for a wallet excluded while Privy's list is loading", async () => {
     const [org, own] = [
