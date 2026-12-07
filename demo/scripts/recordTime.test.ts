@@ -84,6 +84,11 @@ describe("recordTimeCases", () => {
       expect(after.approveAfterS * 1000 - after.approverLagMs).toBeLessThan(
         after.ttlMs,
       );
+      // The SDK refuses a binding token issued more than 30 s in its future (src/internal/signing.ts): issued when
+      // the prepare answers, it must not look that far ahead to the lagging approver at the approval.
+      expect(
+        after.approveAfterS * 1000 - after.approverLagMs,
+      ).toBeGreaterThanOrEqual(-30_000 + 10_000);
       expect(after.expect).toEqual({
         kind: "refused",
         cantonErrorId: MAX_RECORD_TIME_EXCEEDED,

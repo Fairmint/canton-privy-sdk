@@ -58,12 +58,13 @@ function text(
 
 /**
  * The V3/V4 cases: a 90-second lifetime approved at 60 s, and a 60-second one approved at 75 s through a server whose
- * clock lags 60 s, so the SDK still thinks the operation is open. Its binding token is issued when the prepare answers;
- * the lagged server sees it 15 s old at the approval, open while the approval's ledger reads take under 45 s more (a few
- * seconds on LocalNet). The lag cannot grow much: the SDK refuses a token issued more than 30 s in its future.
+ * clock lags 90 s, so the SDK still thinks the operation is open. Its expiry (and the signed maxRecordTime) is set
+ * just before the prepare request, so the lagged server still sees it open while the prepare and the approval's ledger
+ * reads take under 75 s together (a few seconds on LocalNet). Its binding token, issued when the prepare answers, is
+ * then 15 s in that server's future: inside the 30 s the SDK allows, whatever the timings, so the lag cannot grow much.
  */
 const LATE_SCHEME_BEFORE = { ttlS: 90, approveAfterS: 60 } as const;
-const LATE_SCHEME_AFTER = { ttlS: 60, approveAfterS: 75, lagS: 60 } as const;
+const LATE_SCHEME_AFTER = { ttlS: 60, approveAfterS: 75, lagS: 90 } as const;
 
 /**
  * Reads the settings, with LocalNet's defaults, and refuses a set whose cases would not test what they say: every
