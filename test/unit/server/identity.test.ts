@@ -81,6 +81,21 @@ describe("linked canton key with excludedWalletAddresses", () => {
         code: "PRIVY_LINKED_WALLET_REQUIRED",
         message:
           "The submitted Ed25519 key is not the user's own Privy canton wallet.",
+        safeContext: { reason: "not-personal" },
+      }),
+    );
+    // A key linked to no wallet of the user: the same code, told apart by the reason.
+    const stranger = await createEd25519Key("stranger");
+    expect(() =>
+      assertPrivyIdentityLinkedCantonKey({
+        verifiedIdentity: identity,
+        publicKeyDer: stranger.publicKeyDer,
+        excludedWalletAddresses,
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PRIVY_LINKED_WALLET_REQUIRED",
+        safeContext: { reason: "not-linked" },
       }),
     );
     // The user's own key still passes.

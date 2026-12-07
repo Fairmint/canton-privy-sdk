@@ -4098,4 +4098,25 @@ describe("excludedWalletAddresses (ENG-3268: an organization's wallet is never t
       t.session.update(t.hook({ excludedWalletAddresses: "1220abc" as never })),
     ).toThrow(/excludedWalletAddresses/u);
   });
+
+  it("does not keep a just-created wallet selected once it is excluded", async () => {
+    const [own, created] = [
+      await createEd25519Key("own"),
+      await createEd25519Key("new"),
+    ];
+    const t = await setup({ keys: [own!, created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    t.session.update(
+      t.hook({
+        wallets: [embedded(created!), embedded(own!)],
+        createWallet,
+        excludedWalletAddresses: [created!.address],
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(own!.address);
+  });
 });

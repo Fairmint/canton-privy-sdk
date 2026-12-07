@@ -373,6 +373,70 @@ describe("createCantonPrivyServer request pipeline", () => {
     expect(events[1]?.cause).toBe(failure);
     expect(events[1]).toMatchObject({ op: "ledgerApi", partyId: key.partyId });
   });
+
+  it("answers 503, not 401, when authenticate could not ask Privy", async () => {
+    const unavailable = new CantonPrivyError(
+      "PRIVY_UNAVAILABLE",
+      "identity",
+      "Privy did not answer.",
+    );
+    const limited = new CantonPrivyError(
+      "PRIVY_RATE_LIMITED",
+      "identity",
+      "Privy rate-limited the lookup.",
+      { retryAfterMs: 2_500 },
+    );
+    const other = new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "identity",
+      "Privy answered nonsense.",
+    );
+    const { server, key, events } = await setup({
+      authenticate: async (request) => {
+        const token = request.headers.get("authorization");
+        if (token === "Bearer down") throw unavailable;
+        if (token === "Bearer busy") throw limited;
+        throw other;
+      },
+    });
+    const down = await server.handle(
+      post(ledgerEndBody(key), { token: "down" }),
+    );
+    expect(down.status).toBe(503);
+    expect(await bodyOf(down)).toEqual({
+      error: {
+        code: -32603,
+        message: "Privy is unavailable; try again.",
+        data: {
+          category: "unavailable",
+          backendCode: "PRIVY_UNAVAILABLE",
+          submitted: false,
+        },
+      },
+    });
+    const busy = await server.handle(
+      post(ledgerEndBody(key), { token: "busy" }),
+    );
+    expect(busy.status).toBe(503);
+    expect(busy.headers.get("retry-after")).toBe("3");
+    expect(await bodyOf(busy)).toEqual({
+      error: {
+        code: -32005,
+        message: "Privy rate-limited the request; try again later.",
+        data: {
+          category: "rate-limited",
+          backendCode: "PRIVY_RATE_LIMITED",
+          retryAfterMs: 2_500,
+          submitted: false,
+        },
+      },
+    });
+    const bad = await server.handle(post(ledgerEndBody(key), { token: "bad" }));
+    expect(bad.status).toBe(401);
+    expect(events.map((event) => event.status)).toEqual([503, 503, 401]);
+    expect(events[0]?.cause).toBe(unavailable);
+    expect(events[1]?.cause).toBe(limited);
+  });
 });
 
 describe("createCantonPrivyServer writes gate", () => {

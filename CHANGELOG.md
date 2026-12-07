@@ -16,7 +16,10 @@ unchanged.
   a create; a selected wallet a later `update()` excludes is deselected and its provider dropped. `userWallet` never
   picks one (`address` naming one throws `NO_CANTON_WALLET`); the server checks take one as not linked
   (`PRIVY_LINKED_WALLET_REQUIRED`, "not the user's own Privy canton wallet"). An excluded list that is not an array of
-  strings is refused (`INVALID_SIGNING_REQUEST`).
+  strings is refused (`INVALID_SIGNING_REQUEST`). The server checks' error carries `safeContext.reason`:
+  `not-personal` for an excluded wallet, `not-linked` for a key linked to no wallet of the user.
+- **`useCantonPrivy({ excludedWalletAddresses })`** (`/react`, `/expo`): the same list, passed to the session at every
+  render.
 - **`personalPrivyUser(user, excludedWalletAddresses)`** (`/browser`): the user without those linked `canton`
   accounts (camelCase and snake_case), same `id` and account objects.
 - **`PrivyLinkedCantonWallet.walletId`**: Privy's wallet ID of the matched wallet, when the identity names it.
@@ -25,7 +28,15 @@ unchanged.
   no key, no nested quorum, threshold 1). Privy failures throw (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`), never
   "not the user's own".
 - **`verifyPrivyRequest({ personalWalletsOnly: true })`** (opt-in): `identity.cantonWallets` keeps only the user's own
-  wallets (needs `keyQuorums()` on the client).
+  wallets (needs `keyQuorums()` and `wallets().get` on the client, both checked at construction). When none of the
+  identity token's wallets is the user's own, Privy's listing is read too, so a personal wallet created after the
+  token was issued is found. At most 4 wallets are classified at once per request, and a verdict is kept for one
+  minute per user and wallet.
+- **`createCantonPrivyServer` answers 503 when `authenticate` could not ask Privy**: a `CantonPrivyError` with code
+  `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED` (as `verifyPrivyRequest` throws) is answered 503 with category
+  `unavailable` or `rate-limited` (`retry-after` when the error has `retryAfterMs`), no longer 401, so a client does
+  not take a Privy outage for a signed-out user. Any other throw is still 401.
+- The address lookup of `classifyPrivyCantonWallet` reads a further page when Privy returns one match and a cursor.
 - README: a warning that a user's linked `canton` wallets include organization wallets.
 
 ### Fixed: key approvals counted with the PEM public keys Privy returns

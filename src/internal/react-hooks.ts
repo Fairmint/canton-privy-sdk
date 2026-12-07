@@ -14,6 +14,7 @@ import {
 import {
   createCantonPrivyHookActions,
   createCantonPrivyHookController,
+  hookSessionState,
   INITIAL_STATE,
   sharedConfirmQueue,
   type CantonPrivyHookController,
@@ -50,7 +51,9 @@ export function useCantonPrivyWith(
       () => optionsRef.current,
       () => inputsRef.current,
     );
-    created.session.update(inputsRef.current.state);
+    created.session.update(
+      hookSessionState(optionsRef.current, inputsRef.current),
+    );
     void created.session.restore();
     const detach = actions.attach(created);
     setController(created);
@@ -62,7 +65,7 @@ export function useCantonPrivyWith(
 
   // Privy's state, every render: the session publishes only what changed.
   useEffect(() => {
-    controller?.session.update(inputs.state);
+    controller?.session.update(hookSessionState(options, inputs));
   });
 
   const state = useSyncExternalStore(

@@ -97,8 +97,9 @@ export interface AssertPrivyIdentityLinkedCantonKeyOptions {
 
 /**
  * {@link findPrivyIdentityLinkedCantonKey}, or throws: `PRIVY_IDENTITY_REQUIRED` without an identity,
- * `PRIVY_LINKED_WALLET_REQUIRED` when no linked `canton` embedded wallet has the key's fingerprint, or when the key's
- * wallet is one of `excludedWalletAddresses` (not the user's own).
+ * `PRIVY_LINKED_WALLET_REQUIRED` when no linked `canton` embedded wallet has the key's fingerprint
+ * (`safeContext.reason` `not-linked`), or when the key's wallet is one of `excludedWalletAddresses`
+ * (`safeContext.reason` `not-personal`: not the user's own).
  */
 export function assertPrivyIdentityLinkedCantonKey(
   input: AssertPrivyIdentityLinkedCantonKeyOptions,
@@ -120,6 +121,7 @@ export function assertPrivyIdentityLinkedCantonKey(
       "PRIVY_LINKED_WALLET_REQUIRED",
       "identity",
       "The submitted Ed25519 key is not the user's own Privy canton wallet.",
+      { safeContext: { reason: "not-personal" } },
     );
   }
   if (!linked) {
@@ -127,6 +129,7 @@ export function assertPrivyIdentityLinkedCantonKey(
       "PRIVY_LINKED_WALLET_REQUIRED",
       "identity",
       "The submitted Ed25519 key is not a Privy canton wallet linked to the verified Privy identity.",
+      { safeContext: { reason: "not-linked" } },
     );
   }
   return linked;

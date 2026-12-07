@@ -247,6 +247,61 @@ describe("classifyPrivyCantonWallet", () => {
     }
   });
 
+  it("reads a further page of the lookup by address: one match there too is several", async () => {
+    const key = await createEd25519Key("own");
+    const wallet = walletOf(key);
+    // One match and a cursor, then an empty page: the user's own wallet.
+    const paged = fakePrivy([wallet]);
+    paged.list
+      .mockResolvedValueOnce({ data: [wallet], next_cursor: "page-2" })
+      .mockResolvedValueOnce({ data: [], next_cursor: null });
+    await expect(
+      classifyPrivyCantonWallet({
+        client: paged.client,
+        userId: USER,
+        wallet: { address: key.address },
+      }),
+    ).resolves.toEqual({ personal: true, walletId: wallet.id });
+    expect(paged.list).toHaveBeenLastCalledWith(
+      {
+        address: key.address,
+        chain_type: "canton",
+        include_archived: true,
+        cursor: "page-2",
+      },
+      {},
+    );
+    // One match on each page: several.
+    const twins = fakePrivy([wallet]);
+    twins.list
+      .mockResolvedValueOnce({ data: [wallet], next_cursor: "page-2" })
+      .mockResolvedValueOnce({
+        data: [{ ...wallet, id: "wallet-twin" }],
+        next_cursor: null,
+      });
+    await expect(
+      classifyPrivyCantonWallet({
+        client: twins.client,
+        userId: USER,
+        wallet: { address: key.address },
+      }),
+    ).resolves.toEqual({ personal: false, reason: "privy-not-found" });
+    // Several on the first page: no further page is read.
+    const several = fakePrivy([wallet, { ...wallet, id: "wallet-twin" }]);
+    several.list.mockResolvedValueOnce({
+      data: [wallet, { ...wallet, id: "wallet-twin" }],
+      next_cursor: "page-2",
+    });
+    await expect(
+      classifyPrivyCantonWallet({
+        client: several.client,
+        userId: USER,
+        wallet: { address: key.address },
+      }),
+    ).resolves.toEqual({ personal: false, reason: "privy-not-found" });
+    expect(several.list).toHaveBeenCalledTimes(1);
+  });
+
   it("throws Privy's failures, never answering them as not the user's own", async () => {
     const key = await createEd25519Key("own");
     const wallet = walletOf(key);
@@ -409,6 +464,124 @@ describe("verifyPrivyRequest personalWalletsOnly", () => {
     expect(t.privy.quorumGet).toHaveBeenCalledTimes(2);
   });
 
+  it("reads the listing when every wallet the token names is an organization's", async () => {
+    const [own, org] = [
+      await createEd25519Key("own"),
+      await createEd25519Key("org"),
+    ];
+    const ownWallet = walletOf(own);
+    const orgWallet = walletOf(org, {
+      owner_id: "quorum-org",
+      policy_ids: ["policy-org"],
+    });
+    // The token names only the organization's wallet; the user's own was created after it was issued.
+    const t = await setup({
+      linked: [orgWallet],
+      listed: [orgWallet, ownWallet],
+      all: [orgWallet, ownWallet],
+    });
+    const caller = await verifyPrivyRequest({
+      client: t.client,
+      personalWalletsOnly: true,
+    })(t.request);
+    expect(caller?.identity.cantonWallets).toEqual([
+      { address: own.address, walletId: ownWallet.id },
+    ]);
+    expect(t.privy.list).toHaveBeenCalledWith(
+      expect.objectContaining({ user_id: `did:privy:${USER}` }),
+      expect.anything(),
+    );
+    // Without the option the token's wallet is kept and the listing is not read.
+    t.privy.list.mockClear();
+    const all = await verifyPrivyRequest({ client: t.client })(t.request);
+    expect(all?.identity.cantonWallets.map((w) => w.address)).toEqual([
+      org.address,
+    ]);
+    expect(t.privy.list).not.toHaveBeenCalled();
+  });
+
+  it("classifies at most 4 wallets at once and reuses a verdict for a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const keys = await Promise.all(
+        Array.from({ length: 10 }, (_, index) =>
+          createEd25519Key(`org-${String(index)}`),
+        ),
+      );
+      const wallets = keys.map((key, index) =>
+        walletOf(key, {
+          id: `wallet-org-${String(index)}`,
+          owner_id: "quorum-org",
+          policy_ids: ["policy-org"],
+        }),
+      );
+      const own = await createEd25519Key("own");
+      const ownWallet = walletOf(own);
+      const t = await setup({
+        linked: [...wallets, ownWallet],
+        all: [...wallets, ownWallet],
+      });
+      let running = 0;
+      let peak = 0;
+      const get = t.privy.get.getMockImplementation()!;
+      t.privy.get.mockImplementation(async (...args) => {
+        running += 1;
+        peak = Math.max(peak, running);
+        await new Promise((resolve) => setImmediate(resolve));
+        running -= 1;
+        return get(...args);
+      });
+      const verify = verifyPrivyRequest({
+        client: t.client,
+        personalWalletsOnly: true,
+      });
+      const first = await verify(t.request);
+      expect(first?.identity.cantonWallets).toEqual([
+        { address: own.address, walletId: ownWallet.id },
+      ]);
+      expect(t.privy.get).toHaveBeenCalledTimes(11);
+      expect(peak).toBeLessThanOrEqual(4);
+      expect(peak).toBeGreaterThan(1);
+      // Within the minute: no Privy call.
+      vi.setSystemTime(Date.now() + 59_000);
+      await expect(verify(t.request)).resolves.toEqual(first);
+      expect(t.privy.get).toHaveBeenCalledTimes(11);
+      // After it: classified again.
+      vi.setSystemTime(Date.now() + 2_000);
+      await verify(t.request);
+      expect(t.privy.get).toHaveBeenCalledTimes(22);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops starting classifications after a failure, and caches no failure", async () => {
+    const keys = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        createEd25519Key(`own-${String(index)}`),
+      ),
+    );
+    const wallets = keys.map((key, index) =>
+      walletOf(key, { id: `wallet-${String(index)}` }),
+    );
+    const t = await setup({ linked: wallets, all: wallets });
+    t.privy.get.mockRejectedValue(apiError(503));
+    const verify = verifyPrivyRequest({
+      client: t.client,
+      personalWalletsOnly: true,
+    });
+    await expect(verify(t.request)).rejects.toMatchObject({
+      code: "PRIVY_UNAVAILABLE",
+    });
+    expect(t.privy.get.mock.calls.length).toBeLessThanOrEqual(4);
+    t.privy.get.mockReset();
+    t.privy.get.mockImplementation(async (walletId: string) =>
+      wallets.find((wallet) => wallet.id === walletId)!,
+    );
+    const caller = await verify(t.request);
+    expect(caller?.identity.cantonWallets).toHaveLength(8);
+  });
+
   it("throws a Privy failure while classifying", async () => {
     const own = await createEd25519Key("own");
     const ownWallet = walletOf(own);
@@ -421,8 +594,18 @@ describe("verifyPrivyRequest personalWalletsOnly", () => {
     ).rejects.toMatchObject({ code: "PRIVY_UNAVAILABLE" });
   });
 
-  it("refuses at construction a client without keyQuorums", async () => {
+  it("refuses at construction a client without keyQuorums or wallets().get", async () => {
     const t = await setup({ linked: [], all: [] });
+    expect(() =>
+      verifyPrivyRequest({
+        client: {
+          utils: t.client.utils,
+          wallets: () => ({ list: t.privy.list }),
+          keyQuorums: t.client.keyQuorums,
+        },
+        personalWalletsOnly: true,
+      }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }));
     expect(() =>
       verifyPrivyRequest({
         client: { utils: t.client.utils, wallets: t.client.wallets },

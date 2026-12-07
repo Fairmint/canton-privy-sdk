@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createCantonPrivyHookActions,
   createCantonPrivyHookController,
+  hookSessionState,
   INITIAL_STATE,
   sharedConfirmQueue,
   type PrivyHookInputs,
@@ -431,5 +432,25 @@ describe("useCantonPrivy without an app fetch", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("hookSessionState (useCantonPrivy's excludedWalletAddresses)", () => {
+  const inputs = {
+    state: { ready: true, authenticated: false },
+  } as unknown as PrivyHookInputs;
+
+  it("passes Privy's state through unchanged without the option", () => {
+    expect(hookSessionState({ url: "/api/canton" }, inputs)).toBe(inputs.state);
+  });
+
+  it("adds the app's excluded addresses to Privy's state", () => {
+    const excluded = ["1220org"];
+    expect(
+      hookSessionState(
+        { url: "/api/canton", excludedWalletAddresses: excluded },
+        inputs,
+      ),
+    ).toEqual({ ...inputs.state, excludedWalletAddresses: excluded });
   });
 });

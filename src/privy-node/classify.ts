@@ -205,28 +205,54 @@ async function readWallet(
       throw privyFailure(error, "identity", "wallet lookup");
     }
   }
-  let page: { readonly data: readonly Wallet[] };
+  const query = {
+    address,
+    chain_type: "canton" as const,
+    include_archived: true as const,
+  };
+  const first = await readAddressPage(client, query, requestOptions);
+  if (first.data.length !== 1) return null;
+  // One match on the first page. A cursor may still name a further page: read it, and a further match means several.
+  if (first.cursor !== undefined) {
+    const second = await readAddressPage(
+      client,
+      { ...query, cursor: first.cursor },
+      requestOptions,
+    );
+    if (second.data.length > 0) return null;
+  }
+  return first.data[0] ?? null;
+}
+
+/** One page of the lookup by address: its wallets and the next page's cursor (undefined when none). */
+async function readAddressPage(
+  client: ClassifyPrivyCantonWalletOptions["client"],
+  query: {
+    readonly address: string;
+    readonly chain_type: "canton";
+    readonly include_archived: true;
+    readonly cursor?: string;
+  },
+  requestOptions: PrivyNodeRequestOptions,
+): Promise<{ readonly data: readonly Wallet[]; readonly cursor?: string }> {
+  let page: unknown;
   try {
-    page = await client
-      .wallets()
-      .list(
-        { address, chain_type: "canton", include_archived: true },
-        requestOptions,
-      );
+    page = await client.wallets().list(query, requestOptions);
   } catch (error) {
     throw privyFailure(error, "identity", "wallet lookup");
   }
-  if (!isRecord(page) || !Array.isArray(page.data)) {
+  if (!isRecord(page) || !Array.isArray(page["data"])) {
     throw new CantonPrivyError(
       "PRIVY_INVALID_RESPONSE",
       "identity",
       "Privy returned an invalid wallet listing.",
     );
   }
-  // One match, on one page: a second page means more than one.
-  const more: unknown = Reflect.get(page, "next_cursor");
-  if (typeof more === "string" && more !== "") return null;
-  return page.data.length === 1 ? (page.data[0] ?? null) : null;
+  const data = page["data"] as readonly Wallet[];
+  const more: unknown = page["next_cursor"];
+  return typeof more === "string" && more !== ""
+    ? { data, cursor: more }
+    : { data };
 }
 
 function notPersonal(

@@ -114,7 +114,8 @@ export function autoSelect<TWallet extends PrivyCantonBrowserWallet>(
   }
   if (
     session.pendingCreatedAddress !== null &&
-    session.selectedAddress === session.pendingCreatedAddress
+    session.selectedAddress === session.pendingCreatedAddress &&
+    !session.hook.excluded.has(session.pendingCreatedAddress)
   ) {
     return;
   }
