@@ -11,7 +11,7 @@
  *   v2-inside    V2, Bob approves INSIDE_S after the proposal (inside the tolerance)   -> executed
  *   v2-outside   V2, Bob approves OUTSIDE_S after it; the SDK's own expiry is later     -> PREPARATION_TIME_OUT_OF_BOUND
  *   v3/v4-before V3 or V4, 90 s lifetime, Bob approves at 60 s                          -> executed
- *   v3/v4-after  V3 or V4, 60 s lifetime, Bob approves at 75 s through a server whose clock lags 120 s, so the SDK still
+ *   v3/v4-after  V3 or V4, 60 s lifetime, Bob approves at 75 s through a server whose clock lags 60 s, so the SDK still
  *                thinks the proposal is open: the ledger checks the signed maxRecordTime -> MAX_RECORD_TIME_EXCEEDED
  *
  * No Privy and no secrets: the wallet is the playground's in-memory Privy (real Ed25519 keys, signed in process), and
@@ -25,7 +25,10 @@
 import { randomUUID } from "node:crypto";
 import { env, exit } from "node:process";
 
-import type { Cip103Command } from "@fairmint/canton-privy-sdk";
+import {
+  CantonPrivyError,
+  type Cip103Command,
+} from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
@@ -104,6 +107,13 @@ function walletPolicy(state: OrganizationState): PrivyServerWalletPolicy {
         : deny("not the check's command");
     },
   };
+}
+
+/** A refusal's SDK error code and message, or its error name when it is not the SDK's. */
+function describeRefusal(error: unknown): string {
+  if (error instanceof CantonPrivyError)
+    return `${error.code}: ${error.message}`;
+  return error instanceof Error ? error.name : "unknown error";
 }
 
 async function main(settings: RecordTimeSettings): Promise<number> {
@@ -291,13 +301,16 @@ async function main(settings: RecordTimeSettings): Promise<number> {
       const approvedAtMs = Date.now();
       approver.sent.executeAtMs = null;
       let updateId: string | null = null;
+      let refusal: string | null = null;
       try {
         const status = await approve(approver, BOB, ticket);
         if (status.state === "executed" && status.kind === "transaction") {
           updateId = status.updateId;
         }
-      } catch {
-        // A refusal throws; the Canton error id the server reported says which.
+      } catch (error) {
+        // A refusal throws; the Canton error id the server reported says which. The SDK's error says where it stopped
+        // (its messages hold no token or secret).
+        refusal = describeRefusal(error);
       }
       // Timed from the execute request; a refusal before one is timed from the approval.
       const elapsedS =
@@ -308,7 +321,7 @@ async function main(settings: RecordTimeSettings): Promise<number> {
         cantonErrorIds: approver.cantonErrorIds,
       });
       log(
-        `${testCase.name}: second approval reached the ledger ${elapsedS.toFixed(1)} s after the prepare: ${verdict.result.toUpperCase()} ${verdict.detail}`,
+        `${testCase.name}: second approval reached the ledger ${elapsedS.toFixed(1)} s after the prepare: ${verdict.result.toUpperCase()} ${verdict.detail}${verdict.result === "fail" && refusal !== null ? ` (SDK: ${refusal})` : ""}`,
       );
       return verdict;
     }),
