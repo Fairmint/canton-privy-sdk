@@ -58,8 +58,9 @@ function text(
 
 /**
  * The V3/V4 cases: a 90-second lifetime approved at 60 s, and a 60-second one approved at 75 s through a server whose
- * clock lags 60 s. The lag keeps the SDK's own expiry (which starts before the prepare) open while the prepare and the
- * approval's ledger reads take up to 45 s together; they take a few seconds on LocalNet.
+ * clock lags 60 s, so the SDK still thinks the operation is open. Its binding token is issued when the prepare answers;
+ * the lagged server sees it 15 s old at the approval, open while the approval's ledger reads take under 45 s more (a few
+ * seconds on LocalNet). The lag cannot grow much: the SDK refuses a token issued more than 30 s in its future.
  */
 const LATE_SCHEME_BEFORE = { ttlS: 90, approveAfterS: 60 } as const;
 const LATE_SCHEME_AFTER = { ttlS: 60, approveAfterS: 75, lagS: 60 } as const;
