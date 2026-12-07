@@ -165,7 +165,7 @@ export function ActivityDrawer({
           </InfoTip>
         </Group>
         {resetError ? (
-          <Text c="red" size="sm">
+          <Text c="red" role="alert" size="sm">
             {resetError}
           </Text>
         ) : null}

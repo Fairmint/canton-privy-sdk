@@ -127,7 +127,7 @@ export function PartyCard({
           </form>
         ) : null}
         {shownError ? (
-          <Text c="red" size="sm">
+          <Text c="red" role="alert" size="sm">
             {shownError}
           </Text>
         ) : null}

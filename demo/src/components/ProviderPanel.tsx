@@ -208,7 +208,7 @@ export function ProviderPanel({
               </Button>
             </Group>
             {error ? (
-              <Text c="red" size="sm">
+              <Text c="red" role="alert" size="sm">
                 {error}
               </Text>
             ) : null}

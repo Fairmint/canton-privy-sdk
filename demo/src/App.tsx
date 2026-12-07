@@ -36,7 +36,7 @@ import { PartyCard } from "./components/PartyCard";
 import { ProviderPanel, type RunAction } from "./components/ProviderPanel";
 import { TokenWalletPanel } from "./components/TokenWalletPanel";
 import { describeError } from "./errors";
-import { modeLabel, plural, short } from "./format";
+import { modeLabel, plural } from "./format";
 import { useSdkChoice } from "./sdkChoice";
 import {
   SDK_IDS,
@@ -47,6 +47,7 @@ import type {
   ActivityItem,
   ControlMode,
   ManagedOperationResult,
+  OperationSummary,
   SimulationState,
 } from "./types";
 import { privyModeHref, type PrivyMode } from "./privyMode";
@@ -110,7 +111,8 @@ export function App({
 
   const addActivity = useCallback(
     (title: string, detail: string, tone: ActivityItem["tone"] = "success") => {
-      const signed = privySigned.current && tone === "success";
+      // Said on a failure too: Privy may sign and the execution still fail.
+      const signed = privySigned.current;
       privySigned.current = false;
       const text = signed
         ? [detail, "Privy signed after your approval"]
@@ -301,9 +303,11 @@ export function App({
         await refreshState();
         addActivity(
           replay ? "Replay answered" : labelFor(action.action),
-          replay
-            ? `${short(operation.reference)} · ${operation.outcome}`
-            : `${modeLabel(action.mode)} · ${operation.outcome}`,
+          [
+            replay ? "Same request ID" : modeLabel(action.mode),
+            operation.outcome,
+            ...operationIds(operation),
+          ].join(" · "),
         );
       } catch (cause) {
         const message = describeError(cause);
@@ -410,7 +414,7 @@ export function App({
       <header>
         <Group justify="space-between" mb="xl">
           <Group gap="xs">
-            <Text fw={600}>
+            <Text component="h1" fw={600}>
               Canton + Privy{" "}
               <Text c="dimmed" fw={400} span visibleFrom="sm">
                 Wallet SDK playground
@@ -658,7 +662,7 @@ function ManagedNoteCard({
           </Button>
         </Group>
         {error ? (
-          <Text c="red" size="sm">
+          <Text c="red" role="alert" size="sm">
             {error}
           </Text>
         ) : null}
@@ -674,6 +678,14 @@ function simulationCopy(live: boolean, inPage: boolean): string {
     return `Privy is live: your own Privy wallet signs. The Canton participant, registry and app backend are simulated ${canton}, and the backend does not verify your Privy token.`;
   }
   return `Privy is simulated in your browser, and the Canton participant, registry and app backend ${canton}: no Privy account, Canton node or registry is contacted.`;
+}
+
+/** The operation's IDs, in full, for the activity drawer. */
+function operationIds(operation: OperationSummary): string[] {
+  const reference = `${operation.kind === "party" ? "operation" : "command"} ${operation.reference}`;
+  return operation.updateId
+    ? [reference, `update ${operation.updateId}`]
+    : [reference];
 }
 
 function labelFor(action: ReplayAction["action"]): string {

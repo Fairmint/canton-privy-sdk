@@ -16,7 +16,9 @@ export function CardTitle({
   return (
     <Group gap="xs" justify="space-between" wrap="nowrap">
       <Group gap={4} wrap="nowrap">
-        <Text fw={600}>{title}</Text>
+        <Text component="h2" fw={600}>
+          {title}
+        </Text>
         <InfoTip label={`About ${title}`}>{info}</InfoTip>
       </Group>
       {children}

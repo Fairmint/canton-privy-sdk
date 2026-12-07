@@ -205,6 +205,8 @@ export function TokenWalletPanel({
                   async () => {
                     const loaded = await wallet!.load();
                     setState(loaded);
+                    // A wallet whose first load failed shows its controls again.
+                    setLoadError(null);
                     return loaded;
                   },
                   (loaded) => `${String(loaded.holdings)} holdings`,
@@ -219,7 +221,7 @@ export function TokenWalletPanel({
         </CardTitle>
 
         {loadError ? (
-          <Text c="red" size="sm">
+          <Text c="red" role="alert" size="sm">
             The {label} wallet failed to load: {loadError}
           </Text>
         ) : !wallet ? (
@@ -346,7 +348,7 @@ export function TokenWalletPanel({
             ) : null}
 
             {error ? (
-              <Text c="red" size="sm">
+              <Text c="red" role="alert" size="sm">
                 {error}
               </Text>
             ) : null}
