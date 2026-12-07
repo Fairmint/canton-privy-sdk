@@ -16,6 +16,19 @@
   400), as `rawSign` does: Privy refuses canton policy violations with a 400 that may carry no `policy_violation` code,
   which was `PRIVY_UNAVAILABLE` before. Nothing was exported, and the error is not retryable.
 
+### Fixed: playground layout and labels (demo only, no SDK change)
+
+- **The app's approval dialog keeps its note and Confirm on screen**: a long request (a token transfer's arguments)
+  scrolls its rows inside the dialog, where the whole dialog used to scroll and hide Confirm below the fold.
+- **Opening the integrator code panel no longer widens the page's main column** (its long code lines pushed the token
+  wallet past the card's edge and clipped Withdraw); the code scrolls inside the panel.
+- **A signed message's dialog says what its `Network` line is**: a label the app chose, not proof the party is on that
+  network. The node-sdk path's ownership message reads `canton:devnet` (node-sdk takes a DA network), and the Prove
+  ownership panel now says so.
+- The Party hint field's `pattern` is valid again (browsers compile it with the `v` flag, which refuses an unescaped
+  `-` at the end of a class, so the field was not validated), and "Signed in as" lines up with Sign out.
+- The Pages workflow is named "Deploy playground to GitHub Pages", without "(simulation)": the page runs with live Privy.
+
 ### Changed: the default token rules accept CIP-56 V2; `allocationPack` for allocations
 
 - **Behaviour change: `tokenStandardPolicy()` (the backend default) now allows CIP-56 V2 transfers and V2

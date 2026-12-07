@@ -7,8 +7,11 @@ import type { PrivyAccount } from "../privyWallet";
 import type { SimulationParty } from "../types";
 import { CardTitle } from "./CardTitle";
 
-/** The hint rule of the playground's backends, also the input's `pattern`. */
-const HINT_PATTERN = "[a-z][a-z0-9-]{1,31}";
+/**
+ * The hint rule of the playground's backends, also the input's `pattern`. The `-` is escaped: browsers compile
+ * `pattern` with the `v` flag, which refuses an unescaped `-` at the end of a class.
+ */
+const HINT_PATTERN = "[a-z][a-z0-9\\-]{1,31}";
 
 /** The party, and the form that creates one: the same card for the user and the server wallet. */
 export function PartyCard({

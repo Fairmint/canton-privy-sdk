@@ -6,6 +6,7 @@ import {
   Group,
   Modal,
   ScrollArea,
+  Stack,
   Text,
 } from "@mantine/core";
 import { useEffect, useState } from "react";
@@ -96,23 +97,41 @@ function ConfirmBody({
   const details = rows.filter(([label]) => isDetail(label));
   return (
     <>
-      <Rows rows={rows.filter(([label]) => !isDetail(label))} />
-      {details.length > 0 ? (
-        <Accordion mt="sm" variant="contained">
-          <Accordion.Item value="details">
-            <Accordion.Control>Details</Accordion.Control>
-            <Accordion.Panel>
-              {/* Bounded, so Cancel and Confirm stay on screen. */}
-              <ScrollArea.Autosize mah={280} scrollbars="y">
+      {/* The request scrolls, never the dialog: the notes, Cancel and Confirm stay on screen. Focusable, so the
+          keyboard can scroll it too. */}
+      <ScrollArea.Autosize
+        mah="calc(90dvh - 18rem)"
+        offsetScrollbars="y"
+        scrollbars="y"
+        type="auto"
+        viewportProps={{ "aria-label": "What will be signed", tabIndex: 0 }}
+      >
+        <Rows rows={rows.filter(([label]) => !isDetail(label))} />
+        {details.length > 0 ? (
+          <Accordion mt="sm" variant="contained">
+            <Accordion.Item value="details">
+              <Accordion.Control>Details</Accordion.Control>
+              <Accordion.Panel>
                 <Rows rows={details} />
-              </ScrollArea.Autosize>
-            </Accordion.Panel>
-          </Accordion.Item>
-        </Accordion>
-      ) : null}
-      <Text c="dimmed" mt="md" size="sm">
-        Privy signs without showing anything: this dialog is the only consent.
-      </Text>
+              </Accordion.Panel>
+            </Accordion.Item>
+          </Accordion>
+        ) : null}
+      </ScrollArea.Autosize>
+      <Stack gap={4} mt="md">
+        {request.intent.kind === "message" ? (
+          // Plain text, not a balloon: Escape there would also cancel the dialog.
+          <Text c="dimmed" size="sm">
+            Signing a message moves nothing.
+            {/^Network:/mu.test(request.intent.message)
+              ? " Its Network line is a label the app chose, not proof the party is on that network."
+              : null}
+          </Text>
+        ) : null}
+        <Text c="dimmed" size="sm">
+          Privy signs without showing anything: this dialog is the only consent.
+        </Text>
+      </Stack>
       <Group justify="flex-end" mt="lg">
         {/* Focus starts on Cancel, the safe default. */}
         <Button
