@@ -11,9 +11,9 @@
   refusing; where WebCrypto has Ed25519 nothing changes. `@noble/curves` 2.4.0 now comes with canton-protocol.
 - **`installCantonPrivyExpoCrypto()` (`/expo`) fills SHA-256 `crypto.subtle.digest` only.** It no longer installs
   its Ed25519 `importKey` and `verify`: canton-protocol verifies without them. `digest` is still needed (DA's
-  prepared-transaction hashing calls `crypto.subtle.digest`), so keep calling it at startup. Not breaking: the name,
-  signature and `CantonPrivyExpoCryptoStatus` type are unchanged; its `ed25519` field is deprecated and always reads
-  `present` (never `installed` or `partial`). An app that used the SDK's `importKey`/`verify` polyfill for its own
+  prepared-transaction hashing calls `crypto.subtle.digest`), so keep calling it at startup. **Breaking:** the
+  `ed25519` field is removed from `CantonPrivyExpoCryptoStatus` and from the installer's result, which is now
+  `{ digest }`; code that read `status.ed25519` must drop it. An app that used the SDK's `importKey`/`verify` polyfill for its own
   WebCrypto Ed25519 calls must bring its own.
 - **`@noble/curves` is no longer an optional peer** (it was one for `/expo` only). An Expo app need not install it for
   the SDK (`@privy-io/expo` still brings its own).

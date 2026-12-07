@@ -20,14 +20,6 @@ import { sha256 } from "@noble/hashes/sha2.js";
 export interface CantonPrivyExpoCryptoStatus {
   /** `crypto.subtle.digest` (SHA-256 only when installed here). */
   readonly digest: "installed" | "present";
-  /**
-   * Always `present`: Ed25519 verification needs nothing installed, since `@fairmint/canton-protocol` 0.8 verifies
-   * without WebCrypto. The installer no longer adds `crypto.subtle.importKey` or `verify`, and never reports
-   * `installed` or `partial`; the field and its type stay so existing code compiles.
-   *
-   * @deprecated Ed25519 verification works without `installCantonPrivyExpoCrypto`; only `digest` says anything.
-   */
-  readonly ed25519: "installed" | "present" | "partial";
 }
 
 function algorithmName(algorithm: unknown): string {
@@ -130,5 +122,5 @@ export function installCantonPrivyExpoCrypto(): CantonPrivyExpoCryptoStatus {
     digestStatus = "installed";
   }
 
-  return Object.freeze({ digest: digestStatus, ed25519: "present" });
+  return Object.freeze({ digest: digestStatus });
 }

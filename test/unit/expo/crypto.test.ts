@@ -121,7 +121,6 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
     removeSubtle();
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "installed",
-      ed25519: "present",
     });
     // Ed25519 is canton-protocol's: nothing installs importKey or verify.
     expect("importKey" in globalThis.crypto.subtle).toBe(false);
@@ -148,7 +147,6 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
     const { digest } = globalThis.crypto.subtle;
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "present",
-      ed25519: "present",
     });
     expect(globalThis.crypto.subtle.digest).toBe(digest);
     expect(Object.keys(globalThis.crypto.subtle)).toEqual(["digest"]);
@@ -167,7 +165,6 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
     vi.stubGlobal("crypto", undefined);
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "installed",
-      ed25519: "present",
     });
     expect(typeof globalThis.crypto.subtle.digest).toBe("function");
   });
@@ -177,7 +174,6 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
     const { digest, importKey, verify } = subtle;
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "present",
-      ed25519: "present",
     });
     expect(subtle.digest).toBe(digest);
     expect(subtle.importKey).toBe(importKey);
@@ -188,7 +184,6 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
     vi.stubGlobal("crypto", { subtle: partial });
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "installed",
-      ed25519: "present",
     });
     expect(partial.importKey).toBe(partial.importKey);
     expect("verify" in partial).toBe(false);
