@@ -35,7 +35,8 @@ unchanged.
   wallets (needs `keyQuorums()` and `wallets().get` on the client, both checked at construction). When none of the
   identity token's wallets is the user's own, Privy's listing is read too, so a personal wallet created after the
   token was issued is found. At most 4 wallets are classified at once per request, and a verdict is kept for one
-  minute per user and wallet.
+  minute per user and wallet. A "not found" lookup (Privy's 404) is not a verdict and is never kept, so
+  the listing's record of the same wallet still counts.
 - **`createCantonPrivyServer` answers 503 when `authenticate` could not ask Privy**: a `CantonPrivyError` with code
   `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED` (as `verifyPrivyRequest` throws) is answered 503 with category
   `unavailable` or `rate-limited` (both with `retryAfterMs` and `retry-after` when the error has `retryAfterMs`, as

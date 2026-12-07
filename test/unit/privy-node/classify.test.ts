@@ -561,6 +561,46 @@ describe("verifyPrivyRequest personalWalletsOnly", () => {
     expect(t.privy.list).not.toHaveBeenCalled();
   });
 
+  it("does not cache a not-found lookup: the listing's record of the same wallet still counts", async () => {
+    const own = await createEd25519Key("own");
+    const ownWallet = walletOf(own);
+    // The token names the user's own wallet, but Privy's lookup of it 404s; the listing returns its record.
+    const t = await setup({
+      linked: [ownWallet],
+      listed: [ownWallet],
+      all: [],
+    });
+    const verify = verifyPrivyRequest({
+      client: t.client,
+      personalWalletsOnly: true,
+    });
+    const first = await verify(t.request);
+    expect(first?.identity.cantonWallets).toEqual([
+      { address: own.address, walletId: ownWallet.id },
+    ]);
+    expect(t.privy.get).toHaveBeenCalledTimes(1);
+    // The listing's record is evidence, so its verdict (personal) is what the second request reuses.
+    const second = await verify(t.request);
+    expect(second?.identity.cantonWallets).toEqual([
+      { address: own.address, walletId: ownWallet.id },
+    ]);
+    expect(t.privy.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a wallet Privy 404s again on the next request (not-found is not cached)", async () => {
+    const own = await createEd25519Key("own");
+    const ownWallet = walletOf(own);
+    const t = await setup({ linked: [ownWallet], listed: [], all: [] });
+    const verify = verifyPrivyRequest({
+      client: t.client,
+      personalWalletsOnly: true,
+    });
+    expect((await verify(t.request))?.identity.cantonWallets).toEqual([]);
+    expect(t.privy.get).toHaveBeenCalledTimes(1);
+    expect((await verify(t.request))?.identity.cantonWallets).toEqual([]);
+    expect(t.privy.get).toHaveBeenCalledTimes(2);
+  });
+
   it("classifies at most 4 wallets at once and reuses a verdict for a minute", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

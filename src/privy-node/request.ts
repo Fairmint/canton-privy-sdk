@@ -6,6 +6,7 @@ import { canonicalPrivyUserId } from "../core/privy-keys.js";
 import {
   classifyPrivyCantonWallet,
   classifyPrivyCantonWalletRecord,
+  type PrivyCantonWalletClassification,
 } from "./classify.js";
 import type {
   PrivyNodeKeyQuorums,
@@ -328,13 +329,16 @@ function verdictKey(
 
 /**
  * `classify` over `items`, at most {@link PERSONAL_CLASSIFY_CONCURRENCY} at a time, cached verdicts reused. The first
- * failure stops the remaining items from starting and is thrown once the running ones settle.
+ * failure stops the remaining items from starting and is thrown once the running ones settle. A verdict is cached only
+ * when it is evidence about a Privy record: "not found" is the record's absence at that moment (the lookup 404s while
+ * the listing may still return it), so it is never cached and a later read decides again. It still counts as not
+ * personal for this request (fail closed).
  */
 async function personalVerdicts<T>(
   items: readonly T[],
   cache: VerdictCache,
   keyOf: (item: T) => string,
-  classify: (item: T) => Promise<boolean>,
+  classify: (item: T) => Promise<PrivyCantonWalletClassification>,
 ): Promise<boolean[]> {
   const verdicts: boolean[] = items.map(() => false);
   const pending: number[] = [];
@@ -350,9 +354,10 @@ async function personalVerdicts<T>(
       const index = pending[next++] as number;
       const item = items[index] as T;
       try {
-        const personal = await classify(item);
-        verdicts[index] = personal;
-        cache.set(keyOf(item), personal);
+        const verdict = await classify(item);
+        verdicts[index] = verdict.personal;
+        if (verdict.personal || verdict.reason !== "privy-not-found")
+          cache.set(keyOf(item), verdict.personal);
       } catch (error) {
         failure ??= { error };
       }
@@ -381,15 +386,13 @@ async function personalTokenWallets(
     wallets,
     cache,
     (wallet) => verdictKey(subject, wallet),
-    async (wallet) =>
-      (
-        await classifyPrivyCantonWallet({
-          client: classifier,
-          userId: subject,
-          wallet,
-          signal: request.signal,
-        })
-      ).personal,
+    (wallet) =>
+      classifyPrivyCantonWallet({
+        client: classifier,
+        userId: subject,
+        wallet,
+        signal: request.signal,
+      }),
   );
   return wallets.filter((_, index) => verdicts[index] === true);
 }
@@ -407,16 +410,14 @@ async function personalListedWallets(
     listed,
     cache,
     (entry) => verdictKey(subject, entry.wallet),
-    async (entry) =>
-      (
-        await classifyPrivyCantonWalletRecord(
-          classifier,
-          subject,
-          entry.wallet.address,
-          entry.record,
-          { signal: request.signal },
-        )
-      ).personal,
+    (entry) =>
+      classifyPrivyCantonWalletRecord(
+        classifier,
+        subject,
+        entry.wallet.address,
+        entry.record,
+        { signal: request.signal },
+      ),
   );
   return listed
     .filter((_, index) => verdicts[index] === true)
