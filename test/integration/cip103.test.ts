@@ -752,21 +752,37 @@ describe("CIP-0103 provider", () => {
         code: -32603,
         message: "Privy returned a signature that does not match the wallet.",
       });
-      // A platform that cannot verify Ed25519, or a verify that answers something other than true, is never valid.
+      // A verify that answers something other than true is never valid.
       const subtle = globalThis.crypto.subtle;
-      for (const failure of [
-        () =>
+      const odd = vi
+        .spyOn(subtle, "verify")
+        .mockImplementation(() => Promise.resolve(1 as unknown as boolean));
+      try {
+        await expect(
+          provider.request({ method: "signMessage", params: { message } }),
+        ).rejects.toMatchObject({ code: -32603 });
+      } finally {
+        odd.mockRestore();
+      }
+      // A platform without WebCrypto Ed25519: canton-protocol verifies with @noble/curves, so another key's signature
+      // is still refused and the wallet's own is accepted.
+      const spy = vi
+        .spyOn(subtle, "verify")
+        .mockImplementation(() =>
           Promise.reject(new DOMException("no Ed25519", "NotSupportedError")),
-        () => Promise.resolve(1 as unknown as boolean),
-      ]) {
-        const spy = vi.spyOn(subtle, "verify").mockImplementation(failure);
-        try {
-          await expect(
-            provider.request({ method: "signMessage", params: { message } }),
-          ).rejects.toMatchObject({ code: -32603 });
-        } finally {
-          spy.mockRestore();
-        }
+        );
+      try {
+        privy.signRawHash.mockResolvedValueOnce({
+          signature: `0x${Buffer.from(await other.sign(bytes)).toString("hex")}`,
+        });
+        await expect(
+          provider.request({ method: "signMessage", params: { message } }),
+        ).rejects.toMatchObject({ code: -32603 });
+        await expect(
+          provider.request({ method: "signMessage", params: { message } }),
+        ).resolves.toMatchObject({ signature: expect.any(String) as unknown });
+      } finally {
+        spy.mockRestore();
       }
       await expect(
         provider.request({ method: "signMessage", params: { message } }),

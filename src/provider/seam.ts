@@ -63,7 +63,8 @@ export async function signVerified<TContext>(
   // A message is its UTF-8 text, not a Canton hash; a transaction or party payload is the hash the backend prepared.
   const verified =
     input.intent.kind === "message"
-      ? // canton-protocol's WebCrypto check; anything but `true` (a platform without Ed25519 included) is invalid.
+      ? // canton-protocol's check (WebCrypto where the platform has Ed25519, else @noble/curves); anything but `true` is
+        // invalid.
         (await verifyEd25519Signature({
           message: input.bytes,
           signature,

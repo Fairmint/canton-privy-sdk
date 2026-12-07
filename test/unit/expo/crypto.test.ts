@@ -1,7 +1,8 @@
 /**
- * The Expo smoke test in Node: with `crypto.subtle` removed (as in React Native), `installCantonPrivyExpoCrypto()`
- * lets the SDK verify a Canton hash signature and a member's organization ticket (`verifyCantonPrivyOrganizationTicket`,
- * which hashes the prepared transaction with DA's `core-tx-hashing`). The ticket is a real one: a proposal of the
+ * The Expo smoke test in Node: with `crypto.subtle` removed (as in React Native), a Canton hash signature verifies
+ * without anything installed (canton-protocol 0.8 falls back to `@noble/curves`), and `installCantonPrivyExpoCrypto()`
+ * adds the SHA-256 `digest` a member's organization ticket check (`verifyCantonPrivyOrganizationTicket`, which hashes
+ * the prepared transaction with DA's `core-tx-hashing`) needs. The ticket is a real one: a proposal of the
  * organization test environment, made while WebCrypto was still there.
  */
 import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
@@ -104,11 +105,15 @@ const checkTicket = () =>
   });
 
 describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
-  it("without it, the SDK's checks cannot run", async () => {
+  it("without it, a signature verifies but the ticket check cannot hash", async () => {
     removeSubtle();
+    await expect(verifyCantonHashSignature(golden.signed)).resolves.toBe(true);
     await expect(
-      verifyCantonHashSignature(golden.signed),
-    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+      verifyCantonHashSignature({
+        ...golden.signed,
+        hash: `cd${golden.signed.hash.slice(2)}`,
+      }),
+    ).resolves.toBe(false);
     await expect(checkTicket()).rejects.toThrow();
   });
 
@@ -116,8 +121,11 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
     removeSubtle();
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "installed",
-      ed25519: "installed",
+      ed25519: "present",
     });
+    // Ed25519 is canton-protocol's: nothing installs importKey or verify.
+    expect("importKey" in globalThis.crypto.subtle).toBe(false);
+    expect("verify" in globalThis.crypto.subtle).toBe(false);
     await expect(verifyCantonHashSignature(golden.signed)).resolves.toBe(true);
     const tampered = {
       ...golden.signed,
@@ -137,14 +145,13 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
   it("is idempotent and fills SHA-256 only", async () => {
     removeSubtle();
     installCantonPrivyExpoCrypto();
-    const { digest, importKey, verify } = globalThis.crypto.subtle;
+    const { digest } = globalThis.crypto.subtle;
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "present",
       ed25519: "present",
     });
     expect(globalThis.crypto.subtle.digest).toBe(digest);
-    expect(globalThis.crypto.subtle.importKey).toBe(importKey);
-    expect(globalThis.crypto.subtle.verify).toBe(verify);
+    expect(Object.keys(globalThis.crypto.subtle)).toEqual(["digest"]);
     const sha256 = new Uint8Array(
       await digest("SHA-256", new TextEncoder().encode("abc")),
     );
@@ -154,16 +161,13 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
     await expect(
       digest({ name: "SHA-512" }, new Uint8Array()),
     ).rejects.toMatchObject({ name: "NotSupportedError" });
-    await expect(
-      importKey("spki", new Uint8Array(44), "Ed25519", false, ["verify"]),
-    ).rejects.toMatchObject({ name: "NotSupportedError" });
   });
 
   it("creates globalThis.crypto when there is none", () => {
     vi.stubGlobal("crypto", undefined);
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "installed",
-      ed25519: "installed",
+      ed25519: "present",
     });
     expect(typeof globalThis.crypto.subtle.digest).toBe("function");
   });
@@ -179,12 +183,12 @@ describe("installCantonPrivyExpoCrypto (crypto.subtle removed)", () => {
     expect(subtle.importKey).toBe(importKey);
     expect(subtle.verify).toBe(verify);
 
-    // A platform with importKey but no verify: neither is replaced.
+    // A platform with importKey but no verify: neither is touched (Ed25519 is canton-protocol's).
     const partial = { importKey: () => undefined };
     vi.stubGlobal("crypto", { subtle: partial });
     expect(installCantonPrivyExpoCrypto()).toEqual({
       digest: "installed",
-      ed25519: "partial",
+      ed25519: "present",
     });
     expect(partial.importKey).toBe(partial.importKey);
     expect("verify" in partial).toBe(false);

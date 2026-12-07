@@ -53,9 +53,10 @@ the docs say so; each needs its doc line updated when it lands:
       describers show every metadata entry, a V1 settlement's extra executors and an allocation with no legs yet.
 - [ ] `amuletDevNetTapPack`: not built. `supported-versions.md` (Amulet row) and `mainnet-checklist.md` (funding row)
       say the tap is not allowed.
-- [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.1 still verifies with `crypto.subtle`, so
-      `installCantonPrivyExpoCrypto` keeps its Ed25519 half and `@noble/curves` stays a peer. When canton-protocol
-      ships the `@noble/curves` path, drop both and the `@noble/curves` row of `supported-versions.md`.
+- [x] D2, Ed25519 without WebCrypto: canton-protocol 0.8.0 verifies with `@noble/curves` where WebCrypto has no
+      Ed25519. `installCantonPrivyExpoCrypto` dropped its Ed25519 half (it fills SHA-256 `digest` only; `ed25519`
+      in its result always reads `present`), `@noble/curves` is no longer a peer, and its row of
+      `supported-versions.md` is gone.
 - [x] Approval prompt notes: no generated `docs/prompts.md`; a hand-written "What the user sees" section in
       `signing-boundary.md` shows a Canton Coin transfer's prompt from DA wallet-sdk's fixture, checked by
       `test/unit/core/what-the-user-sees.test.ts`. `docs/README.md` no longer lists a prompts page;
