@@ -1,6 +1,7 @@
 /**
  * The record-time check, on a Canton LocalNet: how late a prepared transaction may still execute, through the SDK's
- * organization flow (a proposal two members approve).
+ * organization flow (a proposal two members approve). Each case is timed from the prepare that fixed its preparation
+ * time, and its approval from the execute it sent.
  *
  * The SDK caps a prepared transaction's lifetime at 24 hours (`MAX_PREPARED_TTL_MS`, `ORGANIZATION_MAX_TTL_MS`), on the
  * assumption that the synchronizer's preparationTimeRecordTimeTolerance (Splice's default: 24 hours) bounds it. This
@@ -46,7 +47,6 @@ import {
   recordTimeCases,
   type CaseScheme,
   type CaseVerdict,
-  type RecordTimeCase,
   type RecordTimeSettings,
 } from "./recordTime.js";
 
@@ -135,21 +135,29 @@ async function main(settings: RecordTimeSettings): Promise<number> {
   const secret = globalThis.crypto.getRandomValues(new Uint8Array(32));
 
   /**
-   * One server, with its own record of the Canton error ids it reported and of when it last posted a transaction for
-   * execution (the lateness that counts: the approval's ledger reads come before it).
+   * One server, with its own record of the Canton error ids it reported and of when it last sent a prepare (and had
+   * the answer) and an execute: the participant fixes the preparation time between the first two, and the ledger
+   * judges lateness from the execute, not from the approval's ledger reads before it.
    */
   async function server(scheme: CaseScheme, lagMs: number) {
     const cantonErrorIds: string[] = [];
-    const sent = { executeAtMs: null as number | null };
+    const sent: {
+      prepareSentMs: number | null;
+      prepareAnsweredMs: number | null;
+      executeAtMs: number | null;
+    } = { prepareSentMs: null, prepareAnsweredMs: null, executeAtMs: null };
     const instance = await createCantonPrivyServer<Auth>({
       ledgerApi: {
-        request: (args, options) => {
-          if (
-            args.params.resource.startsWith(
-              "/v2/interactive-submission/execute",
-            )
-          ) {
+        request: async (args, options) => {
+          const resource = args.params.resource;
+          if (resource.startsWith("/v2/interactive-submission/execute")) {
             sent.executeAtMs = Date.now();
+          }
+          if (resource === "/v2/interactive-submission/prepare") {
+            sent.prepareSentMs = Date.now();
+            const answer = await ledgerApi.request(args, options);
+            sent.prepareAnsweredMs = Date.now();
+            return answer;
           }
           return ledgerApi.request(args, options);
         },
@@ -245,37 +253,40 @@ async function main(settings: RecordTimeSettings): Promise<number> {
     },
   };
 
-  // Propose every case and approve it once (Alice), then approve each again (Bob) at its time, in parallel.
-  const cases = recordTimeCases(settings);
-  const proposed: {
-    readonly testCase: RecordTimeCase;
-    readonly approver: Server;
-    readonly ticket: CantonPrivyOrganizationTicket;
-    readonly proposedAtMs: number;
-  }[] = [];
-  for (const testCase of cases) {
-    const proposer = await server(testCase.scheme, 0);
-    const approver =
-      testCase.approverLagMs === 0
-        ? proposer
-        : await server(testCase.scheme, testCase.approverLagMs);
-    const proposedAtMs = Date.now();
-    const ticket = await organization(proposer, ALICE).propose({
-      kind: "transaction",
-      submission: { commands: [command] },
-      ttlMs: testCase.ttlMs,
-    });
-    const first = await approve(proposer, ALICE, ticket);
-    log(
-      `${testCase.name}: proposed (${testCase.scheme}, lifetime ${String(testCase.ttlMs / 1000)} s), first approval ${first.state}`,
-    );
-    proposed.push({ testCase, approver, ticket, proposedAtMs });
-  }
-
+  // Each case runs on its own, in parallel: Alice proposes and approves, then Bob approves at the case's time. Its
+  // clock starts at the prepare that fixed the preparation time (and under V3/V4 maxRecordTime): from when it was sent
+  // for a case that must execute, from its answer for one that must be refused, so a slow prepare never moves an
+  // approval to the wrong side of the deadline.
   const verdicts: CaseVerdict[] = await Promise.all(
-    proposed.map(async ({ testCase, approver, ticket, proposedAtMs }) => {
+    recordTimeCases(settings).map(async (testCase): Promise<CaseVerdict> => {
+      const proposer = await server(testCase.scheme, 0);
+      const approver =
+        testCase.approverLagMs === 0
+          ? proposer
+          : await server(testCase.scheme, testCase.approverLagMs);
+      const ticket = await organization(proposer, ALICE).propose({
+        kind: "transaction",
+        submission: { commands: [command] },
+        ttlMs: testCase.ttlMs,
+      });
+      const first = await approve(proposer, ALICE, ticket);
+      const anchorMs =
+        testCase.expect.kind === "executed"
+          ? proposer.sent.prepareSentMs
+          : proposer.sent.prepareAnsweredMs;
+      if (anchorMs === null) {
+        const verdict: CaseVerdict = {
+          result: "fail",
+          detail: "the proposal sent no prepare",
+        };
+        log(`${testCase.name}: FAIL ${verdict.detail}`);
+        return verdict;
+      }
+      log(
+        `${testCase.name}: proposed (${testCase.scheme}, lifetime ${String(testCase.ttlMs / 1000)} s), first approval ${first.state}`,
+      );
       await sleep(
-        Math.max(0, proposedAtMs + testCase.approveAfterS * 1000 - Date.now()),
+        Math.max(0, anchorMs + testCase.approveAfterS * 1000 - Date.now()),
       );
       const approvedAtMs = Date.now();
       approver.sent.executeAtMs = null;
@@ -290,14 +301,14 @@ async function main(settings: RecordTimeSettings): Promise<number> {
       }
       // Timed from the execute request; a refusal before one is timed from the approval.
       const elapsedS =
-        ((approver.sent.executeAtMs ?? approvedAtMs) - proposedAtMs) / 1000;
+        ((approver.sent.executeAtMs ?? approvedAtMs) - anchorMs) / 1000;
       const verdict = judgeCase(testCase, {
         elapsedS,
         updateId,
         cantonErrorIds: approver.cantonErrorIds,
       });
       log(
-        `${testCase.name}: second approval reached the ledger ${elapsedS.toFixed(1)} s after the proposal: ${verdict.result.toUpperCase()} ${verdict.detail}`,
+        `${testCase.name}: second approval reached the ledger ${elapsedS.toFixed(1)} s after the prepare: ${verdict.result.toUpperCase()} ${verdict.detail}`,
       );
       return verdict;
     }),
