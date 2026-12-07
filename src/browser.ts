@@ -78,6 +78,7 @@ export {
 } from "./browser/connection.js";
 export {
   userWallet,
+  personalPrivyUser,
   type CantonPrivyUserWalletOptions,
   type CantonPrivyAppConfirm,
   type PrivyCantonBrowserWallet,

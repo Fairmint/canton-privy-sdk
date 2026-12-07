@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Added: keep organization wallets out of a member's personal wallet (ENG-3268)
+
+Privy lists every `canton` wallet owned by a key quorum the user is a member of (an organization's or company's
+wallet) among the user's linked accounts, with the same fields as the user's own embedded wallet. Nothing in the SDK
+could tell them apart, so a member's session could list, select and sign with an organization's wallet as their own,
+and a member whose only linked wallet was an organization's was never offered a create. Additive: every default is
+unchanged.
+
+- **`excludedWalletAddresses`** on the session's hook state (`update()`), `userWallet` and
+  `findPrivyIdentityLinkedCantonKey` / `assertPrivyIdentityLinkedCantonKey`: the linked wallets the app's backend
+  says are not the user's own. The session never lists, selects, signs with or records them, and they never hold off
+  a create; a selected wallet a later `update()` excludes is deselected and its provider dropped. `userWallet` never
+  picks one (`address` naming one throws `NO_CANTON_WALLET`); the server checks take one as not linked
+  (`PRIVY_LINKED_WALLET_REQUIRED`, "not the user's own Privy canton wallet"). An excluded list that is not an array of
+  strings is refused (`INVALID_SIGNING_REQUEST`).
+- **`personalPrivyUser(user, excludedWalletAddresses)`** (`/browser`): the user without those linked `canton`
+  accounts (camelCase and snake_case), same `id` and account objects.
+- **`PrivyLinkedCantonWallet.walletId`**: Privy's wallet ID of the matched wallet, when the identity names it.
+- **`classifyPrivyCantonWallet({ client, userId, wallet })`** (`/privy-node`): whether a linked `canton` wallet is the
+  user's own as Privy reports it (not archived, no policy, no external ID, an owner key quorum of exactly the user with
+  no key, no nested quorum, threshold 1). Privy failures throw (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`), never
+  "not the user's own".
+- **`verifyPrivyRequest({ personalWalletsOnly: true })`** (opt-in): `identity.cantonWallets` keeps only the user's own
+  wallets (needs `keyQuorums()` on the client).
+- README: a warning that a user's linked `canton` wallets include organization wallets.
+
 ### Fixed: key approvals counted with the PEM public keys Privy returns
 
 - **Public keys Privy returns are read as base64 DER.** Privy answers a key quorum's `authorization_keys` and an

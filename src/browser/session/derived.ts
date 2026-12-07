@@ -5,10 +5,13 @@ import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
 import { notifyListeners } from "../../internal/observable.js";
 import { cantonPrivyPartyChoices } from "../../internal/party-choice.js";
 import {
+  excludedAddressSet,
   isCantonEmbeddedWallet,
   linkedCantonWallets,
   linksCantonWallet,
+  personalUserOf,
   type PrivyCantonBrowserWallet,
+  type PrivyUserLike,
 } from "../user-wallet.js";
 import type { SessionContext } from "./context.js";
 import {
@@ -64,6 +67,8 @@ export function holdingSelection<TWallet extends PrivyCantonBrowserWallet>(
     session.heldWallet !== null &&
     session.heldWallet.address === session.selectedAddress &&
     (!session.hook.walletsReady || session.hook.wallets.length === 0) &&
+    // A wallet the app's backend says is not the user's own (an organization's) is never held.
+    !session.hook.excluded.has(session.selectedAddress) &&
     // Another login's wallet, selected by hand, is not held over a list that may be the current user's.
     !excludedWallet(session, session.selectedAddress)
   );
@@ -116,14 +121,22 @@ export function recordOwnWallet<TWallet extends PrivyCantonBrowserWallet>(
 /**
  * The hook state with its list resolved: `wallets` defaults to the user's linked `canton` embedded wallets (the same
  * array while its wallets are the same objects, so an unchanged list never republishes), `walletsReady` to `ready`.
+ * `excludedWalletAddresses` are dropped from the list (the default one and the app's) and from `user`'s linked
+ * accounts, so every rule that reads either (selection, the owner records, the create guards) sees only the user's own.
  */
 export function resolveHookState<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   state: CantonPrivyHookState<TWallet>,
 ): ResolvedHookState<TWallet> {
+  const excluded = excludedAddressSet(state.excludedWalletAddresses);
+  const user = personalUser(session, state.user, excluded);
   let wallets = state.wallets;
+  if (wallets !== undefined && excluded.size > 0) {
+    const kept = wallets.filter((wallet) => !excluded.has(wallet.address));
+    if (kept.length !== wallets.length) wallets = Object.freeze(kept);
+  }
   if (wallets === undefined) {
-    const derived = linkedCantonWallets(state.user) as readonly TWallet[];
+    const derived = linkedCantonWallets(user) as readonly TWallet[];
     wallets =
       session.derivedWallets.length === derived.length &&
       derived.every((wallet, index) => wallet === session.derivedWallets[index])
@@ -141,9 +154,29 @@ export function resolveHookState<TWallet extends PrivyCantonBrowserWallet>(
             state.createWallet!(createInput),
         }
       : {}),
+    user,
     wallets,
     walletsReady: state.walletsReady ?? state.ready,
+    excluded,
   };
+}
+
+/** `user` without its excluded linked wallets: the same object while the user and the excluded list are unchanged. */
+function personalUser<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+  user: PrivyUserLike | null,
+  excluded: ReadonlySet<string>,
+): PrivyUserLike | null {
+  if (excluded.size === 0) {
+    session.personalUserMemo = null;
+    return user;
+  }
+  const key = [...excluded].sort().join("\n");
+  const memo = session.personalUserMemo;
+  if (memo && memo.user === user && memo.key === key) return memo.value;
+  const value = personalUserOf(user, excluded);
+  session.personalUserMemo = { user, key, value };
+  return value;
 }
 
 /**

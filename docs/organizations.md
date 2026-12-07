@@ -5,6 +5,10 @@ and a threshold. Its Canton party's key is the wallet's key, so every transactio
 approvals at Privy. `server.organization(spec)` binds one to the server; every method throws only `CantonPrivyError`
 and returns terminal states (`rejected`, `expired`, `failed`) instead of throwing them.
 
+Privy lists an organization's wallet among each member's linked `canton` wallets, like the member's own embedded
+wallet: keep it out of the member's personal flows (`excludedWalletAddresses`, `classifyPrivyCantonWallet`; see the
+README's warning under "Browser quick start").
+
 ## Lifecycle
 
 1. **Members and policy.** Create the key quorum (`createPrivyKeyQuorum`, or `createPrivyNodeOrganizationQuorum`,

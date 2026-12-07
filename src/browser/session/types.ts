@@ -49,6 +49,17 @@ export interface CantonPrivyHookState<
    */
   readonly wallets?: readonly TWallet[];
   /**
+   * Linked `canton` wallets that are not this user's own (an organization's key-quorum wallet the user is a member of,
+   * as the app's backend session answer lists them; Canton fingerprints, compared exactly). Privy lists such a wallet
+   * among the user's linked accounts like the user's own embedded wallet. The session never lists, selects, signs with
+   * or records them, and they never hold off a create: they are dropped from `wallets` (the default list and one the
+   * app passes) and from `user`'s linked accounts. A selected wallet that a later `update()` excludes is deselected
+   * (its provider is dropped), and `setWallet()` with an excluded address selects no wallet, as for an address that is
+   * not listed. Pass `walletsReady: false` until the backend has answered, so nothing is selected or created first.
+   * Defaults to none.
+   */
+  readonly excludedWalletAddresses?: readonly string[];
+  /**
    * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains`. A new function identity does not
    * rebuild the provider: it is read at each call.
    */
@@ -76,6 +87,8 @@ export type ResolvedHookState<TWallet extends PrivyCantonBrowserWallet> =
   CantonPrivyHookState<TWallet> & {
     readonly wallets: readonly TWallet[];
     readonly walletsReady: boolean;
+    /** `excludedWalletAddresses` as a set (empty when none). */
+    readonly excluded: ReadonlySet<string>;
   };
 
 /** The app's backend facts for this session, as the app's server answered them: never derived by the SDK. */

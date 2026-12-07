@@ -11,6 +11,7 @@ import {
   listCantonPrivyParties,
   onboardCantonPrivyParty,
   type PrivyCantonBrowserWallet,
+  type PrivyUserLike,
 } from "../user-wallet.js";
 import type { WalletKey, WalletOwner } from "./helpers.js";
 import type {
@@ -139,6 +140,12 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
    * The last list derived from `user.linkedAccounts`, reused while its wallets are the same objects.
    */
   derivedWallets: readonly TWallet[];
+  /** The last user with its excluded wallets removed, reused while the user and the excluded list are the same. */
+  personalUserMemo: {
+    user: PrivyUserLike | null;
+    key: string;
+    value: PrivyUserLike | null;
+  } | null;
   keyMemo: {
     address: string | null;
     publicKey: unknown;

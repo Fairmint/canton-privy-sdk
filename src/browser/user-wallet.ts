@@ -219,6 +219,82 @@ export function linksCantonWallet(
   );
 }
 
+/**
+ * The addresses of `excludedWalletAddresses` as a set. Refuses anything but an array of strings: a deny list that
+ * cannot be read must not let an organization's wallet through as the user's own. Internal.
+ */
+export function excludedAddressSet(
+  value: readonly string[] | undefined,
+  name = "excludedWalletAddresses",
+): ReadonlySet<string> {
+  if (value === undefined) return EMPTY_ADDRESSES;
+  if (
+    !Array.isArray(value) ||
+    !(value as readonly unknown[]).every((entry) => typeof entry === "string")
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      `${name} must be an array of canton addresses.`,
+    );
+  }
+  return value.length === 0 ? EMPTY_ADDRESSES : new Set(value);
+}
+
+const EMPTY_ADDRESSES: ReadonlySet<string> = new Set<string>();
+
+/** Whether a linked account is a `canton` wallet (any wallet client) at one of `excluded`. */
+function isExcludedCantonAccount(
+  account: unknown,
+  excluded: ReadonlySet<string>,
+): boolean {
+  return (
+    isRecord(account) &&
+    account["type"] === "wallet" &&
+    field(account, "chainType", "chain_type") === "canton" &&
+    typeof account["address"] === "string" &&
+    excluded.has(account["address"])
+  );
+}
+
+/**
+ * The user as their own: a copy of `user` without the linked `canton` wallets at `excludedWalletAddresses` (Canton
+ * fingerprints, compared exactly), in both spellings (`linkedAccounts` and `linked_accounts`). Its `id` and every other
+ * field and linked account are kept as they are (the same account objects). `user` itself is returned when it links
+ * none of them (and `null` or `undefined` as given).
+ *
+ * Privy lists every `canton` wallet owned by a key quorum the user is a member of (an organization's wallet) among the
+ * user's linked accounts, with the same fields as the user's own embedded wallet. Pass the addresses your backend
+ * classified as not the user's own, so nothing reads an organization's wallet as the user's: the session takes the
+ * same list as `excludedWalletAddresses` in `update()`.
+ */
+export function personalPrivyUser<
+  TUser extends PrivyUserLike | null | undefined,
+>(user: TUser, excludedWalletAddresses: readonly string[]): TUser {
+  const excluded = excludedAddressSet(excludedWalletAddresses);
+  return personalUserOf(user, excluded);
+}
+
+/** {@link personalPrivyUser} over a checked set. Internal. */
+export function personalUserOf<TUser extends PrivyUserLike | null | undefined>(
+  user: TUser,
+  excluded: ReadonlySet<string>,
+): TUser {
+  if (excluded.size === 0 || !isRecord(user)) return user;
+  let copy: Record<string, unknown> | null = null;
+  for (const key of ["linkedAccounts", "linked_accounts"] as const) {
+    const accounts: unknown = user[key];
+    if (!Array.isArray(accounts)) continue;
+    const kept = (accounts as readonly unknown[]).filter(
+      (account) => !isExcludedCantonAccount(account, excluded),
+    );
+    if (kept.length === accounts.length) continue;
+    copy ??= { ...user };
+    copy[key] = Object.freeze(kept);
+  }
+  return copy === null ? user : (copy as TUser);
+}
+
 /** The options of {@link userWallet}. */
 export interface CantonPrivyUserWalletOptions {
   /** `usePrivy().user` (from `@privy-io/react-auth` or `@privy-io/expo`). */
@@ -232,13 +308,19 @@ export interface CantonPrivyUserWalletOptions {
   readonly confirm: CantonPrivyAppConfirm;
   /** Picks this wallet when the user has more than one `canton` wallet. Defaults to the first one Privy lists. */
   readonly address?: string;
+  /**
+   * Linked `canton` wallets that are not the user's own (an organization's key-quorum wallet the user is a member of,
+   * as the app's backend lists them): never picked, by default or by `address`. See {@link personalPrivyUser}.
+   */
+  readonly excludedWalletAddresses?: readonly string[];
   /** How long Privy may take to sign once approved. Defaults to 120 seconds; at most 5 minutes. */
   readonly signingTimeoutMs?: number;
 }
 
 /**
  * The user's Privy `canton` embedded wallet, ready for {@link connectCantonPrivy}'s `listParties`, `onboard` and
- * `connect`. It reads the wallet from `user`'s linked accounts (the first one, or the one at `address`) and keeps
+ * `connect`. It reads the wallet from `user`'s linked accounts (the first one, or the one at `address`, never one of
+ * `excludedWalletAddresses`) and keeps
  * Privy's wallet ID as `walletId`. It throws `CantonPrivyError` `NO_CANTON_WALLET` when the user has none: create one
  * with Privy's `useCreateWallet()` (`{ chainType: "canton" }`) first. `confirm` resolving false, or the user cancelling
  * Privy's MFA step, is the user declining: the provider rejects with a `CantonProviderError` 4001 and onboarding with
@@ -254,7 +336,8 @@ export function userWallet(
       "userWallet takes { user, signRawHash, confirm }.",
     );
   }
-  const wallets = linkedCantonWallets(options.user);
+  const excluded = excludedAddressSet(options.excludedWalletAddresses);
+  const wallets = linkedCantonWallets(personalUserOf(options.user, excluded));
   const wanted = options.address;
   const privyWallet =
     wanted === undefined
@@ -266,7 +349,9 @@ export function userWallet(
       "wallet",
       wanted === undefined
         ? 'The Privy user has no canton embedded wallet: create one with useCreateWallet({ chainType: "canton" }).'
-        : "The Privy user has no canton embedded wallet at this address.",
+        : excluded.has(wanted)
+          ? "The Privy user has no canton embedded wallet of the user's own at this address."
+          : "The Privy user has no canton embedded wallet at this address.",
     );
   }
   const walletId = typeof privyWallet.id === "string" ? privyWallet.id : null;

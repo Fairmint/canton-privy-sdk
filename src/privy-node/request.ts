@@ -3,7 +3,15 @@
 import type { Wallet } from "@privy-io/node";
 import { CantonPrivyError } from "../core/errors.js";
 import { canonicalPrivyUserId } from "../core/privy-keys.js";
-import type { PrivyNodeUtils, PrivyNodeWallets } from "./client.js";
+import {
+  classifyPrivyCantonWallet,
+  classifyPrivyCantonWalletRecord,
+} from "./classify.js";
+import type {
+  PrivyNodeKeyQuorums,
+  PrivyNodeUtils,
+  PrivyNodeWallets,
+} from "./client.js";
 import { isRecord, privyFailure } from "./records.js";
 
 /** A Privy `canton` embedded wallet of the verified user. */
@@ -33,11 +41,24 @@ export interface PrivyVerifiedCaller {
 
 /** {@link verifyPrivyRequest}'s options. */
 export interface VerifyPrivyRequestOptions {
-  /** The app's `PrivyClient` (`utils().auth()` and `wallets().list` are called). */
+  /**
+   * The app's `PrivyClient` (`utils().auth()` and `wallets().list` are called; with `personalWalletsOnly`, also
+   * `wallets().get` and `keyQuorums().get`).
+   */
   readonly client: {
     utils(): PrivyNodeUtils;
-    wallets(): Pick<PrivyNodeWallets, "list">;
+    wallets(): Pick<PrivyNodeWallets, "list"> &
+      Partial<Pick<PrivyNodeWallets, "get">>;
+    keyQuorums?(): Pick<PrivyNodeKeyQuorums, "get">;
   };
+  /**
+   * Keep only the user's own `canton` wallets in `cantonWallets`: each wallet (from the identity token or the listing)
+   * is classified with `classifyPrivyCantonWallet`, and an organization's wallet (a key-quorum wallet the user is a
+   * member of, which Privy lists among the user's linked accounts) is dropped. Needs `keyQuorums()` and
+   * `wallets().get` on `client`. A Privy failure while classifying throws as a listing failure does (the server
+   * answers 401). Defaults to false: every linked `canton` embedded wallet is kept.
+   */
+  readonly personalWalletsOnly?: boolean;
   /** The request's access token. Default: `Authorization: Bearer <token>`. */
   readonly accessToken?: (request: Request) => string | null;
   /** The request's identity token. Default: the `privy-id-token` header. */
@@ -79,6 +100,27 @@ export function verifyPrivyRequest(
       "client must be a PrivyClient from @privy-io/node.",
     );
   }
+  if (
+    options.personalWalletsOnly !== undefined &&
+    typeof options.personalWalletsOnly !== "boolean"
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "personalWalletsOnly must be a boolean.",
+    );
+  }
+  if (
+    options.personalWalletsOnly === true &&
+    typeof options.client.keyQuorums !== "function"
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "personalWalletsOnly needs a client with keyQuorums() and wallets().get: a PrivyClient from @privy-io/node.",
+    );
+  }
+  const personalOnly = options.personalWalletsOnly === true;
   const readers = [options.accessToken, options.identityToken];
   if (
     readers.some(
@@ -120,8 +162,20 @@ export function verifyPrivyRequest(
     const subject = canonicalPrivyUserId(accessUserId);
     if (!subject || subject !== canonicalPrivyUserId(user.id)) return null;
     let cantonWallets = linkedCantonWallets(user.linked_accounts);
-    if (cantonWallets.length === 0) {
-      cantonWallets = await listedCantonWallets(client, accessUserId, request);
+    if (cantonWallets.length > 0) {
+      if (personalOnly) {
+        cantonWallets = await personalTokenWallets(
+          client,
+          subject,
+          cantonWallets,
+          request,
+        );
+      }
+    } else {
+      const listed = await listedCantonWallets(client, accessUserId, request);
+      cantonWallets = personalOnly
+        ? await personalListedWallets(client, subject, listed, request)
+        : listed.map((entry) => entry.wallet);
     }
     return Object.freeze({
       subject,
@@ -183,13 +237,85 @@ function linkedCantonWallets(accounts: unknown): PrivyVerifiedCantonWallet[] {
   return wallets;
 }
 
+/** The client `personalWalletsOnly` classifies with (checked at construction). */
+function classifyingClient(client: VerifyPrivyRequestOptions["client"]) {
+  return {
+    wallets: () => {
+      const wallets = client.wallets();
+      if (typeof wallets.get !== "function") {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "personalWalletsOnly needs a client with wallets().get: a PrivyClient from @privy-io/node.",
+        );
+      }
+      return {
+        get: wallets.get.bind(wallets),
+        list: wallets.list.bind(wallets),
+      };
+    },
+    keyQuorums: () => client.keyQuorums!(),
+  };
+}
+
+/** The identity token's wallets that Privy reports as the user's own (`personalWalletsOnly`). */
+async function personalTokenWallets(
+  client: VerifyPrivyRequestOptions["client"],
+  subject: string,
+  wallets: readonly PrivyVerifiedCantonWallet[],
+  request: Request,
+): Promise<PrivyVerifiedCantonWallet[]> {
+  const classifier = classifyingClient(client);
+  const verdicts = await Promise.all(
+    wallets.map((wallet) =>
+      classifyPrivyCantonWallet({
+        client: classifier,
+        userId: subject,
+        wallet,
+        signal: request.signal,
+      }),
+    ),
+  );
+  return wallets.filter((_, index) => verdicts[index]?.personal === true);
+}
+
+/** The listed wallets that Privy reports as the user's own (`personalWalletsOnly`): only owners are fetched. */
+async function personalListedWallets(
+  client: VerifyPrivyRequestOptions["client"],
+  subject: string,
+  listed: readonly ListedCantonWallet[],
+  request: Request,
+): Promise<PrivyVerifiedCantonWallet[]> {
+  const classifier = classifyingClient(client);
+  const verdicts = await Promise.all(
+    listed.map((entry) =>
+      classifyPrivyCantonWalletRecord(
+        classifier,
+        subject,
+        entry.wallet.address,
+        entry.record,
+        { signal: request.signal },
+      ),
+    ),
+  );
+  return listed
+    .filter((_, index) => verdicts[index]?.personal === true)
+    .map((entry) => entry.wallet);
+}
+
+/** A listed wallet: what the identity carries, and Privy's record of it. */
+interface ListedCantonWallet {
+  readonly wallet: PrivyVerifiedCantonWallet;
+  readonly record: Wallet;
+}
+
 /** The user's unarchived `canton` wallets from Privy's listing, every page up to {@link MAX_LISTED_WALLETS}. */
 async function listedCantonWallets(
   client: VerifyPrivyRequestOptions["client"],
   userId: string,
   request: Request,
-): Promise<PrivyVerifiedCantonWallet[]> {
-  const wallets: PrivyVerifiedCantonWallet[] = [];
+): Promise<ListedCantonWallet[]> {
+  const wallets: ListedCantonWallet[] = [];
   let cursor: string | undefined;
   let read = 0;
   let pages = 0;
@@ -245,9 +371,10 @@ async function listedCantonWallets(
       ) {
         continue;
       }
-      wallets.push(
-        Object.freeze({ address: wallet.address, walletId: wallet.id }),
-      );
+      wallets.push({
+        wallet: Object.freeze({ address: wallet.address, walletId: wallet.id }),
+        record: wallet as unknown as Wallet,
+      });
     }
     const next: unknown = page.next_cursor;
     cursor = typeof next === "string" && next ? next : undefined;
