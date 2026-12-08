@@ -8,6 +8,7 @@ import type {
   Cip103Command,
   Cip103DisclosedContract,
 } from "../core/cip103-types.js";
+import { parseTemplateId } from "@fairmint/canton-protocol/daml";
 import { CantonPrivyError } from "../core/errors.js";
 import type { CantonPrivyApprovalPrompt } from "../core/intent.js";
 import type {
@@ -626,7 +627,14 @@ function packActions(packs: unknown): readonly PublishedTokenAction[] {
   return actions;
 }
 
-const PACKAGE_NAME_REFERENCE_PATTERN = /^#[^:\s]+:[^:\s]+:[^:\s]+$/u;
+/** Whether `value` is a template reference in package-name form, `#package-name:Module:Entity` (canton-protocol's `parseTemplateId`). */
+function isPackageNameReference(
+  value: unknown,
+): value is CantonTemplateReference {
+  if (typeof value !== "string") return false;
+  const parsed = parseTemplateId(value);
+  return parsed !== null && "name" in parsed.packageRef;
+}
 
 function ruleKey(rule: CantonRule): string {
   const what =
@@ -743,8 +751,7 @@ function ruleMatcher(
   const checked = rules.map((rule) => {
     const valid =
       isRecord(rule) &&
-      typeof rule.templateId === "string" &&
-      PACKAGE_NAME_REFERENCE_PATTERN.test(rule.templateId) &&
+      isPackageNameReference(rule.templateId) &&
       (rule.create === true
         ? rule.choice === undefined && rule.kind === undefined
         : typeof rule.choice === "string" &&
@@ -757,10 +764,7 @@ function ruleMatcher(
       (rule.describe === undefined || typeof rule.describe === "function") &&
       (rule.disclosed === undefined ||
         (Array.isArray(rule.disclosed) &&
-          rule.disclosed.every(
-            (id: unknown) =>
-              typeof id === "string" && PACKAGE_NAME_REFERENCE_PATTERN.test(id),
-          )));
+          rule.disclosed.every((id: unknown) => isPackageNameReference(id))));
     if (!valid) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",

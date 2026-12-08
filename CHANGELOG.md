@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Changed: app describers apply to any command and take precedence; package ids are 64 hex characters
+
+- **An app describer may describe any exercise command** (owner decision, Handoff 02b question 6), Splice, Amulet,
+  token-standard and DA Utility Registry choices included: `describeCantonPrivySigningIntent` no longer reserves
+  Splice and `Utility.Registry` modules or the token-standard interface choices. When an app describer returns a valid
+  prompt for a command, that prompt is used, ahead of the SDK's own description (before, the SDK's description of a
+  token-wallet action won, and an app describer for one was ignored); otherwise the SDK's description applies, then the
+  raw JSON. The confirm queue's `describers` work the same way. An app that passes describers for token choices now
+  gets its own words in the prompt: remove those describers to keep the SDK's.
+- **App prompt labels are no longer reserved.** A detail label may be any of the SDK's own (`Party`, `Command 2 of 2`,
+  `External call 1 input` and so on); the label must still be plain ASCII words with no colon. The SDK still adds its
+  own lines after the app's (template, choice, contract, external calls, the submission, party and expiry) and shows
+  every value losslessly.
+- **A package id in a template reference must be 64 lowercase hex characters** (owner decision, Handoff 02b question
+  4), as canton-protocol's `parseTemplateId` reads it. A disclosed contract whose `templateId` has a shorter id (such
+  as `0123abcd:Module:Entity`) is now refused with `DISCLOSED_CONTRACT_REFUSED`; before, any lowercase hex was matched
+  on `Module:Entity`. Rule and describer template ids are checked with the same parser (rules still take the
+  package-name form only). Name templates by package name, `#package-name:Module:Entity`, in your own code: a package
+  id changes with every version of the package.
+- **The `disclosedContracts` hook keeps replacing the default check** (Handoff 02b question 3): no change, now
+  documented as the settled design in `docs/token-standard.md`.
+
 ### Changed: `@fairmint/canton-protocol` 0.8.0; Ed25519 verification without WebCrypto, no Ed25519 polyfill
 
 - **`@fairmint/canton-protocol` 0.8.0** (was 0.7.0, exact pin). Its `verifyCantonHashSignature` and

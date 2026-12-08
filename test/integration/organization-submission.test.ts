@@ -275,13 +275,12 @@ function offersAt(
       filter.includes("MintOffer")
         ? {
             contractId,
-            templateId: "pkg:Utility.Registry.App.V0.Model.Mint:MintOffer",
+            templateId: `${"ab".repeat(32)}:Utility.Registry.App.V0.Model.Mint:MintOffer`,
             createArgument: { mint: { executeBefore: deadline } },
           }
         : {
             contractId,
-            templateId:
-              "pkg:Utility.Registry.App.V0.Model.Transfer:TransferOffer",
+            templateId: `${"ab".repeat(32)}:Utility.Registry.App.V0.Model.Transfer:TransferOffer`,
             interfaceViews: [
               {
                 interfaceId:

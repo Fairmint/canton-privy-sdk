@@ -110,8 +110,12 @@ browser names no synchronizer, the backend uses the disclosed contracts' one.
   rules expect the choice-context templates of Canton Coin's registry and the DA Utility Registry
   (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`); actions that disclose nothing expect none.
   `tokenStandardPolicy({ disclosedContracts })` replaces this check with the app's own (it receives the default check
-  to reuse). The check narrows what a submission carries; it is not a security boundary: a package-id template
-  matches on `Module:Entity`, so it does not pin the package, and the `templateId` is the browser's claim. The
+  to reuse); replacing, not running after the default, is the settled design, since only a replacing hook can drop or
+  swap contracts ([token-standard.md](token-standard.md#the-disclosedcontracts-hook)). The check narrows what a
+  submission carries; it is not a security boundary: a package-id template (exactly 64 lowercase hex characters, a
+  shorter id is refused) matches on `Module:Entity`, so it does not pin the package, and the `templateId` is the
+  browser's claim. Name templates by package name (`#name:Module:Entity`) in your own code: a package id changes with
+  every package version. The
   participant's authentication of the blob, and disclosure granting no authority, are what make disclosure safe.
 - A command policy may instead answer `{ allow: true, replaceDisclosedContracts }`. The ledger then receives that list,
   parsed with the same bounds; an invalid one refuses the prepare (`-32603`, `submitted: false`). An organization's
@@ -206,7 +210,8 @@ External call 1 output: 594614b441f946abf428c0a0d1c2dbb5b648f65af9a5b9bdad3a38d2
 
 The bytes are lowercase hex, `(empty)` when there are none. More than 32 calls, or a `config`, `input` or `output`
 over 16,384 hex characters (an ID over 256 characters), refuses the approval rather than shortening it, as for every
-other value. An app's describer cannot write a line labelled `External call`. What a call does, and whether its output
+other value. An app's describer may word its own lines as it likes (even `External call`), but the SDK still adds
+these lines itself after the app's, for every call. What a call does, and whether its output
 is right, is the extension's: the wallet shows what the transaction states.
 
 The server's `externalCalls` option limits which calls get as far as the prompt: `"refuse"` refuses a transaction that
@@ -242,6 +247,11 @@ and `execute` checks again, under the option in force then, before the replay cl
   command policy cannot see them at `prepare` (they exist only once the participant has prepared the transaction); the
   app's managed-wallet policy receives them in `intent.prepared.externalCalls`.
 - **Identity is the app's.** `authenticate` and `policy.account` decide who the caller is and which keys they own.
+- **The prompt's words are the app's to choose.** An app describer may describe any exercise command, a token transfer
+  included, and its prompt takes precedence over the SDK's own description (owner decision, 02b question 6): the SDK
+  is open source and enforces no boundary on what an app tells its users. It keeps its own output complete: every
+  value shown losslessly (a value too large to show in full refuses the approval), and its own lines (the template,
+  choice and contract, external calls, the submission, the party and the expiry) added after the app's.
 
 ## Grant M1 negative tests
 

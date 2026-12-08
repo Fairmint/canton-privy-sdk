@@ -49,8 +49,16 @@ allocations.
 **Disclosed: Registry** means the rule expects the choice-context templates of Canton Coin's registry and of the DA
 Utility Registry (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`, `./server`). **None** means a
 submission of only those actions may disclose nothing. Any other disclosed contract, or one with no `templateId`, is
-refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger (owner decision D6). A contract in package-id form matches
-on `Module:Entity`.
+refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger (owner decision D6). A contract in package-id form (a
+package id of exactly 64 lowercase hex characters, as canton-protocol's `parseTemplateId` reads it) matches on
+`Module:Entity` only; a shorter or uppercase id is refused.
+
+**Reference templates by package name.** In your own code, rules, describers and disclosure lists, name a template
+`#package-name:Module:Entity`, never by package id: the package id changes with every version of the package, even a
+trivial one, so an id written into an app breaks on the next upgrade, and it brings no benefit the package name lacks.
+Every template this SDK names, its constants and examples included, is in package-name form. The package-id form is
+still accepted where a registry or the ledger answers with it (a disclosed contract), but only as a real package id,
+and it is matched on `Module:Entity` alone, so it does not pin the package.
 
 ## Packs and defaults
 
@@ -151,7 +159,7 @@ once every command is allowed, as `(contracts, commands, defaults)`, where `defa
 and `defaults.accepts(list)` the default check. The list it returns is what the ledger gets
 (`replaceDisclosedContracts`). A throw, anything but an array, or an invalid list refuses with
 `DISCLOSED_CONTRACT_REFUSED`. Returning `contracts` unchanged forwards the caller's list unchecked, so keep the default
-check unless you mean that:
+check unless you mean that (call `defaults.accepts`):
 
 <!-- docs-typecheck: prelude
 import { tokenStandardPolicy } from "@fairmint/canton-privy-sdk/server"; -->
@@ -167,6 +175,14 @@ tokenStandardPolicy({
 
 To accept another registry, check its templates yourself next to `defaults.accepts`, or return a list fetched from
 the registry on the server.
+
+The hook replaces the default check rather than running after it, and that is the settled design (owner decision,
+02b question 3). Only a hook that replaces the check can drop a contract from the caller's list or swap it for one
+fetched on the server; a default that always ran first would refuse those lists before the hook saw them. The hook
+gets the defaults so it can keep the default check in one call (`defaults.accepts`) or extend `defaults.expected`
+instead of rebuilding the lists. Replacing the check costs no safety: disclosure grants no authority (a disclosed
+contract is only read, or acted on through its own signatories' choices), and the participant authenticates each
+`createdEventBlob` against its contract id.
 
 ### Checked on DevNet (1 Dec 2026)
 
@@ -192,7 +208,8 @@ context on DevNet, read from DevNet ledger updates:
 `allowChoices(rules)` is a deny-by-default policy over the app's rules; `tokenStandardPolicy({ rules })` adds them to
 the token actions. A rule (`CantonRule`) has:
 
-- `templateId`: the package-name reference `#pkg:Module:Entity` (the package-id form is refused);
+- `templateId`: the package-name reference `#pkg:Module:Entity` (the package-id form is refused: a rule names the
+  package, which stays the same across its versions);
 - `choice` (an `ExerciseCommand`), or `create: true` (a `CreateCommand`); `kind` allows
   `CreateAndExerciseCommand` or `ExerciseByKeyCommand` instead;
 - `allows(input)`: only exactly `true` allows. Check the arguments here, including who acts: there is no `controller`
@@ -234,32 +251,33 @@ createCantonPrivyServer({
 
 ## Describing app choices
 
-`describeCantonPrivySigningIntent(intent, { describers })` (root entry) describes the app's own exercise commands in
-its words. A `CantonChoiceDescriber` is `{ templateId, choice, describe(argument) }`; `templateId` is a
-`#pkg:Module:Entity` reference or `{ packageId, module, entity }`, matched exactly against the command's. The rule list
-above can be passed as it is (`{ describers: noteRules }`). Describers never apply to a Splice or DA Utility Registry
-template or a token-standard choice, so an app cannot relabel a token action. A describer that throws or returns
-anything but a valid prompt is not used, and the command shows as raw JSON. `describe` must show amounts and parties
-in full: the app's dialog is the only consent.
+`describeCantonPrivySigningIntent(intent, { describers })` (root entry) describes exercise commands in the app's
+words. A `CantonChoiceDescriber` is `{ templateId, choice, describe(argument) }`; `templateId` is a
+`#pkg:Module:Entity` reference (use this form) or `{ packageId, module, entity }` (a package id of 64 lowercase hex
+characters), matched exactly against the command's. The rule list above can be passed as it is
+(`{ describers: noteRules }`). `describe` must show amounts and parties in full: the app's dialog is the only consent.
 
-A describer applies only to an `ExerciseCommand` whose template and choice match exactly (a package-name reference is
-not resolved to a package id, nor the reverse) and that the SDK would otherwise show as raw JSON. The first matching
-describer that has a `describe` is used, so a rule list with entries that only `allows` still works as describers. Its
-prompt must have:
+A describer applies to any `ExerciseCommand` whose template and choice match exactly (a package-name reference is not
+resolved to a package id, nor the reverse), Splice, Amulet, token-standard and DA Utility Registry choices included:
+the SDK does not reserve any template or choice, and an app may describe a token transfer in its own words (owner
+decision, 02b question 6). An app describer takes precedence: when it returns a valid prompt, that prompt is used.
+Otherwise (no matching describer, or one that throws or returns anything but a valid prompt) the SDK's own description
+applies (the token standard, the CNTN registry, Amulet, allocations), else the raw JSON. The first matching describer
+that has a `describe` is used, so a rule list with entries that only `allows` still works as describers. Its prompt
+must have:
 
 - a `title` and a `buttonText`, each plain single-line text, shown exactly as written;
 - a `description`;
-- at most 32 `details` (`{ label, value }`), each label ASCII words separated by single spaces, ending in a letter or
-  digit, and not starting with a label the SDK writes itself: `Action`, `Warning`, `Party`, `Message`, `Expires`,
-  `Synchronizer`, `Package preference`, `Disclosed contracts`, `Command`, `Summary`, `JSON`, `Template`, `Choice`,
-  `Contract`, `Not described` (compared without case or punctuation, so `Party.` and `Command 2 of 2` are refused too).
+- at most 32 `details` (`{ label, value }`), each label ASCII words separated by single spaces, starting and ending
+  with a letter or digit, with no colon. Any words may be used, including the labels the SDK writes itself.
 
-The SDK adds the `Template`, `Choice` and `Contract` lines itself. A prompt that breaks any of these is not used, not
-partly: the command shows as raw JSON.
+The SDK adds the `Template`, `Choice` and `Contract` lines itself, after the app's, and every line it adds to any
+prompt (external calls, disclosed contracts, the synchronizer, the package preference, the party and the expiry). A
+prompt that breaks any of these rules is not used, not partly: the SDK's own description applies, else the raw JSON.
 
 Whatever describes it, `describeCantonPrivySigningIntent` shows every value losslessly: hidden characters,
 right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a `Warning` line, and
-nothing is trimmed or cut. `details` opens with an `Action` line. Every token-wallet action shows its amount,
+nothing is trimmed or cut. `details` opens with an `Action` line. In the SDK's own description, every token-wallet action shows its amount,
 instrument and admin, the full counterparty, and the memo or burn reference. A V2 command also shows each account's
 provider and ID (`Default account` for the owner's default, any other ID quoted) and its `Actors`. An allocation shows
 its settlement (executor or executors, settlement ID and contract, deadlines) and each transfer leg (sender, receiver,

@@ -410,11 +410,11 @@ describe("expectedDisclosure", () => {
         expected,
       ),
     ).toBe(true);
-    // The package-id form pins no package: any lowercase hex id with the same Module:Entity matches (node-sdk's
-    // registry fixtures use short ids). Owner question: require 64 characters, or refuse the package-id form.
+    // The package-id form pins no package: any real package id (64 lowercase hex characters, canton-protocol's
+    // parseTemplateId) with the same Module:Entity matches.
     expect(
       expectedDisclosure(
-        "0123abcd:Utility.Registry.App.V0.Model.Mint:MintOffer",
+        `${"ab".repeat(32)}:Utility.Registry.App.V0.Model.Mint:MintOffer`,
         expected,
       ),
     ).toBe(true);
@@ -423,6 +423,9 @@ describe("expectedDisclosure", () => {
       1,
       "",
       ":Utility.Registry.App.V0.Model.Mint:MintOffer",
+      // A package id is 64 lowercase hex characters: a short one is refused (owner decision, 02b question 4).
+      "0123abcd:Utility.Registry.App.V0.Model.Mint:MintOffer",
+      `${PACKAGE_ID}0:Utility.Registry.App.V0.Model.Mint:MintOffer`,
       `${PACKAGE_ID.toUpperCase()}:Utility.Registry.App.V0.Model.Mint:MintOffer`,
       `${PACKAGE_ID}:Utility.Registry.App.V0.Model.Mint:MintOffer:Extra`,
       "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:Other",
