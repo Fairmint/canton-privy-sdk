@@ -28,6 +28,10 @@ What the page does:
 
 The server never holds a member's session or key, and a hash or intent the member did not see cannot be signed.
 
+A message proposal (an ownership proof) is not approved here: it has no approval request to sign. The member reads its
+text from `GET /api/organization/proposals/:id/review` (the ticket's `message`) and approves with
+`POST /api/organization/proposals/:id/approve` and no body; the server relays the member's verified access token.
+
 ## Run it
 
 1. Start the backend of this example (`../server.ts`, see [its README](../README.md)) and propose a token action with
