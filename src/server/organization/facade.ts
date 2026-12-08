@@ -122,6 +122,7 @@ import {
   type CantonPrivyOrganizationTicket,
   type CantonPrivyOrganizationTransactionTicket,
 } from "./ticket.js";
+import type { IntentAdapterMethod } from "./intent.js";
 import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
 import {
   approveCantonPrivyOrganizationTransaction,
@@ -610,7 +611,10 @@ export function createOrganizationFacade<TCaller>(
     };
   };
   /** A message call: the organization (its party required), and the actor hook bound to the caller. */
-  const messageOptions = async (signal: AbortSignal | undefined) => {
+  const messageOptions = async (
+    signal: AbortSignal | undefined,
+    methods: readonly IntentAdapterMethod[],
+  ) => {
     const actor = context.organization?.actor;
     if (actor === undefined) {
       throw invalid(
@@ -619,7 +623,7 @@ export function createOrganizationFacade<TCaller>(
     }
     const org = await openOrganization(
       { ...transactionOptions(), ...(signal ? { signal } : {}) },
-      ["createRawSignIntent", "getIntent", "authorizeIntent", "rejectIntent"],
+      methods,
     );
     const acting = resolveManagedAuth(caller(), org.account);
     const authorizeActor: OrganizationMessageActor = (input) =>
@@ -892,7 +896,10 @@ export function createOrganizationFacade<TCaller>(
               );
             }
             return proposeOrganizationMessage({
-              ...(await messageOptions(options.signal)),
+              ...(await messageOptions(options.signal, [
+                "createRawSignIntent",
+                "getIntent",
+              ])),
               message: options.message,
               ttlMs: options.ttlMs ?? ORGANIZATION_MESSAGE_MAX_TTL_MS,
             });
@@ -943,7 +950,7 @@ export function createOrganizationFacade<TCaller>(
           case "message":
             return messageStatus(
               await resumeOrganizationMessage({
-                ...(await messageOptions(options?.signal)),
+                ...(await messageOptions(options?.signal, ["getIntent"])),
                 ticket,
               }),
             );
@@ -993,7 +1000,10 @@ export function createOrganizationFacade<TCaller>(
           case "message":
             return messageStatus(
               await approveOrganizationMessage({
-                ...(await messageOptions(options?.signal)),
+                ...(await messageOptions(options?.signal, [
+                  "getIntent",
+                  "authorizeIntent",
+                ])),
                 ticket,
                 approval,
               }),
@@ -1034,7 +1044,10 @@ export function createOrganizationFacade<TCaller>(
             break;
           case "message":
             await rejectOrganizationMessage({
-              ...(await messageOptions(options?.signal)),
+              ...(await messageOptions(options?.signal, [
+                "getIntent",
+                "rejectIntent",
+              ])),
               ticket,
             });
             break;
