@@ -62,7 +62,7 @@ export const BROWSER_SAFE_ENTRIES = Object.freeze(["index", "browser"]);
 export const OPTIONAL_ENTRY_PEERS = Object.freeze({
   "privy-node": Object.freeze(["@privy-io/node"]),
   react: Object.freeze(["react", "@privy-io/react-auth"]),
-  expo: Object.freeze(["react", "@privy-io/expo", "@noble/curves"]),
+  expo: Object.freeze(["react", "@privy-io/expo"]),
 });
 
 /**

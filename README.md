@@ -21,14 +21,14 @@ The package is **ESM only**: every entry has an `import` condition and no `requi
 It needs Node.js 22.12 or later on the server and a secure context (HTTPS) in the browser. Supported ranges (Canton,
 Privy SDKs, Node.js): [docs/supported-versions.md](docs/supported-versions.md).
 
-| Entry                                   | Use it for                                                            | Optional peers                             |
-| --------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------ |
-| `@fairmint/canton-privy-sdk`            | Shared types, errors, signing-intent descriptions                     | none                                       |
-| `@fairmint/canton-privy-sdk/browser`    | User wallets without a framework; member approvals, grants, export    | none                                       |
-| `@fairmint/canton-privy-sdk/react`      | `useCantonPrivy` and `useConfirmQueue`                                | `react`, `@privy-io/react-auth`            |
-| `@fairmint/canton-privy-sdk/expo`       | The same hooks on React Native; `installCantonPrivyExpoCrypto`        | `react`, `@privy-io/expo`, `@noble/curves` |
-| `@fairmint/canton-privy-sdk/server`     | `createCantonPrivyServer`: the backend, server wallets, organizations | none                                       |
-| `@fairmint/canton-privy-sdk/privy-node` | `verifyPrivyRequest`, `privyServerWallets`, webhooks, Privy setup     | `@privy-io/node`                           |
+| Entry                                   | Use it for                                                            | Optional peers                  |
+| --------------------------------------- | --------------------------------------------------------------------- | ------------------------------- |
+| `@fairmint/canton-privy-sdk`            | Shared types, errors, signing-intent descriptions                     | none                            |
+| `@fairmint/canton-privy-sdk/browser`    | User wallets without a framework; member approvals, grants, export    | none                            |
+| `@fairmint/canton-privy-sdk/react`      | `useCantonPrivy` and `useConfirmQueue`                                | `react`, `@privy-io/react-auth` |
+| `@fairmint/canton-privy-sdk/expo`       | The same hooks on React Native; `installCantonPrivyExpoCrypto`        | `react`, `@privy-io/expo`       |
+| `@fairmint/canton-privy-sdk/server`     | `createCantonPrivyServer`: the backend, server wallets, organizations | none                            |
+| `@fairmint/canton-privy-sdk/privy-node` | `verifyPrivyRequest`, `privyServerWallets`, webhooks, Privy setup     | `@privy-io/node`                |
 
 ## Browser quick start
 

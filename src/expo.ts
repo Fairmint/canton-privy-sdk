@@ -1,7 +1,7 @@
 /**
  * React Native (Expo) hooks over `@privy-io/expo`: `useCantonPrivy` and `useConfirmQueue`, as in `/react`, and
- * `installCantonPrivyExpoCrypto()`, which fills the WebCrypto pieces React Native lacks. Needs the optional peers
- * `react`, `@privy-io/expo` and `@noble/curves`.
+ * `installCantonPrivyExpoCrypto()`, which fills the SHA-256 `crypto.subtle.digest` React Native lacks. Needs the
+ * optional peers `react` and `@privy-io/expo`.
  */
 
 // ---- H4: dx ----

@@ -2,7 +2,7 @@
 
 The token actions the backend's default command policy allows, the packs they come in, and how an app adds its own
 choices. It describes `src/core/token-actions.ts`, `src/internal/rules.ts` and `src/internal/disclosed-contracts.ts`,
-over the token reader and CNTN builders of `@fairmint/canton-protocol/token-standard` (0.7.0); where this page and the
+over the token reader and CNTN builders of `@fairmint/canton-protocol/token-standard` (0.8.0); where this page and the
 code disagree, the code wins and this page is wrong.
 For what the backend checks around the policy, see [Signing boundary](signing-boundary.md).
 

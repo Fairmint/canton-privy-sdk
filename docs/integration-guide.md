@@ -231,7 +231,8 @@ The minimum React Native setup, once, at the top of the app's entry file, before
    as `fast-text-encoding` first.
 2. `crypto.getRandomValues`. Import `react-native-get-random-values` first. Privy's Expo SDK needs it too.
 3. Call `installCantonPrivyExpoCrypto()` from `@fairmint/canton-privy-sdk/expo`. It adds SHA-256
-   `crypto.subtle.digest` and Ed25519 verification when they are missing, and never replaces an existing one.
+   `crypto.subtle.digest` when it is missing (prepared-transaction hashing needs it), and never replaces an existing
+   one. Ed25519 verification needs no polyfill: canton-protocol falls back to `@noble/curves`.
 
 ### Using the provider
 
