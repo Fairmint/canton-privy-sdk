@@ -953,7 +953,10 @@ export function createOrganizationFacade<TCaller>(
           case "message":
             return messageStatus(
               await resumeOrganizationMessage({
-                ...(await messageOptions(options?.signal, ["getIntent"])),
+                ...(await messageOptions(options?.signal, [
+                  "getIntent",
+                  "rejectIntent",
+                ])),
                 ticket,
               }),
             );
@@ -1006,6 +1009,7 @@ export function createOrganizationFacade<TCaller>(
                 ...(await messageOptions(options?.signal, [
                   "getIntent",
                   "authorizeIntent",
+                  "rejectIntent",
                 ])),
                 ticket,
                 approval,

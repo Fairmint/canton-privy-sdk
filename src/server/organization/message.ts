@@ -110,7 +110,7 @@ interface MessageCall {
 
 /**
  * The message's bytes as hex, under the provider's `signMessage` rule (well-formed text of 64 to 8,192 bytes, no
- * control characters but tab and newline). The 64-byte minimum is what keeps a message from being a transaction or
+ * control characters but tab and newline, no invisible or direction-changing characters). The 64-byte minimum is what keeps a message from being a transaction or
  * topology hash this key also signs.
  */
 export function organizationMessagePayloadHex(message: unknown): string {
@@ -120,7 +120,7 @@ export function organizationMessagePayloadHex(message: unknown): string {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      `An organization signs only well-formed text messages of ${String(MIN_MESSAGE_BYTES)}-${String(MAX_MESSAGE_BYTES)} bytes without control characters.`,
+      `An organization signs only well-formed text messages of ${String(MIN_MESSAGE_BYTES)}-${String(MAX_MESSAGE_BYTES)} bytes without control, invisible or direction-changing characters.`,
     );
   }
   return bytesToHex(bytes);
@@ -221,6 +221,7 @@ export async function resumeOrganizationMessage(
     call.org,
     ticket,
     await readMessageIntent(call.org, ticket, call.signal),
+    call.signal,
   );
 }
 
@@ -255,7 +256,10 @@ export async function approveOrganizationMessage(
   });
   const record = await serializeApproval(ticket.intentId, async () => {
     const current = await readMessageIntent(org, ticket, signal);
-    if (current.status !== "pending") return current;
+    // An expired intent takes no approval: messageStatus closes it instead.
+    if (current.status !== "pending" || org.now() >= current.expiresAtMs) {
+      return current;
+    }
     assertApproverUnsigned(current, approver.approver);
     return authorizeAtPrivy(signal, "raw-sign", async () => {
       const answered = await callIntentAdapter(
@@ -273,7 +277,7 @@ export async function approveOrganizationMessage(
       return answered;
     });
   });
-  return messageStatus(org, ticket, record);
+  return messageStatus(org, ticket, record, signal);
 }
 
 /** Rejects the message's intent at Privy, so it can never be signed. `STATE_CONFLICT` once it is no longer pending. */
@@ -418,22 +422,77 @@ function assertMessageIntent(
   }
 }
 
+/**
+ * Rejects an expired, still pending intent at Privy and answers Privy's record. When the rejection fails, the intent is
+ * read again: a final record (Privy expired, rejected or executed it meanwhile) is answered, and a still open one
+ * rethrows the failure, which is not final.
+ */
+async function closeExpiredMessage(
+  org: OrganizationContext,
+  ticket: CantonPrivyOrganizationMessageTicket,
+  record: PrivyRawSignIntentRecord,
+  signal: AbortSignal | undefined,
+): Promise<PrivyRawSignIntentRecord> {
+  let closed: PrivyIntentRecord;
+  try {
+    closed = await callIntentAdapter(
+      () =>
+        org.adapter.rejectIntent!.call(org.spec.privy, {
+          intentId: record.intentId,
+          ...(signal ? { signal } : {}),
+        }),
+      signal,
+      "Privy could not close the expired intent.",
+    );
+  } catch (error) {
+    throwIfAborted(signal, "raw-sign");
+    const reread = await readMessageIntent(org, ticket, signal);
+    if (reread.status === "pending" || reread.status === "processing") {
+      throw error;
+    }
+    return reread;
+  }
+  assertMessageIntent(closed, org, ticket);
+  if (closed.status === "pending") {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "raw-sign",
+      "Privy answered the rejection of an expired intent with a pending intent.",
+      { safeContext: { intentId: ticket.intentId } },
+    );
+  }
+  return closed;
+}
+
+/**
+ * Where the message stands. Privy's `processing` (the threshold is met and it is signing) is still pending, whatever the
+ * time. A `pending` intent past its expiry is rejected at Privy before it is reported expired: with no backend operation
+ * to close, Privy's rejection is what makes "can no longer be signed" true. If Privy executed it first, its signature
+ * is returned.
+ */
 async function messageStatus(
   org: OrganizationContext,
   ticket: CantonPrivyOrganizationMessageTicket,
   record: PrivyRawSignIntentRecord,
+  signal: AbortSignal | undefined,
 ): Promise<OrganizationMessageStatus> {
   const unsigned = "nothing was signed, and this proposal can no longer be.";
+  const expired = () =>
+    terminalError(
+      "SIGNING_REQUEST_EXPIRED",
+      "raw-sign",
+      `The organization did not approve its message in time; ${unsigned}`,
+    );
+  if (record.status === "pending" && org.now() >= record.expiresAtMs) {
+    const closed = await closeExpiredMessage(org, ticket, record, signal);
+    if (closed.status === "rejected" || closed.status === "expired") {
+      throw expired();
+    }
+    record = closed;
+  }
   switch (record.status) {
     case "pending":
     case "processing":
-      if (org.now() >= record.expiresAtMs) {
-        throw terminalError(
-          "SIGNING_REQUEST_EXPIRED",
-          "raw-sign",
-          `The organization did not approve its message in time; ${unsigned}`,
-        );
-      }
       return Object.freeze({
         status: "pending",
         expiresAtMs: record.expiresAtMs,
@@ -448,11 +507,7 @@ async function messageStatus(
         `The organization rejected its message; ${unsigned}`,
       );
     case "expired":
-      throw terminalError(
-        "SIGNING_REQUEST_EXPIRED",
-        "raw-sign",
-        `The organization did not approve its message in time; ${unsigned}`,
-      );
+      throw expired();
     case "failed":
     case "dismissed":
       throw rawSignIntentFailed(record, "the message", unsigned);

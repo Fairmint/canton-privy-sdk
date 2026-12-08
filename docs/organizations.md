@@ -356,7 +356,9 @@ the same signature a personal wallet's `signMessage` returns, so node-sdk's owne
 Nothing reaches the ledger.
 
 - **Text only, 64 to 8,192 bytes**, well-formed, no control characters but tab and newline, the provider's
-  `signMessage` rule. The same key signs 32-byte transaction hashes and 34-byte topology hashes; the minimum is what
+  `signMessage` rule. Invisible and direction-changing characters (Unicode `Cf` such as bidi overrides, zero-width
+  characters and the BOM, line and paragraph separators, other default-ignorable code points) are refused too, so the
+  text members read is the text signed; emoji joined with U+200D are refused with them. The same key signs 32-byte transaction hashes and 34-byte topology hashes; the minimum is what
   keeps a "message" from being one of them. Anything else is `INVALID_SIGNING_REQUEST`, before anyone is asked.
 - **Two gates, deny by default.** `policy.organization.actor` is asked with `kind: "message"` and the text for
   `propose`, `approve`, `reject` and `resume` (every `status`, before the signature is returned). The wallet's policy
@@ -369,6 +371,9 @@ Nothing reaches the ledger.
   checks it against Privy's intent, which must be over exactly its bytes. Privy's dashboard shows only hex, so show
   members the text from the ticket.
 - `ttlMs` defaults to and is at most 72 hours. Rejecting a message that is already signed is `STATE_CONFLICT`.
+- **`expired` is final.** Once the window passes, `status` rejects the still pending intent at Privy before it answers
+  `expired` (so `status` and `approve` need the adapter's `rejectIntent`); if Privy signed first, the signature is
+  returned. While Privy is `processing` (signing), the message is still `pending`.
 
 <!-- docs-typecheck: prelude
 import type { CantonPrivyOrganization } from "@fairmint/canton-privy-sdk/server";

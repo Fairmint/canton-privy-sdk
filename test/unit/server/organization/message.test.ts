@@ -5,6 +5,7 @@ import type { CantonPrivyOrganizationTicket } from "../../../../src/server.js";
 import { cantonPrivyOrganizationTokenActions } from "../../../../src/server.js";
 import { base64ToBytes } from "../../../../src/core/encoding.js";
 import { decodeCantonPublicKey } from "../../../../src/internal/keys.js";
+import { createEd25519Key } from "../../../support/index.js";
 import {
   ALICE,
   BOB,
@@ -110,6 +111,9 @@ describe("server.organization(spec): message proposals", () => {
     ["a 32-byte hash as text", "a".repeat(32)],
     ["a control character", `${MESSAGE}\u0012`],
     ["a lone surrogate", `${MESSAGE}\ud800`],
+    ["a right-to-left override", `${MESSAGE}\u202E`],
+    ["a zero-width space", `${MESSAGE}\u200B`],
+    ["a line separator", `${MESSAGE}\u2028`],
     ["more than 8,192 bytes", "x".repeat(8_193)],
   ])("refuses a message %s before anyone is asked", async (_label, message) => {
     const env = await setup({ appKeyMember: false });
@@ -212,6 +216,132 @@ describe("server.organization(spec): message proposals", () => {
       })
       .status(ticket);
     expect(status).toEqual({ state: "failed", code: "STATE_CONFLICT" });
+  });
+
+  it("asks the actor hook before returning a signature, approving or rejecting, and calls Privy for none it denies", async () => {
+    const env = await setup({ appKeyMember: false, threshold: 1 });
+    const ticket = await messageTicket(env);
+    const denyAction = (action: string) =>
+      env.authorizeActor.mockImplementation(
+        (input) => !("action" in input) || input.action !== action,
+      );
+
+    denyAction("approve");
+    await expect(
+      orgFor(env, ALICE).approve(ticket, jwt(ALICE)),
+    ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+
+    denyAction("reject");
+    await expect(orgFor(env, ALICE).reject(ticket)).rejects.toMatchObject({
+      code: "MANAGED_POLICY_DENIED",
+    });
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+
+    // Signed at Privy, but a caller the hook denies `resume` never gets the signature.
+    env.authorizeActor.mockImplementation(() => true);
+    await expect(
+      orgFor(env, ALICE).approve(ticket, jwt(ALICE)),
+    ).resolves.toMatchObject({ state: "executed" });
+    denyAction("resume");
+    await expect(orgFor(env, "job").status(ticket)).rejects.toMatchObject({
+      code: "MANAGED_POLICY_DENIED",
+    });
+  });
+
+  it("returns no signature that does not verify against the wallet's key", async () => {
+    const env = await setup({ appKeyMember: false, threshold: 1 });
+    const ticket = await messageTicket(env);
+    env.privy.setSigningKey(await createEd25519Key("other"));
+    await expect(
+      orgFor(env, ALICE).approve(ticket, jwt(ALICE)),
+    ).rejects.toMatchObject({ code: "PRIVY_SIGNATURE_INVALID" });
+  });
+
+  it("refuses an approval Privy does not show as the named member's", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await messageTicket(env);
+    const authorize =
+      env.privy.adapter.authorizeIntent.getMockImplementation()!;
+    // Privy counts Bob for the token bound to Alice.
+    env.privy.adapter.authorizeIntent.mockImplementationOnce((request) =>
+      authorize({ ...request, userJwt: JWTS[BOB] as string }),
+    );
+    await expect(
+      orgFor(env, ALICE).approve(ticket, jwt(ALICE)),
+    ).rejects.toMatchObject({ code: "SIGNER_PARTY_MISMATCH" });
+  });
+
+  it("refuses a ticket naming another wallet or party", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await messageTicket(env);
+    for (const forged of [
+      { ...ticket, walletId: "other-wallet" },
+      { ...ticket, partyId: "other::1220aa" },
+    ]) {
+      await expect(
+        orgFor(env, ALICE).status(forged as CantonPrivyOrganizationTicket),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(env.privy.adapter.getIntent).not.toHaveBeenCalled();
+  });
+
+  /** Privy keeps an intent pending a little past its expiry (the fake flips it at once). */
+  function privyLeavesExpiredPending(env: OrganizationEnv) {
+    const read = env.privy.adapter.getIntent.getMockImplementation()!;
+    env.privy.adapter.getIntent.mockImplementation(async (request) => {
+      const record = await read(request);
+      return record.status === "expired"
+        ? { ...record, status: "pending" }
+        : record;
+    });
+  }
+
+  it("rejects an expired, still pending intent at Privy before it answers expired, and then it cannot be signed", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await messageTicket(env);
+    await orgFor(env, ALICE).approve(ticket, jwt(ALICE));
+    privyLeavesExpiredPending(env);
+    env.advance(72 * HOUR);
+    await expect(orgFor(env, "job").status(ticket)).resolves.toEqual({
+      state: "expired",
+      code: "SIGNING_REQUEST_EXPIRED",
+    });
+    expect(env.privy.adapter.rejectIntent).toHaveBeenCalledTimes(1);
+    await expect(
+      orgFor(env, BOB).approve(ticket, jwt(BOB)),
+    ).resolves.not.toMatchObject({ state: "executed" });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns the signature when Privy signed before the expired intent could be closed", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await messageTicket(env);
+    await orgFor(env, ALICE).approve(ticket, jwt(ALICE));
+    await orgFor(env, BOB).approve(ticket, jwt(BOB));
+    env.advance(72 * HOUR);
+    // The read raced Privy's signing: it still showed the intent pending.
+    const read = env.privy.adapter.getIntent.getMockImplementation()!;
+    env.privy.adapter.getIntent.mockImplementationOnce(async (request) => ({
+      ...(await read(request)),
+      status: "pending",
+    }));
+    await expect(orgFor(env, "job").status(ticket)).resolves.toMatchObject({
+      state: "executed",
+      kind: "message",
+      message: MESSAGE,
+    });
+  });
+
+  it("keeps a processing intent pending past its expiry, since Privy may still sign it", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await messageTicket(env);
+    env.privy.intents.get(ticket.intentId)!.status = "processing";
+    env.advance(72 * HOUR);
+    await expect(orgFor(env, "job").status(ticket)).resolves.toMatchObject({
+      state: "pending",
+    });
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
   });
 
   it("needs the spec's partyId", async () => {
