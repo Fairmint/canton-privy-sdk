@@ -114,14 +114,19 @@ describe("the node-sdk path", () => {
     );
   });
 
-  it("builds a DA preapproval create (no wallet-sdk call), which the simulated participant does not run", async () => {
+  it("creates and withdraws a DA preapproval (no wallet-sdk call)", async () => {
     const { partyId, provider } = await setupSimulation();
     const wallet = walletFor(provider, partyId);
-    await expect(
-      wallet.createTransferPreapproval({
-        instrumentAdmin: SIM_INSTRUMENT.admin,
-      }),
-    ).rejects.toMatchObject({ outcome: "failed", code: -32000 });
+    await wallet.createTransferPreapproval({
+      instrumentAdmin: SIM_INSTRUMENT.admin,
+    });
+    const [preapproval] = (await wallet.loadState()).transferPreapprovals;
+    expect(preapproval).toMatchObject({
+      receiver: partyId,
+      instrumentAdmin: SIM_INSTRUMENT.admin,
+    });
+    await wallet.removeTransferPreapproval(preapproval?.contractId ?? "");
+    expect((await wallet.loadState()).transferPreapprovals).toEqual([]);
   });
 
   it("verifies a proof with node-sdk's challenger on the local server, once", async () => {

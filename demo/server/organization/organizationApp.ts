@@ -20,6 +20,8 @@ import {
   type PrivyKeyQuorumOwner,
 } from "@fairmint/canton-privy-sdk/server";
 
+import { parseUnits } from "../decimal.js";
+import { SIM_REGISTRAR } from "../simulatedRegistry.js";
 import {
   SIMULATION_AUDIENCE,
   SIMULATION_NETWORK_ID,
@@ -37,15 +39,38 @@ export interface OrgAuth {
 export const RESUME_JOB: OrgAuth = { userId: "app:resume-job" };
 
 /**
- * The CNTN token actions an organization may take, each `true` or a rule. One list builds both content checks: the
- * wallet's policy and the server's command policy. The app never names a template.
+ * The demo's send policy, the conservative default of a product decision every app makes for itself: an organization
+ * sends (and burns) at most this much per proposal, and sends only to a recipient its members saved first
+ * (`OrganizationApp.saveRecipient`). The SDK enforces only what the app declares here.
  */
-export const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
-  "mintOffer.accept": true,
-  "mintOffer.reject": true,
-  "transfer.accept": true,
-  "transfer.reject": true,
-});
+export const ORG_MAX_AMOUNT = "100";
+
+/**
+ * The CNTN token actions an organization may take, each `true` or a rule. One list builds both content checks: the
+ * wallet's policy and the server's command policy. The app never names a template. `recipientsOf` is the app's saved
+ * recipients of an organization's party.
+ */
+function organizationActions(
+  recipientsOf: (partyId: string) => ReadonlySet<string>,
+) {
+  const withinCap = (amount: string) =>
+    (parseUnits(amount) ?? 0n) <= (parseUnits(ORG_MAX_AMOUNT) ?? 0n);
+  return cantonPrivyOrganizationTokenActions({
+    transfer: ({ partyId, command }) =>
+      recipientsOf(partyId).has(command.receiver) && withinCap(command.amount),
+    "transfer.accept": true,
+    "transfer.reject": true,
+    "transfer.withdraw": true,
+    "mintOffer.accept": true,
+    "mintOffer.reject": true,
+    "burn.request": ({ command }) => withinCap(command.amount),
+    "burn.cancel": true,
+    // Only for the registrar the app works with.
+    "preapproval.create": ({ command }) =>
+      command.instrumentAdmin === SIM_REGISTRAR,
+    "preapproval.remove": true,
+  });
+}
 
 /** The app's own record of one organization (a database row in a real app). */
 export interface OrganizationRecord {
@@ -66,6 +91,10 @@ export interface OrganizationRecord {
 
 export class OrganizationApp {
   readonly privy: InMemoryPrivyOrganizations;
+  /** The organization's declared token actions: the same list builds the wallet's and the server's policy. */
+  readonly actions: ReturnType<typeof organizationActions>;
+  /** Each organization's saved recipients, by its party (a table in a real app). */
+  readonly #recipients: Map<string, Set<string>>;
   /**
    * The messages the app asked an organization to sign, by their exact text, with the party each is for. A real app
    * keeps them in its database: the members' approvals can take hours.
@@ -80,8 +109,12 @@ export class OrganizationApp {
     readonly ledger: SimulationLedger;
     readonly server: CantonPrivyServer<OrgAuth>;
     readonly organizations: Map<string, OrganizationRecord>;
+    readonly actions: ReturnType<typeof organizationActions>;
+    readonly recipients: Map<string, Set<string>>;
   }) {
     this.privy = input.privy;
+    this.actions = input.actions;
+    this.#recipients = input.recipients;
     this.ledger = input.ledger;
     this.server = input.server;
     this.#organizations = input.organizations;
@@ -94,6 +127,10 @@ export class OrganizationApp {
     const privy = new InMemoryPrivyOrganizations(now ? { now } : {});
     const ledger = new SimulationLedger(now ? { now } : {});
     const organizations = new Map<string, OrganizationRecord>();
+    const recipients = new Map<string, Set<string>>();
+    const actions = organizationActions(
+      (partyId) => recipients.get(partyId) ?? new Set(),
+    );
     const byParty = (partyId: string) =>
       [...organizations.values()].find((org) => org.partyId === partyId);
     const isMember = (org: OrganizationRecord, auth: OrgAuth) =>
@@ -134,7 +171,7 @@ export class OrganizationApp {
           return { ...claimed, organization: true };
         },
         // The command policy built from the declared actions. Asked at prepare and again at execute.
-        commands: ORG_ACTIONS.commandPolicy(),
+        commands: actions.commandPolicy(),
         party: {
           allow: ({ account, partyHint }) =>
             byParty(account.partyId)?.partyHint === partyHint,
@@ -177,7 +214,14 @@ export class OrganizationApp {
         },
       },
     });
-    return new OrganizationApp({ privy, ledger, server, organizations });
+    return new OrganizationApp({
+      privy,
+      ledger,
+      server,
+      organizations,
+      actions,
+      recipients,
+    });
   }
 
   /**
@@ -230,7 +274,7 @@ export class OrganizationApp {
     return this.server.organization({
       wallet: this.wallet(org),
       partyId: org.partyId,
-      actions: ORG_ACTIONS.actions,
+      actions: this.actions.actions,
       auth,
     });
   }
@@ -248,6 +292,16 @@ export class OrganizationApp {
     if (this.#messages.get(message) !== org.partyId) return false;
     this.#messages.delete(message);
     return true;
+  }
+
+  /**
+   * Saves a recipient the organization may send to (the app's send policy). A real app records who saved it and when,
+   * and may require the members' approval for the address book itself.
+   */
+  saveRecipient(org: OrganizationRecord, partyId: string): void {
+    const saved = this.#recipients.get(org.partyId) ?? new Set<string>();
+    saved.add(partyId);
+    this.#recipients.set(org.partyId, saved);
   }
 
   /** Adopts a signers change the SDK reported `executed`: from now on, the organization's declaration. */
@@ -274,7 +328,7 @@ export class OrganizationApp {
       keyQuorum: org.keyQuorum,
       // The content check: the organization's party topology, then only the declared token actions for its party,
       // and only messages this app issued for that party.
-      policy: ORG_ACTIONS.walletPolicy({
+      policy: this.actions.walletPolicy({
         id: `demo-org-policy:${org.organizationId}`,
         privyPolicyIds: [org.policyId],
         partyHint: org.partyHint,

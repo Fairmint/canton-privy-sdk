@@ -11,6 +11,10 @@
     "org:m-of-n": "tsx server/organization/cli.ts m-of-n",
     "org:one-signer": "tsx server/organization/cli.ts one-signer",
     "org:ownership-proof": "tsx server/organization/cli.ts ownership-proof",
+    "org:send-burn": "tsx server/organization/cli.ts send-burn",
+    "org:signers": "tsx server/organization/cli.ts signers",
+    "org:state": "tsx server/organization/cli.ts state",
+    "org:token-actions": "tsx server/organization/cli.ts token-actions",
     "start": "tsx server/index.ts --production",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.test.json --noEmit && node scripts/check-integrations.mjs"

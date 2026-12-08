@@ -5,9 +5,10 @@
  *
  * It keeps active contracts with explicit stakeholders, so a party reads only what it is a stakeholder of, and it
  * runs the commands the demo's command rules allow: the note `CreateCommand`, and the token-wallet choices both
- * SDK paths send (`MintOffer_Accept`, `TransferFactory_Transfer`, `TransferInstruction_Accept`, `_Reject` and
- * `_Withdraw`). It is not Canton: no locks, no authorization model beyond "the acting party is the
- * controller", no topology beyond what onboarding generates (`partyTopology.ts`).
+ * SDK paths send (`MintOffer_Accept` and `_Reject`, `TransferFactory_Transfer`, `TransferInstruction_Accept`, `_Reject`
+ * and `_Withdraw`, `AllocationFactory_RequestBurn`, `BurnRequest_Cancel`, and the DA `TransferPreapproval` create and
+ * `_Withdraw`). It is not Canton: no locks (an offer or burn request keeps its amount itself), no authorization model
+ * beyond "the acting party is the controller", no topology beyond what onboarding generates (`partyTopology.ts`).
  */
 import {
   type Cip103Command,
@@ -28,6 +29,7 @@ import {
   SIM_OPERATOR,
   SIM_REGISTRAR,
   SIM_SYNCHRONIZER_ID,
+  SIM_ALLOCATION_FACTORY_CID,
   SIM_TRANSFER_FACTORY_CID,
   TOKEN_INTERFACES,
   packageNameOf,
@@ -76,6 +78,8 @@ export interface SimulationState {
     readonly holdings: number;
     readonly mintOffers: number;
     readonly transferOffers: number;
+    readonly burnRequests: number;
+    readonly preapprovals: number;
   };
 }
 
@@ -118,7 +122,14 @@ export function readNoteCommand(
 }
 
 type ContractKind =
-  "note" | "holding" | "mintOffer" | "transferInstruction" | "transferFactory";
+  | "note"
+  | "holding"
+  | "mintOffer"
+  | "transferInstruction"
+  | "transferFactory"
+  | "allocationFactory"
+  | "burnRequest"
+  | "preapproval";
 
 /** One active contract: its template (`#pkg:Module:Entity`), stakeholders and the interface views it offers. */
 interface StoredContract {
@@ -138,6 +149,22 @@ interface StoredContract {
 type Plan =
   | { readonly type: "note"; readonly text: string }
   | { readonly type: "accept-mint"; readonly offerCid: string }
+  | { readonly type: "reject-mint"; readonly offerCid: string }
+  | {
+      readonly type: "preapproval";
+      readonly instrumentAdmin: string;
+      readonly instrumentIds: readonly string[];
+    }
+  | { readonly type: "remove-preapproval"; readonly cid: string }
+  | {
+      readonly type: "burn";
+      readonly amount: string;
+      readonly inputs: readonly string[];
+      readonly reference: string;
+      readonly requestedAt: string;
+      readonly executeBefore: string;
+    }
+  | { readonly type: "cancel-burn"; readonly cid: string }
   | {
       readonly type: "transfer";
       readonly receiver: string;
@@ -191,6 +218,8 @@ export class SimulationLedger {
   #operations = 0;
   #contractCounter = 0;
   #faucets = 0;
+  /** Burn requests name a locked holding; the simulation keeps the amount on the request and only numbers the lock. */
+  #locks = 0;
 
   constructor(
     options: {
@@ -396,6 +425,8 @@ export class SimulationLedger {
         holdings: count("holding"),
         mintOffers: count("mintOffer"),
         transferOffers: count("transferInstruction"),
+        burnRequests: count("burnRequest"),
+        preapprovals: count("preapproval"),
       },
     };
   }
@@ -408,12 +439,24 @@ export class SimulationLedger {
     this.#offset = 0;
     this.#operations = 0;
     this.#faucets = 0;
+    this.#locks = 0;
     this.#seed();
     return this.getState();
   }
 
-  /** Only the registrar's transfer factory: it is disclosed with transfers, never read by a party. */
+  /** Only the registrar's transfer and allocation factories: disclosed with transfers and burns, never read by a party. */
   #seed(): void {
+    this.#contracts.set(SIM_ALLOCATION_FACTORY_CID, {
+      contractId: SIM_ALLOCATION_FACTORY_CID,
+      kind: "allocationFactory",
+      template: DA_TEMPLATES.allocationFactory,
+      signatories: [SIM_REGISTRAR],
+      observers: [],
+      createArgument: { admin: SIM_REGISTRAR },
+      views: {},
+      createdAt: new Date(this.#now()).toISOString(),
+      offset: 0,
+    });
     this.#contracts.set(SIM_TRANSFER_FACTORY_CID, {
       contractId: SIM_TRANSFER_FACTORY_CID,
       kind: "transferFactory",
@@ -574,10 +617,12 @@ export class SimulationLedger {
     phase: Phase,
   ): Plan {
     const note = readNoteCommand(command);
+    const preapproval = readPreapprovalCreate(command);
     const exercise = command.ExerciseCommand;
     const keys = Object.keys(command);
     if (
       !note &&
+      !preapproval &&
       (keys.length !== 1 ||
         !isRecord(exercise) ||
         typeof exercise["templateId"] !== "string" ||
@@ -606,6 +651,22 @@ export class SimulationLedger {
       }
       return { type: "note", text: note.text };
     }
+    if (preapproval) {
+      if (
+        preapproval.receiver !== partyId ||
+        preapproval.operator !== SIM_OPERATOR
+      ) {
+        refuse(
+          phase,
+          "Only the receiver creates its preapproval, under the operator.",
+        );
+      }
+      return {
+        type: "preapproval",
+        instrumentAdmin: preapproval.instrumentAdmin,
+        instrumentIds: preapproval.instrumentIds,
+      };
+    }
 
     const { templateId, choice, contractId } = exercise as {
       templateId: string;
@@ -626,6 +687,56 @@ export class SimulationLedger {
         refuse(phase, "Only the offer's holder accepts it.");
       }
       return { type: "accept-mint", offerCid: offer.contractId };
+    }
+
+    if (
+      templateId === DA_TEMPLATES.mintOffer &&
+      choice === "MintOffer_Reject"
+    ) {
+      const offer = this.#target(partyId, contractId, "mintOffer", phase);
+      const mint = offer.createArgument["mint"];
+      if (!isRecord(mint) || mint["holder"] !== partyId) {
+        refuse(phase, "Only the offer's holder rejects it.");
+      }
+      return { type: "reject-mint", offerCid: offer.contractId };
+    }
+
+    if (
+      templateId === DA_TEMPLATES.transferPreapproval &&
+      choice === "TransferPreapproval_Withdraw"
+    ) {
+      const preapproval = this.#target(
+        partyId,
+        contractId,
+        "preapproval",
+        phase,
+      );
+      if (
+        args["actor"] !== partyId ||
+        preapproval.createArgument["receiver"] !== partyId
+      ) {
+        refuse(phase, "Only the receiver withdraws its preapproval.");
+      }
+      return { type: "remove-preapproval", cid: preapproval.contractId };
+    }
+
+    if (
+      templateId === DA_TEMPLATES.allocationFactory &&
+      choice === "AllocationFactory_RequestBurn"
+    ) {
+      return this.#planBurn(partyId, contractId, args, disclosed, phase);
+    }
+
+    if (
+      templateId === DA_TEMPLATES.burnRequest &&
+      choice === "BurnRequest_Cancel"
+    ) {
+      const request = this.#target(partyId, contractId, "burnRequest", phase);
+      const burn = request.createArgument["burn"];
+      if (!isRecord(burn) || burn["holder"] !== partyId) {
+        refuse(phase, "Only the burn's holder cancels it.");
+      }
+      return { type: "cancel-burn", cid: request.contractId };
     }
 
     if (
@@ -746,6 +857,81 @@ export class SimulationLedger {
     };
   }
 
+  #planBurn(
+    partyId: string,
+    factoryCid: unknown,
+    args: Record<string, unknown>,
+    disclosed: readonly Cip103DisclosedContract[],
+    phase: Phase,
+  ): Plan {
+    if (
+      factoryCid !== SIM_ALLOCATION_FACTORY_CID ||
+      !disclosed.some((contract) => contract.contractId === factoryCid)
+    ) {
+      refuse(phase, "The allocation factory was not disclosed.");
+    }
+    const burn = args["burn"];
+    if (args["expectedAdmin"] !== SIM_REGISTRAR || !isRecord(burn)) {
+      refuse(phase, "The burn names another registrar.");
+    }
+    const instrument = burn["instrumentId"];
+    const amount =
+      typeof burn["amount"] === "string" ? parseUnits(burn["amount"]) : null;
+    const inputs = args["holdingCids"];
+    if (
+      burn["holder"] !== partyId ||
+      !isRecord(instrument) ||
+      instrument["admin"] !== SIM_INSTRUMENT.admin ||
+      instrument["id"] !== SIM_INSTRUMENT.id ||
+      amount === null ||
+      amount <= 0n ||
+      typeof burn["reference"] !== "string" ||
+      typeof burn["requestedAt"] !== "string" ||
+      typeof burn["executeBefore"] !== "string" ||
+      !Array.isArray(inputs) ||
+      inputs.length === 0 ||
+      new Set(inputs).size !== inputs.length
+    ) {
+      refuse(phase, "The burn request is malformed.");
+    }
+    if (Date.parse(burn["executeBefore"]) <= this.#now()) {
+      refuse(phase, "The burn request has expired.");
+    }
+    let total = 0n;
+    for (const cid of inputs) {
+      const holding = this.#target(partyId, cid, "holding", phase);
+      if (holding.createArgument["owner"] !== partyId) {
+        refuse(phase, "Only your own holdings can be burned.");
+      }
+      total += parseUnits(String(holding.createArgument["amount"])) ?? 0n;
+    }
+    if (total < amount) {
+      refuse(phase, "The input holdings do not cover the amount.");
+    }
+    return {
+      type: "burn",
+      amount: formatUnits(amount),
+      inputs: inputs as string[],
+      reference: burn["reference"],
+      requestedAt: burn["requestedAt"],
+      executeBefore: burn["executeBefore"],
+    };
+  }
+
+  /** Archives `inputs` and gives `partyId` back what they hold beyond `amount`. */
+  #spend(partyId: string, inputs: readonly string[], amount: string): void {
+    let total = 0n;
+    for (const cid of inputs) {
+      total +=
+        parseUnits(
+          String(this.#contracts.get(cid)?.createArgument["amount"]),
+        ) ?? 0n;
+      this.#contracts.delete(cid);
+    }
+    const change = total - (parseUnits(amount) ?? 0n);
+    if (change > 0n) this.#createHolding(partyId, formatUnits(change));
+  }
+
   #apply(partyId: string, plan: Plan): void {
     switch (plan.type) {
       case "note":
@@ -764,19 +950,60 @@ export class SimulationLedger {
         this.#createHolding(partyId, String(mint["amount"]));
         return;
       }
+      case "reject-mint":
+        this.#contracts.delete(plan.offerCid);
+        return;
+      case "preapproval":
+        this.#create({
+          kind: "preapproval",
+          template: DA_TEMPLATES.transferPreapproval,
+          signatories: [partyId],
+          observers: [SIM_OPERATOR],
+          createArgument: {
+            operator: SIM_OPERATOR,
+            receiver: partyId,
+            instrumentAdmin: plan.instrumentAdmin,
+            instrumentAllowances: plan.instrumentIds.map((id) => ({ id })),
+          },
+        });
+        return;
+      case "remove-preapproval":
+        this.#contracts.delete(plan.cid);
+        return;
+      case "burn": {
+        this.#spend(partyId, plan.inputs, plan.amount);
+        this.#locks += 1;
+        this.#create({
+          kind: "burnRequest",
+          template: DA_TEMPLATES.burnRequest,
+          signatories: [SIM_REGISTRAR, partyId],
+          observers: [SIM_OPERATOR],
+          createArgument: {
+            operator: SIM_OPERATOR,
+            provider: SIM_REGISTRAR,
+            lockedHoldingCid: `00${this.#locks.toString(16).padStart(64, "e")}`,
+            burn: {
+              instrumentId: { ...SIM_INSTRUMENT },
+              amount: plan.amount,
+              holder: partyId,
+              reference: plan.reference,
+              requestedAt: plan.requestedAt,
+              executeBefore: plan.executeBefore,
+              meta: { values: {} },
+            },
+          },
+        });
+        return;
+      }
+      case "cancel-burn": {
+        const request = this.#contracts.get(plan.cid);
+        const burn = request?.createArgument["burn"] as Record<string, unknown>;
+        this.#contracts.delete(plan.cid);
+        this.#createHolding(partyId, String(burn["amount"]));
+        return;
+      }
       case "transfer": {
-        let total = 0n;
-        for (const cid of plan.inputs) {
-          total +=
-            parseUnits(
-              String(this.#contracts.get(cid)?.createArgument["amount"]),
-            ) ?? 0n;
-          this.#contracts.delete(cid);
-        }
-        const change = total - (parseUnits(plan.amount) ?? 0n);
-        if (change > 0n) {
-          this.#createHolding(partyId, formatUnits(change));
-        }
+        this.#spend(partyId, plan.inputs, plan.amount);
         this.#createInstruction({
           sender: partyId,
           receiver: plan.receiver,
@@ -874,6 +1101,37 @@ export class SimulationLedger {
     }
     return entries;
   }
+}
+
+/** The receiver, operator, admin and instrument ids of a DA `TransferPreapproval` create, or null for any other command. */
+function readPreapprovalCreate(command: Cip103Command): {
+  readonly operator: unknown;
+  readonly receiver: unknown;
+  readonly instrumentAdmin: string;
+  readonly instrumentIds: readonly string[];
+} | null {
+  const create = command.CreateCommand;
+  const args = create?.["createArguments"];
+  const allowances = isRecord(args) ? args["instrumentAllowances"] : undefined;
+  if (
+    Object.keys(command).length !== 1 ||
+    create?.["templateId"] !== DA_TEMPLATES.transferPreapproval ||
+    !isRecord(args) ||
+    typeof args["instrumentAdmin"] !== "string" ||
+    !Array.isArray(allowances) ||
+    !allowances.every(
+      (allowance: unknown) =>
+        isRecord(allowance) && typeof allowance["id"] === "string",
+    )
+  ) {
+    return null;
+  }
+  return {
+    operator: args["operator"],
+    receiver: args["receiver"],
+    instrumentAdmin: args["instrumentAdmin"],
+    instrumentIds: (allowances as { id: string }[]).map(({ id }) => id),
+  };
 }
 
 /** A party's `CumulativeFilter` list read back: the template and interface ids it names, or everything. */

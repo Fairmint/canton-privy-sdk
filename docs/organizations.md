@@ -70,9 +70,11 @@ Splice's `LockedAmulet` (an allocation the reader reads is `POLICY_DENIED`, bein
 action, which is V1). The member's browser check
 (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
 
-Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
+Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.308 and later). The playground runs this and
+every other organization token action, the read-only provider included
+([`demo/integrations/node-sdk/organizationWallet.ts`](../demo/integrations/node-sdk/organizationWallet.ts)):
 
-<!-- docs-typecheck: skip canton-node-sdk's wallet.prepare is not released yet -->
+<!-- docs-typecheck: skip canton-node-sdk is not a dependency of this package -->
 
 ```ts
 // @fairmint/canton-node-sdk: `provider` reads as the organization's party; prepare never signs or submits.
