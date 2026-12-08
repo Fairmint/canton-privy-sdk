@@ -83,8 +83,8 @@ canton-protocol 0.8.0, measured with the CIP-56 V2 rules, `allocationPack` and t
 | `/browser`    | 132.3 kB | about 46 kB                             |
 | `/server`     | 178.7 kB | about 53 kB                             |
 | `/privy-node` | 125.4 kB | about 52 kB                             |
-| `/react`      | 76.0 kB  | none                                    |
-| `/expo`       | 76.3 kB  | none                                    |
+| `/react`      | 75.9 kB  | none                                    |
+| `/expo`       | 76.2 kB  | none                                    |
 
 `zod` accounts for about 20 to 25 kB of every entry, and canton-protocol 0.8's Ed25519 verify without WebCrypto
 (`@noble/curves`) for about 11 kB of every entry but the root, which verifies nothing. The "of which" column is the

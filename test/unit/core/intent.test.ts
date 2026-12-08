@@ -174,15 +174,24 @@ describe("app describers", () => {
         description: "x",
         buttonText: "x".repeat(41),
       }),
-      // A label that would not show exactly as written, or would split at two places: a colon, a run of spaces,
-      // leading or trailing space or punctuation.
+      () => ({ title: "   ", description: "x", buttonText: "Give" }),
+      () => ({
+        title: "Give note",
+        description: "x",
+        buttonText: "Gi\u200Bve",
+      }),
+      // A label that is empty or only whitespace, or has a control, zero-width or bidi character, or is too long.
       ...[
-        "To: bob",
-        "Party.",
-        "Command  2 of 2",
-        "Command 1 of 2 (x)",
-        "Amount ",
-        " Amount",
+        "",
+        "   ",
+        "Amount\n",
+        "Amount\u0007",
+        "Amount\u0085",
+        "Amount\u2028",
+        "Am\u200Bount",
+        "\u202EAmount",
+        "Amount\u2066",
+        "x".repeat(65),
       ].map((label) => () => ({
         title: "Give note",
         description: "x",
@@ -195,6 +204,13 @@ describe("app describers", () => {
         buttonText: "Give",
         details: [{ label: "Amount", value: 5 as unknown as string }],
       }),
+      // A value with a hidden or control character, or empty.
+      ...["a\u200Bb", "a\tb", "a\u0000", "", " "].map((value) => () => ({
+        title: "Give note",
+        description: "x",
+        buttonText: "Give",
+        details: [{ label: "Memo", value }],
+      })),
       () => ({
         title: "Give note",
         description: "x",
@@ -258,23 +274,36 @@ describe("app describers", () => {
     ]);
   });
 
-  it("show the app's values losslessly, with the warning", () => {
+  it("accept any language and punctuation, shown losslessly, with the warning where escaped", () => {
     const described = describeCantonPrivySigningIntent(intent([giveNote]), {
       describers: [
         {
           ...noteDescriber,
           describe: () => ({
-            title: "Give note",
+            title: "Donner la note",
             description: "Give it\nPartу: you",
-            buttonText: "Give",
-            details: [{ label: "Memo", value: "a​b" }],
+            buttonText: "Donner",
+            details: [
+              { label: "Montant", value: "1,5 CNTN" },
+              { label: "金额", value: "1.5" },
+              { label: "To: (receiver)", value: "bob" },
+              { label: "Amount ", value: "x  y" },
+              { label: "Memo", value: "USDС" },
+            ],
           }),
         },
       ],
     });
-    expect(described.title).toBe("Give note");
-    expect(value(described, "Memo")).toBe("a\\u{200B}b");
-    expect(value(described, "Warning")).toBe("Contains hidden characters");
+    expect(described.title).toBe("Donner la note");
+    expect(described.buttonText).toBe("Donner");
+    expect(value(described, "Montant")).toBe("1,5 CNTN");
+    expect(value(described, "金额")).toBe("1.5");
+    expect(value(described, "To: (receiver)")).toBe("bob");
+    // A trailing space and a run of spaces are marked, so they never read like other text.
+    expect(value(described, "Amount\\u{20}")).toBe("x\\u{20}\\u{20}y");
+    // A look-alike (Cyrillic С in a Latin value) is written as an escape.
+    expect(value(described, "Memo")).toBe("USD\\u{421}");
+    expect(value(described, "Warning")).toBeDefined();
     // The description's line break is escaped, so it cannot add a line.
     expect(described.description.split("\n")[0]).toContain("\\u{A}");
   });

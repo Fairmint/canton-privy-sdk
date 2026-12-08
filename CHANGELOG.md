@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0
+
 ### Changed: app describers apply to any command and take precedence; package ids are 64 hex characters
 
 - **An app describer may describe any exercise command** (owner decision, Handoff 02b question 6), Splice, Amulet,
@@ -11,10 +13,16 @@
   token-wallet action won, and an app describer for one was ignored); otherwise the SDK's description applies, then the
   raw JSON. The confirm queue's `describers` work the same way. An app that passes describers for token choices now
   gets its own words in the prompt: remove those describers to keep the SDK's.
-- **App prompt labels are no longer reserved.** A detail label may be any of the SDK's own (`Party`, `Command 2 of 2`,
-  `External call 1 input` and so on); the label must still be plain ASCII words with no colon. The SDK still adds its
-  own lines after the app's (template, choice, contract, external calls, the submission, party and expiry) and shows
-  every value losslessly.
+- **App prompt text may be any text** (owner decision). The title, button text, detail labels and values may be in any
+  language and use any punctuation and any words, the SDK's own labels included (`Party`, `Command 2 of 2`,
+  `External call 1 input`): the reserved labels, ASCII-only labels, the no-colon rule and the letter-or-digit-at-each-end
+  rule are gone. A text is refused only when it is empty or whitespace-only, has a hidden or control character
+  (canton-protocol's `hasInvisibleCharacters`: C0/C1 controls, line and paragraph separators, zero-width and bidi
+  controls) or is over its length limit (title 80, button 40, label 64, value 8,192; at most 32 lines; unchanged). A
+  value with a hidden character now drops the app's prompt instead of being shown escaped. Everything is still shown
+  losslessly (a look-alike, right-to-left character or unusual spacing is escaped, with a `Warning` line), a prompt
+  with one bad part is still dropped whole, and the SDK still adds its own lines after the app's (template, choice,
+  contract, external calls, the submission, party and expiry).
 - **A package id in a template reference must be 64 lowercase hex characters** (owner decision, Handoff 02b question
   4), as canton-protocol's `parseTemplateId` reads it. A disclosed contract whose `templateId` has a shorter id (such
   as `0123abcd:Module:Entity`) is now refused with `DISCLOSED_CONTRACT_REFUSED`; before, any lowercase hex was matched

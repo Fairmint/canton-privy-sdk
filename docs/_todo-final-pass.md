@@ -64,7 +64,7 @@ the docs say so; each needs its doc line updated when it lands:
       lowercase hex characters, canton-protocol's `parseTemplateId`), matched on `Module:Entity`. canton-node-sdk's
       organization-wallet test must replace its `0123abcd:...` fixture before it upgrades. - Q6, describer scope: nothing is reserved. An app describer may describe any exercise command (Splice, Amulet,
       the token standard and the DA Utility Registry included) and takes precedence over the SDK's description; the
-      reserved labels are gone. The SDK still adds its own lines and shows every value losslessly.
+      reserved labels are gone, and an app's title, button, labels and values may be any text without hidden or control characters. Released as 0.3.0. The SDK still adds its own lines and shows every value losslessly.
 - [x] Approval prompt notes: no generated `docs/prompts.md`; a hand-written "What the user sees" section in
       `signing-boundary.md` shows a Canton Coin transfer's prompt from DA wallet-sdk's fixture, checked by
       `test/unit/core/what-the-user-sees.test.ts`. `docs/README.md` no longer lists a prompts page;

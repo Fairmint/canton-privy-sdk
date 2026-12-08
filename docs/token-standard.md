@@ -266,10 +266,17 @@ applies (the token standard, the CNTN registry, Amulet, allocations), else the r
 that has a `describe` is used, so a rule list with entries that only `allows` still works as describers. Its prompt
 must have:
 
-- a `title` and a `buttonText`, each plain single-line text, shown exactly as written;
-- a `description`;
-- at most 32 `details` (`{ label, value }`), each label ASCII words separated by single spaces, starting and ending
-  with a letter or digit, with no colon. Any words may be used, including the labels the SDK writes itself.
+- a `title` (at most 80 characters) and a `buttonText` (at most 40);
+- a `description` (at most 1,024 characters);
+- at most 32 `details` (`{ label, value }`), each label at most 64 characters and each value at most 8,192.
+
+The title, button text, labels and values may be any text, in any language and with any punctuation (`Montant`,
+`金额`, `To: (receiver)`), and any words, the labels the SDK writes itself included. The only refusals are an empty
+or whitespace-only text and a hidden or control character (C0 and C1 controls, line and paragraph separators,
+zero-width and bidi controls and other invisible characters, as canton-protocol's `hasInvisibleCharacters` matches
+them), which cannot be shown faithfully. The length limits keep a prompt bounded and renderable. Everything is shown
+losslessly like any other value: a look-alike or right-to-left character, a leading or trailing space or a run of
+spaces is written as an escape, with a `Warning` line.
 
 The SDK adds the `Template`, `Choice` and `Contract` lines itself, after the app's, and every line it adds to any
 prompt (external calls, disclosed contracts, the synchronizer, the package preference, the party and the expiry). A

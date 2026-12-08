@@ -1,13 +1,17 @@
 /** Signing intents and the plain-language approval prompt the SDK writes for each. */
 
 import { parseTemplateId } from "@fairmint/canton-protocol/daml";
-import { parseCantonTokenCommand } from "@fairmint/canton-protocol/token-standard";
+import {
+  hasInvisibleCharacters,
+  parseCantonTokenCommand,
+} from "@fairmint/canton-protocol/token-standard";
 import type { CantonInstrumentId } from "./token-actions.js";
 import type { Cip103Command, Cip103DisclosedContract } from "./cip103-types.js";
 import { CantonPrivyError } from "./errors.js";
 import {
   lossless,
   type Marks,
+  MAX_FIELD_DISPLAY_LENGTH,
   MAX_MESSAGE_DISPLAY_LENGTH,
   type Show,
 } from "./intent-text.js";
@@ -505,26 +509,26 @@ function describerTemplateId(templateId: unknown): string | null {
   return parsed !== null && "id" in parsed.packageRef ? reference : null;
 }
 
-/** The longest title an app's prompt may have. */
+/** The longest title an app's prompt may have (a dialog heading). */
 const MAX_APP_TITLE_LENGTH = 80;
-/** The longest button text an app's prompt may have. */
+/** The longest button text an app's prompt may have (a button). */
 const MAX_APP_BUTTON_LENGTH = 40;
 /** The longest description (summary) an app's prompt may have. */
 const MAX_APP_DESCRIPTION_LENGTH = 1_024;
-/** The most detail lines an app's prompt may have. */
+/** The most detail lines an app's prompt may have, so a prompt stays bounded. */
 const MAX_APP_DETAILS = 32;
+/** The longest detail label an app's prompt may have. */
+const MAX_APP_LABEL_LENGTH = 64;
+
 /**
- * A detail label: plain ASCII words separated by single spaces, no colon, starting and ending with a letter or digit,
- * so the label shows exactly as written (no run of spaces a dialog would collapse, nothing hidden) and a `label: value`
- * line splits at one place.
- */
-const APP_LABEL =
-  /^[A-Za-z0-9](?:[A-Za-z0-9()'.,/&+#-]| (?! )){0,63}(?<=[A-Za-z0-9])$/u;
-/**
- * An app's prompt, checked and shown losslessly, or null. The title and button text must be plain single-line text
- * (shown exactly as written, nothing to escape); the description and every value go through `lossless` like every
- * other value, and a label is plain ASCII ({@link APP_LABEL}). The app may use any words, the SDK's own labels included;
- * the SDK still adds its own lines (template, choice, contract, external calls, the submission, party and expiry).
+ * An app's prompt, shown losslessly, or null. The title, button text, every label and every value may be any text,
+ * in any language and with any punctuation, that is not empty or only whitespace and has no hidden or control
+ * character (canton-protocol's `hasInvisibleCharacters`: C0/C1 controls, line and paragraph separators, invisible
+ * format characters such as zero-width and bidi controls), within its length limit. Each is shown through `lossless`
+ * like every other value (a look-alike or right-to-left character is written as an escape, with a `Warning` line). The
+ * description goes through `lossless` too. The app may use any words, the SDK's own labels included; the SDK still adds
+ * its own lines (template, choice, contract, external calls, the submission, party and expiry). A prompt with one bad
+ * part is not used.
  */
 function appPrompt(value: unknown, marks: Marks): DescribedCommand | null {
   if (typeof value !== "object" || value === null) return null;
@@ -532,21 +536,18 @@ function appPrompt(value: unknown, marks: Marks): DescribedCommand | null {
     string,
     unknown
   >;
-  const plain = (text: unknown, max: number): text is string => {
-    if (typeof text !== "string" || text.length === 0 || text.length > max) {
-      return false;
-    }
-    const probe: Marks = { hidden: false, escaped: false, marked: false };
-    return (
-      lossless(text, probe, { max }) === text &&
-      !probe.hidden &&
-      !probe.escaped &&
-      !probe.marked
-    );
-  };
+  const text = (candidate: unknown, max: number): string | null =>
+    typeof candidate === "string" &&
+    candidate.length <= max &&
+    candidate.trim() !== "" &&
+    !hasInvisibleCharacters(candidate)
+      ? lossless(candidate, marks, { max })
+      : null;
+  const shownTitle = text(title, MAX_APP_TITLE_LENGTH);
+  const shownButton = text(buttonText, MAX_APP_BUTTON_LENGTH);
   if (
-    !plain(title, MAX_APP_TITLE_LENGTH) ||
-    !plain(buttonText, MAX_APP_BUTTON_LENGTH) ||
+    shownTitle === null ||
+    shownButton === null ||
     typeof description !== "string" ||
     description.length === 0
   ) {
@@ -563,22 +564,18 @@ function appPrompt(value: unknown, marks: Marks): DescribedCommand | null {
   const shown: CantonPrivyApprovalDetail[] = [];
   for (const line of lines) {
     if (typeof line !== "object" || line === null) return null;
-    const { label, value: text } = line as Record<string, unknown>;
-    if (
-      typeof label !== "string" ||
-      !APP_LABEL.test(label) ||
-      typeof text !== "string"
-    ) {
-      return null;
-    }
-    shown.push({ label, value: lossless(text, marks) });
+    const { label, value: lineValue } = line as Record<string, unknown>;
+    const shownLabel = text(label, MAX_APP_LABEL_LENGTH);
+    const shownValue = text(lineValue, MAX_FIELD_DISPLAY_LENGTH);
+    if (shownLabel === null || shownValue === null) return null;
+    shown.push({ label: shownLabel, value: shownValue });
   }
   return {
-    title,
+    title: shownTitle,
     summary: lossless(description, marks, {
       max: MAX_APP_DESCRIPTION_LENGTH,
     }),
-    buttonText,
+    buttonText: shownButton,
     details: shown,
   };
 }

@@ -249,7 +249,9 @@ and `execute` checks again, under the option in force then, before the replay cl
 - **Identity is the app's.** `authenticate` and `policy.account` decide who the caller is and which keys they own.
 - **The prompt's words are the app's to choose.** An app describer may describe any exercise command, a token transfer
   included, and its prompt takes precedence over the SDK's own description (owner decision, 02b question 6): the SDK
-  is open source and enforces no boundary on what an app tells its users. It keeps its own output complete: every
+  is open source and enforces no boundary on what an app tells its users: its title, button, labels and values may be
+  any text in any language, refused only when empty or holding a hidden or control character. It keeps its own
+  output complete: every
   value shown losslessly (a value too large to show in full refuses the approval), and its own lines (the template,
   choice and contract, external calls, the submission, the party and the expiry) added after the app's.
 
