@@ -52,6 +52,16 @@ export type CantonPrivyOrganizationTokenActionRule<
       readonly command: CantonTokenCommandOf<A>;
     }) => boolean | Promise<boolean>);
 
+/**
+ * Which messages an organization may sign, by its wallet's policy: deny by default, only exactly `true`, returned or
+ * resolved, allows; anything else or a throw denies.
+ */
+export type CantonPrivyOrganizationMessageRule = (input: {
+  /** The organization's party, which signs. */
+  readonly partyId: string;
+  readonly message: string;
+}) => boolean | Promise<boolean>;
+
 /** {@link cantonPrivyOrganizationTokenActions}'s answer: the declared list, and the two policies built from it. */
 export interface CantonPrivyOrganizationTokenActions<
   A extends CantonPrivyOrganizationTokenAction,
@@ -61,15 +71,22 @@ export interface CantonPrivyOrganizationTokenActions<
   /**
    * The organization wallet's `policy`. It allows a party topology only for exactly `partyHint` (and `partyId`, when
    * known); a transaction only for `partyId` (never while it is null), with no package preference, when it is one of
-   * the declared actions and its rule allows it. Every message is denied. Each allow has a fresh `decisionId`.
+   * the declared actions and its rule allows it. A message only for `partyId` when `messages` allows it (every message
+   * is denied without it). Each allow has a fresh `decisionId`.
    */
   walletPolicy(input: {
     readonly id: string;
     readonly privyPolicyIds: NonEmptyStrings;
     /** The organization party's hint (`partyHint::fingerprint`). */
     readonly partyHint: string;
-    /** The organization's party, or null before it was allocated (every transaction is then denied). */
+    /** The organization's party, or null before it was allocated (every transaction and message is then denied). */
     readonly partyId: string | null;
+    /**
+     * Which messages the organization may sign (`propose({ kind: "message" })`), already checked as signable text. Deny
+     * by default: without it every message is denied, and only exactly `true` allows. The app's message policy goes
+     * here, for example only its own ownership challenges.
+     */
+    readonly messages?: CantonPrivyOrganizationMessageRule;
   }): PrivyServerWalletPolicy;
   /**
    * The server's `policy.commands`: for an organization operation (`account.organization: true` in the policy's
@@ -198,10 +215,16 @@ export function cantonPrivyOrganizationTokenActions<
           (typeof input.partyId !== "string" || input.partyId.length === 0))
       ) {
         throw invalid(
-          "walletPolicy takes { id, privyPolicyIds, partyHint, partyId (or null) }.",
+          "walletPolicy takes { id, privyPolicyIds, partyHint, partyId (or null), messages? }.",
         );
       }
-      const { partyHint, partyId } = input;
+      if (
+        input.messages !== undefined &&
+        typeof input.messages !== "function"
+      ) {
+        throw invalid("walletPolicy's messages must be a function.");
+      }
+      const { partyHint, partyId, messages } = input;
       const allow = () =>
         Object.freeze({
           allow: true as const,
@@ -219,8 +242,25 @@ export function cantonPrivyOrganizationTokenActions<
               ? allow()
               : deny("Not this organization's party.");
           }
+          if (intent.kind === "message") {
+            if (
+              messages === undefined ||
+              partyId === null ||
+              intent.partyId !== partyId
+            ) {
+              return deny("An organization signs no such message.");
+            }
+            try {
+              return (await messages({ partyId, message: intent.message })) ===
+                true
+                ? allow()
+                : deny("Not one of the organization's allowed messages.");
+            } catch {
+              return deny("Not one of the organization's allowed messages.");
+            }
+          }
           if (intent.kind !== "transaction") {
-            return deny("An organization signs no messages.");
+            return deny("An organization signs no such request.");
           }
           if (partyId === null || intent.partyId !== partyId) {
             return deny("Not this organization's party.");

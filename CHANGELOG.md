@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Added: organization messages
+
+- **`server.organization(spec).propose({ kind: "message", message, ttlMs? })`** asks the signers to sign text as the
+  organization's party (an ownership proof, for example). Once they approve, `status`, `approve` and `resumeByIntent`
+  return `{ state: "executed", kind: "message", partyId, message, signature }`, Ed25519 over the UTF-8 bytes, base64,
+  only after it verifies against the wallet's key and the current signers approved it. The text follows the provider's
+  `signMessage` rule (64 to 8,192 bytes, no control characters), so a message can never be a transaction or topology
+  hash. New ticket kind `message` (`CantonPrivyOrganizationMessageTicket`), actor input
+  `CantonPrivyOrganizationMessageActorInput` (`kind: "message"`, asked for `propose`, `approve`, `reject` and
+  `resume`), and `walletPolicy({ messages })` (`CantonPrivyOrganizationMessageRule`); without `messages` the token
+  actions' wallet policy still denies every message. Members approve a message with their access token or the app's
+  key; a relayed signature approval and `approvalRequest` are refused for it. TTL defaults to and is at most 72 hours.
+- **Upgrading:** an actor hook that does not branch on `kind` now also allows message proposals. The wallet policy is
+  the second gate: `cantonPrivyOrganizationTokenActions`' denies messages unless given `messages`, but a custom wallet
+  policy that allows every intent kind now signs messages its actor hook allows.
+
 ## 0.3.0
 
 ### Changed: app describers apply to any command and take precedence; package ids are 64 hex characters

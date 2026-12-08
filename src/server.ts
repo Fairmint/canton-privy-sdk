@@ -48,6 +48,7 @@ export type {
   CantonPrivyOrganizationOperationActorInput,
   CantonPrivyOrganizationSignersActorInput,
   CantonPrivyOrganizationChangeActorInput,
+  CantonPrivyOrganizationMessageActorInput,
   CantonPrivyOrganizationChangeAction,
   CantonPrivyPartyAllowInput,
   CantonPrivyPartyAllocateInput,
@@ -186,6 +187,7 @@ export type {
 export type { CantonPrivyOrganizationApproval } from "./server/organization/approval.js";
 export type { CantonPrivyOrganizationPartyTicket } from "./server/organization/party.js";
 export type { CantonPrivyOrganizationSignersTicket } from "./server/organization/signers.js";
+export type { CantonPrivyOrganizationMessageTicket } from "./server/organization/message.js";
 export type {
   CantonPrivyOrganizationChange,
   CantonPrivyOrganizationChangeTicket,
@@ -194,6 +196,7 @@ export {
   cantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenActionsOptions,
   type CantonPrivyOrganizationTokenActionRule,
+  type CantonPrivyOrganizationMessageRule,
   type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenAction,
 } from "./server/organization/token-actions.js";

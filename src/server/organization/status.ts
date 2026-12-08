@@ -46,7 +46,7 @@ import type { OrganizationContext } from "./wallet.js";
 const TERMINAL = new WeakSet<object>();
 
 /** A proposal's final refusal, marked {@link terminal}. */
-function terminalError(
+export function terminalError(
   ...args: ConstructorParameters<typeof CantonPrivyError>
 ): CantonPrivyError {
   return terminal(new CantonPrivyError(...args));
@@ -296,7 +296,7 @@ function organizationAllocationFailure(
  * included, whether or not Privy still counts it) is not: it is closed and refused (see
  * {@link refuseUnapprovedSigners}), never executed.
  */
-function currentSignersApproved(
+export function currentSignersApproved(
   org: OrganizationContext,
   record: PrivyRawSignIntentRecord,
 ): boolean {
@@ -322,7 +322,7 @@ function currentSignersApproved(
  * `PRIVY_POLICY_DENIED`, never a transient failure. Any other is `PRIVY_SIGNING_FAILED`. Neither is retryable, and
  * `safeContext` carries Privy's intent status and the action's HTTP status when Privy gave one.
  */
-function rawSignIntentFailed(
+export function rawSignIntentFailed(
   record: PrivyRawSignIntentRecord,
   subject: string,
   outcome: string,

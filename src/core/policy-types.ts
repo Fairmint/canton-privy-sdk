@@ -62,7 +62,8 @@ export type CantonPrivyOrganizationOperationKind = "transaction" | "party";
  * What `policy.organization.actor` judges, by `kind`: a transaction or the organization's party
  * ({@link CantonPrivyOrganizationOperationActorInput}), a change of its signers
  * ({@link CantonPrivyOrganizationSignersActorInput}), or a change of its wallet's owner, additional signers or policies
- * ({@link CantonPrivyOrganizationChangeActorInput}). Deny by default: only exactly `true` allows.
+ * ({@link CantonPrivyOrganizationChangeActorInput}), or a message signed as its party
+ * ({@link CantonPrivyOrganizationMessageActorInput}). Deny by default: only exactly `true` allows.
  *
  * The app's own organization rules go here, and the SDK enforces none of them: who may propose, approve, reject or
  * execute; for signers, a minimum threshold, a backup signer, whether a member may veto their own removal, and whether
@@ -73,7 +74,8 @@ export type CantonPrivyOrganizationOperationKind = "transaction" | "party";
 export type CantonPrivyOrganizationActorInput<TCaller> =
   | CantonPrivyOrganizationOperationActorInput<TCaller>
   | CantonPrivyOrganizationSignersActorInput<TCaller>
-  | CantonPrivyOrganizationChangeActorInput<TCaller>;
+  | CantonPrivyOrganizationChangeActorInput<TCaller>
+  | CantonPrivyOrganizationMessageActorInput<TCaller>;
 
 /** What every {@link CantonPrivyOrganizationActorInput} carries. */
 interface OrganizationActorInputBase<TCaller> {
@@ -139,6 +141,25 @@ export interface CantonPrivyOrganizationChangeActorInput<
   readonly intentId?: string;
   /** The ticket came from `recoverChanges` and the app has not confirmed it as its own. */
   readonly recovered?: true;
+}
+
+/**
+ * A message signed as the organization's party (`propose({ kind: "message" })`), approved by its signers. Asked before
+ * any Privy write, and by `status` (`resume`) before the signature is returned.
+ */
+export interface CantonPrivyOrganizationMessageActorInput<
+  TCaller,
+> extends OrganizationActorInputBase<TCaller> {
+  readonly kind: "message";
+  readonly action: CantonPrivyOrganizationChangeAction;
+  /** Privy's ID of the organization's wallet. */
+  readonly walletId: string;
+  /** The organization's party, whose key signs. Not asked of `policy.account`. */
+  readonly account: Cip103Account;
+  /** The exact text signed (its UTF-8 bytes). */
+  readonly message: string;
+  /** Privy's intent, for every action but `propose`. */
+  readonly intentId?: string;
 }
 
 /** What `policy.party.allow` judges: may this caller create this party? */
@@ -329,7 +350,8 @@ export interface CantonPrivyPolicy<TCaller> {
      * (`propose`), at `organizationAction` (`approve`, `reject`, `close`) and at `execute` and `allocateParty`
      * (`execute`, before the replay claim). For a signers or change proposal (`kind` `signers`, `change`): asked by
      * `server.organization(spec)` for `propose`, `approve`, `reject` and `resume`, with `from` and `to` (or the change),
-     * before any Privy write; a refusal or throw is `MANAGED_POLICY_DENIED`. Check the app's own record of the
+     * before any Privy write; a refusal or throw is `MANAGED_POLICY_DENIED`. A message (`kind` `message`) is asked the
+     * same, with its text, and `resume` before its signature is returned. Check the app's own record of the
      * organization's members and delegates, and its signer policy (see {@link CantonPrivyOrganizationActorInput}):
      * Privy checks only that each approval is a quorum member's.
      */

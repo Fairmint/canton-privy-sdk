@@ -25,7 +25,7 @@
 - `tokenStandardPack` (object)
 - `tokenStandardPolicy` (function)
 
-## Type exports (125)
+## Type exports (128)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -66,6 +66,9 @@
 - `CantonPrivyOrganizationIntentPage`
 - `CantonPrivyOrganizationIntentSummary`
 - `CantonPrivyOrganizationListIntentsOptions`
+- `CantonPrivyOrganizationMessageActorInput`
+- `CantonPrivyOrganizationMessageRule`
+- `CantonPrivyOrganizationMessageTicket`
 - `CantonPrivyOrganizationOperationActorInput`
 - `CantonPrivyOrganizationOperationKind`
 - `CantonPrivyOrganizationPartyTicket`

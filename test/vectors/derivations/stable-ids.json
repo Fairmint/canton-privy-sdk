@@ -49,6 +49,18 @@
     "id": "privy_raw_sign_party_PR6wfyEJTvWn3wdr5VcH_AkgVugVoL1thuX4tdYHvt8"
   },
   {
+    "name": "message raw-sign intent idempotency key",
+    "prefix": "privy_raw_sign_message_intent",
+    "parts": [
+      "org-wallet",
+      "acme::122028909034bc4ac66af5cb4c068f2d4a3374cc32851d5db929efb998a2dabf0f62",
+      "policy-1",
+      "41636d65206f776e7320746869732070617274792e204368616c6c656e67652037663363396132652d316234642d346538662d396136622d3263356438653166306133622c2069737375656420323032362d31312d32342e",
+      "2026-11-27T12:00:00.000Z"
+    ],
+    "id": "privy_raw_sign_messa_aiW8X03MwMyVkejOpuRuhb-HA4ececniPCKH7e0bCu4"
+  },
+  {
     "name": "organization party proposal claim key",
     "prefix": "organization_party_proposal",
     "parts": ["op-1", "req-1", "2026-11-24T12:00:00.000Z"],

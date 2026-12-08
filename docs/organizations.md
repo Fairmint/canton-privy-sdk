@@ -335,11 +335,47 @@ helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approv
 `{ authorizationKey: true }`, or a signature over `approvalRequest(ticket)` made with Privy's own
 `generateAuthorizationSignature`.
 
+## Messages
+
+`propose({ kind: "message", message, ttlMs? })` asks the signers to sign text as the organization's party: an
+ownership proof, for example. Once they approve, `status` (and `approve`, `resumeByIntent`) returns
+`{ state: "executed", kind: "message", partyId, message, signature }`: Ed25519 over the text's UTF-8 bytes, base64,
+the same signature a personal wallet's `signMessage` returns, so node-sdk's ownership verification accepts it unchanged.
+Nothing reaches the ledger.
+
+- **Text only, 64 to 8,192 bytes**, well-formed, no control characters but tab and newline, the provider's
+  `signMessage` rule. The same key signs 32-byte transaction hashes and 34-byte topology hashes; the minimum is what
+  keeps a "message" from being one of them. Anything else is `INVALID_SIGNING_REQUEST`, before anyone is asked.
+- **Two gates, deny by default.** `policy.organization.actor` is asked with `kind: "message"` and the text for
+  `propose`, `approve`, `reject` and `resume` (every `status`, before the signature is returned). The wallet's policy
+  sees `intent.kind === "message"`: `cantonPrivyOrganizationTokenActions(...).walletPolicy` denies every message unless
+  you pass `messages`, a rule of `{ partyId, message }` (for example, only your own ownership challenges).
+- **Members approve with their access token or your key**, never a relayed signature (`approvalRequest` refuses a
+  message ticket): a message has no backend operation to hold while a signature approval is attributed.
+- The signature is returned only once it verifies against the wallet's key and the **current** signers approved it
+  (otherwise `failed` with `STATE_CONFLICT`). The ticket (`version: 1`, kind `message`) holds the text; every call
+  checks it against Privy's intent, which must be over exactly its bytes. Privy's dashboard shows only hex, so show
+  members the text from the ticket.
+- `ttlMs` defaults to and is at most 72 hours. Rejecting a message that is already signed is `STATE_CONFLICT`.
+
+<!-- docs-typecheck: prelude
+import type { CantonPrivyOrganization } from "@fairmint/canton-privy-sdk/server";
+declare const org: CantonPrivyOrganization;
+declare const challengeText: string, userId: string, jwt: string; -->
+
+```ts
+const ticket = await org.propose({ kind: "message", message: challengeText });
+const status = await org.approve(ticket, { userId, jwt }); // the approval that meets the threshold signs
+if (status.state === "executed" && status.kind === "message") {
+  console.log(status.signature); // verify with node-sdk's ownership verification
+}
+```
+
 ## Policies the app decides
 
 The SDK enforces none of these; put them in the server's `policy.organization.actor`, deny by default. It is asked for
 every kind of proposal: `transaction` and `party` (with the account and operation), `signers` (with `from` and `to`, each
-`{ userIds, publicKeysDer, threshold }`) and `change` (with `from` and the change), and on `approve` with `approver`
+`{ userIds, publicKeysDer, threshold }`), `change` (with `from` and the change) and `message` (with the text), and on `approve` with `approver`
 (whose approval it is). Every user ID the hook receives, in `from`, `to` and `approver.userId`, is a Privy user ID
 without `did:privy:`, whichever form you declare. Compare the caller's user ID in the same form with
 `canonicalPrivyUserId` (root entry), which removes only the exact, case-sensitive `did:privy:` prefix.
