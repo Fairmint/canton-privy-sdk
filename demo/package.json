@@ -10,6 +10,7 @@
     "localnet:record-time": "tsx --tsconfig tsconfig.server.json scripts/localnet-record-time.ts",
     "org:m-of-n": "tsx server/organization/cli.ts m-of-n",
     "org:one-signer": "tsx server/organization/cli.ts one-signer",
+    "org:ownership-proof": "tsx server/organization/cli.ts ownership-proof",
     "start": "tsx server/index.ts --production",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.test.json --noEmit && node scripts/check-integrations.mjs"

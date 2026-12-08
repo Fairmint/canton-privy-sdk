@@ -66,6 +66,11 @@ export interface OrganizationRecord {
 
 export class OrganizationApp {
   readonly privy: InMemoryPrivyOrganizations;
+  /**
+   * The messages the app asked an organization to sign, by their exact text, with the party each is for. A real app
+   * keeps them in its database: the members' approvals can take hours.
+   */
+  readonly #messages = new Map<string, string>();
   readonly ledger: SimulationLedger;
   readonly server: CantonPrivyServer<OrgAuth>;
   readonly #organizations: Map<string, OrganizationRecord>;
@@ -230,6 +235,21 @@ export class OrganizationApp {
     });
   }
 
+  /**
+   * Records a message the app will ask the organization to sign (`propose({ kind: "message" })`): the wallet's policy
+   * signs only these, for this organization's party.
+   */
+  issueMessage(org: OrganizationRecord, message: string): void {
+    this.#messages.set(message, org.partyId);
+  }
+
+  /** Takes an issued message back, once: true when the app issued it for this organization and had not taken it. */
+  takeMessage(org: OrganizationRecord, message: string): boolean {
+    if (this.#messages.get(message) !== org.partyId) return false;
+    this.#messages.delete(message);
+    return true;
+  }
+
   /** Adopts a signers change the SDK reported `executed`: from now on, the organization's declaration. */
   adoptSigners(org: OrganizationRecord, keyQuorum: PrivyKeyQuorumOwner): void {
     org.keyQuorum = keyQuorum;
@@ -252,12 +272,15 @@ export class OrganizationApp {
       resourceKey: `demo/org/${org.organizationId}`,
       displayName: org.displayName,
       keyQuorum: org.keyQuorum,
-      // The content check: the organization's party topology, then only the declared token actions for its party.
+      // The content check: the organization's party topology, then only the declared token actions for its party,
+      // and only messages this app issued for that party.
       policy: ORG_ACTIONS.walletPolicy({
         id: `demo-org-policy:${org.organizationId}`,
         privyPolicyIds: [org.policyId],
         partyHint: org.partyHint,
         partyId: org.partyId,
+        messages: ({ partyId, message }) =>
+          this.#messages.get(message) === partyId,
       }),
     };
   }
