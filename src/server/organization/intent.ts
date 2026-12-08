@@ -5,6 +5,7 @@ import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { PRIVY_INTENT_EXPIRY_SKEW_MS } from "../../core/privy-limits.js";
 import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
+import { MAX_MESSAGE_BYTES } from "../../internal/message-text.js";
 import { readPrivyAuthorizationRequest } from "../../internal/organization-ticket.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { throwIfAborted } from "../../provider/seam.js";
@@ -522,6 +523,17 @@ export function parseIntentRecord(
       }),
     );
   };
+  // A raw-sign payload is a hash or a message's bytes (up to MAX_MESSAGE_BYTES), hex.
+  const rawSignPayload = (field: unknown): string => {
+    if (
+      typeof field !== "string" ||
+      field.length > 2 + 2 * MAX_MESSAGE_BYTES ||
+      !/^(?:0x)?(?:[0-9a-fA-F]{2})+$/u.test(field)
+    ) {
+      throw invalid();
+    }
+    return field;
+  };
   switch (value["intentType"]) {
     case "RAW_SIGN": {
       const signatureHex = value["signatureHex"];
@@ -540,7 +552,7 @@ export function parseIntentRecord(
         ...common,
         intentType: "RAW_SIGN",
         walletId: text(value["walletId"]),
-        hashHex: text(value["hashHex"]),
+        hashHex: rawSignPayload(value["hashHex"]),
         ...(signatureHex !== undefined ? { signatureHex } : {}),
         ...(actionStatusCode !== undefined ? { actionStatusCode } : {}),
         approvals: readApprovals(),

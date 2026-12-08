@@ -96,6 +96,15 @@ describe("server.organization(spec): message proposals", () => {
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
+  it("signs a message of the full 8,192 bytes", async () => {
+    const env = await setup({ appKeyMember: false, threshold: 1 });
+    const message = `${MESSAGE}\n${"x".repeat(8_192 - MESSAGE.length - 1)}`;
+    const ticket = await messageTicket(env, message);
+    await expect(
+      orgFor(env, ALICE).approve(ticket, jwt(ALICE)),
+    ).resolves.toMatchObject({ state: "executed", kind: "message", message });
+  });
+
   it.each([
     ["shorter than 64 bytes", "Acme owns this party."],
     ["a 32-byte hash as text", "a".repeat(32)],
