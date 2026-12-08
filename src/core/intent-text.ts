@@ -124,7 +124,7 @@ export const MAX_MESSAGE_DISPLAY_LENGTH = 8_192;
  * reader accepts at most 512 characters; known contracts and intent fields come from elsewhere, so a larger value is
  * refused rather than cut.
  */
-const MAX_FIELD_DISPLAY_LENGTH = 8_192;
+export const MAX_FIELD_DISPLAY_LENGTH = 8_192;
 
 /**
  * What `lossless` marked across one approval: hidden characters; right-to-left, look-alike or non-ASCII identifier

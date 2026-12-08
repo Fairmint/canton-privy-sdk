@@ -344,7 +344,7 @@ describe("the token reader on the generated fixtures", () => {
      * The fixtures' registry answers are canned by the generator: most (V2 among them) disclose a placeholder registry
      * (`#fixture-registry:Fixture.Registry:*`), and node-sdk's transfer discloses
      * `Utility.Registry.App.V0.Service.TransferRule:TransferRule`, which no DevNet package defines (DA's transfer rule
-     * is `utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule`). The default policy refuses those
+     * is `#utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule`). The default policy refuses those
      * disclosures, and only those: without them it allows the same commands. The Canton Coin transfer discloses
      * Scan's Amulet templates (`AMULET_REGISTRY_DISCLOSURES`), so the default policy allows it as built.
      */

@@ -18,7 +18,7 @@ import type { ReferenceEnv } from "../env.js";
 import { referencePolicy, type ReferenceCaller } from "../policy.js";
 
 const PARTY = "alice::1220aa";
-/** A Splice package id, as Scan names templates (any lowercase hex). */
+/** A Splice package id, as Scan names templates (64 lowercase hex characters). */
 const PACKAGE =
   "c5203dee918350373a993328e345872113bd5f8c8f0f51967014d813e583ae66";
 const SYNCHRONIZER = "global-domain::1220cc";

@@ -691,7 +691,7 @@ describe("token-wallet rules", () => {
       allowed({
         ExerciseCommand: {
           ...body,
-          templateId: "abc123:Utility.Registry.App.V0.Model.Mint:MintOffer",
+          templateId: `${"ab".repeat(32)}:Utility.Registry.App.V0.Model.Mint:MintOffer`,
         },
       }),
     ).toBe(false);

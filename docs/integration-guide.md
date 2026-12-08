@@ -121,7 +121,11 @@ What each option does:
 - `policy.commands` decides what may be prepared. `tokenStandardPolicy()` allows the token-standard and CNTN registry
   actions with their argument checks. Add your own Daml choices with `allowChoices` ([token-standard.md](token-standard.md)).
   It is also the default when `policy.commands` is omitted: the actions in `DEFAULT_TOKEN_ACTIONS` (the CNTN actions
-  and `lock.release`). Any other command needs an explicit rule.
+  and `lock.release`). Any other command needs an explicit rule. Name its template by package name,
+  `#package-name:Module:Entity`, never by package id: a package id changes with every version of the package. Rules
+  take the package-name form only; where the SDK accepts a package id (a disclosed contract a registry names that
+  way), it must be a real one, 64 lowercase hex characters, and is matched on `Module:Entity` alone
+  ([token-standard.md](token-standard.md#actions)).
 - `privy` (Privy's server-wallet API) is needed only for server wallets and organizations; see below.
 
 For more than one server instance, also pass a shared `replayStore` ([replay-stores.md](replay-stores.md)).
@@ -187,8 +191,8 @@ The dialog is the only consent. Show every line in full; never shorten an amount
 and answer with that id (`approve(request.id)`): an id that is no longer the open request's does nothing, so a click
 aimed at a request that closed never answers the one that replaced it. The text comes from the
 SDK's describer, `describeCantonPrivySigningIntent`, called without app describers: a token action is shown in the
-SDK's words and your own choices as raw JSON. To show your choices in your rules' words, pass your own `confirm` that
-renders `describeCantonPrivySigningIntent(intent, { describers })`
+SDK's words and your own choices as raw JSON. To show any command in your own words (your choices, or a token action:
+an app describer takes precedence over the SDK's description), pass your own `confirm` that renders `describeCantonPrivySigningIntent(intent, { describers })`
 ([token-standard.md](token-standard.md#describing-app-choices)). A transaction of 2 to 8 commands shows one section per
 command, in order (`Command i of n`); more than 8 is refused, never submitted. A Canton Coin transfer's whole prompt,
 and what it does not show, is in [signing-boundary.md](signing-boundary.md#what-the-user-sees).

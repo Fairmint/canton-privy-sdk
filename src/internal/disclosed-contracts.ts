@@ -6,6 +6,7 @@
  * template and the arguments), and a disclosed contract is only read, or acted on through its own signatories' choices.
  * The check keeps a submission to the contracts its commands are expected to need (a registry's choice context).
  */
+import { parseTemplateId } from "@fairmint/canton-protocol/daml";
 import type {
   Cip103Command,
   Cip103DisclosedContract,
@@ -52,36 +53,27 @@ export const DA_UTILITY_REGISTRY_DISCLOSURES: readonly CantonTemplateReference[]
     "#utility-credential-v0:Utility.Credential.V0.Credential:Credential",
   ]);
 
-/**
- * A package id: lowercase hex (64 characters on a participant). Only the package-name form pins the package; the
- * package-id form is matched on `Module:Entity` alone, so any package that reuses an expected module and entity name
- * passes (the participant still authenticates the blob against that id).
- */
-const PACKAGE_ID_PATTERN = /^[0-9a-f]+$/u;
-const QUALIFIED_NAME_PATTERN = /^[^:\s]+:[^:\s]+$/u;
-
-/** `Module:Entity` of a `#pkg:Module:Entity` reference. */
+/** `Module:Entity` of a template reference. */
 function qualifiedNameOf(reference: string): string {
   return reference.slice(reference.indexOf(":") + 1);
 }
 
 /**
  * Whether a disclosed contract's `templateId` is one of `expected`: the same reference in package-name form, or the
- * same `Module:Entity` under any package id (which pins neither the package name nor the package). Anything else (no
- * `templateId`, another shape) is not.
+ * same `Module:Entity` under a package id (64 lowercase hex characters, canton-protocol's `parseTemplateId`). Only the
+ * package-name form pins the package; the package-id form pins neither the package name nor the package, so any
+ * package that reuses an expected module and entity name passes (the participant still authenticates the blob against
+ * that id). Anything else (no `templateId`, a short or uppercase package id, another shape) is not.
  */
 export function expectedDisclosure(
   templateId: unknown,
   expected: ReadonlySet<string>,
 ): boolean {
   if (typeof templateId !== "string") return false;
-  const separator = templateId.indexOf(":");
-  if (separator <= 0) return false;
-  const reference = templateId.slice(0, separator);
-  const name = templateId.slice(separator + 1);
-  if (!QUALIFIED_NAME_PATTERN.test(name)) return false;
-  if (reference.startsWith("#")) return expected.has(templateId);
-  if (!PACKAGE_ID_PATTERN.test(reference)) return false;
+  const parsed = parseTemplateId(templateId);
+  if (parsed === null) return false;
+  if ("name" in parsed.packageRef) return expected.has(templateId);
+  const name = `${parsed.moduleName}:${parsed.entityName}`;
   for (const candidate of expected) {
     if (qualifiedNameOf(candidate) === name) return true;
   }

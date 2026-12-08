@@ -1,12 +1,17 @@
 /** Signing intents and the plain-language approval prompt the SDK writes for each. */
 
-import { parseCantonTokenCommand } from "@fairmint/canton-protocol/token-standard";
+import { parseTemplateId } from "@fairmint/canton-protocol/daml";
+import {
+  hasInvisibleCharacters,
+  parseCantonTokenCommand,
+} from "@fairmint/canton-protocol/token-standard";
 import type { CantonInstrumentId } from "./token-actions.js";
 import type { Cip103Command, Cip103DisclosedContract } from "./cip103-types.js";
 import { CantonPrivyError } from "./errors.js";
 import {
   lossless,
   type Marks,
+  MAX_FIELD_DISPLAY_LENGTH,
   MAX_MESSAGE_DISPLAY_LENGTH,
   type Show,
 } from "./intent-text.js";
@@ -155,13 +160,15 @@ export interface CantonKnownTransferOffer {
 }
 
 /**
- * An app's own words for one of its own choices: when an exercise command names this template and choice, the approval
- * shows what `describe` returns for its choice argument instead of the raw command. An `allowChoices` rule with a
+ * An app's own words for a choice: when an exercise command names this template and choice, the approval shows what
+ * `describe` returns for its choice argument instead of the SDK's description or the raw command. Any template may be
+ * described, Splice, Amulet, the token standard and the DA Utility Registry included. An `allowChoices` rule with a
  * `templateId`, a `choice` and a `describe` is also a describer (extra fields are ignored); a rule's `choice` is
  * optional, so a whole rules array is not one at the type level: pass the exercise rules that carry `describe`.
  *
- * `templateId` is matched exactly against the command's: the package-name reference (`#name:Module:Entity`) matches
- * only a command written with that reference, and `{ packageId, module, entity }` only a command written with that
+ * `templateId` is matched exactly against the command's: the package-name reference (`#name:Module:Entity`, the form
+ * to use: a package id changes with every package version) matches only a command written with that reference, and
+ * `{ packageId, module, entity }` (a package id of 64 lowercase hex characters) only a command written with that
  * package id. `describe` must be lossless for amounts and parties: the app's dialog is the only consent.
  */
 export interface CantonChoiceDescriber {
@@ -180,11 +187,12 @@ export interface CantonChoiceDescriber {
 export interface DescribeCantonPrivySigningIntentOptions {
   readonly knownContracts?: CantonKnownContracts;
   /**
-   * The app's describers for its own choices (see {@link CantonChoiceDescriber}). They apply only to exercise commands
-   * the SDK itself would show as raw JSON, and never to a Splice (token standard, Amulet) or DA Utility Registry
-   * template or a token-standard choice, so an app cannot relabel a token transfer. The first describer with a
-   * `describe` that matches is used. One that throws or returns anything but a valid prompt is not used: the command
-   * is shown as raw JSON.
+   * The app's describers (see {@link CantonChoiceDescriber}). They apply to any exercise command, Splice, Amulet, the
+   * token standard and the DA Utility Registry included, and take precedence: a command an app describer describes
+   * shows the app's words. The first describer whose template and choice match is used. One that throws or returns
+   * anything but a valid prompt is not used: the SDK's own description applies (a token-wallet action), else the raw
+   * JSON. The SDK always adds its own lines after the app's (template, choice, contract, external calls, the
+   * submission, party and expiry).
    */
   readonly describers?: readonly CantonChoiceDescriber[];
 }
@@ -195,8 +203,9 @@ export interface DescribeCantonPrivySigningIntentOptions {
  * described with what it moves and to whom: amounts, instruments (with their admin), the sender or receiver in full,
  * the memo or burn reference, a preapproval's admin and instruments. Pass `knownContracts` (node-sdk's
  * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.
- * Pass `describers` to describe the app's own choices in its own words. Any other command shows its raw JSON, so an
- * unrecognized command is never shown as something harmless. A transaction of several commands (at most 8) shows one
+ * Pass `describers` to describe any exercise command in the app's own words; an app describer's prompt takes
+ * precedence over the SDK's own description. Any other command shows its raw JSON, so an unrecognized command is never
+ * shown as something harmless. A transaction of several commands (at most 8) shows one
  * section per command, in order, each opening with a `Command i of n` line. Every external call the prepared
  * transaction makes (`prepared.externalCalls`, hashing scheme V4) follows the commands, in full and uninterpreted: its
  * function, extension, config, input and output; more than 32 calls, or a value too large to show, refuse the intent.
@@ -272,8 +281,8 @@ export function describeCantonPrivySigningIntent(
       `A transaction has at most ${String(MAX_INTENT_COMMANDS)} commands, so this one cannot be approved.`,
     );
   }
-  // Each command is described by what it does: the SDK's own description of a token-wallet action, else the app's
-  // describer for its own choice, else its raw JSON.
+  // Each command is described by what it does: the app's describer when it gives a prompt, else the SDK's own
+  // description of a token-wallet action, else its raw JSON.
   const sections = intent.commands.map((command) =>
     describeCommand(command, intent.partyId, options, show, marks),
   );
@@ -387,20 +396,18 @@ function describeCommand(
   show: Show,
   marks: Marks,
 ): CommandSection {
-  const token = parseCantonTokenCommand(command);
+  // The app's own words come first, for any exercise command (Splice, Amulet, the token standard and the DA Utility
+  // Registry included): an app describes its commands however it likes. Without a prompt from the app, the SDK's own
+  // description of a token-wallet action applies, else the raw JSON.
+  const app = describeAppChoice(command, options.describers, marks);
+  if (app) return { kind: "described", ...app };
   const builtIn = describeTokenWalletCommand(
-    token,
+    parseCantonTokenCommand(command),
     partyId,
     options.knownContracts,
     show,
   );
   if (builtIn) return { kind: "described", ...builtIn };
-  // A command the SDK reads as a token-wallet action is never the app's to describe, even when the SDK shows it raw.
-  const app =
-    token === null
-      ? describeAppChoice(command, options.describers, marks)
-      : null;
-  if (app) return { kind: "described", ...app };
   let raw: string;
   try {
     raw = JSON.stringify(command) ?? "null";
@@ -419,17 +426,7 @@ function describeCommand(
   };
 }
 
-/**
- * Modules an app describer never applies to: the Splice token standard, Amulet and every other Splice package, and the
- * DA Utility Registry (the CNTN registry). Their choices move or lock tokens, so only the SDK describes them (or shows
- * them raw).
- */
-const RESERVED_MODULE = /^(?:Splice|Utility\.Registry)(?:\.|$)/u;
-/** Token-standard (CIP-56) interface choices, reserved on any template: a registry's own factory is still a factory. */
-const RESERVED_CHOICE =
-  /^(?:TransferFactory|TransferInstruction|AllocationFactory|AllocationRequest|AllocationInstruction|Allocation|BurnMintFactory|Holding)_/u;
-
-/** The app's description of its own exercise command, or null (no describer, a reserved choice, a bad prompt). */
+/** The app's description of an exercise command, or null (no matching describer, a bad prompt). */
 function describeAppChoice(
   command: Cip103Command,
   describers: readonly CantonChoiceDescriber[] | undefined,
@@ -450,17 +447,6 @@ function describeAppChoice(
       typeof templateId !== "string" ||
       typeof choice !== "string" ||
       typeof contractId !== "string"
-    ) {
-      return null;
-    }
-    const parts = templateId.split(":");
-    if (parts.length !== 3) return null;
-    const [, module = "", entity = ""] = parts;
-    if (
-      module === "" ||
-      entity === "" ||
-      RESERVED_MODULE.test(module) ||
-      RESERVED_CHOICE.test(choice)
     ) {
       return null;
     }
@@ -499,78 +485,50 @@ function describeAppChoice(
   }
 }
 
-/** A describer's template id as a command writes it, or null when it is not one. */
+/**
+ * A describer's template id as a command writes it, or null when it is not one (canton-protocol's `parseTemplateId`):
+ * a string in package-name form, `#name:Module:Entity`, or `{ packageId, module, entity }` with a package id of 64
+ * lowercase hex characters.
+ */
 function describerTemplateId(templateId: unknown): string | null {
   if (typeof templateId === "string") {
-    return /^#[^:]+:[^:]+:[^:]+$/u.test(templateId) ? templateId : null;
+    const parsed = parseTemplateId(templateId);
+    return parsed !== null && "name" in parsed.packageRef ? templateId : null;
   }
   if (typeof templateId !== "object" || templateId === null) return null;
   const { packageId, module, entity } = templateId as Record<string, unknown>;
-  return typeof packageId === "string" &&
-    /^[0-9a-f]{64}$/u.test(packageId) &&
-    typeof module === "string" &&
-    /^[^:]+$/u.test(module) &&
-    typeof entity === "string" &&
-    /^[^:]+$/u.test(entity)
-    ? `${packageId}:${module}:${entity}`
-    : null;
+  if (
+    typeof packageId !== "string" ||
+    typeof module !== "string" ||
+    typeof entity !== "string"
+  ) {
+    return null;
+  }
+  const reference = `${packageId}:${module}:${entity}`;
+  const parsed = parseTemplateId(reference);
+  return parsed !== null && "id" in parsed.packageRef ? reference : null;
 }
 
-/** The longest title an app's prompt may have. */
+/** The longest title an app's prompt may have (a dialog heading). */
 const MAX_APP_TITLE_LENGTH = 80;
-/** The longest button text an app's prompt may have. */
+/** The longest button text an app's prompt may have (a button). */
 const MAX_APP_BUTTON_LENGTH = 40;
 /** The longest description (summary) an app's prompt may have. */
 const MAX_APP_DESCRIPTION_LENGTH = 1_024;
-/** The most detail lines an app's prompt may have. */
+/** The most detail lines an app's prompt may have, so a prompt stays bounded. */
 const MAX_APP_DETAILS = 32;
-/**
- * A detail label: plain ASCII words separated by single spaces, no colon, starting and ending with a letter or digit,
- * so `Label: value` lines cannot be imitated and the label shows exactly as written (no run of spaces a dialog would
- * collapse, no trailing punctuation).
- */
-const APP_LABEL =
-  /^[A-Za-z0-9](?:[A-Za-z0-9()'.,/&+#-]| (?! )){0,63}(?<=[A-Za-z0-9])$/u;
-/**
- * Labels the SDK writes itself (and the start of its raw-command value), compared on the label's leading words without
- * case or punctuation, so an app's line never poses as one: `Party.`, `Party (x)` and `Command 2 of 2` are all refused.
- */
-const RESERVED_LABELS: readonly string[] = [
-  "action",
-  "warning",
-  "party",
-  "message",
-  "expires",
-  "synchronizer",
-  "package preference",
-  "disclosed contract",
-  "disclosed contracts",
-  "command",
-  "commands",
-  "summary",
-  "json",
-  "template",
-  "choice",
-  "contract",
-  "not described",
-  "external call",
-];
-
-/** Whether `label` begins with a word or phrase the SDK writes itself. */
-function reservedLabel(label: string): boolean {
-  const words = label
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, " ")
-    .trim();
-  return RESERVED_LABELS.some(
-    (reserved) => words === reserved || words.startsWith(`${reserved} `),
-  );
-}
+/** The longest detail label an app's prompt may have. */
+const MAX_APP_LABEL_LENGTH = 64;
 
 /**
- * An app's prompt, checked and shown losslessly, or null. The title and button text must be plain single-line text
- * (shown exactly as written, nothing to escape); the description and every value go through `lossless` like every
- * other value, and a label is plain ASCII that is not one of the SDK's own.
+ * An app's prompt, shown losslessly, or null. The title, button text, every label and every value may be any text,
+ * in any language and with any punctuation, that is not empty or only whitespace and has no hidden or control
+ * character (canton-protocol's `hasInvisibleCharacters`: C0/C1 controls, line and paragraph separators, invisible
+ * format characters such as zero-width and bidi controls), within its length limit. Each is shown through `lossless`
+ * like every other value (a look-alike or right-to-left character is written as an escape, with a `Warning` line). The
+ * description goes through `lossless` too. The app may use any words, the SDK's own labels included; the SDK still adds
+ * its own lines (template, choice, contract, external calls, the submission, party and expiry). A prompt with one bad
+ * part is not used.
  */
 function appPrompt(value: unknown, marks: Marks): DescribedCommand | null {
   if (typeof value !== "object" || value === null) return null;
@@ -578,21 +536,18 @@ function appPrompt(value: unknown, marks: Marks): DescribedCommand | null {
     string,
     unknown
   >;
-  const plain = (text: unknown, max: number): text is string => {
-    if (typeof text !== "string" || text.length === 0 || text.length > max) {
-      return false;
-    }
-    const probe: Marks = { hidden: false, escaped: false, marked: false };
-    return (
-      lossless(text, probe, { max }) === text &&
-      !probe.hidden &&
-      !probe.escaped &&
-      !probe.marked
-    );
-  };
+  const text = (candidate: unknown, max: number): string | null =>
+    typeof candidate === "string" &&
+    candidate.length <= max &&
+    candidate.trim() !== "" &&
+    !hasInvisibleCharacters(candidate)
+      ? lossless(candidate, marks, { max })
+      : null;
+  const shownTitle = text(title, MAX_APP_TITLE_LENGTH);
+  const shownButton = text(buttonText, MAX_APP_BUTTON_LENGTH);
   if (
-    !plain(title, MAX_APP_TITLE_LENGTH) ||
-    !plain(buttonText, MAX_APP_BUTTON_LENGTH) ||
+    shownTitle === null ||
+    shownButton === null ||
     typeof description !== "string" ||
     description.length === 0
   ) {
@@ -609,23 +564,18 @@ function appPrompt(value: unknown, marks: Marks): DescribedCommand | null {
   const shown: CantonPrivyApprovalDetail[] = [];
   for (const line of lines) {
     if (typeof line !== "object" || line === null) return null;
-    const { label, value: text } = line as Record<string, unknown>;
-    if (
-      typeof label !== "string" ||
-      !APP_LABEL.test(label) ||
-      reservedLabel(label) ||
-      typeof text !== "string"
-    ) {
-      return null;
-    }
-    shown.push({ label, value: lossless(text, marks) });
+    const { label, value: lineValue } = line as Record<string, unknown>;
+    const shownLabel = text(label, MAX_APP_LABEL_LENGTH);
+    const shownValue = text(lineValue, MAX_FIELD_DISPLAY_LENGTH);
+    if (shownLabel === null || shownValue === null) return null;
+    shown.push({ label: shownLabel, value: shownValue });
   }
   return {
-    title,
+    title: shownTitle,
     summary: lossless(description, marks, {
       max: MAX_APP_DESCRIPTION_LENGTH,
     }),
-    buttonText,
+    buttonText: shownButton,
     details: shown,
   };
 }

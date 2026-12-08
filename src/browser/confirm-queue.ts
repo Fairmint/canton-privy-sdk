@@ -67,9 +67,9 @@ export interface CantonPrivyConfirmQueue {
 export interface CantonPrivyConfirmQueueOptions {
   readonly knownContracts?: () => CantonKnownContracts | null | undefined;
   /**
-   * The app's describers for its own choices, as `describeCantonPrivySigningIntent` takes them: the dialog shows an
-   * app command with the app's prompt instead of raw JSON. They never apply to a token-standard, Amulet or DA Utility
-   * Registry command.
+   * The app's describers, as `describeCantonPrivySigningIntent` takes them: the dialog shows a command a describer
+   * matches with the app's prompt instead of the SDK's description or raw JSON, on any template (token-standard, Amulet
+   * and DA Utility Registry commands included).
    */
   readonly describers?: readonly CantonChoiceDescriber[];
 }

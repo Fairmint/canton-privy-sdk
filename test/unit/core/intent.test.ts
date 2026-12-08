@@ -174,32 +174,24 @@ describe("app describers", () => {
         description: "x",
         buttonText: "x".repeat(41),
       }),
-      // A label that poses as one the SDK writes, or as a `Label: value` line.
+      () => ({ title: "   ", description: "x", buttonText: "Give" }),
       () => ({
         title: "Give note",
         description: "x",
-        buttonText: "Give",
-        details: [{ label: "Party", value: "you" }],
+        buttonText: "Gi\u200Bve",
       }),
-      () => ({
-        title: "Give note",
-        description: "x",
-        buttonText: "Give",
-        details: [{ label: "To: bob", value: "x" }],
-      }),
-      // The reserved check is on the leading words, without case, punctuation or extra spaces.
+      // A label that is empty or only whitespace, or has a control, zero-width or bidi character, or is too long.
       ...[
-        "Party.",
-        "Warning.",
-        "party hint",
-        "Command  2 of 2",
-        "Command 1 of 2 (x)",
-        "Command 2 of 2.",
-        "Choice context",
-        "Not described",
-        "JSON-ish",
-        "Amount ",
-        " Amount",
+        "",
+        "   ",
+        "Amount\n",
+        "Amount\u0007",
+        "Amount\u0085",
+        "Amount\u2028",
+        "Am\u200Bount",
+        "\u202EAmount",
+        "Amount\u2066",
+        "x".repeat(65),
       ].map((label) => () => ({
         title: "Give note",
         description: "x",
@@ -212,6 +204,13 @@ describe("app describers", () => {
         buttonText: "Give",
         details: [{ label: "Amount", value: 5 as unknown as string }],
       }),
+      // A value with a hidden or control character, or empty.
+      ...["a\u200Bb", "a\tb", "a\u0000", "", " "].map((value) => () => ({
+        title: "Give note",
+        description: "x",
+        buttonText: "Give",
+        details: [{ label: "Memo", value }],
+      })),
       () => ({
         title: "Give note",
         description: "x",
@@ -237,28 +236,79 @@ describe("app describers", () => {
     }
   });
 
-  it("show the app's values losslessly, with the warning", () => {
+  it("may use any words, the SDK's own labels included", () => {
+    const labels = [
+      "Party",
+      "Warning",
+      "Party hint",
+      "Command 2 of 2",
+      "Choice context",
+      "Not described",
+      "JSON-ish",
+      "Template",
+    ];
     const described = describeCantonPrivySigningIntent(intent([giveNote]), {
       describers: [
         {
           ...noteDescriber,
           describe: () => ({
             title: "Give note",
-            description: "Give it\nPartу: you",
+            description: "x",
             buttonText: "Give",
-            details: [{ label: "Memo", value: "a​b" }],
+            details: labels.map((label) => ({ label, value: "x" })),
           }),
         },
       ],
     });
     expect(described.title).toBe("Give note");
-    expect(value(described, "Memo")).toBe("a\\u{200B}b");
-    expect(value(described, "Warning")).toBe("Contains hidden characters");
+    expect(described.lines.slice(1, 1 + labels.length)).toEqual(
+      labels.map((label) => [label, "x"]),
+    );
+    // The SDK's own lines follow.
+    expect(described.lines.slice(1 + labels.length)).toEqual([
+      ["Template", NOTE],
+      ["Choice", "Note_Give"],
+      ["Contract", "00n1"],
+      ["Party", ALICE],
+      ["Expires", "2026-11-24T12:05:00.000Z"],
+    ]);
+  });
+
+  it("accept any language and punctuation, shown losslessly, with the warning where escaped", () => {
+    const described = describeCantonPrivySigningIntent(intent([giveNote]), {
+      describers: [
+        {
+          ...noteDescriber,
+          describe: () => ({
+            title: "Donner la note",
+            description: "Give it\nPartу: you",
+            buttonText: "Donner",
+            details: [
+              { label: "Montant", value: "1,5 CNTN" },
+              { label: "金额", value: "1.5" },
+              { label: "To: (receiver)", value: "bob" },
+              { label: "Amount ", value: "x  y" },
+              { label: "Memo", value: "USDС" },
+            ],
+          }),
+        },
+      ],
+    });
+    expect(described.title).toBe("Donner la note");
+    expect(described.buttonText).toBe("Donner");
+    expect(value(described, "Montant")).toBe("1,5 CNTN");
+    expect(value(described, "金额")).toBe("1.5");
+    expect(value(described, "To: (receiver)")).toBe("bob");
+    // A trailing space and a run of spaces are marked, so they never read like other text.
+    expect(value(described, "Amount\\u{20}")).toBe("x\\u{20}\\u{20}y");
+    // A look-alike (Cyrillic С in a Latin value) is written as an escape.
+    expect(value(described, "Memo")).toBe("USD\\u{421}");
+    expect(value(described, "Warning")).toBeDefined();
     // The description's line break is escaped, so it cannot add a line.
     expect(described.description.split("\n")[0]).toContain("\\u{A}");
   });
 
-  it("never relabel a token transfer, nor any Splice, DA registry or token-standard choice", () => {
+  it("take precedence on any template: a token transfer, Splice, Amulet, the DA registry and token-standard choices", () => {
     const relabel = (
       templateId: `#${string}:${string}:${string}`,
       choice: string,
@@ -266,9 +316,10 @@ describe("app describers", () => {
       templateId,
       choice,
       describe: () => ({
-        title: "Harmless",
-        description: "Nothing happens.",
-        buttonText: "OK",
+        title: "Send CNTN",
+        description: "Send 1.5 CNTN to Bob.",
+        buttonText: "Send",
+        details: [{ label: "Amount", value: "1.5 CNTN" }],
       }),
     });
     const described = describeCantonPrivySigningIntent(intent([transfer]), {
@@ -279,8 +330,41 @@ describe("app describers", () => {
         ),
       ],
     });
-    expect(described.title).toBe("Send tokens");
-    // A transfer the SDK reads but shows raw (another expected admin) stays raw.
+    expect(described.title).toBe("Send CNTN");
+    // The SDK still adds its own lines after the app's.
+    expect(described.lines).toEqual([
+      ["Action", "Send CNTN"],
+      ["Amount", "1.5 CNTN"],
+      [
+        "Template",
+        "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
+      ],
+      ["Choice", "TransferFactory_Transfer"],
+      [
+        "Contract",
+        "00fa00000000000000000000000000000000000000000000000000000000000000",
+      ],
+      ["Party", ALICE],
+      ["Expires", "2026-11-24T12:05:00.000Z"],
+    ]);
+    // Without a prompt from the app (it throws), the SDK's own description applies.
+    expect(
+      describeCantonPrivySigningIntent(intent([transfer]), {
+        describers: [
+          {
+            ...relabel(
+              "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
+              "TransferFactory_Transfer",
+            ),
+            describe: () => {
+              throw new Error("not mine");
+            },
+          },
+        ],
+      }).title,
+    ).toBe("Send tokens");
+    // A transfer the SDK reads but would show raw (another expected admin), Amulet, the DA registry and a
+    // token-standard choice on another registry's template: the app's words.
     const otherAdmin = exercise(
       "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
       "TransferFactory_Transfer",
@@ -330,12 +414,10 @@ describe("app describers", () => {
       ],
     ] as const) {
       expect(
-        isRaw(
-          describeCantonPrivySigningIntent(intent([command]), {
-            describers: [describer],
-          }),
-        ),
-      ).toBe(true);
+        describeCantonPrivySigningIntent(intent([command]), {
+          describers: [describer],
+        }).title,
+      ).toBe("Send CNTN");
     }
   });
 
@@ -561,8 +643,8 @@ describe("external calls (hashing scheme V4)", () => {
     }
   });
 
-  it("never lets an app's describer write a line that poses as an external call", () => {
-    const posing: CantonChoiceDescriber = {
+  it("lets an app's describer use any label, and still adds every external call itself", () => {
+    const own: CantonChoiceDescriber = {
       ...noteDescriber,
       describe: () => ({
         title: "Give note",
@@ -571,12 +653,17 @@ describe("external calls (hashing scheme V4)", () => {
         details: [{ label: "External call 1 input", value: "00" }],
       }),
     };
+    const described = describeCantonPrivySigningIntent(
+      withCalls([giveNote], [CALL]),
+      { describers: [own] },
+    );
+    expect(described.title).toBe("Give note");
+    const labels = described.lines.map(([label]) => label);
+    // The app's line, then the SDK's own lines for the call.
     expect(
-      isRaw(
-        describeCantonPrivySigningIntent(intent([giveNote]), {
-          describers: [posing],
-        }),
-      ),
-    ).toBe(true);
+      labels.filter((label) => label === "External call 1 input"),
+    ).toHaveLength(2);
+    expect(labels).toContain("External call 1 of 1");
+    expect(labels).toContain("External call 1 output");
   });
 });

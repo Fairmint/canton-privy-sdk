@@ -55,15 +55,21 @@ export function packageNameOf(id: string): string {
 }
 
 /**
- * The package-id form the ledger reports for a `#pkg:Module:Entity` id. A participant reports a lowercase-hex package
- * id; the simulation's is the hex of the package name's bytes, so it stays deterministic and is still a package id the
- * SDK's checks (the disclosed-contracts check among them) accept.
+ * The package-id form the ledger reports for a `#pkg:Module:Entity` id. A participant reports a package id of 64
+ * lowercase hex characters (a SHA-256); the simulation's is derived from the package name (eight FNV-1a hashes), so it
+ * stays deterministic, synchronous and browser-safe, and is a package id the SDK's checks (canton-protocol's
+ * `parseTemplateId`, the disclosed-contracts check among them) accept.
  */
 export function reportedId(id: string): string {
-  const packageId = Array.from(
-    new TextEncoder().encode(packageNameOf(id)),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  ).join("");
+  const name = packageNameOf(id);
+  let packageId = "";
+  for (let round = 0; round < 8; round += 1) {
+    let hash = 0x811c9dc5;
+    for (const byte of new TextEncoder().encode(`${String(round)}:${name}`)) {
+      hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+    }
+    packageId += hash.toString(16).padStart(8, "0");
+  }
   return `${packageId}:${qualifiedName(id) ?? ""}`;
 }
 
