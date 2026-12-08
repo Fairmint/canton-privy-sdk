@@ -479,10 +479,12 @@ describe("root protocol", () => {
     ).resolves.toBe(false);
   });
 
-  it("answers false, never true, when the platform cannot verify Ed25519", async () => {
+  it("verifies with @noble/curves when the platform's WebCrypto cannot verify Ed25519", async () => {
     const key = await createKey();
+    const other = await createKey();
     const request = requestFor(key);
     const signatureBase64 = bytesToBase64(await key.sign(request.payloadHex));
+    const otherSignature = bytesToBase64(await other.sign(request.payloadHex));
     const subtle = globalThis.crypto.subtle;
     const failures = [
       () => Promise.reject(new DOMException("no Ed25519", "NotSupportedError")),
@@ -492,11 +494,19 @@ describe("root protocol", () => {
       for (const method of ["importKey", "verify"] as const) {
         const spy = vi.spyOn(subtle, method).mockImplementation(failure);
         try {
+          // canton-protocol 0.8 falls back: the key's signature verifies, another key's does not.
           await expect(
             verifyHashSignature({
               publicKeyDer: key.publicKeyDer,
               payloadHex: request.payloadHex,
               signatureBase64,
+            }),
+          ).resolves.toBe(true);
+          await expect(
+            verifyHashSignature({
+              publicKeyDer: key.publicKeyDer,
+              payloadHex: request.payloadHex,
+              signatureBase64: otherSignature,
             }),
           ).resolves.toBe(false);
         } finally {

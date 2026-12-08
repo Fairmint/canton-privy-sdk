@@ -27,11 +27,12 @@ const OPTIONAL_PEERS = [
 ];
 /**
  * Every package the installed production tree may hold: the core dependencies and what `@fairmint/canton-protocol`
- * depends on (`@canton-network/core-tx-hashing` and `core-ledger-proto` for its `/transaction` entry, and their
- * protobuf runtime).
+ * depends on (`@noble/curves` for Ed25519 verification without WebCrypto, `@canton-network/core-tx-hashing` and
+ * `core-ledger-proto` for its `/transaction` entry, and their protobuf runtime).
  */
 const PRODUCTION_TREE_PACKAGES = Object.freeze([
   ...ALLOWED_CORE_DEPENDENCIES,
+  "@noble/curves",
   "@canton-network/core-ledger-proto",
   "@canton-network/core-tx-hashing",
   "@protobuf-ts/runtime",
@@ -52,13 +53,14 @@ const OPTIONAL_ENTRY_EXPORTS = {
 /** Extra checks an optional entry's smoke script runs once it loaded. */
 const OPTIONAL_ENTRY_CHECKS = {
   expo: [
-    "// React Native: crypto without subtle. The installer fills SHA-256 and Ed25519 and is idempotent.",
+    "// React Native: crypto without subtle. The installer fills SHA-256 only (canton-protocol verifies Ed25519 without",
+    "// WebCrypto) and is idempotent.",
     "const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);",
     'Object.defineProperty(globalThis, "crypto", { value: { getRandomValues }, configurable: true, writable: true });',
     "const first = module.installCantonPrivyExpoCrypto();",
-    'if (first.digest !== "installed" || first.ed25519 !== "installed") throw new Error(`installCantonPrivyExpoCrypto: ${JSON.stringify(first)}`);',
+    'if (first.digest !== "installed" || "ed25519" in first || "importKey" in globalThis.crypto.subtle || "verify" in globalThis.crypto.subtle) throw new Error(`installCantonPrivyExpoCrypto: ${JSON.stringify(first)}`);',
     "const second = module.installCantonPrivyExpoCrypto();",
-    'if (second.digest !== "present" || second.ed25519 !== "present") throw new Error("installCantonPrivyExpoCrypto is not idempotent.");',
+    'if (second.digest !== "present") throw new Error("installCantonPrivyExpoCrypto is not idempotent.");',
     'const abc = Buffer.from(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"))).toString("hex");',
     'if (abc !== "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") throw new Error("SHA-256 is wrong.");',
   ],

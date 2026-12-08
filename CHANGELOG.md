@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Changed: `@fairmint/canton-protocol` 0.8.0; Ed25519 verification without WebCrypto, no Ed25519 polyfill
+
+- **`@fairmint/canton-protocol` 0.8.0** (was 0.7.0, exact pin). Its `verifyCantonHashSignature` and
+  `verifyEd25519Signature`, which every SDK signature check uses (the provider's check of a Privy signature over a
+  message, a prepared-transaction hash or a topology multi-hash), verify with `@noble/curves` (strict RFC 8032) where
+  `crypto.subtle` is missing or has no Ed25519 (React Native, older browsers, a partial polyfill), instead of
+  refusing; where WebCrypto has Ed25519 nothing changes. `@noble/curves` 2.4.0 now comes with canton-protocol.
+- **`installCantonPrivyExpoCrypto()` (`/expo`) fills SHA-256 `crypto.subtle.digest` only.** It no longer installs
+  its Ed25519 `importKey` and `verify`: canton-protocol verifies without them. `digest` is still needed (DA's
+  prepared-transaction hashing calls `crypto.subtle.digest`), so keep calling it at startup. **Breaking:** the
+  `ed25519` field is removed from `CantonPrivyExpoCryptoStatus` and from the installer's result, which is now
+  `{ digest }`; code that read `status.ed25519` must drop it. An app that used the SDK's `importKey`/`verify` polyfill for its own
+  WebCrypto Ed25519 calls must bring its own.
+- **`@noble/curves` is no longer an optional peer** (it was one for `/expo` only). An Expo app need not install it for
+  the SDK (`@privy-io/expo` still brings its own).
+- **Size:** about 11 kB gzip more on every entry but the root (`@noble/curves`' Ed25519 verify, inside
+  canton-protocol): `/browser` 121.9 to 132.4 kB, `/server` 167.4 to 178.6 kB, `/privy-node` 114.5 to 125.4 kB,
+  `/react` 64.8 to 76.1 kB, `/expo` 65.5 to 76.4 kB (`/expo` left `@noble/curves` out before, as a peer); the root is
+  unchanged at 42.7 kB. See `docs/differences-from-grant.md` (e).
+
 ### Added: keep organization wallets out of a member's personal wallet (ENG-3268)
 
 Privy lists every `canton` wallet owned by a key quorum the user is a member of (an organization's or company's
