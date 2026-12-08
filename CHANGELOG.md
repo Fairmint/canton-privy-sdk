@@ -18,6 +18,16 @@
   the second gate: `cantonPrivyOrganizationTokenActions`' denies messages unless given `messages`, but a custom wallet
   policy that allows every intent kind now signs messages its actor hook allows.
 
+### Added: organizations may opt in to `lock.release`
+
+- **An organization may declare `lock.release`**, the release of its own expired Canton Coin lock
+  (`LockedAmulet_OwnerExpireLockV2`, what node-sdk's `reclaimLockedTokens` submits). It is opt-in: the default list is
+  still `CNTN_TOKEN_ACTIONS`, so name it in the spec's `actions` and in `cantonPrivyOrganizationTokenActions`. New
+  `ORGANIZATION_TOKEN_ACTIONS` (`/server`: every action an organization may declare, the CNTN actions and
+  `lock.release`), and `CantonTokenActionRequest` gains `{ type: "lock.release", contractId }`. Allocations stay
+  refused. **Upgrading:** `CantonPrivyOrganizationTokenAction` now includes `"lock.release"`; an exhaustive `switch`
+  over it needs a case.
+
 ## 0.3.0
 
 ### Changed: app describers apply to any command and take precedence; package ids are 64 hex characters

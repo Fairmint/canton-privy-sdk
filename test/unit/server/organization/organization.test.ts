@@ -3254,7 +3254,11 @@ describe("server.organization(spec)", () => {
     ).toThrow(
       expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
     );
-    for (const actions of [[], ["lock.release"], ["transfer", "transfer"]]) {
+    for (const actions of [
+      [],
+      ["allocation.allocate"],
+      ["transfer", "transfer"],
+    ]) {
       expect(() =>
         env.server.organization({
           wallet: env.spec,

@@ -123,7 +123,10 @@ import {
   type CantonPrivyOrganizationTransactionTicket,
 } from "./ticket.js";
 import type { IntentAdapterMethod } from "./intent.js";
-import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
+import {
+  ORGANIZATION_TOKEN_ACTIONS,
+  type CantonPrivyOrganizationTokenAction,
+} from "./token-actions.js";
 import {
   approveCantonPrivyOrganizationTransaction,
   openCantonPrivyOrganizationIntent,
@@ -150,8 +153,8 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
   /**
    * The token actions the organization may propose (default {@link CNTN_TOKEN_ACTIONS}, every CNTN action). An
    * action proposal outside the list is `POLICY_DENIED`, and a proposal whose action left the list since is refused
-   * before it executes. Only CNTN actions can be proposed today: a list naming any other token action is
-   * `INVALID_SIGNING_REQUEST`.
+   * before it executes. `lock.release` (the organization's own expired Canton Coin lock) is opt-in: name it here. A
+   * list naming any other token action (an allocation) is `INVALID_SIGNING_REQUEST`.
    */
   readonly actions?: readonly CantonTokenAction[];
   /**
@@ -1270,7 +1273,7 @@ async function claimedElsewhere(
   }
 }
 
-/** The declared actions: CNTN actions, at least one, each once; default every CNTN action. */
+/** The declared actions: organization actions, at least one, each once; default every CNTN action. */
 function readActions(
   value: unknown,
 ): readonly CantonPrivyOrganizationTokenAction[] {
@@ -1281,14 +1284,14 @@ function readActions(
     !value.every(
       (action: unknown) =>
         typeof action === "string" &&
-        (CNTN_TOKEN_ACTIONS as readonly string[]).includes(action),
+        (ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(action),
     ) ||
     new Set(value).size !== value.length
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "actions must be distinct CNTN token actions (at least one).",
+      "actions must be distinct organization token actions (CNTN actions or lock.release, at least one).",
     );
   }
   return Object.freeze([...(value as CantonPrivyOrganizationTokenAction[])]);

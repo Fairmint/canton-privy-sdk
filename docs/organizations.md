@@ -65,8 +65,9 @@ its action, on its own (an action proposal is always exactly one command). So is
 template, interface or choice the reader knows, in a form it does not read (its template by package ID, or an argument
 of another shape): `SUBMISSION_MISMATCH`, and a ticket carrying one is refused at `status` and `approve` too. That
 covers CIP-56 V1 and V2 transfers and instructions, V1 and V2 allocations, the DA Utility Registry templates and
-Splice's `LockedAmulet` (an allocation or `lock.release` the reader reads is `POLICY_DENIED`, being no organization
-action; a V2 transfer or transfer-instruction answer is never bound to an action, which is V1). The member's browser check
+Splice's `LockedAmulet` (an allocation the reader reads is `POLICY_DENIED`, being no organization action, and so is a
+`lock.release` the organization did not declare; a V2 transfer or transfer-instruction answer is never bound to an
+action, which is V1). The member's browser check
 (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
 
 Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
@@ -146,6 +147,15 @@ await org.propose({
   `STATE_CONFLICT` when the offer is gone, `SIGNING_REQUEST_EXPIRED` when too little time is left.
 - A transaction proposal lives at most 24 hours (Canton's preparation tolerance); party and signers proposals at most
   72 hours (Privy's intent expiry cap).
+
+### Releasing an expired Canton Coin lock
+
+`lock.release` (Splice's `LockedAmulet_OwnerExpireLockV2`, what node-sdk's `reclaimLockedTokens` submits for a lock no
+offer names) is opt-in: it is in `ORGANIZATION_TOKEN_ACTIONS` but not in the default `CNTN_TOKEN_ACTIONS`, so name it in
+the spec's `actions` and in `cantonPrivyOrganizationTokenActions` (which builds the wallet's and the backend's policy).
+Propose it as `{ type: "lock.release", contractId }`, the locked holding: the command must be exactly that release.
+The ledger lets only the owner run it, and only once the lock expired, so it returns the organization's own coin and
+moves nothing to anyone else. It has no deadline of its own: the window is `ttlMs` (default the longest).
 
 ## Webhooks and the sweep
 

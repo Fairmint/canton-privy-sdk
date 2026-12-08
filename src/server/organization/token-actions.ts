@@ -1,5 +1,5 @@
 /**
- * An organization's token actions: one declared list of the CNTN token-wallet actions an organization (key-quorum)
+ * An organization's token actions: one declared list of the token-wallet actions an organization (key-quorum)
  * wallet may take, with an optional rule per action. The same list feeds the wallet's policy (the SDK-side content
  * check before a Privy intent) and the backend's command policy (checked at `prepare` and again at an organization's
  * `execute`), so the two can never disagree. Server only; re-exported by `../server.ts`.
@@ -33,9 +33,20 @@ import type {
   PrivyServerWalletPolicy,
 } from "../managed/types.js";
 
-/** The token actions an organization may take: every CNTN action ({@link CNTN_TOKEN_ACTIONS}), never `lock.release`. */
+/**
+ * Every token action an organization may declare: the CNTN actions ({@link CNTN_TOKEN_ACTIONS}, the default) and
+ * `lock.release`, the owner's release of its own expired Canton Coin lock. `lock.release` is opt-in: it is never in a
+ * default list, so an organization proposes it only when the app names it. Allocations stay refused (they lock the
+ * organization's holdings for a settlement it does not control).
+ */
+export const ORGANIZATION_TOKEN_ACTIONS = Object.freeze([
+  ...CNTN_TOKEN_ACTIONS,
+  "lock.release",
+] as const);
+
+/** The token actions an organization may take: {@link ORGANIZATION_TOKEN_ACTIONS}. */
 export type CantonPrivyOrganizationTokenAction =
-  (typeof CNTN_TOKEN_ACTIONS)[number];
+  (typeof ORGANIZATION_TOKEN_ACTIONS)[number];
 
 /**
  * One declared action's rule: `true` allows every command of the action that the published argument check accepts (the
@@ -127,8 +138,9 @@ export type CantonPrivyOrganizationTokenActionsOptions<
 /**
  * Declares the token actions an organization wallet may take, each `true` or a rule (see
  * {@link CantonPrivyOrganizationTokenActionRule}), and builds the wallet's policy and the backend's command policy from that
- * one list. An empty list, an unknown action (`lock.release` included) or a rule that is neither `true` nor a
- * function throws `INVALID_SIGNING_REQUEST`.
+ * one list: the CNTN actions and, when named, `lock.release` ({@link ORGANIZATION_TOKEN_ACTIONS}). An empty list, an
+ * unknown action (an allocation included) or a rule that is neither `true` nor a function throws
+ * `INVALID_SIGNING_REQUEST`.
  *
  * ```ts
  * const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
@@ -158,7 +170,7 @@ export function cantonPrivyOrganizationTokenActions<
     CantonPrivyOrganizationTokenActionRule<CantonPrivyOrganizationTokenAction>
   >();
   for (const key of declared) {
-    if (!(CNTN_TOKEN_ACTIONS as readonly string[]).includes(key)) {
+    if (!(ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(key)) {
       throw invalid(`Unknown organization action: ${key}.`);
     }
     const rule: unknown = (rules as Record<string, unknown>)[key];
@@ -174,7 +186,7 @@ export function cantonPrivyOrganizationTokenActions<
   }
   // node-sdk's order, whatever the object's.
   const actions = Object.freeze(
-    CNTN_TOKEN_ACTIONS.filter((action) => table.has(action)),
+    ORGANIZATION_TOKEN_ACTIONS.filter((action) => table.has(action)),
   ) as readonly A[];
 
   /** Whether the command is a declared action that its rule allows for `partyId`. Never throws. */
@@ -380,6 +392,7 @@ export type OrganizationTokenActionRequest =
       readonly preapprovalCid: string;
     }
   | { readonly type: "burn.cancel"; readonly burnRequestCid: string }
+  | { readonly type: "lock.release"; readonly lockedAmuletCid: string }
   | {
       readonly type: "burn.request";
       readonly instrumentId: CantonInstrumentId;
@@ -515,6 +528,11 @@ export function bindingMatches(
     case "burn.cancel":
       return (
         "contractId" in command && command.contractId === request.burnRequestCid
+      );
+    case "lock.release":
+      return (
+        command.action === "lock.release" &&
+        command.contractId === request.lockedAmuletCid
       );
     case "preapproval.remove":
       return (

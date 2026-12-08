@@ -199,6 +199,7 @@ export {
   type CantonPrivyOrganizationMessageRule,
   type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenAction,
+  ORGANIZATION_TOKEN_ACTIONS,
 } from "./server/organization/token-actions.js";
 export type { CantonTokenActionRequest } from "./core/token-actions.js";
 

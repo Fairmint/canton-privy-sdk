@@ -14,12 +14,14 @@ import { ORGANIZATION_MAX_TTL_MS } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
 import { validateRequiredString } from "../ledger-shared.js";
-import { CNTN_TOKEN_ACTIONS } from "../../core/token-actions.js";
 import type { CantonPrivyOrganizationChangeTicket } from "./change.js";
 import type { CantonPrivyOrganizationMessageTicket } from "./message.js";
 import type { CantonPrivyOrganizationPartyTicket } from "./party.js";
 import type { CantonPrivyOrganizationSignersTicket } from "./signers.js";
-import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
+import {
+  ORGANIZATION_TOKEN_ACTIONS,
+  type CantonPrivyOrganizationTokenAction,
+} from "./token-actions.js";
 import type { CantonPrivyOrganizationDraft } from "./transaction.js";
 import type { OrganizationContext } from "./wallet.js";
 
@@ -118,14 +120,14 @@ export function organizationTicketKind(
   return kind;
 }
 
-/** The ticket's action, when it names one: a CNTN action, or `INVALID_SIGNING_REQUEST`. */
+/** The ticket's action, when it names one: an organization action, or `INVALID_SIGNING_REQUEST`. */
 function readTicketAction(
   value: unknown,
 ): CantonPrivyOrganizationTokenAction | undefined {
   if (value === undefined) return undefined;
   if (
     typeof value !== "string" ||
-    !(CNTN_TOKEN_ACTIONS as readonly string[]).includes(value)
+    !(ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(value)
   ) {
     throw invalidOrganizationRecord(
       "The organization ticket's action is invalid.",

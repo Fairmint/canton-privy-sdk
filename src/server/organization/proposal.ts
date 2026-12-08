@@ -416,6 +416,13 @@ export function readTokenActionRequest(
         preapprovalCid: readContractId(value["contractId"]),
       };
       break;
+    case "lock.release":
+      only("contractId");
+      request = {
+        type: "lock.release",
+        lockedAmuletCid: readContractId(value["contractId"]),
+      };
+      break;
     case "preapproval.create": {
       only("instrumentAdmin", "instrumentIds");
       const ids: unknown = value["instrumentIds"];
