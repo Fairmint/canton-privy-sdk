@@ -173,7 +173,7 @@ export interface PrivyAdapterOptions {
  *   members' public keys. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
  * - Intent expiries: `createRawSignIntent`, `createKeyQuorumUpdateIntent` and `createChangeIntent` refuse an `expiresAtMs` more than 72 hours
  *   away, beyond 30 seconds of clock skew (`INVALID_SIGNING_REQUEST`, before any request): Privy honoured 72 hours
- *   and refused 7 days on DevNet. A 400 on an intent's creation is `INVALID_SIGNING_REQUEST` too (nothing was
+ *   and refused 7 days, seen live on Privy. A 400 on an intent's creation is `INVALID_SIGNING_REQUEST` too (nothing was
  *   created), never transient.
  * - `rejectIntent` sends an empty JSON body: without one Privy answers 415, which `@privy-io/node` 0.42's
  *   `intents.reject` provokes by default.
@@ -182,9 +182,8 @@ export interface PrivyAdapterOptions {
  *   retryable). Any other Privy failure is `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` (the HTTP status) only,
  *   and no `cause`.
  *
- * What ran live (Privy's dev app and Canton DevNet, 30 November 2026, through apiv2's organizations on this adapter):
- * party allocation, 1-of-n and 2-of-2 transactions, a signers change (add, remove, raise the threshold) and an
- * organization accepting a CNTN mint offer; the approvals' shape (one entry `{ threshold, members, display_name }`,
+ * What ran live on Privy (30 November 2026, on this adapter): party allocation, 1-of-n and 2-of-2 transactions and a
+ * signers change (add, remove, raise the threshold); the approvals' shape (one entry `{ threshold, members, display_name }`,
  * members `{ type: "user", user_id, signed_at }` with `user_id` without `did:privy:`), the policy refusal as 400, the
  * expiry cap and the reject's 415. The reject's JSON body is tested against a fake Privy only until it runs live.
  */

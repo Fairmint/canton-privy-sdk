@@ -1,0 +1,9 @@
+# LocalNet override for the record-time check (`demo/scripts/localnet-record-time.ts`, the `localnet-record-time` job
+# in ci.yml). Splice's SV app sets the synchronizer's preparationTimeRecordTimeTolerance from this setting (default
+# 24h) and its reconciler puts it back every 30 seconds, so a Canton console change would not last. 180 seconds lets
+# the check approve inside and outside the tolerance in a few minutes. Pass this file in
+# CANTON_LOCALNET_COMPOSE_OVERRIDE to `canton-dev-tools start`.
+services:
+  splice:
+    environment:
+      - ADDITIONAL_CONFIG_RECORD_TIME_TOLERANCE=canton.sv-apps.sv.preparation-time-record-time-tolerance = 180s

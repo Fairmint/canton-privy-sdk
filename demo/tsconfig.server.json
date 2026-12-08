@@ -18,6 +18,15 @@
     "types": ["node"],
     "verbatimModuleSyntax": true
   },
-  "include": ["server/**/*.ts", "integrations/**/*.ts", "../src/**/*.ts"],
-  "exclude": ["server/**/*.test.ts", "integrations/**/*.test.ts"]
+  "include": [
+    "server/**/*.ts",
+    "integrations/**/*.ts",
+    "scripts/**/*.ts",
+    "../src/**/*.ts"
+  ],
+  "exclude": [
+    "server/**/*.test.ts",
+    "integrations/**/*.test.ts",
+    "scripts/**/*.test.ts"
+  ]
 }

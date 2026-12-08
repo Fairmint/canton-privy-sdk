@@ -224,9 +224,15 @@ and `execute` checks again, under the option in force then, before the replay cl
   request, but not its nodes, `mediatorGroup` or `transactionUuid`: the participant is trusted for what the
   transaction does. The signature covers the nodes, so a participant that changed them gets the changed transaction
   signed: the app trusts its own participant for this.
-- **The record-time tolerance check is pending.** The 24-hour ceiling assumes the synchronizer accepts a transaction
-  executed about 24 hours after its preparation. Until the live check confirms it, a lifetime near 24 hours is
-  unverified; if it fails, `MAX_PREPARED_TTL_MS` and the times policy in `src/server/prepared-hash.ts` come down.
+- **The network's record-time tolerance bounds the lifetime.** The 24-hour ceiling assumes the synchronizer accepts a
+  transaction executed up to 24 hours after its preparation: its `preparationTimeRecordTimeTolerance`, which Splice
+  sets to 24 hours by default. The LocalNet record-time check (`demo/scripts/localnet-record-time.ts`,
+  [CONTRIBUTING.md](../CONTRIBUTING.md#live-checks)) lowers it to 180 seconds and shows the mechanism: a late approval
+  executes inside the tolerance, the ledger refuses it outside (`LOCAL_VERDICT_PREPARATION_TIME_OUT_OF_BOUND`), and
+  under V3/V4 it refuses one past the signed `maxRecordTime` (`LOCAL_VERDICT_MAX_RECORD_TIME_EXCEEDED`) whatever the
+  backend's clock says. It does not show what a given network runs: on a network with a shorter tolerance, keep
+  lifetimes under it. The SDK reports both refusals as `-32002` (outcome unknown), as the participant does not mark
+  them definite.
 - **Under V2 the ledger does not bound the operation.** V2 signs no `maxRecordTime`, so the binding token alone
   bounds it. Configure `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3"` (or `_V4` on protocol version 36 or later)
   for a ledger-enforced expiry.

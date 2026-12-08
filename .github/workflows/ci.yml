@@ -1,11 +1,13 @@
 name: CI
 
 on:
+  # `labeled` too, so adding the `localnet` label starts the opt-in LocalNet jobs (any label reruns the workflow).
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches:
       - main
-  # Manual runs; the opt-in LocalNet job runs only on these, or on a pull request carrying the `localnet` label.
+  # Manual runs; the opt-in LocalNet jobs run only on these, or on a pull request carrying the `localnet` label.
   workflow_dispatch:
   # Weekly (Monday 06:17 UTC): only `live-privy` runs, so Privy API drift shows up between pushes. Every other job is
   # guarded with `github.event_name != 'schedule'`; a new job needs the same guard.
@@ -327,6 +329,71 @@ jobs:
         with:
           name: devnet-reference-localnet-smoke
           path: localnet-smoke.log
+          if-no-files-found: warn
+
+      - name: LocalNet diagnostics
+        if: failure()
+        run: npx --yes @fairmint/canton-dev-tools@0.2.1 diagnostics
+
+      - name: Stop LocalNet
+        if: always()
+        run: npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
+
+  # The record-time check (demo/scripts/localnet-record-time.ts): LocalNet with the synchronizer's
+  # preparationTimeRecordTimeTolerance lowered to 180 s (.github/localnet/record-time.compose.yaml), and a 2-of-2
+  # organization whose second member approves inside and outside it. No Privy (the playground's in-memory Privy signs)
+  # and no secrets, so it may run on any pull request; it is opt-in like the reference smoke because LocalNet is slow.
+  localnet-record-time:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'localnet'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CANTON_LOCALNET_AUTH_MODE: shared-secret
+      CANTON_LOCALNET_COMPOSE_OVERRIDE: ${{ github.workspace }}/.github/localnet/record-time.compose.yaml
+      # Not secrets: LocalNet's public defaults (the script uses them anyway). TOLERANCE_S matches the override.
+      LEDGER_API_URL: http://localhost:3975
+      LEDGER_USER_ID: ledger-api-user
+      LEDGER_SHARED_SECRET: unsafe
+      LEDGER_AUDIENCE: https://canton.network.global
+      TOLERANCE_S: "180"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: |
+          npm install --package-lock=false
+          npm --prefix demo install --package-lock=false
+
+      # A fresh LocalNet: Splice's SV creates the synchronizer with the override's tolerance, so there is nothing for its
+      # reconciler to change (or log). The check's v2-outside case fails if the tolerance is not in force.
+      - name: Start LocalNet with the lowered tolerance
+        run: |
+          npx --yes @fairmint/canton-dev-tools@0.2.1 start
+          npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
+
+      - name: Record-time check
+        run: |
+          set -o pipefail
+          npm --prefix demo run localnet:record-time 2>&1 | tee record-time.log
+
+      - name: Upload the check's output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: localnet-record-time
+          path: record-time.log
           if-no-files-found: warn
 
       - name: LocalNet diagnostics

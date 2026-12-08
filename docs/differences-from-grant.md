@@ -137,7 +137,9 @@ That is the first production-shaped consumer, and it gates the freeze.
 ## Unchanged
 
 Everything else in Milestone 1 stands as filed: the public MIT repository and 1.0 freeze of `/`, `/browser` and
-`/server`; the DevNet flow and its update IDs ([devnet-evidence.md](devnet-evidence.md)); the reference backend wired
-two ways; the wire spec with vectors ([wire-spec.md](wire-spec.md)); the Privy setup guide; the integration guide; the
-signing-boundary and prompt documents; the non-CC example; and the four negative tests
+`/server`; the DevNet flow (the reference backend's five steps;
+[`examples/devnet-reference`](../examples/devnet-reference) records a run's update IDs with `npm run evidence`; the
+runs and their update IDs are kept outside this repository, which never connects to a real network); the
+reference backend wired two ways; the wire spec with vectors ([wire-spec.md](wire-spec.md)); the Privy setup guide; the
+integration guide; the signing-boundary and prompt documents; the non-CC example; and the four negative tests
 ([wire-spec.md](wire-spec.md#grant-negative-tests)).

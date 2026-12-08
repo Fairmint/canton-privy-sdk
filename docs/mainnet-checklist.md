@@ -84,5 +84,5 @@ Check these before the first MainNet transaction. They apply on DevNet too, but 
 ## Before you announce
 
 - [ ] Run the same flow you ran on DevNet: create a party, receive CC, send CC, and one application choice.
-- [ ] Record the update IDs, as [devnet-evidence.md](devnet-evidence.md) does for DevNet.
+- [ ] Record each step's update ID.
 - [ ] Decide and publish your recovery policy for users and organizations.

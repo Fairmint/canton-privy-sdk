@@ -31,7 +31,7 @@ Every SDK error code is in [errors.md](errors.md).
 - [Error codes on the wire](#error-codes-on-the-wire)
 - [Vectors and conformance](#vectors-and-conformance)
 - [Grant negative tests](#grant-negative-tests)
-- [Verified on DevNet](#verified-on-devnet)
+- [Verified against Privy](#verified-against-privy)
 
 ## Roles
 
@@ -590,7 +590,7 @@ Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomp
   `operationId`, which stays claimed (`-32002` again), and the ledger deduplicates the command.
 - `-32005` / `429`: retry after `retryAfterMs`.
 - Privy failures on the server side are retryable for a connection failure, 408, 429 and 5xx; a Privy 415, a 400 on
-  intent creation and a 400 on raw signing are not (see [Verified on DevNet](#verified-on-devnet)).
+  intent creation and a 400 on raw signing are not (see [Verified against Privy](#verified-against-privy)).
 
 ## Error codes on the wire
 
@@ -673,9 +673,9 @@ wire side of two of them against any backend: party fingerprint mismatch and pay
 | Managed path without the authorization key | `test/integration/index.test.ts`         | "server wallet resolution and onboarding › refuses onboarding with no authorization key, creating no wallet and allocating nothing"          | (server wallet: in process)     |
 | Managed path without the authorization key | `test/integration/cip103.test.ts`        | "server provider › refuses a wallet with no authorization key, before Privy, without leaking it"                                             | (server wallet: in process)     |
 
-## Verified on DevNet
+## Verified against Privy
 
-Checked live on DevNet on 30 November 2026 (through apiv2 #1871):
+Checked live against Privy on 30 November 2026:
 
 - A prepared operation expires in 5 minutes by default and in at most 24 hours. An organization transaction lives at
   most 24 hours. A party or signers proposal (a Privy intent) lives at most 72 hours (`PRIVY_INTENT_MAX_TTL_MS`, with
@@ -685,4 +685,9 @@ Checked live on DevNet on 30 November 2026 (through apiv2 #1871):
 "PRIVY_POLICY_DENIED"` and `category: "not-allowed"`. Not retryable.
 - A Privy HTTP 415 and a Privy HTTP 400 on intent creation are `INVALID_SIGNING_REQUEST` (category `schema` for the
   415), never transient.
-- Not verified live yet: the reject JSON body, record-time tolerance near 24 hours, webhooks.
+- Not verified live yet: the reject JSON body and a delivery from Privy itself. An owner-run check of the reject body
+  exists (`reject-body` in `scripts/live-privy-checks.ts`); its result is not recorded here. Webhook verification runs
+  live on self-signed deliveries (`test/live/webhook.test.ts`, and with the app's configured `PRIVY_WEBHOOK_SECRET` in
+  `test/live/privy.test.ts`), not on a delivery Privy sent. The record-time tolerance is the ledger's, not Privy's. A LocalNet check shows a late
+  approval executing inside a lowered (180-second) tolerance and refused past it; an approval near the 24-hour
+  default is not verified here ([signing-boundary.md](signing-boundary.md)).

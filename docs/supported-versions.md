@@ -54,7 +54,7 @@ All Privy packages are optional peer dependencies. Install only the ones your en
 | `react`                | `>=18.0.0 <20`     | 19.3.1             | `/react`, `/expo` | The hooks need `useSyncExternalStore` (React 18). React 18 itself is not tested.                                                                             |
 
 The wallets must be Privy `canton` embedded wallets (chain type `canton`). The SDK refuses a wallet of another chain
-type or wallet client. Privy's limits the SDK stays inside are in [wire-spec.md](wire-spec.md#verified-on-devnet)
+type or wallet client. Privy's limits the SDK stays inside are in [wire-spec.md](wire-spec.md#verified-against-privy)
 and [privy-setup.md](privy-setup.md): intent expiry at most 72 hours, a policy rule name at most 50 characters.
 
 The SDK does not use the legacy `@privy-io/server-auth` package.

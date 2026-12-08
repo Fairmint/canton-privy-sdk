@@ -342,8 +342,6 @@ final signature is refused before Privy is asked (`INVALID_SIGNING_REQUEST`, out
 - Wire a webhook route (`verifyPrivyWebhook` from `/privy-node`, then `org.resumeByIntent`) and a sweep over
   `org.listIntents` (Privy sends no event when an intent expires). Both are idempotent: a proposal executes once.
 
-Verified end to end on DevNet on 30 November 2026: party allocation, 1-of-n and 2-of-2 transactions, a CNTN mint-offer
-accept and a signers change on the same party ([evidence](docs/devnet-evidence.md#organizations-30-november-2026)).
 Party and signers proposals live at most 72 hours (Privy's intent cap), transactions at most 24 hours. Setup, quorums,
 webhooks and recovery: [docs/organizations.md](docs/organizations.md); the Privy dashboard and keys:
 [docs/privy-setup.md](docs/privy-setup.md). Member page and backend: [example](examples/organization-approvals).
@@ -373,17 +371,17 @@ Every failure is a `CantonPrivyError` with a stable `code`, an `outcome` (`not-s
 and a `category`; a provider rejects with CIP-0103's `CantonProviderError` carrying the same. `-32002` means the
 operation may have executed: look it up before retrying. Every code: [docs/errors.md](docs/errors.md).
 
-## Playground and evidence
+## Playground and live checks
 
 - [**Playground**](https://privy.canton.fairmint.com): the SDK's real backend and provider against a simulated
   participant. Built with a Privy app id (`demo/privy.config.json`), it signs in with real Privy and the user's real `canton` wallet signs every
   hash; otherwise (and with `?privy=simulated`) Privy is simulated too. It reaches no Canton network, so it proves
   nothing about one. Run it locally: [demo/README.md](demo/README.md).
-- [**DevNet evidence**](docs/devnet-evidence.md): update IDs of transactions run on Canton DevNet, per wallet kind.
-- **Live checks**: this repository's CI runs the SDK against the SDK's own Privy dev app (`test/live`, and
-  `npm run live:privy-user` with a test account's email OTP) and, on a schedule, against Canton DevNet
-  (`npm run live:devnet-record-time`, and `npm run live:devnet-raw-key`: whether a RAW Ed25519 key's party
-  topology survives on the participant). How to run them: [CONTRIBUTING.md](CONTRIBUTING.md#live-checks).
+- **Live checks**: this repository's CI runs the SDK against a Privy dev app (`test/live`, and
+  `npm run live:privy-user` with a test account's email OTP), and runs the reference backend and a record-time
+  tolerance check (an organization's late approval, inside and outside the synchronizer's tolerance) against a Canton
+  LocalNet ([examples/devnet-reference](examples/devnet-reference), `demo/scripts/localnet-record-time.ts`). No check or configuration here reaches a
+  real Canton network. How to run them: [CONTRIBUTING.md](CONTRIBUTING.md#live-checks).
 
 ## Documentation and examples
 

@@ -22,6 +22,21 @@
   `/react` 64.8 to 76.1 kB, `/expo` 65.5 to 76.4 kB (`/expo` left `@noble/curves` out before, as a peer); the root is
   unchanged at 42.7 kB. See `docs/differences-from-grant.md` (e).
 
+### Changed: no real Canton network in the repository
+
+The Canton DevNet live checks (`.github/workflows/live-devnet.yml`, `npm run live:devnet-record-time` and
+`npm run live:devnet-raw-key`) and `docs/devnet-evidence.md` are removed: nothing in this repository connects to a real
+Canton network. The playground simulates Canton, the Canton checks run on LocalNet, and `test/live/config.json` holds
+only the Privy app id. The live Privy checks are unchanged. Users need to do nothing.
+
+### Added: record-time check on LocalNet
+
+`npm --prefix demo run localnet:record-time` (the opt-in `localnet-record-time` CI job) replaces the DevNet record-time
+check: on a LocalNet whose `preparationTimeRecordTimeTolerance` is lowered to 180 seconds
+(`.github/localnet/record-time.compose.yaml`), a 2-of-2 organization's late approval executes inside the tolerance and
+is refused outside it (V2), and is refused past the signed `maxRecordTime` (V3, V4). No Privy app or secret. Users need
+to do nothing.
+
 ### Added: keep organization wallets out of a member's personal wallet (ENG-3268)
 
 Privy lists every `canton` wallet owned by a key quorum the user is a member of (an organization's or company's

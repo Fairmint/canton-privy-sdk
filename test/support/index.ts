@@ -648,7 +648,7 @@ export function managedWallet(
 ): ServerWalletConfig {
   return {
     kind: "server",
-    resourceKey: "devnet/5n/user-1",
+    resourceKey: "devnet/app/user-1",
     displayName: "User 1 Canton wallet",
     authorizationKey,
     privy,

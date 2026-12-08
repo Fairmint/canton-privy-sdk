@@ -154,7 +154,14 @@ through its own HTTP routes on the local server's API):
 - The CNTN organization mint accept (`server/organization/`) builds its command by hand and uses
   neither SDK.
 
-## Real network evidence
+## Real participants
 
-The playground proves nothing about a live Canton network, in either Privy mode. For updates verified on DevNet, see
-[`docs/devnet-evidence.md`](../docs/devnet-evidence.md).
+The playground proves nothing about a live Canton network, in either Privy mode. The reference backend
+([`examples/devnet-reference`](../examples/devnet-reference)) runs against a real participant: this repository's CI
+runs its smoke on LocalNet.
+
+The simulated participant never refuses a late execute. The record-time check
+([`scripts/localnet-record-time.ts`](scripts/localnet-record-time.ts), `npm run localnet:record-time`) runs this
+playground's organization flow and in-memory Privy against a LocalNet whose record-time tolerance is lowered to 180
+seconds, and checks where the ledger refuses a late approval. How to run it:
+[CONTRIBUTING.md](../CONTRIBUTING.md#live-checks).

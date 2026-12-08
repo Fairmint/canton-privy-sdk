@@ -136,13 +136,13 @@ dialog, the Privy wallet's signature) needs a Privy user and runs in the page.
 ### DevNet
 
 Set the DevNet variables above, start the backend and the page, and run the five steps in the page, by hand or with
-browser automation (`agent-browser` and the dev Privy test accounts; the buttons carry `data-testid`s: `login`,
+browser automation (`agent-browser` and your Privy app's test accounts; the buttons carry `data-testid`s: `login`,
 `create-wallet`, `onboard`, `onboard-receiver`, `receive`, `send`, `accept`, `note-choice`, and `approve` /
 `decline` in the approval dialog). Then do it again with `LEDGER_CLIENT=node-sdk`.
 
 ## Evidence
 
-Each step that reaches the ledger appends an `EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`,
+Record a run against your own participant (DevNet or LocalNet). Each step that reaches the ledger appends an `EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`,
 the wiring, the party and the update ID. A party step logs none (the participant answers an allocation with the party,
 not an update): the recorder finds it. Save the log ("Download the log"), once per wiring, then:
 

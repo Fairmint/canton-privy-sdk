@@ -1471,7 +1471,7 @@ describe("createCantonPrivyServer caller, call and serverWallet", () => {
   it("serverWallet needs the privy option and takes the spec without an adapter", async () => {
     const { server } = await setup();
     const spec = {
-      resourceKey: "devnet/5n/user-1",
+      resourceKey: "devnet/app/user-1",
       displayName: "User 1 Canton wallet",
       policy: allowAllPolicy(),
       auth: { subject: "user-1", identity: null, app: { tier: "gold" } },
@@ -1507,7 +1507,7 @@ describe("createCantonPrivyServer caller, call and serverWallet", () => {
       app: { tier: "gold" },
     };
     const spec = {
-      resourceKey: "devnet/5n/treasury",
+      resourceKey: "devnet/app/treasury",
       displayName: "Treasury",
       policy: allowAllPolicy(),
     };

@@ -84,7 +84,7 @@ H3 merged into the H4 docs on the H3 branch (merge of `main` into PR 112). Done 
 - [x] Examples `wallet-sdk-server-wallet/` and `organization-approvals/server.ts` exist.
 - [x] `docs:typecheck` is blocking in CI.
 - [ ] The member's browser reads the Privy `intent` from Privy with its own access token (`GET /v1/intents/<id>`;
-      `examples/organization-approvals/browser/privy-intent.ts`), never from the app's API. Confirm live on the DevNet
+      `examples/organization-approvals/browser/privy-intent.ts`), never from the app's API. Confirm live on the Privy dev
       app that Privy allows that call from a browser origin (CORS), and that it scopes a user token as `@privy-io/node`
       0.42's `intents.get` documents (only intents the user created, must approve, or has signed; others 404). If
       either fails, decide on an SDK helper or a documented alternative, and update `integration-guide.md` and the
@@ -100,14 +100,9 @@ H3 merged into the H4 docs on the H3 branch (merge of `main` into PR 112). Done 
 
 ## H4: this handoff
 
-- [ ] `devnet-evidence.md`: fill the five browser user-wallet rows (Connect, party allocation, CC receive, CC send,
-      non-CC choice) from a browser run; add how an outside reviewer checks an update ID without access to a hosting
-      participant (a public DevNet explorer or Scan, if it shows these updates).
-- [ ] `devnet-evidence.md` "Not verified live yet": record the result of check 8 (record-time tolerance, due 1 Dec 2026
-      20:25:53Z to 20:55:52Z) and of apiv2 live check 10 (reject JSON body).
 - [ ] CHANGELOG contradiction: the "Fixed: live checks on DevNet" section says of `rejectIntent` "Verified live on
       DevNet: a rejected intent reads back `rejected`", while the handoff, `1-0-plan.md` and the README say the reject
-      JSON body has not run live. `devnet-evidence.md` follows the handoff. Resolve one way.
+      JSON body has not run live. Resolve one way.
 - [ ] `differences-from-grant.md` line references: computed as `ref-grant-filed.md` line minus 15 (its front matter).
       The handoff's own refs agree for (b), (c) and the M1/M2 lines, but give 60-63 for (a) (computed 61-64), 85-86 for
       (e) (computed 86-88) and 118-120 for (g) (computed 134). Check against the filed file itself.
@@ -116,7 +111,6 @@ H3 merged into the H4 docs on the H3 branch (merge of `main` into PR 112). Done 
 - [ ] `supported-versions.md`: React 18 is in the peer range but untested; `@privy-io/react-auth` 3.51.4 passed except
       the pin-equality guard.
 - [ ] `differences-from-grant.md` (e): re-run `npm run docs:sizes` after every merge and update the table.
-- [ ] `mainnet-checklist.md` traffic and validator-fee wording: review with whoever runs Fairmint's validator.
 - [ ] `npm run docs:typecheck` skips three blocks of `docs/integration-guide.md`: the server wallet (H3
       `server.serverWallet`) and the organization server and browser blocks (H3). Remove each skip marker once its
       APIs merge and add a prelude for its free names. (The app backend block typechecks since H1's merge;
@@ -161,6 +155,3 @@ The old README (2,009 lines) held these facts. The README now links to docs for 
 - Why `@privy-io/react-auth` starts at 3.51.4 (the first `signRawHash` that runs Privy's MFA step) and the pinned
   versions the types are tested against. Target: `docs/supported-versions.md`.
 - The playground's real-versus-simulated list and its organization command-line examples. Target: `demo/README.md`.
-- `CHANGELOG.md`, "Fixed: live checks on DevNet", says the README's organization section lists what was verified. The
-  README keeps a short "Verified on DevNet" list under "Flow 3"; update that sentence if the list moves to
-  `docs/organizations.md`.
