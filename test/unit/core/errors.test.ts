@@ -288,10 +288,23 @@ describe("toCantonPrivyError", () => {
           retryable: false,
         },
       ],
-      // Only the -32603 the transport builds; a backend's named category still wins.
+      // Only a -32603 is a transport failure.
       [
         new CantonProviderError(-32002, "Unknown.", { transport: "timeout" }),
         { code: "LEDGER_OUTCOME_UNKNOWN" },
+      ],
+      // A named category still wins over the transport's; the code stays TRANSPORT_FAILED.
+      [
+        new CantonProviderError(-32603, "Lost.", {
+          transport: "network",
+          category: "not-allowed",
+        }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "not-allowed",
+          outcome: "unknown",
+          retryable: false,
+        },
       ],
     ];
     for (const [rpc, expected] of cases) {

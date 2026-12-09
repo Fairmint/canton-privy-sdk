@@ -1,7 +1,8 @@
 /**
  * What `docs/errors.md` says about each `CantonPrivyError` code that the code itself cannot: its meaning, the wire code
  * a backend answers it with (`rpc`, checked by `docs-vectors.mjs` through the SDK's own mapping when `rpc.code` is set)
- * and when it is retryable. Outcome and category come from the built package. `docs:vectors:check` fails when a code
+ * and when it is retryable. Outcome and category come from the built package; a code whose throw sites set them per
+ * call gives the table's text in `outcome` and `category`. `docs:vectors:check` fails when a code
  * is missing here or listed here but not in `CANTON_PRIVY_ERROR_CODES`.
  */
 export const ERROR_MEANINGS = {
@@ -111,9 +112,11 @@ export const ERROR_MEANINGS = {
       "Privy answered something the SDK cannot read. Privy may have acted, so the outcome is `unknown`.",
   },
   TRANSPORT_FAILED: {
+    outcome: "per call (`unknown` for a sent write)",
+    category: "`unavailable` or `timeout`",
     retryable: "no for a write (outcome unknown); yes for a read",
     meaning:
-      "The browser could not reach the backend, or the call timed out after it was sent. `rpcCode` is -32603 when it wraps the browser transport's own failure (`safeContext.transport` `network` or `timeout`); a timeout has category `timeout`.",
+      "The browser could not reach the backend, or the call timed out after it was sent. `rpcCode` is -32603 when it wraps the browser transport's own failure (`safeContext.transport` `network` or `timeout`); a timeout has category `timeout`. A backend's own `data.transport` is dropped when its reply is read, so it never reads as this code.",
   },
   TRANSPORT_INVALID_RESPONSE: {
     retryable: "no",
@@ -123,7 +126,7 @@ export const ERROR_MEANINGS = {
   WALLET_KIND_UNSUPPORTED: {
     retryable: "no",
     meaning:
-      "The wallet kind (`user`, `server`) is not the one this function or entry takes.",
+      "The wallet kind (`user`, `server`, `delegated`) is not the one this function or entry takes.",
   },
   PRIVY_POLICY_DENIED: {
     rpc: {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { PROTOCOL_VERSION, type Cip103Account } from "../../../src/index.js";
+import { toCantonPrivyError } from "../../../src/core/rpc-errors.js";
 import { createCantonPrivyFetchTransport } from "../../../src/browser.js";
 import { createEd25519Key } from "../../support/index.js";
 import { RPC_PROTOCOL } from "../../../src/core/wire.js";
@@ -112,6 +113,35 @@ describe("fetch client onboarding ops", () => {
         },
       }).call("prepareParty", alice, { requestId: "r", partyHint: "a" }, {}),
     ).rejects.toMatchObject({ code: -32603, data: { transport: "network" } });
+  });
+
+  it("drops a backend's data.transport, so only the client's own failure is TRANSPORT_FAILED", async () => {
+    const alice = await account();
+    const failure: unknown = await createCantonPrivyFetchTransport({
+      url: "/api/canton",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: -32603,
+              message: "Upstream failed.",
+              data: { transport: "network", submitted: false, status: 503 },
+            },
+          }),
+          { status: 500 },
+        ),
+    })
+      .call("prepareParty", alice, { requestId: "r", partyHint: "a" }, {})
+      .catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: -32603,
+      data: { submitted: false, status: 503 },
+    });
+    expect(failure).not.toHaveProperty("data.transport");
+    expect(toCantonPrivyError(failure)).toMatchObject({
+      code: "BACKEND_REFUSED",
+      category: "unknown",
+    });
   });
 });
 

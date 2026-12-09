@@ -323,6 +323,19 @@ export function validatePreparedOperation(
 }
 
 /**
+ * A reply's `data` without `transport`: that field marks the client transport's own failure (a timeout, a lost
+ * connection), so a backend or proxy cannot send it and be read as the client's network failure.
+ */
+function wireData(
+  data: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (!Object.hasOwn(data, "transport")) return data;
+  return Object.fromEntries(
+    Object.entries(data).filter(([key]) => key !== "transport"),
+  );
+}
+
+/**
  * Reads one backend reply: its CIP-0103 `error` (thrown as a `CantonProviderError` with the body's code), an HTTP
  * failure without one (-32005 for 429, -32603 otherwise), or its `result`.
  */
@@ -342,7 +355,7 @@ export function decodeCip103Response(reply: {
     throw new CantonProviderError(
       code,
       message ?? "The Canton backend refused the request.",
-      isRecord(data) ? data : undefined,
+      isRecord(data) ? wireData(data) : undefined,
     );
   }
   if (!reply.ok) {

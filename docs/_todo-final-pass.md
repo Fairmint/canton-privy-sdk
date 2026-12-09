@@ -17,8 +17,8 @@ code and docs alone is the list at the bottom. Delete this file once that list i
   the tested 0.42.0 (`supported-versions.md`).
 - `useCantonPrivy` does not wrap `grantCantonPrivyServerSigner` or `signCantonPrivyOrganizationApproval`; the
   integration guide says to call them from `/browser` with Privy's hooks.
-- Ticket v1 and derivation vectors are in `docs/vectors/tickets/` and `docs/vectors/derivations/`
-  (`scripts/docs-vectors.mjs`).
+- Ticket v1 vectors: `wire-spec.md` links `test/vectors/tickets/`. Derivation vectors are recomputed into
+  `docs/vectors/derivations/` (`scripts/docs-vectors.mjs`).
 - `versioning.md` names the wallet kinds: `user`, `server`, `delegated`.
 - CHANGELOG 0.2.0 no longer claims the reject JSON body ran live.
 - `differences-from-grant.md`: every line reference matches `ref-grant-filed.md` minus its 15 front-matter lines;

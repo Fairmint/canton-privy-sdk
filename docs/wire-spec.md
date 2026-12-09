@@ -626,7 +626,7 @@ with their outcome, category, wire code and retry rule, are in [errors.md](error
 
 ## Vectors and conformance
 
-`npm run docs:vectors` writes these from real computation (the built server, `@canton-network/core-tx-hashing`,
+`npm run docs:vectors` writes these (all but the tickets, which are the tests' own files) from real computation (the built server, `@canton-network/core-tx-hashing`,
 `node:crypto`); `npm run docs:vectors:check` fails CI when they drift.
 
 | File                                                                                                       | Holds                                                                                    |
@@ -638,11 +638,11 @@ with their outcome, category, wire code and retry rule, are in [errors.md](error
 | [`vectors/prepared-transactions.json`](vectors/prepared-transactions.json)                                 | Prepared transactions, recomputed hashes and metadata.                                   |
 | [`vectors/ledger-fixtures/conformance.json`](vectors/ledger-fixtures/conformance.json)                     | A participant's canned prepare, execute and read answers.                                |
 | [`vectors/rpc-codes.json`](vectors/rpc-codes.json), [`vectors/error-codes.json`](vectors/error-codes.json) | The code tables.                                                                         |
-| [`vectors/tickets/`](vectors/tickets/)                                                                     | Organization ticket v1, one per kind: transaction, party, signers, message, each change. |
+| [`test/vectors/tickets/`](../test/vectors/tickets/)                                                        | Organization ticket v1, one per kind: transaction, party, signers, message, each change. |
 | [`vectors/derivations/stable-ids.json`](vectors/derivations/stable-ids.json)                               | Wallet external IDs, Privy idempotency keys and other internal derivations.              |
 
-The tickets and derivations are copies of the tests' golden vectors (`test/vectors/`); the script recomputes each
-derivation.
+The tickets are the tests' golden vectors, linked where they live, not computed by the script. The derivations are a
+copy of `test/vectors/derivations/` with each one recomputed.
 
 **Conformance runner.** `node scripts/conformance.mjs <url>` drives the package's own browser provider and raw HTTP
 against a backend and prints each check with its basis: `real` (the server must compute it: configuration, envelope

@@ -9,7 +9,7 @@
  *   npm run docs:vectors:check    # build, then fail on any difference from the files on disk
  */
 import { createHash, createHmac } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -636,14 +636,6 @@ json("docs/vectors/derivations/stable-ids.json", {
     return item;
   }),
 });
-const ticketsDir = new URL("test/vectors/tickets/", ROOT);
-for (const name of (await readdir(ticketsDir)).sort()) {
-  if (!name.endsWith(".json")) continue;
-  json(
-    `docs/vectors/tickets/${name}`,
-    JSON.parse(await readFile(new URL(name, ticketsDir), "utf8")),
-  );
-}
 
 // ---- Error codes ----------------------------------------------------------------------------------------------
 
@@ -708,7 +700,7 @@ const sdkTable = [
   "| --- | --- | --- | --- | --- | --- |",
   ...sdkCodes.map(
     (item) =>
-      `| \`${item.code}\` | \`${item.outcome}\` | \`${item.category}\` | ${rpcText(item.rpc)} | ${cell(item.retryable)} | ${cell(item.meaning)} |`,
+      `| \`${item.code}\` | ${ERROR_MEANINGS[item.code].outcome ?? `\`${item.outcome}\``} | ${ERROR_MEANINGS[item.code].category ?? `\`${item.category}\``} | ${rpcText(item.rpc)} | ${cell(item.retryable)} | ${cell(item.meaning)} |`,
   ),
 ].join("\n");
 const rpcTable = [

@@ -70,8 +70,9 @@ function rpcOutcome(
 }
 
 /**
- * The client-side transport failure a -32603 carries in `data.transport` (the browser transport's own): `timeout` when
- * the call ran out of `timeoutMs`, `network` when it could not be sent or its answer was lost.
+ * The client-side transport failure a -32603 carries in `data.transport`: `timeout` when the call ran out of `timeoutMs`,
+ * `network` when it could not be sent or its answer was lost. Only the transport sets it: a backend reply's
+ * `data.transport` is dropped when it is decoded.
  */
 function transportFailure(
   code: number,

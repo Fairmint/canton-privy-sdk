@@ -162,7 +162,7 @@
       "outcome": "unknown",
       "category": "unavailable",
       "retryable": "no for a write (outcome unknown); yes for a read",
-      "meaning": "The browser could not reach the backend, or the call timed out after it was sent. `rpcCode` is -32603 when it wraps the browser transport's own failure (`safeContext.transport` `network` or `timeout`); a timeout has category `timeout`."
+      "meaning": "The browser could not reach the backend, or the call timed out after it was sent. `rpcCode` is -32603 when it wraps the browser transport's own failure (`safeContext.transport` `network` or `timeout`); a timeout has category `timeout`. A backend's own `data.transport` is dropped when its reply is read, so it never reads as this code."
     },
     {
       "code": "TRANSPORT_INVALID_RESPONSE",
@@ -176,7 +176,7 @@
       "outcome": "not-submitted",
       "category": "invalid-input",
       "retryable": "no",
-      "meaning": "The wallet kind (`user`, `server`) is not the one this function or entry takes."
+      "meaning": "The wallet kind (`user`, `server`, `delegated`) is not the one this function or entry takes."
     },
     {
       "code": "PRIVY_POLICY_DENIED",
