@@ -10,8 +10,16 @@
   a call never sent). A written call that timed out stays outcome `unknown` and not retryable. `connectCantonPrivy`'s
   config `GET` timeout reads the same as a read `POST`'s. `CantonProviderError.category` follows (`timeout` or
   `unavailable`). **Upgrading:** an app that branched on `BACKEND_REFUSED` for a timeout checks `TRANSPORT_FAILED`.
-- `docs/vectors/` also carries the organization ticket v1 vectors (`tickets/`) and the derivation vectors
-  (`derivations/stable-ids.json`), copied from `test/vectors/` by `npm run docs:vectors`.
+  This ships in the next patch release, as every merge does (`docs/versioning.md`).
+- `docs/vectors/derivations/stable-ids.json`: the derivation vectors, recomputed by `npm run docs:vectors`. The ticket v1
+  vectors stay in `test/vectors/tickets/`, which `wire-spec.md` links.
+
+### Docs and integrations
+
+- `docs/wallet-gateway.md`: the Privy signing driver for Canton's Wallet Gateway, its setup and limits.
+  `integrations/wallet-gateway-privy-driver/` holds the driver package prepared for `canton-network/wallet`, its
+  wiring patch and the upstream PR steps (`npm run check:gateway-driver`; a non-blocking CI job). It is not in a
+  Gateway release yet.
 
 ### Examples
 

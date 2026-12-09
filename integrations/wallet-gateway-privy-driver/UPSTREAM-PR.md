@@ -14,7 +14,7 @@ The patch is against upstream `main` at `c93edb32c8abbed0457790e9a565afb3ff0c90e
 ## Before opening it
 
 1. **Publish `@fairmint/canton-privy-sdk` publicly.** It is `restricted` on npm today, so upstream's `pnpm install`
-   (and anyone else's) cannot fetch it. The driver needs 0.4.1 or later (`privySigningDriverMethods`).
+   (and anyone else's) cannot fetch it. The driver needs the first public release of the SDK (`^0.4.1` here; set it to the version actually published).
 2. **Wait out upstream's release-age cooldown.** pnpm refuses a version younger than its `minimumReleaseAge` (one day
    by default; upstream sets none), so `pnpm install` fails until the SDK release is a day old. The patch adds no
    `minimumReleaseAgeExclude`: upstream should not bypass its supply-chain policy for us.
@@ -64,7 +64,7 @@ Adds `@canton-network/core-signing-privy`, a signing driver for Privy server wal
 Wallet Gateway as the `privy` signing provider.
 
 - Keys are Privy `canton` wallets owned by the Gateway's Privy authorization key, one set per Gateway user (`sub`).
-- External parties. Before signing, the driver recomputes the hash from `tx` (V3, then V2) or from the topology
+- External parties. Before signing, the driver recomputes the hash from `tx` (under the configured `hashingSchemeVersion`, V3 by default) or from the topology
   transactions, binds a transaction to the key's party and a topology to the configured participant, and verifies
   the signature. It never signs a hash it cannot recompute. Privy enforces its own policies on every signature.
 - `signMessage` is not supported; `privy` is not added to `SIGN_MESSAGE_CAPABLE_SIGNING_PROVIDERS`.
@@ -79,7 +79,7 @@ The driver wraps `privySigningDriverMethods` from `@fairmint/canton-privy-sdk` (
 
 Changes outside the package follow the `dsrv` provider: `SigningProvider.PRIVY`, the transaction service's provider
 switch, the Gateway config schema and registration (with tests), the example config, the README and the
-signing-provider and troubleshooting docs, and the regenerated config schema doc.
+signing-provider and troubleshooting docs. The config schema doc is regenerated with `pnpm docs:update-wg-config`, not taken from the patch.
 
 Limits:
 
@@ -89,6 +89,8 @@ Limits:
 - About 1,000 keys in all: every key is owned by the one authorization key, Privy lists wallets by owner, and the
   driver reads at most 10 pages of 100 before refusing. Past that, listing keys, creating a party and signing by
   public key fail.
+- No content policy: the driver signs every transaction it can check; the Gateway user's approval is the decision, so
+  a compromised Gateway can sign anything with its users' keys.
 
 Testing: unit tests with a fake Privy client (no network). Not yet run against a live Gateway with Privy.
 ```

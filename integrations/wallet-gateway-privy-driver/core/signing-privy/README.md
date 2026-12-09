@@ -51,7 +51,7 @@ own keys.
 - **Signing**:
     - `signTransaction`: Signs a prepared transaction or a party's topology transactions. The
       driver does not sign the hash it is given blind: it recomputes it from the transaction
-      (hashing scheme V3, then V2) or from the topology transactions, and refuses a hash it cannot
+      (under the configured `hashingSchemeVersion`, V3 by default) or from the topology transactions, and refuses a hash it cannot
       recompute. It signs a transaction only for the key's own party, and a topology only for that
       party hosted on `participantId` alone. It signs transactions under one hashing scheme,
       `hashingSchemeVersion` (V3 unless configured). It verifies the signature before returning it.

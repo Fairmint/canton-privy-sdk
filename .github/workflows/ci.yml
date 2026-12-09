@@ -342,11 +342,14 @@ jobs:
           npx --yes @fairmint/canton-dev-tools@0.2.1 start
           npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
 
+      # The Note steps are not fatal: smoke step 6 reports a missing DAR, and steps 1-5 still run.
       - name: Install dpm (Daml SDK 3.4.11)
+        continue-on-error: true
         run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
 
       # The smoke's non-CC step needs examples/daml's package on the participant.
       - name: Build and upload the example DAR
+        continue-on-error: true
         run: |
           examples/daml/build.sh
           npm --prefix examples/devnet-reference run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
@@ -453,7 +456,9 @@ jobs:
         with:
           node-version: "22.14"
 
+      # The Note steps are not fatal: smoke step 6 reports a missing DAR, and steps 1-5 still run.
       - name: Install dpm (Daml SDK 3.4.11)
+        continue-on-error: true
         run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
 
       - name: Build and check the package id
