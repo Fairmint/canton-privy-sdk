@@ -49,6 +49,5 @@ code and docs alone is the list at the bottom. Delete this file once that list i
 - Live run: an approval near Canton's 24-hour record-time tolerance (only a lowered 180-second tolerance ran, on
   LocalNet; `wire-spec.md` "Verified against Privy").
 - Review against a MainNet run: the traffic and fee wording in `mainnet-checklist.md`.
-- Wallet Gateway workstream: `docs/wallet-gateway.md` and its row in `docs/README.md`.
 - dev-docs (Nick): copy `differences-from-grant.md` into the task doc's "Where we differ".
 - Every merge: re-run `npm run docs:sizes` and update the table in `differences-from-grant.md` (e).

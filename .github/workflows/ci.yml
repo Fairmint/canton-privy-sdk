@@ -161,6 +161,32 @@ jobs:
       - name: Typecheck documentation blocks
         run: npm run docs:typecheck
 
+  gateway-driver:
+    name: Wallet Gateway driver (not required)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    # Not required: the driver is prepared for canton-network/wallet and not published from here. A failure means
+    # privySigningDriverMethods or the published core-signing-lib changed under it.
+    continue-on-error: true
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Typecheck and test the driver
+        run: npm run check:gateway-driver
+
   conformance:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
