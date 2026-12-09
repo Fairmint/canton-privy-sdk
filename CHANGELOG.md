@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Changed: the browser transport's failures are `TRANSPORT_FAILED`
+
+- **A call that timed out or could not reach the backend is `TRANSPORT_FAILED`** (was `BACKEND_REFUSED`, category
+  `unknown`, not retryable). The browser transport's own -32603 with `data.transport: "timeout"` has category
+  `timeout`, with `"network"` category `unavailable`; either is retryable only when nothing was submitted (a read, or
+  a call never sent). A written call that timed out stays outcome `unknown` and not retryable. `connectCantonPrivy`'s
+  config `GET` timeout reads the same as a read `POST`'s. `CantonProviderError.category` follows (`timeout` or
+  `unavailable`). **Upgrading:** an app that branched on `BACKEND_REFUSED` for a timeout checks `TRANSPORT_FAILED`.
+- `docs/vectors/` also carries the organization ticket v1 vectors (`tickets/`) and the derivation vectors
+  (`derivations/stable-ids.json`), copied from `test/vectors/` by `npm run docs:vectors`.
+
 ### Examples
 
 - `examples/devnet-reference`: the non-CC step is examples/daml's `Note`. The policy allows the package's `NOTE_RULES`,
@@ -420,7 +431,8 @@ README's organization section lists what was verified ("Verified on DevNet").
 - **`rejectIntent` (`/privy-node`) always failed with HTTP 415**: `@privy-io/node` 0.42's `intents.reject` posts no
   body, which Privy refuses. The adapter now sends an empty JSON body. A 415 from Privy is reported as a request-shape
   error (`INVALID_SIGNING_REQUEST`, category `schema`, outcome `not-submitted`, not retryable), never as transient.
-  Verified live on DevNet: a rejected intent reads back `rejected` (apiv2 preview 1871).
+  Not verified live: the reject with a JSON body has not run against Privy yet (the 415 itself was seen live, 3 of 3);
+  `test/live/privy.test.ts` and `reject-body` in `scripts/live-privy-checks.ts` check it.
 - **Privy policy refusals are `PRIVY_POLICY_DENIED`** (the reserved code): a synchronous raw sign Privy answers with
   400, and an organization's raw-sign intent that ends `failed` with `action_result.status_code` 400 (Privy enforces a
   wallet's `policy_ids` on canton raw signing). Not retryable, nothing was signed; `safeContext.privyStatus` is 400.

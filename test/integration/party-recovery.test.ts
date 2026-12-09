@@ -487,9 +487,11 @@ describe("onboarding with recovery", () => {
     await expect(
       unreachable.onboard({ partyHint: "alice" }),
     ).rejects.toMatchObject({
-      code: "BACKEND_REFUSED",
+      code: "TRANSPORT_FAILED",
       rpcCode: -32603,
       outcome: "not-submitted",
+      category: "unavailable",
+      retryable: true,
       safeContext: { transport: "network", submitted: false },
     });
     expect(unreachable.ops).toEqual([]);

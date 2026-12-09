@@ -245,6 +245,54 @@ describe("toCantonPrivyError", () => {
         { code: "INVALID_SIGNING_REQUEST" },
       ],
       [new CantonProviderError(-32601, "No op."), { code: "BACKEND_REFUSED" }],
+      // The browser transport's own failures: a read (nothing submitted) may be retried, a sent write may not.
+      [
+        new CantonProviderError(-32603, "Timed out.", {
+          transport: "timeout",
+          submitted: false,
+        }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "timeout",
+          outcome: "not-submitted",
+          retryable: true,
+        },
+      ],
+      [
+        new CantonProviderError(-32603, "Timed out.", { transport: "timeout" }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "timeout",
+          outcome: "unknown",
+          retryable: false,
+        },
+      ],
+      [
+        new CantonProviderError(-32603, "Unreachable.", {
+          transport: "network",
+          submitted: false,
+        }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "unavailable",
+          outcome: "not-submitted",
+          retryable: true,
+        },
+      ],
+      [
+        new CantonProviderError(-32603, "Lost.", { transport: "network" }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "unavailable",
+          outcome: "unknown",
+          retryable: false,
+        },
+      ],
+      // Only the -32603 the transport builds; a backend's named category still wins.
+      [
+        new CantonProviderError(-32002, "Unknown.", { transport: "timeout" }),
+        { code: "LEDGER_OUTCOME_UNKNOWN" },
+      ],
     ];
     for (const [rpc, expected] of cases) {
       const wrapped = toCantonPrivyError(rpc);

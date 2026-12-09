@@ -11,7 +11,8 @@ For what the backend checks around the policy, see [Signing boundary](signing-bo
 Each action (`CantonTokenAction`, frozen) is one choice, read back from a CIP-0103 command by
 `parseCantonTokenCommand` (canton-protocol's reader, re-exported from the root entry). Its V1 rule is
 `TOKEN_WALLET_ACTIONS[action]` (`./server`): the template or interface, the choice, and an argument check that accepts
-exactly the shape `@fairmint/canton-node-sdk`'s wallet builds, acting for the caller's own party. The four CIP-56
+the CIP-56 shape both `@fairmint/canton-node-sdk`'s wallet and DA's wallet SDK build, acting for the caller's own
+party. The four CIP-56
 transfer actions also have a V2 rule (the V2 interface, the same checks adapted to V2's accounts and `actors`), in
 `tokenStandardPack.rules` next to the V1 one.
 
@@ -95,7 +96,8 @@ tokenStandardPolicy({
 });
 ```
 
-Not built yet: `amuletDevNetTapPack` (`AmuletRules_DevNet_Tap`, DevNet only, opt-in).
+No pack allows the DevNet tap (`AmuletRules_DevNet_Tap`), and none is planned: an app that taps on DevNet adds its own
+explicit rule, as the DevNet reference does ([devnet-funding.md](devnet-funding.md)).
 
 ## Allocations
 

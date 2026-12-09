@@ -160,11 +160,13 @@ describe("connectCantonPrivy: config", () => {
 
   /** What a timed-out call surfaces as, GET or POST: the transport's -32603 read through `toCantonPrivyError`. */
   const TIMEOUT = {
-    code: "BACKEND_REFUSED",
+    code: "TRANSPORT_FAILED",
     phase: "backend",
     message: "The Canton backend did not answer in time.",
     rpcCode: -32603,
     outcome: "not-submitted",
+    category: "timeout",
+    retryable: true,
     safeContext: { transport: "timeout", submitted: false },
   };
 

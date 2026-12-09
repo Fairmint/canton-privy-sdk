@@ -193,8 +193,8 @@ const REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] = Object.freeze([
 
 /**
  * One rule per token-wallet action of `@fairmint/canton-node-sdk`'s `createWallet`, each with its argument check: the
- * exact shape node-sdk builds, acting for the caller's own party. These are the V1 rules: the CIP-56 V2 rules of the
- * transfer actions are in `tokenStandardPack.rules` (and the default policy), next to these.
+ * CIP-56 shape both node-sdk and DA's wallet SDK build, acting for the caller's own party. These are the V1 rules: the
+ * CIP-56 V2 rules of the transfer actions are in `tokenStandardPack.rules` (and the default policy), next to these.
  */
 export const TOKEN_WALLET_ACTIONS: Readonly<
   Record<DefaultTokenAction, CantonRule>
@@ -933,8 +933,8 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
 }
 
 /**
- * The opinionated default command policy: exactly `@fairmint/canton-node-sdk`'s token-wallet actions, each with its
- * argument check (the CIP-56 transfer actions in V1 and V2), deny by default. The server uses it when `policy.commands` is left out. Every command of a
+ * The opinionated default command policy: the token-wallet actions in the CIP-56 shape both `@fairmint/canton-node-sdk`
+ * and DA's wallet SDK build, each with its argument check (the CIP-56 transfer actions in V1 and V2), deny by default. The server uses it when `policy.commands` is left out. Every command of a
  * submission must pass, in order.
  *
  * - `actions` and `packs` choose the allowed actions: either alone is the whole list, both are their union, and with

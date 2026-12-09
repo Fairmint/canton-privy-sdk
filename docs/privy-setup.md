@@ -119,6 +119,10 @@ const quorum = await createPrivyKeyQuorum({
 - A single member is a disaster-recovery risk: losing that login loses the wallet, its party and what it holds.
 - Privy returns user IDs without `did:privy:` in an intent's approvals and with it in the quorum. The SDK compares
   them canonically; store either form.
+- A quorum's authorization keys are base64 DER SPKI. Privy returns them byte for byte as sent, and the SDK compares
+  them exactly.
+- A change to a quorum is a `PATCH` intent that the current members approve; a member's browser approval refuses it,
+  so approve a signers change on the server ([Organizations](organizations.md)).
 
 ## Webhooks
 
@@ -126,6 +130,9 @@ In the dashboard, add an endpoint (your route) for `intent.authorized`, `intent.
 `intent.rejected`, `wallet.private_key_export` and `wallet.archived`. Copy its signing secret to the server
 (`PRIVY_WEBHOOK_SECRET`) and pass it to `verifyPrivyWebhook`, or give it to `PrivyClient` as `webhookSigningSecret`.
 Privy sends no event when an intent expires: run the sweep too ([Organizations](organizations.md#webhooks-and-the-sweep)).
+
+Rejecting an intent needs a JSON body: without one Privy answers 415, and `@privy-io/node` 0.42's `intents.reject`
+sends none. The SDK's `rejectIntent` sends `{}`; that body has not run against Privy yet.
 
 ## Intent expiry
 

@@ -7,8 +7,8 @@
  * and {@link resolvePrivyUserIds} prepare users before they sign in. Server only.
  *
  * The app passes its own `PrivyClient`, so this entry imports `@privy-io/node` for its types only: it loads without the
- * package. `@privy-io/node` (>= 0.42.0, the first release with the `canton` chain type) is an optional peer dependency;
- * the root, `/browser` and `/server` entries never import it.
+ * package. `@privy-io/node` (>= 0.42.0, the version tested; 0.41.0 added the `canton` chain type) is an optional peer
+ * dependency; the root, `/browser` and `/server` entries never import it.
  *
  * The adapter is thin: it maps Privy's wallets and intents onto {@link PrivyServerWalletRecord} and
  * {@link PrivyIntentRecord}, refuses answers it cannot read, and leaves every other check (key, chain, address,

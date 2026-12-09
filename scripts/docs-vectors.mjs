@@ -9,7 +9,7 @@
  *   npm run docs:vectors:check    # build, then fail on any difference from the files on disk
  */
 import { createHash, createHmac } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -609,6 +609,41 @@ json("docs/vectors/stable-ids.json", {
     return { ...item, value };
   }),
 });
+
+// ---- Golden vectors kept with the tests ------------------------------------------------------------------------
+
+// The tests own these files (`test/vectors/`); the docs carry an exact copy, each derivation recomputed here.
+const derivations = JSON.parse(
+  await readFile(
+    new URL("test/vectors/derivations/stable-ids.json", ROOT),
+    "utf8",
+  ),
+);
+json("docs/vectors/derivations/stable-ids.json", {
+  description:
+    "Wallet external IDs, Privy idempotency keys and other internal IDs the SDK derives with deriveCantonPrivyStableId (see stable-ids.json for the rule). Frozen: a change orphans every wallet and intent created before it. Copied from test/vectors/derivations/.",
+  cases: derivations.map((item) => {
+    assertSame(
+      `derivation ${item.name}`,
+      deriveCantonPrivyStableId(item.prefix, item.parts),
+      item.id,
+    );
+    assertSame(
+      `derivation ${item.name}`,
+      stableId(item.prefix, item.parts),
+      item.id,
+    );
+    return item;
+  }),
+});
+const ticketsDir = new URL("test/vectors/tickets/", ROOT);
+for (const name of (await readdir(ticketsDir)).sort()) {
+  if (!name.endsWith(".json")) continue;
+  json(
+    `docs/vectors/tickets/${name}`,
+    JSON.parse(await readFile(new URL(name, ticketsDir), "utf8")),
+  );
+}
 
 // ---- Error codes ----------------------------------------------------------------------------------------------
 

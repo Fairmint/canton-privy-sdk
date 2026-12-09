@@ -113,7 +113,7 @@ export const ERROR_MEANINGS = {
   TRANSPORT_FAILED: {
     retryable: "no for a write (outcome unknown); yes for a read",
     meaning:
-      "The browser could not reach the backend, or the call timed out after it was sent.",
+      "The browser could not reach the backend, or the call timed out after it was sent. `rpcCode` is -32603 when it wraps the browser transport's own failure (`safeContext.transport` `network` or `timeout`); a timeout has category `timeout`.",
   },
   TRANSPORT_INVALID_RESPONSE: {
     retryable: "no",

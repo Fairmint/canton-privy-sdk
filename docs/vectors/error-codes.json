@@ -162,7 +162,7 @@
       "outcome": "unknown",
       "category": "unavailable",
       "retryable": "no for a write (outcome unknown); yes for a read",
-      "meaning": "The browser could not reach the backend, or the call timed out after it was sent."
+      "meaning": "The browser could not reach the backend, or the call timed out after it was sent. `rpcCode` is -32603 when it wraps the browser transport's own failure (`safeContext.transport` `network` or `timeout`); a timeout has category `timeout`."
     },
     {
       "code": "TRANSPORT_INVALID_RESPONSE",
