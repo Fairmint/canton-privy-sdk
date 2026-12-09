@@ -21,6 +21,12 @@ export const DA_TEMPLATES = {
     "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Transfer:TransferOffer",
   transferRule:
     "#utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule",
+  allocationFactory:
+    "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory",
+  burnRequest:
+    "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Burn:BurnRequest",
+  transferPreapproval:
+    "#utility-registry-app-v0:Utility.Registry.App.V0.Model.TransferPreapproval:TransferPreapproval",
 } as const;
 export const TOKEN_INTERFACES = {
   holding: "#splice-api-token-holding-v1:Splice.Api.Token.HoldingV1:Holding",
@@ -39,6 +45,8 @@ export const SIM_INSTRUMENT = { admin: SIM_REGISTRAR, id: "DEMO" } as const;
 
 /** The registrar's one transfer factory, a `TransferRule` the simulated ledger seeds and the registry discloses. */
 export const SIM_TRANSFER_FACTORY_CID = `00${"f0".repeat(32)}`;
+/** The registrar's allocation factory, which files burn requests: like the transfer factory, only ever disclosed. */
+export const SIM_ALLOCATION_FACTORY_CID = `00${"f1".repeat(32)}`;
 export const SIM_SYNCHRONIZER_ID = "local-simulation-synchronizer";
 
 /** `Module:Entity` of a `#pkg:Module:Entity` or `pkgId:Module:Entity` id, or null. */
@@ -102,6 +110,18 @@ export const SIM_TRANSFER_FACTORY_DISCLOSED: DisclosedContract = {
   synchronizerId: SIM_SYNCHRONIZER_ID,
 };
 
+/** The allocation factory as the registry discloses it with a burn request. */
+export const SIM_ALLOCATION_FACTORY_DISCLOSED: DisclosedContract = {
+  contractId: SIM_ALLOCATION_FACTORY_CID,
+  templateId: reportedId(DA_TEMPLATES.allocationFactory),
+  createdEventBlob: base64Json({
+    simulated: true,
+    template: DA_TEMPLATES.allocationFactory,
+    admin: SIM_REGISTRAR,
+  }),
+  synchronizerId: SIM_SYNCHRONIZER_ID,
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -139,9 +159,9 @@ function json(status: number, body: unknown): Response {
 
 /**
  * Answers one request to the simulated registrar in DA's wire format: the operator, the registry metadata (info and
- * the DEMO instrument), the transfer factory, and the transfer-instruction and mint-offer choice contexts. The wallet
- * trusts only `SIM_REGISTRAR`'s own signature, as it trusts a registrar that is its own provider by default. Burn
- * requests and preapprovals are not simulated (404).
+ * the DEMO instrument), the transfer and burn factories, and the transfer-instruction and mint-offer choice contexts.
+ * The wallet trusts only `SIM_REGISTRAR`'s own signature, as it trusts a registrar that is its own provider by default.
+ * Preapprovals need no registry call.
  */
 export async function handleSimulatedRegistry(
   request: Request,
@@ -196,6 +216,22 @@ export async function handleSimulatedRegistry(
       // No simulated preapprovals: every transfer to another party is an offer the receiver accepts.
       transferKind:
         transfer["receiver"] === transfer["sender"] ? "self" : "offer",
+    });
+  }
+  if (path === "/api/utilities/v0/registry/burn/v0/request") {
+    const body: unknown = await request.json().catch(() => null);
+    const instrument = isRecord(body) ? body["instrumentId"] : undefined;
+    if (!isRecord(instrument) || instrument["admin"] !== SIM_REGISTRAR) {
+      return json(400, {
+        error: `The simulated registry serves only ${SIM_REGISTRAR}.`,
+      });
+    }
+    return json(200, {
+      factoryId: SIM_ALLOCATION_FACTORY_CID,
+      choiceContext: {
+        choiceContextData: { values: {} },
+        disclosedContracts: [SIM_ALLOCATION_FACTORY_DISCLOSED],
+      },
     });
   }
   const instructionPrefix = `${registryPath}/transfer-instruction/v1/`;

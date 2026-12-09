@@ -65,13 +65,16 @@ its action, on its own (an action proposal is always exactly one command). So is
 template, interface or choice the reader knows, in a form it does not read (its template by package ID, or an argument
 of another shape): `SUBMISSION_MISMATCH`, and a ticket carrying one is refused at `status` and `approve` too. That
 covers CIP-56 V1 and V2 transfers and instructions, V1 and V2 allocations, the DA Utility Registry templates and
-Splice's `LockedAmulet` (an allocation or `lock.release` the reader reads is `POLICY_DENIED`, being no organization
-action; a V2 transfer or transfer-instruction answer is never bound to an action, which is V1). The member's browser check
+Splice's `LockedAmulet` (an allocation the reader reads is `POLICY_DENIED`, being no organization action, and so is
+any action the organization did not declare; a V2 transfer or transfer-instruction answer is never bound to an
+action, which is V1). The member's browser check
 (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
 
-Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
+Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.308 and later). The playground runs this and
+every other organization token action, the read-only provider included
+([`demo/integrations/node-sdk/organizationWallet.ts`](../demo/integrations/node-sdk/organizationWallet.ts)):
 
-<!-- docs-typecheck: skip canton-node-sdk's wallet.prepare is not released yet -->
+<!-- docs-typecheck: skip canton-node-sdk is not a dependency of this package -->
 
 ```ts
 // @fairmint/canton-node-sdk: `provider` reads as the organization's party; prepare never signs or submits.
@@ -146,6 +149,15 @@ await org.propose({
   `STATE_CONFLICT` when the offer is gone, `SIGNING_REQUEST_EXPIRED` when too little time is left.
 - A transaction proposal lives at most 24 hours (Canton's preparation tolerance); party and signers proposals at most
   72 hours (Privy's intent expiry cap).
+
+### Releasing an expired Canton Coin lock
+
+`lock.release` (Splice's `LockedAmulet_OwnerExpireLockV2`, what node-sdk's `reclaimLockedTokens` submits for a lock no
+offer names) is an organization action like the others: it is in the default `ORGANIZATION_TOKEN_ACTIONS`, and an app
+that declares its own list names it there and in `cantonPrivyOrganizationTokenActions`.
+Propose it as `{ type: "lock.release", contractId }`, the locked holding: the command must be exactly that release.
+The ledger lets only the owner run it, and only once the lock expired, so it returns the organization's own coin and
+moves nothing to anyone else. It has no deadline of its own: the window is `ttlMs` (default the longest).
 
 ## Webhooks and the sweep
 
@@ -335,11 +347,50 @@ helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approv
 `{ authorizationKey: true }`, or a signature over `approvalRequest(ticket)` made with Privy's own
 `generateAuthorizationSignature`.
 
+## Messages
+
+`propose({ kind: "message", message, ttlMs? })` asks the signers to sign text as the organization's party: an
+ownership proof, for example. Once they approve, `status` (and `approve`, `resumeByIntent`) returns
+`{ state: "executed", kind: "message", partyId, message, signature }`: Ed25519 over the text's UTF-8 bytes, base64,
+the same signature a personal wallet's `signMessage` returns, so node-sdk's ownership verification accepts it unchanged.
+Nothing reaches the ledger.
+
+- **Text only, 64 to 8,192 bytes**, well-formed, no control characters but tab and newline, the provider's
+  `signMessage` rule. The same key signs 32-byte transaction hashes and 34-byte topology hashes; the minimum is what
+  keeps a "message" from being one of them. Anything else is `INVALID_SIGNING_REQUEST`, before anyone is asked.
+- **Who acts is yours; what is signed is the organization's.** `policy.organization.actor` is asked with
+  `kind: "message"` and the text for `propose`, `approve`, `reject` and `resume` (every `status`, before the signature
+  is returned): check the caller is a member. The wallet's policy sees `intent.kind === "message"`;
+  `cantonPrivyOrganizationTokenActions(...).walletPolicy` allows any message for the organization's party.
+- **Members approve with their access token or your key**, never a relayed signature (`approvalRequest` refuses a
+  message ticket): a message has no backend operation to hold while a signature approval is attributed.
+- The signature is returned only once it verifies against the wallet's key and the **current** signers approved it
+  (otherwise `failed` with `STATE_CONFLICT`). The ticket (`version: 1`, kind `message`) holds the text; every call
+  checks it against Privy's intent, which must be over exactly its bytes. Privy's dashboard shows only hex, so show
+  members the text from the ticket.
+- `ttlMs` defaults to and is at most 72 hours. Rejecting a message that is already signed is `STATE_CONFLICT`.
+- **`expired` is final.** Once the window passes, `status` rejects the still pending intent at Privy before it answers
+  `expired` (so `status` and `approve` need the adapter's `rejectIntent`); if Privy signed first, the signature is
+  returned. While Privy is `processing` (signing), the message is still `pending`.
+
+<!-- docs-typecheck: prelude
+import type { CantonPrivyOrganization } from "@fairmint/canton-privy-sdk/server";
+declare const org: CantonPrivyOrganization;
+declare const challengeText: string, userId: string, jwt: string; -->
+
+```ts
+const ticket = await org.propose({ kind: "message", message: challengeText });
+const status = await org.approve(ticket, { userId, jwt }); // the approval that meets the threshold signs
+if (status.state === "executed" && status.kind === "message") {
+  console.log(status.signature); // verify with node-sdk's ownership verification
+}
+```
+
 ## Policies the app decides
 
 The SDK enforces none of these; put them in the server's `policy.organization.actor`, deny by default. It is asked for
 every kind of proposal: `transaction` and `party` (with the account and operation), `signers` (with `from` and `to`, each
-`{ userIds, publicKeysDer, threshold }`) and `change` (with `from` and the change), and on `approve` with `approver`
+`{ userIds, publicKeysDer, threshold }`), `change` (with `from` and the change) and `message` (with the text), and on `approve` with `approver`
 (whose approval it is). Every user ID the hook receives, in `from`, `to` and `approver.userId`, is a Privy user ID
 without `did:privy:`, whichever form you declare. Compare the caller's user ID in the same form with
 `canonicalPrivyUserId` (root entry), which removes only the exact, case-sensitive `did:privy:` prefix.

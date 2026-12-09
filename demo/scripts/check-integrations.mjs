@@ -8,7 +8,8 @@
  * - `integrations/node-sdk/` imports no `@canton-network/*` package, and no file of `integrations/wallet-sdk/`;
  * - `integrations/wallet-sdk/` imports nothing of `@fairmint/canton-node-sdk`, and no file of `integrations/node-sdk/`.
  *
- * It also prints each path's line count (code lines only: no blank or comment lines, tests left out). With `--ranges`
+ * It also prints each path's line count (code lines only: no blank or comment lines, tests and the organization examples
+ * left out). With `--ranges`
  * it prints the code lines of every line-range link in COMPARISON.md (`path#L10-L20`), the numbers its tables use.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -124,8 +125,12 @@ console.log(
   "check-integrations: the two SDK paths are separate. Code lines per path (tests left out):",
 );
 for (const sdk of ["node-sdk", "wallet-sdk"]) {
+  // The organization examples are not part of the page's comparison of the two paths.
   const counted = files(join("integrations", sdk))
-    .filter((file) => !file.endsWith(".test.ts"))
+    .filter(
+      (file) =>
+        !file.endsWith(".test.ts") && !/\/organization[^/]*$/u.test(file),
+    )
     .map((file) => ({
       file: relative(root, join(root, file)),
       lines: codeLines(readFileSync(join(root, file), "utf8")),

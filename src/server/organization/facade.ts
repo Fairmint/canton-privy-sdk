@@ -1,8 +1,8 @@
 /**
  * `server.organization(spec)`: an organization (a server wallet owned by a Privy key quorum) bound to the server that
  * created it. One `propose` for every kind of proposal (a transaction, the organization's party, a change of its
- * signers, a change of its wallet's owner, additional signers or policies), one `status`, `approve` and `reject` for
- * every ticket, and the terminal states returned, not thrown. Every
+ * signers, a change of its wallet's owner, additional signers or policies, a message), one `status`, `approve` and
+ * `reject` for every ticket, and the terminal states returned, not thrown. Every
  * method throws only `CantonPrivyError`.
  */
 
@@ -27,10 +27,9 @@ import {
   toCantonPrivyError,
   withCantonPrivyErrors,
 } from "../../core/rpc-errors.js";
-import {
-  CNTN_TOKEN_ACTIONS,
-  type CantonTokenAction,
-  type CantonTokenActionRequest,
+import type {
+  CantonTokenAction,
+  CantonTokenActionRequest,
 } from "../../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { bindingTokenState } from "../../internal/organization-ticket.js";
@@ -64,6 +63,15 @@ import {
   rejectCantonPrivyOrganizationChange,
   resumeCantonPrivyOrganizationChange,
 } from "./change.js";
+import {
+  approveOrganizationMessage,
+  ORGANIZATION_MESSAGE_MAX_TTL_MS,
+  type OrganizationMessageActor,
+  type OrganizationMessageStatus,
+  proposeOrganizationMessage,
+  rejectOrganizationMessage,
+  resumeOrganizationMessage,
+} from "./message.js";
 import {
   approveCantonPrivyOrganizationParty,
   type CantonPrivyOrganizationPartyStatus,
@@ -113,7 +121,11 @@ import {
   type CantonPrivyOrganizationTicket,
   type CantonPrivyOrganizationTransactionTicket,
 } from "./ticket.js";
-import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
+import type { IntentAdapterMethod } from "./intent.js";
+import {
+  ORGANIZATION_TOKEN_ACTIONS,
+  type CantonPrivyOrganizationTokenAction,
+} from "./token-actions.js";
 import {
   approveCantonPrivyOrganizationTransaction,
   openCantonPrivyOrganizationIntent,
@@ -138,9 +150,9 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
   /** The organization's party (its namespace is the wallet key's fingerprint). Transactions need it. */
   readonly partyId?: string;
   /**
-   * The token actions the organization may propose (default {@link CNTN_TOKEN_ACTIONS}, every CNTN action). An
-   * action proposal outside the list is `POLICY_DENIED`, and a proposal whose action left the list since is refused
-   * before it executes. Only CNTN actions can be proposed today: a list naming any other token action is
+   * The token actions the organization may propose (default {@link ORGANIZATION_TOKEN_ACTIONS}, every CNTN action and
+   * `lock.release`). An action proposal outside the list is `POLICY_DENIED`, and a proposal whose action left the list
+   * since is refused before it executes. A list naming any other token action (an allocation) is
    * `INVALID_SIGNING_REQUEST`.
    */
   readonly actions?: readonly CantonTokenAction[];
@@ -187,10 +199,16 @@ export interface CantonPrivyOrganizationSignersTarget {
  * - `change`: a change of the wallet's owner, its additional signers, or one of its policies or their rules (see
  *   {@link CantonPrivyOrganizationChange}), approved by the current signers and judged by `policy.organization.actor`
  *   (`kind: "change"`). A change that would leave the organization unable to sign is refused before Privy is asked.
+ * - `message`: text signed as the organization's party (Ed25519 over its UTF-8 bytes, as the provider's `signMessage`),
+ *   once its signers approve. Needs the spec's `partyId`. Only well-formed text of 64 to 8,192 bytes without control
+ *   characters but tab and newline (`INVALID_SIGNING_REQUEST`): the minimum keeps a message from being a transaction or
+ *   topology hash. Judged by `policy.organization.actor` (`kind: "message"`, with the text) and by the wallet's policy
+ *   (`intent.kind === "message"`; `cantonPrivyOrganizationTokenActions`' wallet policy allows any message for the
+ *   organization's party). Members approve it with their access token or the app's key, never a relayed signature.
  *
  * `ttlMs` is how long the members have to approve (and the Privy intent's expiry): by default and at most the server's
  * `organization.maxTtlMs` (24 hours) for a transaction, `organization.maxPartyTtlMs` (72 hours) for a party, and 72
- * hours for signers and changes; at least a minute.
+ * hours for signers, changes and messages; at least a minute.
  */
 export type CantonPrivyOrganizationProposeOptions =
   CantonPrivyOrganizationCallOptions &
@@ -231,6 +249,12 @@ export type CantonPrivyOrganizationProposeOptions =
       | {
           readonly kind: "change";
           readonly change: CantonPrivyOrganizationChange;
+          readonly ttlMs?: number;
+        }
+      | {
+          readonly kind: "message";
+          /** The exact text to sign: shown to the members as it is, and signed as its UTF-8 bytes. */
+          readonly message: string;
           readonly ttlMs?: number;
         }
     );
@@ -300,6 +324,17 @@ export type CantonPrivyOrganizationStatus =
       readonly supersededIntentIds: readonly string[];
     }
   | {
+      readonly state: "executed";
+      readonly kind: "message";
+      readonly partyId: string;
+      readonly message: string;
+      /**
+       * Ed25519 over the message's UTF-8 bytes by the party's key, base64, verified against the wallet's key before it
+       * is returned. Returned again by every later `status` (it is not a secret, and nothing executes twice).
+       */
+      readonly signature: string;
+    }
+  | {
       readonly state: "rejected" | "expired" | "failed";
       readonly code: CantonPrivyErrorCode;
     };
@@ -349,8 +384,8 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
     options?: CantonPrivyOrganizationCallOptions,
   ): Promise<CantonPrivyOrganizationWallet>;
   /**
-   * Proposes a transaction, the party, a signers change or a change of the wallet's owner, additional signers or
-   * policies, and returns the ticket to store. Nothing is signed or changed yet.
+   * Proposes a transaction, the party, a signers change, a change of the wallet's owner, additional signers or
+   * policies, or a message, and returns the ticket to store. Nothing is signed or changed yet.
    */
   propose(
     options: CantonPrivyOrganizationProposeOptions,
@@ -576,6 +611,34 @@ export function createOrganizationFacade<TCaller>(
           }),
         ),
     };
+  };
+  /** A message call: the organization (its party required), and the actor hook bound to the caller. */
+  const messageOptions = async (
+    signal: AbortSignal | undefined,
+    methods: readonly IntentAdapterMethod[],
+  ) => {
+    const actor = context.organization?.actor;
+    if (actor === undefined) {
+      throw invalid(
+        "Message calls need the server's organization option and policy.organization.actor.",
+      );
+    }
+    const org = await openOrganization(
+      { ...transactionOptions(), ...(signal ? { signal } : {}) },
+      methods,
+    );
+    const acting = resolveManagedAuth(caller(), org.account);
+    const authorizeActor: OrganizationMessageActor = (input) =>
+      actor(
+        Object.freeze({
+          kind: "message" as const,
+          caller: acting,
+          account: org.account,
+          walletId: org.wallet.walletId,
+          ...input,
+        }),
+      );
+    return { org, authorizeActor, ...(signal ? { signal } : {}) };
   };
   /** Calls that ask no hook (`approvalRequest`): the signers and change modules' hook slot, never called. */
   const noActor = { wallet, now, authorizeActor: () => false };
@@ -821,9 +884,31 @@ export function createOrganizationFacade<TCaller>(
             });
             return status.ticket;
           }
+          case "message": {
+            if (
+              !hasOnlyKeys(options as never, [
+                "kind",
+                "message",
+                "ttlMs",
+                "signal",
+              ])
+            ) {
+              throw invalid(
+                "A message proposal takes { kind, message, ttlMs?, signal? }.",
+              );
+            }
+            return proposeOrganizationMessage({
+              ...(await messageOptions(options.signal, [
+                "createRawSignIntent",
+                "getIntent",
+              ])),
+              message: options.message,
+              ttlMs: options.ttlMs ?? ORGANIZATION_MESSAGE_MAX_TTL_MS,
+            });
+          }
           default:
             throw invalid(
-              "propose's kind is transaction, party, signers or change.",
+              "propose's kind is transaction, party, signers, change or message.",
             );
         }
       }),
@@ -862,6 +947,16 @@ export function createOrganizationFacade<TCaller>(
                 ...(await changeOptions(options?.signal)),
                 ...call(options),
                 ticket: ticket as CantonPrivyOrganizationChangeTicket,
+              }),
+            );
+          case "message":
+            return messageStatus(
+              await resumeOrganizationMessage({
+                ...(await messageOptions(options?.signal, [
+                  "getIntent",
+                  "rejectIntent",
+                ])),
+                ticket,
               }),
             );
         }
@@ -907,6 +1002,18 @@ export function createOrganizationFacade<TCaller>(
                 approval,
               }),
             );
+          case "message":
+            return messageStatus(
+              await approveOrganizationMessage({
+                ...(await messageOptions(options?.signal, [
+                  "getIntent",
+                  "authorizeIntent",
+                  "rejectIntent",
+                ])),
+                ticket,
+                approval,
+              }),
+            );
         }
       }),
 
@@ -939,6 +1046,15 @@ export function createOrganizationFacade<TCaller>(
               ...(await changeOptions(options?.signal)),
               ...call(options),
               ticket: ticket as CantonPrivyOrganizationChangeTicket,
+            });
+            break;
+          case "message":
+            await rejectOrganizationMessage({
+              ...(await messageOptions(options?.signal, [
+                "getIntent",
+                "rejectIntent",
+              ])),
+              ticket,
             });
             break;
         }
@@ -1003,6 +1119,11 @@ export function createOrganizationFacade<TCaller>(
               ...call(options),
               ticket: ticket as CantonPrivyOrganizationChangeTicket,
             });
+          case "message":
+            // A relayed signature cannot be attributed before Privy counts it, and a message has no operation to hold.
+            throw invalid(
+              "A message is approved with a member's access token or the app's key, not a signed approval request.",
+            );
         }
       }),
 
@@ -1053,8 +1174,7 @@ export function createOrganizationFacade<TCaller>(
           status = await facade.status(ticket, options);
         } catch (error) {
           if (
-            kind !== "signers" &&
-            kind !== "change" &&
+            (kind === "transaction" || kind === "party") &&
             (await claimedElsewhere(error, () =>
               facade.status(ticket, options),
             ))
@@ -1156,25 +1276,25 @@ async function claimedElsewhere(
   }
 }
 
-/** The declared actions: CNTN actions, at least one, each once; default every CNTN action. */
+/** The declared actions: organization actions, at least one, each once; default every organization action. */
 function readActions(
   value: unknown,
 ): readonly CantonPrivyOrganizationTokenAction[] {
-  if (value === undefined) return CNTN_TOKEN_ACTIONS;
+  if (value === undefined) return ORGANIZATION_TOKEN_ACTIONS;
   if (
     !Array.isArray(value) ||
     value.length === 0 ||
     !value.every(
       (action: unknown) =>
         typeof action === "string" &&
-        (CNTN_TOKEN_ACTIONS as readonly string[]).includes(action),
+        (ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(action),
     ) ||
     new Set(value).size !== value.length
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "actions must be distinct CNTN token actions (at least one).",
+      "actions must be distinct organization token actions (CNTN actions or lock.release, at least one).",
     );
   }
   return Object.freeze([...(value as CantonPrivyOrganizationTokenAction[])]);
@@ -1268,6 +1388,26 @@ function signersStatus(
     kind: "signers",
     keyQuorum: status.keyQuorum,
     supersededIntentIds: status.supersededIntentIds,
+  });
+}
+
+function messageStatus(
+  status: OrganizationMessageStatus,
+): CantonPrivyOrganizationStatus {
+  if (status.status === "pending") {
+    return Object.freeze({
+      state: "pending",
+      approvals: status.signed,
+      required: status.required,
+      expiresAtMs: status.expiresAtMs,
+    });
+  }
+  return Object.freeze({
+    state: "executed",
+    kind: "message",
+    partyId: status.partyId,
+    message: status.message,
+    signature: status.signature,
   });
 }
 

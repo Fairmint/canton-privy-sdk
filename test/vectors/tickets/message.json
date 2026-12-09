@@ -1,0 +1,22 @@
+{
+  "context": {
+    "walletId": "org-wallet",
+    "audience": "explorer",
+    "partyId": "acme::122028909034bc4ac66af5cb4c068f2d4a3374cc32851d5db929efb998a2dabf0f62",
+    "publicKeyDer": "MCowBQYDK2VwAyEAuYLvT1cMW/QYEh8yUSH+gMER95qKtnFAgNMw7TUdQfA=",
+    "keyQuorum": {
+      "keyQuorumId": "kq-acme",
+      "threshold": 2,
+      "userIds": ["did:privy:alice", "did:privy:bob", "did:privy:carol"],
+      "authorizationPublicKeysDer": []
+    }
+  },
+  "ticket": {
+    "version": 1,
+    "kind": "message",
+    "walletId": "org-wallet",
+    "intentId": "intent-9",
+    "partyId": "acme::122028909034bc4ac66af5cb4c068f2d4a3374cc32851d5db929efb998a2dabf0f62",
+    "message": "Acme owns this party. Challenge 7f3c9a2e-1b4d-4e8f-9a6b-2c5d8e1f0a3b, issued 2026-11-24."
+  }
+}

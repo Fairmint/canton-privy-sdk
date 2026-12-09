@@ -597,6 +597,8 @@ describe("SimulationLedger", () => {
       holdings: 0,
       mintOffers: 0,
       transferOffers: 0,
+      burnRequests: 0,
+      preapprovals: 0,
     });
   });
 });

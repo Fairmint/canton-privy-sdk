@@ -15,6 +15,7 @@ import { managedWalletExternalId } from "../../../../src/server/managed/wallet.j
 import { parseOrganizationPartyTicket } from "../../../../src/server/organization/party.js";
 import { parseSignersTicket } from "../../../../src/server/organization/signers-intent.js";
 import { parseChangeTicket } from "../../../../src/server/organization/change.js";
+import { parseMessageTicket } from "../../../../src/server/organization/message.js";
 import {
   ORGANIZATION_TICKET_FIELDS,
   organizationTicketKind,
@@ -102,6 +103,8 @@ function decode(vector: TicketVector): CantonPrivyOrganizationTicket {
         vector.ticket,
         org as unknown as Parameters<typeof parseChangeTicket>[1],
       );
+    case "message":
+      return parseMessageTicket(vector.ticket, org);
   }
 }
 
@@ -132,6 +135,7 @@ describe("organization tickets (golden vectors)", () => {
       "change-rule-delete.json",
       "change-rule-update.json",
       "change.json",
+      "message.json",
       "party.json",
       "signers.json",
       "transaction-action.json",
@@ -157,6 +161,14 @@ describe("organization tickets (golden vectors)", () => {
         "from",
         "change",
         "recovered",
+      ],
+      message: [
+        "version",
+        "kind",
+        "walletId",
+        "intentId",
+        "partyId",
+        "message",
       ],
     });
   });
@@ -269,6 +281,12 @@ describe("organization tickets (golden vectors)", () => {
             ],
           },
         },
+        ttlMs: HOUR,
+      }),
+      "message.json": await org.propose({
+        kind: "message",
+        message:
+          "Acme owns this party. Challenge 7f3c9a2e-1b4d-4e8f-9a6b-2c5d8e1f0a3b, issued 2026-11-24.",
         ttlMs: HOUR,
       }),
       "party.json": await env.server

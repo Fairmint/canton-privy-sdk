@@ -16,6 +16,7 @@ import {
   type CantonPrivyCommandCheckInput,
   type CantonPrivyCommandPolicy,
   type CantonPrivyOrganizationTokenAction,
+  ORGANIZATION_TOKEN_ACTIONS,
 } from "../../../../src/server.js";
 
 const NOW = Date.parse("2026-11-24T12:00:00.000Z");
@@ -147,15 +148,23 @@ function transactionIntent(
 }
 
 describe("cantonPrivyOrganizationTokenActions", () => {
-  it("declares only CNTN token actions, in node-sdk's order", () => {
+  it("declares CNTN token actions and lock.release, in node-sdk's order", () => {
     const actions = cantonPrivyOrganizationTokenActions({
+      "lock.release": true,
       "preapproval.create": true,
       "mintOffer.accept": true,
     });
-    expect(actions.actions).toEqual(["mintOffer.accept", "preapproval.create"]);
+    expect(actions.actions).toEqual([
+      "mintOffer.accept",
+      "preapproval.create",
+      "lock.release",
+    ]);
     expect(Object.isFrozen(actions.actions)).toBe(true);
     expect(CNTN_TOKEN_ACTIONS).not.toContain("lock.release");
-    expect(CNTN_TOKEN_ACTIONS).toHaveLength(10);
+    expect(ORGANIZATION_TOKEN_ACTIONS).toEqual([
+      ...CNTN_TOKEN_ACTIONS,
+      "lock.release",
+    ]);
   });
 
   it("refuses an empty list, an unknown action and a rule that is neither true nor a function", () => {
@@ -170,7 +179,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
     };
     refuses({});
     refuses(null);
-    refuses({ "lock.release": true });
+    refuses({ "allocation.allocate": true });
     refuses({ "mintOffer.accept": true, acceptMintOffers: true });
     refuses({ "mintOffer.accept": false });
     refuses({ "mintOffer.accept": "true" });
@@ -189,10 +198,11 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       "preapproval.create" | "transfer" | "mintOffer.accept"
     )[] = actions.actions;
     expect(declared).toHaveLength(3);
-    const build = () => {
-      // @ts-expect-error releaseExpiredLock is not an organization action.
-      return cantonPrivyOrganizationTokenActions({ "lock.release": true });
-    };
+    const build = () =>
+      cantonPrivyOrganizationTokenActions({
+        // @ts-expect-error an allocation is not an organization action.
+        "allocation.allocate": true,
+      });
     expect(build).toThrow(CantonPrivyError);
     cantonPrivyOrganizationTokenActions({
       // @ts-expect-error a mint offer accept has no receiver.
@@ -234,7 +244,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       });
     });
 
-    it("denies an undeclared action, a rule's refusal, another party, a package preference and every message", async () => {
+    it("denies an undeclared action, a rule's refusal, another party, a package preference and another party's message", async () => {
       const denied = [
         transactionIntent(commands.acceptTransferOffer()),
         transactionIntent(commands.transfer()),
@@ -244,11 +254,37 @@ describe("cantonPrivyOrganizationTokenActions", () => {
         transactionIntent(commands.acceptMintOffer(), {
           packageIdSelectionPreference: ["pkg-1"],
         }),
-        { kind: "message", partyId: ORG, message: "hello" } as const,
+        { kind: "message", partyId: BOB, message: "hello" } as const,
       ];
       for (const intent of denied) {
         await expect(decide(intent)).resolves.toMatchObject({ allow: false });
       }
+    });
+
+    it("allows the organization's own lock release only when declared", async () => {
+      const withLocks = cantonPrivyOrganizationTokenActions({
+        "lock.release": true,
+      }).walletPolicy({
+        id: "org-policy",
+        privyPolicyIds: ["policy-1"],
+        partyHint: "acme",
+        partyId: ORG,
+      });
+      await expect(
+        withLocks.authorize(
+          transactionIntent(commands.releaseExpiredLock()),
+          {},
+        ),
+      ).resolves.toMatchObject({ allow: true });
+      await expect(
+        withLocks.authorize(
+          transactionIntent(commands.releaseExpiredLock(), { partyId: BOB }),
+          {},
+        ),
+      ).resolves.toMatchObject({ allow: false });
+      await expect(
+        decide(transactionIntent(commands.releaseExpiredLock())),
+      ).resolves.toMatchObject({ allow: false });
     });
 
     it("never allows a V2 answer under a V1 action, as the command policy refuses it", async () => {
@@ -427,6 +463,22 @@ describe("cantonPrivyOrganizationTokenActions", () => {
             : {}),
         })
       ).allow;
+
+    it("allows the organization's lock release only when declared", async () => {
+      const command = commands.releaseExpiredLock();
+      const declared = cantonPrivyOrganizationTokenActions({
+        "lock.release": true,
+      }).commandPolicy({ now: () => NOW });
+      await expect(
+        judge(declared, { organization: true, command }),
+      ).resolves.toBe(true);
+      await expect(
+        judge(actions.commandPolicy({ now: () => NOW }), {
+          organization: true,
+          command,
+        }),
+      ).resolves.toBe(false);
+    });
 
     it("allows each declared action its rule allows, for the caller's own party", async () => {
       const ledger = emptyLedger();

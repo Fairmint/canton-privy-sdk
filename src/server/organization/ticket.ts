@@ -14,11 +14,14 @@ import { ORGANIZATION_MAX_TTL_MS } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
 import { validateRequiredString } from "../ledger-shared.js";
-import { CNTN_TOKEN_ACTIONS } from "../../core/token-actions.js";
 import type { CantonPrivyOrganizationChangeTicket } from "./change.js";
+import type { CantonPrivyOrganizationMessageTicket } from "./message.js";
 import type { CantonPrivyOrganizationPartyTicket } from "./party.js";
 import type { CantonPrivyOrganizationSignersTicket } from "./signers.js";
-import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
+import {
+  ORGANIZATION_TOKEN_ACTIONS,
+  type CantonPrivyOrganizationTokenAction,
+} from "./token-actions.js";
 import type { CantonPrivyOrganizationDraft } from "./transaction.js";
 import type { OrganizationContext } from "./wallet.js";
 
@@ -44,15 +47,16 @@ export interface CantonPrivyOrganizationTransactionTicket {
 
 /**
  * What `server.organization(spec).propose()` returns, to store next to the proposal: one `kind` per proposal (a
- * transaction, the organization's party, a change of its signers, or a change of its wallet's owner, additional
- * signers or policies), `version: 1`. Plain JSON: store it as
+ * transaction, the organization's party, a change of its signers, a change of its wallet's owner, additional
+ * signers or policies, or a message), `version: 1`. Plain JSON: store it as
  * `JSON.stringify(ticket)` and pass `JSON.parse` of it back. It holds no secret.
  */
 export type CantonPrivyOrganizationTicket =
   | CantonPrivyOrganizationTransactionTicket
   | CantonPrivyOrganizationPartyTicket
   | CantonPrivyOrganizationSignersTicket
-  | CantonPrivyOrganizationChangeTicket;
+  | CantonPrivyOrganizationChangeTicket
+  | CantonPrivyOrganizationMessageTicket;
 
 /** The fields of each ticket kind, in the order the SDK writes them. */
 export const ORGANIZATION_TICKET_FIELDS = Object.freeze({
@@ -82,6 +86,14 @@ export const ORGANIZATION_TICKET_FIELDS = Object.freeze({
     "change",
     "recovered",
   ]),
+  message: Object.freeze([
+    "version",
+    "kind",
+    "walletId",
+    "intentId",
+    "partyId",
+    "message",
+  ]),
 } as const);
 
 /**
@@ -98,23 +110,24 @@ export function organizationTicketKind(
     (kind !== "transaction" &&
       kind !== "party" &&
       kind !== "signers" &&
-      kind !== "change")
+      kind !== "change" &&
+      kind !== "message")
   ) {
     throw invalidOrganizationRecord(
-      "The organization ticket is invalid: it must be a version 1 ticket of kind transaction, party, signers or change.",
+      "The organization ticket is invalid: it must be a version 1 ticket of kind transaction, party, signers, change or message.",
     );
   }
   return kind;
 }
 
-/** The ticket's action, when it names one: a CNTN action, or `INVALID_SIGNING_REQUEST`. */
+/** The ticket's action, when it names one: an organization action, or `INVALID_SIGNING_REQUEST`. */
 function readTicketAction(
   value: unknown,
 ): CantonPrivyOrganizationTokenAction | undefined {
   if (value === undefined) return undefined;
   if (
     typeof value !== "string" ||
-    !(CNTN_TOKEN_ACTIONS as readonly string[]).includes(value)
+    !(ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(value)
   ) {
     throw invalidOrganizationRecord(
       "The organization ticket's action is invalid.",

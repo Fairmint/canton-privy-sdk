@@ -1,16 +1,19 @@
 /**
  * The server half of the organization approvals example: one organization (a Privy `canton` wallet owned by a key
  * quorum of its members) whose members propose CNTN token actions, approve them by signature in their own browser,
- * and see them execute without refreshing (a Privy webhook route and a sweep cron). The browser page lives next to it.
+ * and see them execute without refreshing (a Privy webhook route and a sweep cron). Members can also sign an ownership
+ * proof as the organization's party (a message proposal). The browser page lives next to it.
  *
  * Routes, under `/api/organization` (every one but the webhook needs the member's Privy access token and identity
  * token):
  *
  *   POST /proposals                         { action, submission }  propose a token action (client-built command)
+ *   POST /proposals                         { message }             propose signing an ownership proof's text
  *   GET  /proposals/:id                                             its status (and executes it once approved)
  *   GET  /proposals/:id/approval-request                            the exact request the member's browser signs
  *   GET  /proposals/:id/review                                      { ticket, walletId, partyId, approvalRequest }
- *   POST /proposals/:id/approve             { signature, timestamp } the caller's own approval, by signature
+ *   POST /proposals/:id/approve             { signature, timestamp } the caller's own approval, by signature (a
+ *                                                                   message: no body, the caller's access token)
  *   POST /proposals/:id/reject                                      reject it at Privy; it never executes
  *   GET  /intents/mine                                              the proposals waiting for this member
  *   POST /privy/webhook                                             Privy's intent.* and wallet.* deliveries (no base)
@@ -61,9 +64,13 @@ function env(name: string): string {
   return value;
 }
 
-/** Who calls: a signed-in member (canonical Privy user ID), or the app's own job (webhook route and sweep). */
+/**
+ * Who calls: a signed-in member (canonical Privy user ID, and their verified access token, which approves a message),
+ * or the app's own job (webhook route and sweep).
+ */
 interface Caller {
   readonly userId: string;
+  readonly accessToken?: string;
 }
 const JOB: Caller = { userId: "app:job" };
 
@@ -114,12 +121,9 @@ const server = await createCantonPrivyServer<Caller>({
         : null,
     commands: actions.commandPolicy(),
     organization: {
-      // Deny by default. Members propose, approve and reject; the job only resumes (execute, close and resume). The
-      // app's signer policy judges a signers change: a single signer (one member, or a threshold every member must
-      // meet) is refused, since losing that login loses the wallet, its party and its holdings. This example changes
-      // no wallet owner or policy (kind "change").
+      // Deny by default. Members propose, approve and reject anything (transactions, signers, changes, messages);
+      // the job only resumes (execute, close and resume). What the organization does is its members' decision.
       actor: (input) => {
-        if (input.kind === "change") return false;
         if (input.caller.userId === JOB.userId) {
           return ["execute", "close", "resume"].includes(input.action);
         }
@@ -131,11 +135,7 @@ const server = await createCantonPrivyServer<Caller>({
         ) {
           return false;
         }
-        return (
-          input.kind !== "signers" ||
-          input.to.userIds.length + input.to.publicKeysDer.length >
-            input.to.threshold
-        );
+        return true;
       },
     },
   },
@@ -166,7 +166,9 @@ const loadTicket = (intentId: string) =>
   tickets.get(byIntent.get(intentId) ?? "") ?? null;
 
 /** The route's body: the app's action (its `executeBefore` as an ISO string) and the client-built command. */
-interface ProposeBody {
+type ProposeBody = ProposeActionBody | { readonly message: string };
+
+interface ProposeActionBody {
   readonly action: Omit<CantonTokenActionRequest, "executeBefore"> & {
     readonly executeBefore?: string;
   };
@@ -185,15 +187,24 @@ async function route(request: Request, caller: Caller): Promise<Response> {
   const members = org(caller);
   if (request.method === "POST" && head === "proposals" && id === undefined) {
     const body = (await request.json()) as ProposeBody;
-    const { executeBefore, ...rest } = body.action;
-    const ticket = await members.propose({
-      kind: "transaction",
-      action: {
-        ...rest,
-        ...(executeBefore ? { executeBefore: new Date(executeBefore) } : {}),
-      } as CantonTokenActionRequest,
-      submission: body.submission,
-    });
+    let ticket: CantonPrivyOrganizationTicket;
+    if ("message" in body) {
+      // The members read this text in the app (Privy's dashboard shows only hex); `status` returns the signature.
+      ticket = await members.propose({
+        kind: "message",
+        message: body.message,
+      });
+    } else {
+      const { executeBefore, ...rest } = body.action;
+      ticket = await members.propose({
+        kind: "transaction",
+        action: {
+          ...rest,
+          ...(executeBefore ? { executeBefore: new Date(executeBefore) } : {}),
+        } as CantonTokenActionRequest,
+        submission: body.submission,
+      });
+    }
     const proposalId = crypto.randomUUID();
     tickets.set(proposalId, ticket);
     byIntent.set(ticket.intentId, proposalId);
@@ -217,6 +228,29 @@ async function route(request: Request, caller: Caller): Promise<Response> {
     !isMember(caller.userId)
   ) {
     return new Response(null, { status: 403 });
+  }
+  // A message is read from its ticket and approved with the member's token: there is no approval request to sign.
+  if (ticket.kind === "message") {
+    if (request.method === "GET" && verb === "review") {
+      return Response.json({
+        ticket,
+        walletId: ticket.walletId,
+        partyId: organization.partyId,
+      });
+    }
+    if (request.method === "POST" && verb === "approve") {
+      // Optional `{ "mfaToken": "..." }`: a member whose Privy account requires MFA sends the token from completing it.
+      const { mfaToken } = (await request.json().catch(() => ({}))) as {
+        readonly mfaToken?: string;
+      };
+      return Response.json(
+        await members.approve(ticket, {
+          userId: caller.userId,
+          jwt: caller.accessToken ?? "",
+          ...(mfaToken ? { mfaToken } : {}),
+        }),
+      );
+    }
   }
   if (request.method === "GET" && verb === "approval-request") {
     return Response.json(await members.approvalRequest(ticket));
@@ -328,9 +362,19 @@ export async function handle(request: Request): Promise<Response> {
     await answer(async () => {
       const verified = await authenticate(request);
       if (verified === null) return new Response(null, { status: 401 });
-      return route(request, { userId: verified.subject });
+      const accessToken = bearerToken(request);
+      return route(request, {
+        userId: verified.subject,
+        ...(accessToken ? { accessToken } : {}),
+      });
     }),
   );
+}
+
+/** `Authorization: Bearer <token>` as `verifyPrivyRequest` reads it: case-insensitive, spaces tolerated. */
+function bearerToken(request: Request): string | undefined {
+  const header = request.headers.get("authorization");
+  return header ? /^Bearer +(\S+)$/iu.exec(header.trim())?.[1] : undefined;
 }
 
 /** Runs one route; a failure is answered with its safe fields only. */

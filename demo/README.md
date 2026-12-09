@@ -136,7 +136,7 @@ Lines are code lines (no comments or blank lines) in the path's files, as COMPAR
 | Running in the browser            | Yes: reads and writes go through the CIP-0103 provider                                       | No: `SDK.create` takes a CIP-0103 provider, but first reads `/v2/authenticated-user`, which a dApp provider does not serve; so reads and builds need an app server                     |                   |
 | Errors                            | `WalletSubmitError { outcome, code }`                                                        | The provider's raw CIP-0103 error (`code` only)                                                                                                                                        |                   |
 | Test seams                        | `registry.fetch`, and the ownership client's `fetch`                                         | `ledgerProvider` for the ledger; the registry client uses the global `fetch` (the playground wraps it, `server/simulatedNetwork.ts`)                                                   |                   |
-| Preapproval create                | `createTransferPreapproval` (tested only; the simulated participant does not run it)         | No call                                                                                                                                                                                |                   |
+| Preapproval create                | `createTransferPreapproval` (tested only)                                                    | No call                                                                                                                                                                                |                   |
 
 Notes from the tests (`integrations/**/*.test.ts`, every shared check runs once per path, each path
 through its own HTTP routes on the local server's API):
@@ -152,7 +152,25 @@ through its own HTTP routes on the local server's API):
 - DA's cached ACS reader follows `/v2/updates`, which the simulated participant does not serve; the
   wallet-sdk path reads mint offers with the uncached `acsReader.raw`, as DA's token namespace does.
 - The CNTN organization mint accept (`server/organization/`) builds its command by hand and uses
-  neither SDK.
+  neither SDK. The other organization examples below build theirs with node-sdk's `wallet.prepare`.
+
+## Organization examples
+
+Each runs on the simulated participant and in-memory Privy, prints what happened, and has a test in
+`integrations/node-sdk/` or `server/organization/`:
+
+| Command                       | What it shows                                                                                                                                                                             |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run org:one-signer`      | One member approves alone, then a backup signer is added on the same party (discouraged; shows why).                                                                                      |
+| `npm run org:m-of-n`          | 2 of 3 members approve; a member is replaced on the same party, then a CNTN mint offer is accepted.                                                                                       |
+| `npm run org:state`           | A read-only provider (`ledgerApi` only, as the organization's party) under node-sdk's `createWallet`: balance, incoming and outgoing offers, mint offers. Writes are refused.             |
+| `npm run org:token-actions`   | Every CNTN action an app may need (mint accept and reject, transfer reject and withdraw, preapproval create and remove), each built by `wallet.prepare`, proposed, approved and executed. |
+| `npm run org:send-burn`       | A send and a burn under `organization(spec).deadline()`, and a deadline too short to settle refused.                                                                                      |
+| `npm run org:signers`         | Changing 2 of 3 signers to 3 of 4: the pending proposal is superseded and re-proposed to the new signers, and the party stays the same.                                                   |
+| `npm run org:ownership-proof` | A message proposal proves the organization owns its party; node-sdk's `verifyWalletOwnership` checks it.                                                                                  |
+
+The playground adds no rule of its own (`server/organization/organizationApp.ts`): members propose and approve, and
+what the organization sends, to whom, and what it signs is theirs to decide.
 
 ## Real participants
 

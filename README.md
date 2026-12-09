@@ -332,17 +332,22 @@ approval that could meet it must be a token or the app's key, which the SDK bind
 final signature is refused before Privy is asked (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`).
 
 - `policy.organization.actor` decides, deny by default, who may `propose`, `approve`, `reject`, change the signers
-  (`propose({ kind: "signers", to })`) or change the wallet and its policies (`propose({ kind: "change", change })`).
+  (`propose({ kind: "signers", to })`), change the wallet and its policies (`propose({ kind: "change", change })`) or
+  sign a message (`propose({ kind: "message", message })`).
   It receives canonical user IDs (no `did:privy:`): compare yours with `canonicalPrivyUserId` (root entry). A hook that
   does not branch on `kind` also allows signers and wallet changes.
 - A raw `propose({ kind: "transaction", submission })` takes 1 to 8 commands of your own templates (one transaction);
   a token action is exactly one command, checked to be that action for the organization's party
   (`SUBMISSION_MISMATCH`). `buildCntnRegistryCommand` (root entry, no I/O) builds every CNTN action from the registry's
-  choice context, for clients with no Utility Registry builder.
+  choice context, for clients with no Utility Registry builder. The default actions are the CNTN ones and `lock.release`
+  (reclaiming the organization's own expired Canton Coin lock).
+- A message (any text of 64 to 8,192 bytes) is signed once the members approve it
+  with their tokens, and `status` returns the signature for node-sdk's ownership verification:
+  [Messages](docs/organizations.md#messages).
 - Wire a webhook route (`verifyPrivyWebhook` from `/privy-node`, then `org.resumeByIntent`) and a sweep over
   `org.listIntents` (Privy sends no event when an intent expires). Both are idempotent: a proposal executes once.
 
-Party and signers proposals live at most 72 hours (Privy's intent cap), transactions at most 24 hours. Setup, quorums,
+Party, signers and message proposals live at most 72 hours (Privy's intent cap), transactions at most 24 hours. Setup, quorums,
 webhooks and recovery: [docs/organizations.md](docs/organizations.md); the Privy dashboard and keys:
 [docs/privy-setup.md](docs/privy-setup.md). Member page and backend: [example](examples/organization-approvals).
 

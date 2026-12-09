@@ -27,22 +27,17 @@ import {
 import type { ProviderContext, ProviderTurn } from "./core.js";
 import { afterSubmitError, beforeSubmitError, signingError } from "./errors.js";
 import {
+  MAX_MESSAGE_BYTES,
+  MIN_MESSAGE_BYTES,
+  messageTextBytes,
+} from "../internal/message-text.js";
+import {
   abortedBeforeDispatch,
   randomId,
   signVerified,
   throwIfAborted,
   withoutBindingToken,
 } from "./seam.js";
-
-/** C0 controls other than tab and newline, DEL and C1 controls. A topology multi-hash starts with 0x12. */
-const MESSAGE_CONTROL_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/u;
-
-/** A UTF-16 surrogate not part of a pair (a `u` regex matches a pair as one code point, which is not `Cs`). */
-const LONE_SURROGATE_PATTERN = /\p{Cs}/u;
-
-const MIN_MESSAGE_BYTES = 64;
-
-const MAX_MESSAGE_BYTES = 8_192;
 
 const PREPARE_EXECUTE_KEYS = [
   "commands",
@@ -438,18 +433,14 @@ export async function signMessage<TContext>(
   }
   const message = params["message"];
   // A lone surrogate is encoded as U+FFFD, so the text shown would not be the bytes signed: such a message is refused.
-  if (LONE_SURROGATE_PATTERN.test(message)) {
+  const bytes = messageTextBytes(message);
+  if (bytes === "surrogate") {
     throw fail(
       CODES.invalidParams,
       "Only well-formed text messages are signed (no lone UTF-16 surrogates).",
     );
   }
-  const bytes = new TextEncoder().encode(message);
-  if (
-    bytes.length < MIN_MESSAGE_BYTES ||
-    bytes.length > MAX_MESSAGE_BYTES ||
-    MESSAGE_CONTROL_PATTERN.test(message)
-  ) {
+  if (bytes === "text") {
     throw fail(
       CODES.invalidParams,
       `Only text messages of ${String(MIN_MESSAGE_BYTES)}-${String(MAX_MESSAGE_BYTES)} bytes without control characters are signed.`,

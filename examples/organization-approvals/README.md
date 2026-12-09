@@ -1,8 +1,8 @@
 # Organization approvals: the backend
 
 One organization (a Privy `canton` wallet owned by a key quorum of its members) whose members propose CNTN token
-actions, approve them by signature in their own browser, and see them execute. `server.ts` is the backend; the member's
-page is in [`browser/`](browser/README.md).
+actions, approve them by signature in their own browser, and see them execute. Members can also sign an ownership
+proof as the organization's party. `server.ts` is the backend; the member's page is in [`browser/`](browser/README.md).
 
 Every store here is in memory for brevity. A real app keeps tickets and the replay store in its database, shared by
 every instance.
@@ -13,16 +13,17 @@ The member routes are served under `/api/organization` and need the member's Pri
 (`authorization: Bearer <token>`) and identity token (`privy-id-token`); `verifyPrivyRequest` reads both, and the
 approver is always that verified member, never a user ID from the request body.
 
-| Route                                                  | What it does                                                                 |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| `POST /api/organization/proposals`                     | `{ action, submission }`: proposes a token action, `201 { proposalId }`      |
-| `GET /api/organization/proposals/:id`                  | its status (and executes it once approved)                                   |
-| `GET /api/organization/proposals/:id/approval-request` | the exact request the member's browser signs (members only)                  |
-| `GET /api/organization/proposals/:id/review`           | `{ ticket, walletId, partyId, approvalRequest }` for the page (members only) |
-| `POST /api/organization/proposals/:id/approve`         | `{ signature, timestamp }`: the caller's own approval                        |
-| `POST /api/organization/proposals/:id/reject`          | rejects it at Privy; it never executes                                       |
-| `GET /api/organization/intents/mine`                   | the proposals waiting for this member                                        |
-| `POST /privy/webhook`                                  | Privy's `intent.*` and `wallet.*` deliveries (no token)                      |
+| Route                                                  | What it does                                                                                                |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `POST /api/organization/proposals`                     | `{ action, submission }`: proposes a token action, `201 { proposalId }`                                     |
+| `POST /api/organization/proposals`                     | `{ message }`: proposes signing an ownership proof, `201 { proposalId }`                                    |
+| `GET /api/organization/proposals/:id`                  | its status (and executes it once approved)                                                                  |
+| `GET /api/organization/proposals/:id/approval-request` | the exact request the member's browser signs (members only)                                                 |
+| `GET /api/organization/proposals/:id/review`           | `{ ticket, walletId, partyId, approvalRequest }` for the page (members only)                                |
+| `POST /api/organization/proposals/:id/approve`         | `{ signature, timestamp }`; for a message, no body or `{ mfaToken? }` (the member's MFA token, if required) |
+| `POST /api/organization/proposals/:id/reject`          | rejects it at Privy; it never executes                                                                      |
+| `GET /api/organization/intents/mine`                   | the proposals waiting for this member                                                                       |
+| `POST /privy/webhook`                                  | Privy's `intent.*` and `wallet.*` deliveries (no token)                                                     |
 
 A timer runs `sweep()` every five minutes, as a cron would. The member's page runs on another origin, so the server
 answers the browser's CORS preflight for `PAGE_ORIGIN` only, before authentication.
@@ -58,3 +59,17 @@ answers the browser's CORS preflight for `PAGE_ORIGIN` only, before authenticati
    ```
 
 4. Open the member page with that id: see [`browser/README.md`](browser/README.md).
+
+5. Sign an ownership proof as the organization: build the text with node-sdk's `buildWalletOwnershipMessage` (domain
+   `PAGE_ORIGIN`'s host, this organization's party, a nonce and a window as long as the approval takes), propose it, and have members approve it with their own access token. `GET`
+   the proposal returns `{ state: "executed", kind: "message", signature }` once the threshold is met; verify it with
+   node-sdk's `verifyWalletOwnership`
+   ([organizations](../../docs/organizations.md#messages)):
+
+   ```sh
+   curl -sS -X POST http://localhost:8787/api/organization/proposals \
+     -H "authorization: Bearer $ACCESS_TOKEN" -H "privy-id-token: $IDENTITY_TOKEN" \
+     -H 'content-type: application/json' -d "$(jq -n --arg message "$PROOF_TEXT" '{ message: $message }')"
+   curl -sS -X POST http://localhost:8787/api/organization/proposals/$PROPOSAL_ID/approve \
+     -H "authorization: Bearer $ACCESS_TOKEN" -H "privy-id-token: $IDENTITY_TOKEN"
+   ```

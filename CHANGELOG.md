@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## 0.4.0
+
+### Added: organization messages
+
+- **`server.organization(spec).propose({ kind: "message", message, ttlMs? })`** asks the signers to sign text as the
+  organization's party (an ownership proof, for example). Once they approve, `status`, `approve` and `resumeByIntent`
+  return `{ state: "executed", kind: "message", partyId, message, signature }`, Ed25519 over the UTF-8 bytes, base64,
+  only after it verifies against the wallet's key and the current signers approved it. The text follows the provider's
+  `signMessage` rule (64 to 8,192 bytes, no control characters), so a message can never be a transaction or topology
+  hash. New ticket kind `message` (`CantonPrivyOrganizationMessageTicket`) and actor input
+  `CantonPrivyOrganizationMessageActorInput` (`kind: "message"`, asked for `propose`, `approve`, `reject` and
+  `resume`). `cantonPrivyOrganizationTokenActions(...).walletPolicy` allows any such message for the organization's
+  party: what it signs is the organization's decision. Members approve a message with their access token or the app's
+  key; a relayed signature approval and `approvalRequest` are refused for it. TTL defaults to and is at most 72 hours.
+- **Upgrading:** an actor hook that does not branch on `kind` now also allows message proposals, and the token actions'
+  wallet policy, which denied every message, now allows the organization party's messages.
+
+### Added: organizations may take `lock.release`
+
+- **An organization may take `lock.release`**, the release of its own expired Canton Coin lock
+  (`LockedAmulet_OwnerExpireLockV2`, what node-sdk's `reclaimLockedTokens` submits), like any other action. The
+  organization default is now `ORGANIZATION_TOKEN_ACTIONS` (`/server`: the CNTN actions and `lock.release`, the
+  backend's own default list), and `CantonTokenActionRequest` gains `{ type: "lock.release", contractId }`.
+  Allocations stay refused. **Upgrading:** `CantonPrivyOrganizationTokenAction` now includes `"lock.release"`; an
+  exhaustive `switch` over it needs a case.
+
 ## 0.3.0
 
 ### Changed: app describers apply to any command and take precedence; package ids are 64 hex characters

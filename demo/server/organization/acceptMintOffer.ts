@@ -2,7 +2,7 @@
  * An organization accepting a CNTN mint offer: the app builds the accept command (any Ledger API client's builder
  * would do; here the command a token wallet sends, with the simulated registry's empty choice context) and proposes it
  * as its token action, which prepares it and opens its Privy intent. The members then approve it like any proposal.
- * The server's command policy and the wallet's policy (`ORG_ACTIONS`) check it is exactly a declared action for the
+ * The server's command policy and the wallet's policy (`app.actions`) check it is exactly a declared action for the
  * organization's own party.
  */
 import type { Cip103Command } from "@fairmint/canton-privy-sdk";

@@ -84,7 +84,7 @@ H3 merged into the H4 docs on the H3 branch (merge of `main` into PR 112). Done 
       excluded from `examples:typecheck`). The page reads `GET /proposals/:id/review` of `../server.ts` and sends both
       Privy tokens.
 - [x] Docs `privy-setup.md`, `organizations.md`, `recovery.md` exist; their TypeScript blocks typecheck (one skip:
-      canton-node-sdk's unreleased `wallet.prepare`).
+      canton-node-sdk's `wallet.prepare`, not a dependency here).
 - [x] Examples `wallet-sdk-server-wallet/` and `organization-approvals/server.ts` exist.
 - [x] `docs:typecheck` is blocking in CI.
 - [ ] The member's browser reads the Privy `intent` from Privy with its own access token (`GET /v1/intents/<id>`;
@@ -131,7 +131,8 @@ All exist since the H3 merge (`docs/privy-setup.md`, `docs/organizations.md`, `d
 
 ### Blocks skipped by `npm run docs:typecheck`
 
-None in the README since the H3 merge; `docs/organizations.md` skips one block (canton-node-sdk's `wallet.prepare`).
+None in the README since the H3 merge; `docs/organizations.md` skips one block (canton-node-sdk's `wallet.prepare`, not a
+dependency here).
 
 ### Names the README uses that are not verified
 

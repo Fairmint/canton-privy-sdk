@@ -516,12 +516,20 @@ describe("an action proposal that is not exactly the declared action", () => {
       code: "POLICY_DENIED",
       safeContext: { action: "mintOffer.accept" },
     });
+    // An action left out of the declared list.
+    await expect(
+      orgFor(env, ALICE, CNTN_TOKEN_ACTIONS).propose({
+        kind: "transaction",
+        action: { type: "lock.release", contractId: cid("a7") },
+        submission: { commands: [ownerExpireLock(cid("a7"))] },
+      }),
+    ).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      safeContext: { action: "lock.release" },
+    });
     for (const action of [
-      {
-        type: "lock.release",
-        contractId:
-          "00aa00000000000000000000000000000000000000000000000000000000000000",
-      },
+      { type: "allocation.allocate" },
+      { type: "lock.release", contractId: cid("a7"), amount: "1" },
       { type: "mintOffer.accept", contractId: "not-hex" },
       {
         type: "mintOffer.accept",
@@ -830,6 +838,89 @@ describe("the declared list at execute", () => {
       state: "rejected",
       code: "USER_REJECTED",
     });
+  });
+});
+
+/** node-sdk's `ownerExpireLockCommand`: the owner releases its own expired Canton Coin lock. */
+function ownerExpireLock(lockedAmuletCid: string): Cip103Command {
+  return {
+    ExerciseCommand: {
+      templateId: "#splice-amulet:Splice.Amulet:LockedAmulet",
+      contractId: lockedAmuletCid,
+      choice: "LockedAmulet_OwnerExpireLockV2",
+      choiceArgument: {},
+    },
+  };
+}
+
+describe("lock.release", () => {
+  it("proposes the organization's own lock release by default, and it executes once approved", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = (await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      action: { type: "lock.release", contractId: cid("a7") },
+      submission: { commands: [ownerExpireLock(cid("a7"))] },
+    })) as CantonPrivyOrganizationTransactionTicket;
+    expect(ticket).toMatchObject({
+      kind: "transaction",
+      action: "lock.release",
+    });
+    await orgFor(env, ALICE).approve(ticket, {
+      userId: ALICE,
+      jwt: JWTS[ALICE] as string,
+    });
+    // Removing it from the list since fails the proposal still pending.
+    await expect(
+      orgFor(env, CAROL, CNTN_TOKEN_ACTIONS).approve(ticket, {
+        userId: CAROL,
+        jwt: JWTS[CAROL] as string,
+      }),
+    ).rejects.toMatchObject({ code: "POLICY_DENIED" });
+    await expect(
+      orgFor(env, CAROL).approve(ticket, {
+        userId: CAROL,
+        jwt: JWTS[CAROL] as string,
+      }),
+    ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses another locked holding, another choice, or the command as a raw submission", async () => {
+    const env = await setup();
+    const org = orgFor(env, ALICE);
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: { type: "lock.release", contractId: cid("a8") },
+        submission: { commands: [ownerExpireLock(cid("a7"))] },
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    const unlock = ownerExpireLock(cid("a7")) as {
+      ExerciseCommand: Record<string, unknown>;
+    };
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: { type: "lock.release", contractId: cid("a7") },
+        submission: {
+          commands: [
+            {
+              ExerciseCommand: {
+                ...unlock.ExerciseCommand,
+                choice: "LockedAmulet_UnlockV2",
+              },
+            } as unknown as Cip103Command,
+          ],
+        },
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    await expect(
+      org.propose({
+        kind: "transaction",
+        submission: { commands: [ownerExpireLock(cid("a7"))] },
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    expectNothingAsked(env);
   });
 });
 

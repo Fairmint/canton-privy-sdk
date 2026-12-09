@@ -66,7 +66,7 @@ export function buildCntnRegistryCommand(
 /**
  * What an organization's token action means, as the app proposes it with its client-built submission (frozen
  * "Organization action proposal"): no template IDs, only what the SDK checks the one command against. `contractId`
- * names the offer, burn request or preapproval acted on. A transfer's or burn's `executeBefore`, when given, must be
+ * names the offer, burn request, preapproval or locked holding acted on. A transfer's or burn's `executeBefore`, when given, must be
  * the one the submission was built with (`server.organization(spec).deadline()` gives it, and
  * `buildCntnRegistryCommand` builds with it); left out, the command's own
  * is used, and it must still leave `CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS` (60 minutes) after the approval window.
@@ -108,4 +108,6 @@ export type CantonTokenActionRequest =
       /** Empty: every instrument of the admin. */
       readonly instrumentIds: readonly string[];
     }
-  | { readonly type: "preapproval.remove"; readonly contractId: string };
+  | { readonly type: "preapproval.remove"; readonly contractId: string }
+  /** The release of the organization's own expired Canton Coin lock. */
+  | { readonly type: "lock.release"; readonly contractId: string };
