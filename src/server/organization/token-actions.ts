@@ -34,10 +34,9 @@ import type {
 } from "../managed/types.js";
 
 /**
- * Every token action an organization may declare: the CNTN actions ({@link CNTN_TOKEN_ACTIONS}, the default) and
- * `lock.release`, the owner's release of its own expired Canton Coin lock. `lock.release` is opt-in: it is never in a
- * default list, so an organization proposes it only when the app names it. Allocations stay refused (they lock the
- * organization's holdings for a settlement it does not control).
+ * Every token action an organization may take, and its default: the CNTN actions ({@link CNTN_TOKEN_ACTIONS}) and
+ * `lock.release`, the owner's release of its own expired Canton Coin lock (the backend's default list). Allocations
+ * stay refused (they lock the organization's holdings for a settlement it does not control).
  */
 export const ORGANIZATION_TOKEN_ACTIONS = Object.freeze([
   ...CNTN_TOKEN_ACTIONS,
@@ -63,16 +62,6 @@ export type CantonPrivyOrganizationTokenActionRule<
       readonly command: CantonTokenCommandOf<A>;
     }) => boolean | Promise<boolean>);
 
-/**
- * Which messages an organization may sign, by its wallet's policy: deny by default, only exactly `true`, returned or
- * resolved, allows; anything else or a throw denies.
- */
-export type CantonPrivyOrganizationMessageRule = (input: {
-  /** The organization's party, which signs. */
-  readonly partyId: string;
-  readonly message: string;
-}) => boolean | Promise<boolean>;
-
 /** {@link cantonPrivyOrganizationTokenActions}'s answer: the declared list, and the two policies built from it. */
 export interface CantonPrivyOrganizationTokenActions<
   A extends CantonPrivyOrganizationTokenAction,
@@ -82,8 +71,8 @@ export interface CantonPrivyOrganizationTokenActions<
   /**
    * The organization wallet's `policy`. It allows a party topology only for exactly `partyHint` (and `partyId`, when
    * known); a transaction only for `partyId` (never while it is null), with no package preference, when it is one of
-   * the declared actions and its rule allows it. A message only for `partyId` when `messages` allows it (every message
-   * is denied without it). Each allow has a fresh `decisionId`.
+   * the declared actions and its rule allows it; a message only for `partyId` (any text the SDK signs as a message). Each
+   * allow has a fresh `decisionId`.
    */
   walletPolicy(input: {
     readonly id: string;
@@ -92,12 +81,6 @@ export interface CantonPrivyOrganizationTokenActions<
     readonly partyHint: string;
     /** The organization's party, or null before it was allocated (every transaction and message is then denied). */
     readonly partyId: string | null;
-    /**
-     * Which messages the organization may sign (`propose({ kind: "message" })`), already checked as signable text. Deny
-     * by default: without it every message is denied, and only exactly `true` allows. The app's message policy goes
-     * here, for example only its own ownership challenges.
-     */
-    readonly messages?: CantonPrivyOrganizationMessageRule;
   }): PrivyServerWalletPolicy;
   /**
    * The server's `policy.commands`: for an organization operation (`account.organization: true` in the policy's
@@ -138,7 +121,7 @@ export type CantonPrivyOrganizationTokenActionsOptions<
 /**
  * Declares the token actions an organization wallet may take, each `true` or a rule (see
  * {@link CantonPrivyOrganizationTokenActionRule}), and builds the wallet's policy and the backend's command policy from that
- * one list: the CNTN actions and, when named, `lock.release` ({@link ORGANIZATION_TOKEN_ACTIONS}). An empty list, an
+ * one list: any of {@link ORGANIZATION_TOKEN_ACTIONS}. An empty list, an
  * unknown action (an allocation included) or a rule that is neither `true` nor a function throws
  * `INVALID_SIGNING_REQUEST`.
  *
@@ -227,16 +210,10 @@ export function cantonPrivyOrganizationTokenActions<
           (typeof input.partyId !== "string" || input.partyId.length === 0))
       ) {
         throw invalid(
-          "walletPolicy takes { id, privyPolicyIds, partyHint, partyId (or null), messages? }.",
+          "walletPolicy takes { id, privyPolicyIds, partyHint, partyId (or null) }.",
         );
       }
-      if (
-        input.messages !== undefined &&
-        typeof input.messages !== "function"
-      ) {
-        throw invalid("walletPolicy's messages must be a function.");
-      }
-      const { partyHint, partyId, messages } = input;
+      const { partyHint, partyId } = input;
       const allow = () =>
         Object.freeze({
           allow: true as const,
@@ -255,21 +232,9 @@ export function cantonPrivyOrganizationTokenActions<
               : deny("Not this organization's party.");
           }
           if (intent.kind === "message") {
-            if (
-              messages === undefined ||
-              partyId === null ||
-              intent.partyId !== partyId
-            ) {
-              return deny("An organization signs no such message.");
-            }
-            try {
-              return (await messages({ partyId, message: intent.message })) ===
-                true
-                ? allow()
-                : deny("Not one of the organization's allowed messages.");
-            } catch {
-              return deny("Not one of the organization's allowed messages.");
-            }
+            return partyId !== null && intent.partyId === partyId
+              ? allow()
+              : deny("Not this organization's party.");
           }
           if (intent.kind !== "transaction") {
             return deny("An organization signs no such request.");

@@ -76,8 +76,8 @@ stays V1 only.
 
 - The backend default (`tokenStandardPolicy()`, used when `policy.commands` is left out) is `DEFAULT_TOKEN_ACTIONS`:
   `tokenStandardPack` + `cntnRegistryPack` + `amuletPack`, in that order (a test asserts it).
-- The organization default is `CNTN_TOKEN_ACTIONS`: `tokenStandardPack` + `cntnRegistryPack`. An organization may add
-  `lock.release` explicitly (`ORGANIZATION_TOKEN_ACTIONS`); allocations are never organization actions.
+- The organization default is `ORGANIZATION_TOKEN_ACTIONS`: `tokenStandardPack` + `cntnRegistryPack` + `amuletPack`,
+  the backend's default list; allocations are never organization actions.
 - `tokenStandardPolicy({ actions, packs })` chooses the allowed actions: `actions` alone or `packs` alone is the
   whole list (`packs: [tokenStandardPack]` means transfers only), both together are their union, and neither is
   `DEFAULT_TOKEN_ACTIONS`. Only the SDK's own pack

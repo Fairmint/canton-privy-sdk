@@ -69,7 +69,6 @@ export async function runOrganizationState(
       },
     });
     await executeTransaction(app, org, accept, [ALICE, BOB]);
-    app.saveRecipient(org, SIM_ALICE);
     const { executeBefore, ttlMs } = app
       .organization(org, ALICE)
       .deadline({ type: "transfer" });

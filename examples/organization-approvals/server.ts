@@ -57,8 +57,6 @@ import { PrivyClient } from "@privy-io/node";
 const BASE = "/api/organization";
 /** The member page's origin: the only one CORS lets call the routes from a browser. */
 const PAGE_ORIGIN = process.env["PAGE_ORIGIN"] ?? "http://localhost:5173";
-/** The host ownership proofs are made to (node-sdk's challenge `domain`): the only one the wallet signs proofs for. */
-const OWNERSHIP_DOMAIN = new URL(PAGE_ORIGIN).host;
 
 function env(name: string): string {
   const value = process.env[name];
@@ -123,13 +121,9 @@ const server = await createCantonPrivyServer<Caller>({
         : null,
     commands: actions.commandPolicy(),
     organization: {
-      // Deny by default. Members propose, approve and reject; the job only resumes (execute, close and resume). The
-      // app's signer policy judges a signers change: a single signer (one member, or a threshold every member must
-      // meet) is refused, since losing that login loses the wallet, its party and its holdings. This example changes
-      // no wallet owner or policy (kind "change"). Members also propose, approve and reject messages; the wallet's
-      // policy below narrows which texts.
+      // Deny by default. Members propose, approve and reject anything (transactions, signers, changes, messages);
+      // the job only resumes (execute, close and resume). What the organization does is its members' decision.
       actor: (input) => {
-        if (input.kind === "change") return false;
         if (input.caller.userId === JOB.userId) {
           return ["execute", "close", "resume"].includes(input.action);
         }
@@ -141,11 +135,7 @@ const server = await createCantonPrivyServer<Caller>({
         ) {
           return false;
         }
-        return (
-          input.kind !== "signers" ||
-          input.to.userIds.length + input.to.publicKeysDer.length >
-            input.to.threshold
-        );
+        return true;
       },
     },
   },
@@ -162,12 +152,6 @@ const org = (caller: Caller) =>
         privyPolicyIds: [env("PRIVY_POLICY_ID")],
         partyHint: organization.partyHint,
         partyId: organization.partyId,
-        // Deny by default: only node-sdk ownership proofs (its `buildWalletOwnershipMessage`) for this party, made to
-        // this app's host. A real app checks the challenge it issued (its nonce and window) instead.
-        messages: ({ partyId, message }) =>
-          message.startsWith("Canton wallet ownership proof\n") &&
-          message.includes(`\nDomain: ${OWNERSHIP_DOMAIN}\n`) &&
-          message.includes(`\nParty: ${partyId}\n`),
       }),
     },
     partyId: organization.partyId,

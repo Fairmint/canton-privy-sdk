@@ -64,7 +64,6 @@ export async function runOrganizationTokenActions(
     const welcome = app.offerMint(org, 250);
     const unexpected = app.offerMint(org, 5);
     const gift = app.ledger.faucetIncomingTransfer(org.partyId, 40);
-    app.saveRecipient(org, SIM_ALICE);
 
     const executed: CantonTokenActionRequest["type"][] = [];
     // One member proposes, two approve: every action goes the same way.

@@ -2,8 +2,8 @@
  * An organization sends tokens and files a burn (redemption) request. A send waits for the members' approval and then
  * for the receiver to accept, so its deadline must cover both: `org.deadline({ type: "transfer" })` gives the
  * `executeBefore` to build with and the approval window (`ttlMs`) that still leaves an hour to settle after it. node-sdk
- * builds the command with that deadline, and the SDK checks the proposal names it. The app's send policy
- * (`ORG_MAX_AMOUNT`, saved recipients only) refuses the rest before Privy is asked. The burn request is then cancelled.
+ * builds the command with that deadline, and the SDK checks the proposal names it. Whom to pay and how much is the
+ * members' decision: the app adds no rule of its own. The burn request is then cancelled.
  *
  * Run it with `npm run org:send-burn`.
  */
@@ -14,7 +14,6 @@ import {
   executeTransaction,
 } from "../../server/organization/approvals.js";
 import {
-  ORG_MAX_AMOUNT,
   OrganizationApp,
   type OrgAuth,
 } from "../../server/organization/organizationApp.js";
@@ -29,7 +28,6 @@ const HOUR = 60 * 60_000;
 const ALICE: OrgAuth = { userId: "did:privy:alice" };
 const BOB: OrgAuth = { userId: "did:privy:bob" };
 const CAROL: OrgAuth = { userId: "did:privy:carol" };
-const STRANGER = `stranger::1220${"d4".repeat(32)}`;
 
 export interface SendBurnResult {
   /** The members' approval window and the offer's deadline it leaves room for. */
@@ -40,12 +38,8 @@ export interface SendBurnResult {
     readonly amount: string;
     readonly executeBefore: string;
   };
-  /** The refusals, by what was asked: the SDK's error code. */
-  readonly refused: {
-    readonly overCap: string;
-    readonly unsavedRecipient: string;
-    readonly deadlineTooSoon: string;
-  };
+  /** A deadline that leaves too little time to settle: the SDK's error code. */
+  readonly deadlineTooSoon: string;
   readonly burnReference: string;
   /** Spendable after the send (60 offered), after the burn request (25 locked) and after it was cancelled. */
   readonly available: {
@@ -83,33 +77,29 @@ export async function runOrganizationSendBurn(
       )?.unlocked ?? "0";
     log(`Acme holds ${await available()} DEMO.`);
 
-    // 1. The members saved the recipient (the app's send policy). The deadline: the longest approval window, then
-    //    node-sdk's 24 hours for the receiver to accept.
-    app.saveRecipient(org, SIM_ALICE);
+    // 1. The deadline: the longest approval window, then node-sdk's 24 hours for the receiver to accept.
     const transfer = app
       .organization(org, ALICE)
       .deadline({ type: "transfer" });
     log(
       `Send: members have ${(transfer.ttlMs / HOUR).toFixed(1)} hours to approve; the offer runs until ${transfer.executeBefore.toISOString()}.`,
     );
-    const send = (receiver: string, amount: string) =>
-      proposeTokenAction({
-        app,
-        org,
-        proposer: ALICE,
-        action: {
-          type: "transfer",
-          request: {
-            receiver,
-            instrumentId: SIM_INSTRUMENT,
-            amount,
-            memo: "Invoice 2026-118",
-            executeBefore: transfer.executeBefore,
-          },
+    const sent = await proposeTokenAction({
+      app,
+      org,
+      proposer: ALICE,
+      action: {
+        type: "transfer",
+        request: {
+          receiver: SIM_ALICE,
+          instrumentId: SIM_INSTRUMENT,
+          amount: "60",
+          memo: "Invoice 2026-118",
+          executeBefore: transfer.executeBefore,
         },
-        ttlMs: transfer.ttlMs,
-      });
-    const sent = await send(SIM_ALICE, "60");
+      },
+      ttlMs: transfer.ttlMs,
+    });
     await executeTransaction(app, org, sent, [BOB, CAROL]);
     const [outgoing] = (await wallet.loadState()).transferOffers.outgoing;
     if (outgoing === undefined) throw new Error("Expected an outgoing offer.");
@@ -118,29 +108,18 @@ export async function runOrganizationSendBurn(
     );
     const afterSend = await available();
 
-    // 2. What the policy refuses before Privy is asked: over the cap, an unsaved recipient, and a deadline that
-    //    leaves less than a minute of approval and then an hour to settle.
-    const codeOf = async (run: () => Promise<unknown>): Promise<string> => {
-      try {
-        await run();
-        return "allowed";
-      } catch (error) {
-        return isCantonPrivyError(error) ? error.code : "thrown";
-      }
-    };
-    const refused = {
-      overCap: await codeOf(() => send(SIM_ALICE, "150")),
-      unsavedRecipient: await codeOf(() => send(STRANGER, "10")),
-      deadlineTooSoon: await codeOf(async () =>
-        app.organization(org, ALICE).deadline({
-          type: "transfer",
-          executeBefore: new Date(Date.now() + 30 * 60_000),
-        }),
-      ),
-    };
-    log(
-      `Refused: over ${ORG_MAX_AMOUNT} (${refused.overCap}), an unsaved recipient (${refused.unsavedRecipient}), a 30-minute deadline (${refused.deadlineTooSoon}).`,
-    );
+    // 2. A deadline that leaves less than a minute of approval and then an hour to settle is refused before Privy is
+    //    asked: the offer could expire before it settles.
+    let deadlineTooSoon = "allowed";
+    try {
+      app.organization(org, ALICE).deadline({
+        type: "transfer",
+        executeBefore: new Date(Date.now() + 30 * 60_000),
+      });
+    } catch (error) {
+      deadlineTooSoon = isCantonPrivyError(error) ? error.code : "thrown";
+    }
+    log(`Refused: a 30-minute deadline (${deadlineTooSoon}).`);
 
     // 3. A burn request: its own deadline (7 days after the window by default) and a reference the app keeps, to find
     //    the request after an unknown outcome before it files another.
@@ -187,7 +166,7 @@ export async function runOrganizationSendBurn(
         amount: outgoing.amount,
         executeBefore: outgoing.executeBefore,
       },
-      refused,
+      deadlineTooSoon,
       burnReference: request.reference,
       available: { afterSend, afterBurn, afterCancel },
     };

@@ -55,7 +55,7 @@ export async function runOrganizationOwnershipProof(
   log(`Created wallet ${org.walletId}, owned by a 2-of-3 key quorum.`);
 
   // 2. The app issues a challenge valid for the whole approval window (a personal proof's 5 minutes would expire
-  //    before the members approve) and records its text: the wallet's policy signs only messages the app issued.
+  //    before the members approve) and keeps its nonce, so it accepts each proof once.
   const ttlMs = 24 * HOUR;
   const issuedAt = Date.now();
   const challenge = {
@@ -72,7 +72,7 @@ export async function runOrganizationOwnershipProof(
     ...challenge,
     partyId: org.partyId,
   });
-  app.issueMessage(org, text);
+  const openNonces = new Set([challenge.nonce]);
 
   // 3. Alice proposes signing exactly that text.
   const ticket = await app.organization(org, ALICE).propose({
@@ -106,8 +106,8 @@ export async function runOrganizationOwnershipProof(
   }
   log(`Bob approved: signed as ${signed.partyId}.`);
 
-  // 6. node-sdk verifies the proof against every field the app issued. The app takes the challenge back first, so
-  //    each gets one verdict.
+  // 6. node-sdk verifies the proof against every field the app issued. The app takes the nonce back first, so each
+  //    challenge gets one verdict.
   const proof = {
     partyId: org.partyId,
     publicKey: org.publicKeyDer,
@@ -115,7 +115,7 @@ export async function runOrganizationOwnershipProof(
     signature: signed.signature,
   };
   const verify = () =>
-    app.takeMessage(org, proof.message) &&
+    openNonces.delete(challenge.nonce) &&
     verifyWalletOwnership(proof, {
       expectedNonce: challenge.nonce,
       expectedDomain: challenge.domain,

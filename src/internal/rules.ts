@@ -576,8 +576,8 @@ export const cntnRegistryPack: CantonRulePack = rulePack("cntnRegistry", [
 ]);
 
 /**
- * Splice Amulet: the owner's release of its own expired lock (`lock.release`). In the backend default, never in an
- * organization's (`CNTN_TOKEN_ACTIONS`).
+ * Splice Amulet: the owner's release of its own expired lock (`lock.release`). In the backend's and an organization's
+ * default.
  */
 export const amuletPack: CantonRulePack = rulePack("amulet", ["lock.release"]);
 

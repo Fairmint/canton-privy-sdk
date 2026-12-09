@@ -516,9 +516,9 @@ describe("an action proposal that is not exactly the declared action", () => {
       code: "POLICY_DENIED",
       safeContext: { action: "mintOffer.accept" },
     });
-    // lock.release is opt-in: not in the default list.
+    // An action left out of the declared list.
     await expect(
-      orgFor(env, ALICE).propose({
+      orgFor(env, ALICE, CNTN_TOKEN_ACTIONS).propose({
         kind: "transaction",
         action: { type: "lock.release", contractId: cid("a7") },
         submission: { commands: [ownerExpireLock(cid("a7"))] },
@@ -853,15 +853,10 @@ function ownerExpireLock(lockedAmuletCid: string): Cip103Command {
   };
 }
 
-describe("lock.release, opt-in", () => {
-  const WITH_LOCKS = [
-    ...CNTN_TOKEN_ACTIONS,
-    "lock.release",
-  ] as const satisfies readonly CantonPrivyOrganizationTokenAction[];
-
-  it("proposes the organization's own lock release when declared, and it executes once approved", async () => {
+describe("lock.release", () => {
+  it("proposes the organization's own lock release by default, and it executes once approved", async () => {
     const env = await setup({ appKeyMember: false });
-    const ticket = (await orgFor(env, ALICE, WITH_LOCKS).propose({
+    const ticket = (await orgFor(env, ALICE).propose({
       kind: "transaction",
       action: { type: "lock.release", contractId: cid("a7") },
       submission: { commands: [ownerExpireLock(cid("a7"))] },
@@ -870,19 +865,19 @@ describe("lock.release, opt-in", () => {
       kind: "transaction",
       action: "lock.release",
     });
-    await orgFor(env, ALICE, WITH_LOCKS).approve(ticket, {
+    await orgFor(env, ALICE).approve(ticket, {
       userId: ALICE,
       jwt: JWTS[ALICE] as string,
     });
     // Removing it from the list since fails the proposal still pending.
     await expect(
-      orgFor(env, CAROL).approve(ticket, {
+      orgFor(env, CAROL, CNTN_TOKEN_ACTIONS).approve(ticket, {
         userId: CAROL,
         jwt: JWTS[CAROL] as string,
       }),
     ).rejects.toMatchObject({ code: "POLICY_DENIED" });
     await expect(
-      orgFor(env, CAROL, WITH_LOCKS).approve(ticket, {
+      orgFor(env, CAROL).approve(ticket, {
         userId: CAROL,
         jwt: JWTS[CAROL] as string,
       }),
@@ -892,7 +887,7 @@ describe("lock.release, opt-in", () => {
 
   it("refuses another locked holding, another choice, or the command as a raw submission", async () => {
     const env = await setup();
-    const org = orgFor(env, ALICE, WITH_LOCKS);
+    const org = orgFor(env, ALICE);
     await expect(
       org.propose({
         kind: "transaction",

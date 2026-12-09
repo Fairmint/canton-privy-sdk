@@ -93,31 +93,15 @@ describe("the example app's checks", () => {
     expect(app.ledger.getState().parties).toHaveLength(0);
   });
 
-  it("the app's signer policy refuses a change to a single signer before Privy is asked", async () => {
-    const { app, org } = await pendingParty();
-    const open = vi.spyOn(app.privy, "createKeyQuorumUpdateIntent");
-
-    await expect(
-      app.organization(org, ALICE).propose({
-        kind: "signers",
-        to: { threshold: 1, userIds: [ALICE.userId] },
-        ttlMs: 24 * HOUR,
-      }),
-    ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
-    expect(open).not.toHaveBeenCalled();
-  });
-
-  it("the wallet's policy signs only a message the app issued for this organization", async () => {
+  it("only a member proposes a message, and Privy is not asked for anyone else", async () => {
     const { app, org } = await pendingParty();
     const open = vi.spyOn(app.privy, "createRawSignIntent");
-    const issued = `Acme Corp. approves the 2027 budget. Reference 4b1f0c9e-7a2d-4e6b-8f3a-1c5d9e2b7a40.`;
-    app.issueMessage(org, issued);
-    const forged = issued.replace("approves", "rejects");
+    const message = `Acme Corp. approves the 2027 budget. Reference 4b1f0c9e-7a2d-4e6b-8f3a-1c5d9e2b7a40.`;
 
     await expect(
       app
-        .organization(org, ALICE)
-        .propose({ kind: "message", message: forged, ttlMs: HOUR }),
+        .organization(org, MALLORY)
+        .propose({ kind: "message", message, ttlMs: HOUR }),
     ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
     expect(open).not.toHaveBeenCalled();
   });

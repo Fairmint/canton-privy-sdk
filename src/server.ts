@@ -196,7 +196,6 @@ export {
   cantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenActionsOptions,
   type CantonPrivyOrganizationTokenActionRule,
-  type CantonPrivyOrganizationMessageRule,
   type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenAction,
   ORGANIZATION_TOKEN_ACTIONS,

@@ -111,9 +111,6 @@ describe("server.organization(spec): message proposals", () => {
     ["a 32-byte hash as text", "a".repeat(32)],
     ["a control character", `${MESSAGE}\u0012`],
     ["a lone surrogate", `${MESSAGE}\ud800`],
-    ["a right-to-left override", `${MESSAGE}\u202E`],
-    ["a zero-width space", `${MESSAGE}\u200B`],
-    ["a line separator", `${MESSAGE}\u2028`],
     ["more than 8,192 bytes", "x".repeat(8_193)],
   ])("refuses a message %s before anyone is asked", async (_label, message) => {
     const env = await setup({ appKeyMember: false });
@@ -136,15 +133,14 @@ describe("server.organization(spec): message proposals", () => {
 
     const refused = await setup({
       appKeyMember: false,
-      policy: (partyId) =>
-        cantonPrivyOrganizationTokenActions({
-          "transfer.accept": true,
-        }).walletPolicy({
-          id: "org",
-          privyPolicyIds: ["policy-1"],
-          partyHint: "acme",
-          partyId,
+      policy: () => ({
+        id: "org",
+        privyPolicyIds: ["policy-1"],
+        authorize: async () => ({
+          allow: false as const,
+          reason: "No messages.",
         }),
+      }),
     });
     await expect(messageTicket(refused)).rejects.toMatchObject({
       code: "MANAGED_POLICY_DENIED",
@@ -355,45 +351,23 @@ describe("server.organization(spec): message proposals", () => {
 });
 
 describe("cantonPrivyOrganizationTokenActions' wallet policy: messages", () => {
-  const policy = (
-    messages?: (input: {
-      partyId: string;
-      message: string;
-    }) => boolean | Promise<boolean>,
-  ) =>
-    cantonPrivyOrganizationTokenActions({
+  it("allows any message for the organization's own party, and none for another", async () => {
+    const policy = cantonPrivyOrganizationTokenActions({
       "transfer.accept": true,
     }).walletPolicy({
       id: "org",
       privyPolicyIds: ["policy-1"],
       partyHint: "acme",
       partyId: "acme::1220aa",
-      ...(messages !== undefined ? { messages } : {}),
     });
-  const ask = (built: ReturnType<typeof policy>, partyId = "acme::1220aa") =>
-    built.authorize(
-      { kind: "message", partyId, message: MESSAGE },
-      { signal: new AbortController().signal },
-    );
-
-  it("denies every message without a rule, and allows only what the rule allows for its own party", async () => {
-    await expect(ask(policy())).resolves.toMatchObject({ allow: false });
-    const rule = vi.fn((input: { message: string }) =>
-      input.message.startsWith("Acme owns"),
-    );
-    await expect(ask(policy(rule))).resolves.toMatchObject({ allow: true });
-    await expect(ask(policy(rule), "other::1220aa")).resolves.toMatchObject({
+    const ask = (partyId: string) =>
+      policy.authorize(
+        { kind: "message", partyId, message: MESSAGE },
+        { signal: new AbortController().signal },
+      );
+    await expect(ask("acme::1220aa")).resolves.toMatchObject({ allow: true });
+    await expect(ask("other::1220aa")).resolves.toMatchObject({
       allow: false,
     });
-    await expect(ask(policy(() => "yes" as never))).resolves.toMatchObject({
-      allow: false,
-    });
-    await expect(
-      ask(
-        policy(() => {
-          throw new Error("down");
-        }),
-      ),
-    ).resolves.toMatchObject({ allow: false });
   });
 });

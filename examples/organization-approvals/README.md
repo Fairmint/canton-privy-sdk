@@ -61,8 +61,7 @@ answers the browser's CORS preflight for `PAGE_ORIGIN` only, before authenticati
 4. Open the member page with that id: see [`browser/README.md`](browser/README.md).
 
 5. Sign an ownership proof as the organization: build the text with node-sdk's `buildWalletOwnershipMessage` (domain
-   `PAGE_ORIGIN`'s host, this organization's party, a nonce and a window as long as the approval takes; the wallet's
-   policy here signs only such proofs), propose it, and have members approve it with their own access token. `GET`
+   `PAGE_ORIGIN`'s host, this organization's party, a nonce and a window as long as the approval takes), propose it, and have members approve it with their own access token. `GET`
    the proposal returns `{ state: "executed", kind: "message", signature }` once the threshold is met; verify it with
    node-sdk's `verifyWalletOwnership`
    ([organizations](../../docs/organizations.md#messages)):

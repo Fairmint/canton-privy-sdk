@@ -148,7 +148,7 @@ function transactionIntent(
 }
 
 describe("cantonPrivyOrganizationTokenActions", () => {
-  it("declares CNTN token actions and, opt-in, lock.release, in node-sdk's order", () => {
+  it("declares CNTN token actions and lock.release, in node-sdk's order", () => {
     const actions = cantonPrivyOrganizationTokenActions({
       "lock.release": true,
       "preapproval.create": true,
@@ -244,7 +244,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       });
     });
 
-    it("denies an undeclared action, a rule's refusal, another party, a package preference and every message", async () => {
+    it("denies an undeclared action, a rule's refusal, another party, a package preference and another party's message", async () => {
       const denied = [
         transactionIntent(commands.acceptTransferOffer()),
         transactionIntent(commands.transfer()),
@@ -254,7 +254,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
         transactionIntent(commands.acceptMintOffer(), {
           packageIdSelectionPreference: ["pkg-1"],
         }),
-        { kind: "message", partyId: ORG, message: "hello" } as const,
+        { kind: "message", partyId: BOB, message: "hello" } as const,
       ];
       for (const intent of denied) {
         await expect(decide(intent)).resolves.toMatchObject({ allow: false });

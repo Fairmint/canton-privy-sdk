@@ -339,9 +339,9 @@ final signature is refused before Privy is asked (`INVALID_SIGNING_REQUEST`, out
 - A raw `propose({ kind: "transaction", submission })` takes 1 to 8 commands of your own templates (one transaction);
   a token action is exactly one command, checked to be that action for the organization's party
   (`SUBMISSION_MISMATCH`). `buildCntnRegistryCommand` (root entry, no I/O) builds every CNTN action from the registry's
-  choice context, for clients with no Utility Registry builder. The default actions are the CNTN ones; `lock.release`
-  (reclaiming the organization's own expired Canton Coin lock) only when the app declares it.
-- A message (64 to 8,192 bytes of text; the wallet's policy must allow it) is signed once the members approve it
+  choice context, for clients with no Utility Registry builder. The default actions are the CNTN ones and `lock.release`
+  (reclaiming the organization's own expired Canton Coin lock).
+- A message (any text of 64 to 8,192 bytes) is signed once the members approve it
   with their tokens, and `status` returns the signature for node-sdk's ownership verification:
   [Messages](docs/organizations.md#messages).
 - Wire a webhook route (`verifyPrivyWebhook` from `/privy-node`, then `org.resumeByIntent`) and a sweep over

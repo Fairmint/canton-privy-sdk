@@ -27,10 +27,9 @@ import {
   toCantonPrivyError,
   withCantonPrivyErrors,
 } from "../../core/rpc-errors.js";
-import {
-  CNTN_TOKEN_ACTIONS,
-  type CantonTokenAction,
-  type CantonTokenActionRequest,
+import type {
+  CantonTokenAction,
+  CantonTokenActionRequest,
 } from "../../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { bindingTokenState } from "../../internal/organization-ticket.js";
@@ -151,10 +150,10 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
   /** The organization's party (its namespace is the wallet key's fingerprint). Transactions need it. */
   readonly partyId?: string;
   /**
-   * The token actions the organization may propose (default {@link CNTN_TOKEN_ACTIONS}, every CNTN action). An
-   * action proposal outside the list is `POLICY_DENIED`, and a proposal whose action left the list since is refused
-   * before it executes. `lock.release` (the organization's own expired Canton Coin lock) is opt-in: name it here. A
-   * list naming any other token action (an allocation) is `INVALID_SIGNING_REQUEST`.
+   * The token actions the organization may propose (default {@link ORGANIZATION_TOKEN_ACTIONS}, every CNTN action and
+   * `lock.release`). An action proposal outside the list is `POLICY_DENIED`, and a proposal whose action left the list
+   * since is refused before it executes. A list naming any other token action (an allocation) is
+   * `INVALID_SIGNING_REQUEST`.
    */
   readonly actions?: readonly CantonTokenAction[];
   /**
@@ -204,8 +203,8 @@ export interface CantonPrivyOrganizationSignersTarget {
  *   once its signers approve. Needs the spec's `partyId`. Only well-formed text of 64 to 8,192 bytes without control
  *   characters but tab and newline (`INVALID_SIGNING_REQUEST`): the minimum keeps a message from being a transaction or
  *   topology hash. Judged by `policy.organization.actor` (`kind: "message"`, with the text) and by the wallet's policy
- *   (`intent.kind === "message"`; `cantonPrivyOrganizationTokenActions`' wallet policy denies every message unless
- *   given a `messages` rule). Members approve it with their access token or the app's key, never a relayed signature.
+ *   (`intent.kind === "message"`; `cantonPrivyOrganizationTokenActions`' wallet policy allows any message for the
+ *   organization's party). Members approve it with their access token or the app's key, never a relayed signature.
  *
  * `ttlMs` is how long the members have to approve (and the Privy intent's expiry): by default and at most the server's
  * `organization.maxTtlMs` (24 hours) for a transaction, `organization.maxPartyTtlMs` (72 hours) for a party, and 72
@@ -1277,11 +1276,11 @@ async function claimedElsewhere(
   }
 }
 
-/** The declared actions: organization actions, at least one, each once; default every CNTN action. */
+/** The declared actions: organization actions, at least one, each once; default every organization action. */
 function readActions(
   value: unknown,
 ): readonly CantonPrivyOrganizationTokenAction[] {
-  if (value === undefined) return CNTN_TOKEN_ACTIONS;
+  if (value === undefined) return ORGANIZATION_TOKEN_ACTIONS;
   if (
     !Array.isArray(value) ||
     value.length === 0 ||

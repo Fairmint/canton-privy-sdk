@@ -110,7 +110,7 @@ interface MessageCall {
 
 /**
  * The message's bytes as hex, under the provider's `signMessage` rule (well-formed text of 64 to 8,192 bytes, no
- * control characters but tab and newline, no invisible or direction-changing characters). The 64-byte minimum is what keeps a message from being a transaction or
+ * control characters but tab and newline). The 64-byte minimum is what keeps a message from being a transaction or
  * topology hash this key also signs.
  */
 export function organizationMessagePayloadHex(message: unknown): string {
@@ -120,7 +120,7 @@ export function organizationMessagePayloadHex(message: unknown): string {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      `An organization signs only well-formed text messages of ${String(MIN_MESSAGE_BYTES)}-${String(MAX_MESSAGE_BYTES)} bytes without control, invisible or direction-changing characters.`,
+      `An organization signs only well-formed text messages of ${String(MIN_MESSAGE_BYTES)}-${String(MAX_MESSAGE_BYTES)} bytes without control characters.`,
     );
   }
   return bytesToHex(bytes);

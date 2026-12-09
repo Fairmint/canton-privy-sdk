@@ -109,5 +109,5 @@ export type CantonTokenActionRequest =
       readonly instrumentIds: readonly string[];
     }
   | { readonly type: "preapproval.remove"; readonly contractId: string }
-  /** Opt-in (`actions` must name it): the release of the organization's own expired Canton Coin lock. */
+  /** The release of the organization's own expired Canton Coin lock. */
   | { readonly type: "lock.release"; readonly contractId: string };

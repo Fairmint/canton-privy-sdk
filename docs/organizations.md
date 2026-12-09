@@ -65,8 +65,8 @@ its action, on its own (an action proposal is always exactly one command). So is
 template, interface or choice the reader knows, in a form it does not read (its template by package ID, or an argument
 of another shape): `SUBMISSION_MISMATCH`, and a ticket carrying one is refused at `status` and `approve` too. That
 covers CIP-56 V1 and V2 transfers and instructions, V1 and V2 allocations, the DA Utility Registry templates and
-Splice's `LockedAmulet` (an allocation the reader reads is `POLICY_DENIED`, being no organization action, and so is a
-`lock.release` the organization did not declare; a V2 transfer or transfer-instruction answer is never bound to an
+Splice's `LockedAmulet` (an allocation the reader reads is `POLICY_DENIED`, being no organization action, and so is
+any action the organization did not declare; a V2 transfer or transfer-instruction answer is never bound to an
 action, which is V1). The member's browser check
 (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
 
@@ -153,8 +153,8 @@ await org.propose({
 ### Releasing an expired Canton Coin lock
 
 `lock.release` (Splice's `LockedAmulet_OwnerExpireLockV2`, what node-sdk's `reclaimLockedTokens` submits for a lock no
-offer names) is opt-in: it is in `ORGANIZATION_TOKEN_ACTIONS` but not in the default `CNTN_TOKEN_ACTIONS`, so name it in
-the spec's `actions` and in `cantonPrivyOrganizationTokenActions` (which builds the wallet's and the backend's policy).
+offer names) is an organization action like the others: it is in the default `ORGANIZATION_TOKEN_ACTIONS`, and an app
+that declares its own list names it there and in `cantonPrivyOrganizationTokenActions`.
 Propose it as `{ type: "lock.release", contractId }`, the locked holding: the command must be exactly that release.
 The ledger lets only the owner run it, and only once the lock expired, so it returns the organization's own coin and
 moves nothing to anyone else. It has no deadline of its own: the window is `ttlMs` (default the longest).
@@ -356,14 +356,12 @@ the same signature a personal wallet's `signMessage` returns, so node-sdk's owne
 Nothing reaches the ledger.
 
 - **Text only, 64 to 8,192 bytes**, well-formed, no control characters but tab and newline, the provider's
-  `signMessage` rule. Invisible and direction-changing characters (Unicode `Cf` such as bidi overrides, zero-width
-  characters and the BOM, line and paragraph separators, other default-ignorable code points) are refused too, so the
-  text members read is the text signed; emoji joined with U+200D are refused with them. The same key signs 32-byte transaction hashes and 34-byte topology hashes; the minimum is what
+  `signMessage` rule. The same key signs 32-byte transaction hashes and 34-byte topology hashes; the minimum is what
   keeps a "message" from being one of them. Anything else is `INVALID_SIGNING_REQUEST`, before anyone is asked.
-- **Two gates, deny by default.** `policy.organization.actor` is asked with `kind: "message"` and the text for
-  `propose`, `approve`, `reject` and `resume` (every `status`, before the signature is returned). The wallet's policy
-  sees `intent.kind === "message"`: `cantonPrivyOrganizationTokenActions(...).walletPolicy` denies every message unless
-  you pass `messages`, a rule of `{ partyId, message }` (for example, only your own ownership challenges).
+- **Who acts is yours; what is signed is the organization's.** `policy.organization.actor` is asked with
+  `kind: "message"` and the text for `propose`, `approve`, `reject` and `resume` (every `status`, before the signature
+  is returned): check the caller is a member. The wallet's policy sees `intent.kind === "message"`;
+  `cantonPrivyOrganizationTokenActions(...).walletPolicy` allows any message for the organization's party.
 - **Members approve with their access token or your key**, never a relayed signature (`approvalRequest` refuses a
   message ticket): a message has no backend operation to hold while a signature approval is attributed.
 - The signature is returned only once it verifies against the wallet's key and the **current** signers approved it

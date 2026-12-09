@@ -165,12 +165,12 @@ Each runs on the simulated participant and in-memory Privy, prints what happened
 | `npm run org:m-of-n`          | 2 of 3 members approve; a member is replaced on the same party, then a CNTN mint offer is accepted.                                                                                       |
 | `npm run org:state`           | A read-only provider (`ledgerApi` only, as the organization's party) under node-sdk's `createWallet`: balance, incoming and outgoing offers, mint offers. Writes are refused.             |
 | `npm run org:token-actions`   | Every CNTN action an app may need (mint accept and reject, transfer reject and withdraw, preapproval create and remove), each built by `wallet.prepare`, proposed, approved and executed. |
-| `npm run org:send-burn`       | A send and a burn under `organization(spec).deadline()`, and the app's send policy refusing an amount over its cap and an unsaved recipient.                                              |
+| `npm run org:send-burn`       | A send and a burn under `organization(spec).deadline()`, and a deadline too short to settle refused.                                                                                      |
 | `npm run org:signers`         | Changing 2 of 3 signers to 3 of 4: the pending proposal is superseded and re-proposed to the new signers, and the party stays the same.                                                   |
 | `npm run org:ownership-proof` | A message proposal proves the organization owns its party; node-sdk's `verifyWalletOwnership` checks it.                                                                                  |
 
-The send policy (a per-proposal cap, `ORG_MAX_AMOUNT`, and saved recipients only) is the playground's choice
-(`server/organization/organizationApp.ts`), not the SDK's: an app writes its own in `commandPolicy`.
+The playground adds no rule of its own (`server/organization/organizationApp.ts`): members propose and approve, and
+what the organization sends, to whom, and what it signs is theirs to decide.
 
 ## Real participants
 

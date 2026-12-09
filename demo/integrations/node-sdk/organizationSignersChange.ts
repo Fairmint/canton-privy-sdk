@@ -92,7 +92,6 @@ export async function runOrganizationSignersChange(
     log("Alice proposed accepting 500 DEMO and approved it: 1 of 2.");
 
     // 2. Meanwhile Alice proposes the new members and threshold (the whole end state), and two current signers approve.
-    //    The app's signer policy (organizationApp.ts) keeps a backup: more members than the threshold.
     const change = await app.organization(org, ALICE).propose({
       kind: "signers",
       to: {
