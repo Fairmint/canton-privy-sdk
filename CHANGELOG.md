@@ -8,7 +8,8 @@
   the page creates a Note as the user's party and edits it with `Note_Edit` (the approval dialog shows `noteEditRule`'s
   "Edit note" prompt), `/api/build/notes` reads the party's active notes, and `npm run note:upload` uploads the DAR as
   the server's participant user. `NOTE_TEMPLATE_ID` and `NOTE_CHOICE` are gone. The LocalNet smoke adds step 6 (a Note
-  created and edited, and one owned by another party refused), and its CI job builds and uploads the DAR.
+  created and edited, and one owned by another party refused), and its CI job builds and uploads the DAR; neither has
+  run against a participant yet.
 - `examples/dapp-sdk-browser`: the sample command creates that `Note`.
 
 ## 0.4.0

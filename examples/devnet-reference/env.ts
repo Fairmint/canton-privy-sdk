@@ -103,6 +103,22 @@ function ledgerAuth(source: NodeJS.ProcessEnv): TokenProviderConfig {
   };
 }
 
+/** What a one-off admin script needs: the participant's URL and the participant user's token. */
+export interface LedgerAccessEnv {
+  readonly ledgerApiUrl: string;
+  readonly ledgerAuth: TokenProviderConfig;
+}
+
+/** Reads only `LEDGER_API_URL` and the `LEDGER_*` auth variables; throws an error naming the first bad one. */
+export function readLedgerAccessEnv(
+  source: NodeJS.ProcessEnv = processEnv,
+): LedgerAccessEnv {
+  return {
+    ledgerApiUrl: url(source, "LEDGER_API_URL"),
+    ledgerAuth: ledgerAuth(source),
+  };
+}
+
 /** Reads and checks every variable; throws an error naming the first bad one. */
 export function readReferenceEnv(
   source: NodeJS.ProcessEnv = processEnv,

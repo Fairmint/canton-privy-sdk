@@ -26,7 +26,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether the participant lists the Note package (`GET /v2/packages`): its DAR was uploaded. */
+/**
+ * Whether the participant lists the Note package (`GET /v2/packages`): its DAR was uploaded. It proves presence only.
+ * The commands, the ACS filter and the policy name the template by package name, and the policy refuses a
+ * `packageIdSelectionPreference`, so the participant runs the highest vetted `canton-privy-note` version, which may be
+ * another one than this package ID.
+ */
 export async function noteDarUploaded(
   ledgerApi: CantonLedgerApi,
 ): Promise<boolean> {
@@ -44,7 +49,14 @@ export async function noteDarUploaded(
   );
 }
 
-/** The party's active notes at the ledger end (`POST /v2/state/active-contracts`, the Note template only). */
+/** The most notes {@link readActiveNotes} returns: below the JSON API's default `http-list-max-elements-limit` (200). */
+export const MAX_NOTES_READ = 100;
+
+/**
+ * The party's active notes at the ledger end (`POST /v2/state/active-contracts`, the Note template only), at most
+ * {@link MAX_NOTES_READ}, in the participant's order. Unpaged and capped by `limit`: the unpaged read refuses an answer
+ * above the participant's element limit rather than cutting it, and the paged endpoint differs across Canton versions.
+ */
 export async function readActiveNotes(
   ledgerApi: CantonLedgerApi,
   partyId: string,
@@ -56,6 +68,7 @@ export async function readActiveNotes(
       params: {
         requestMethod: "post",
         resource: "/v2/state/active-contracts",
+        query: { limit: MAX_NOTES_READ },
         body: {
           activeAtOffset,
           eventFormat: {

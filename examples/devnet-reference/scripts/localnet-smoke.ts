@@ -540,7 +540,9 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
       });
       return rpc(server, caller, "execute", account, await key.sign(prepared));
     };
-    // The policy's own-party check, before the ledger: a Note owned by another party is never prepared.
+    // The policy's own-party check, before the ledger: a Note owned by another party is never prepared. The command
+    // differs from the create below only in its owner, so a plain policy denial (category not-allowed, no backendCode:
+    // allowChoices denies with no code, and DISCLOSED_CONTRACT_REFUSED carries one) is the owner rule's.
     try {
       await rpc(server, caller, "prepare", account, {
         commandId: randomUUID(),
@@ -551,7 +553,11 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
     } catch (error) {
       if (!(error instanceof RpcError)) throw error;
       const data = isRecord(error.error.data) ? error.error.data : {};
-      if (data["category"] !== "not-allowed") {
+      if (
+        data["category"] !== "not-allowed" ||
+        data["backendCode"] !== undefined ||
+        error.error.message !== "Command not allowed."
+      ) {
         fail(
           `a Note owned by another party was refused, but not by the policy: ${error.message}`,
         );

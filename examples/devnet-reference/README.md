@@ -70,8 +70,10 @@ one.
 ## Non-CC example
 
 The page and the smoke name the `Note` template by package name (`#canton-privy-note:Note:Note`), so the participant
-must have the `canton-privy-note` package. Upload its DAR once per participant, as the participant user the server uses
-(the `LEDGER_*` variables above; it needs participant-admin rights):
+must have the `canton-privy-note` package. Upload its DAR once per participant, as the participant user the server uses.
+That user needs `ParticipantAdmin`: an identity-provider admin cannot upload or vet packages. `note:upload` reads only
+`LEDGER_API_URL` and the user's auth variables (the OIDC trio, `LEDGER_SHARED_SECRET` with
+`LEDGER_USER_ID`, or `LEDGER_TOKEN`):
 
 ```bash
 examples/daml/build.sh   # or take canton-privy-note-0.1.0.dar from a GitHub release
@@ -81,13 +83,19 @@ npm run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
 
 `note:upload` runs [`examples/daml/upload.mjs`](../daml/upload.mjs) with that user's token. The script checks the
 DAR's package ID against `examples/daml/package-id`, uploads and vets it, and checks that the participant lists it.
-Without the package, the Note steps fail on the ledger.
+Without the package, the Note steps fail on the ledger. The smoke's package check proves presence only: the commands
+name the package by name, so the participant runs its highest vetted `canton-privy-note` version.
+
+`/api/build/notes` reads at most 100 of the party's active notes (the JSON API refuses an unpaged list above its
+element limit, 200 by default).
 
 ## DevNet access list
 
 - **Participant Ledger JSON API URL** of a DevNet validator you operate.
 - **OIDC client-credentials user** on that participant with `actAs` for the parties it hosts, plus `ParticipantAdmin`
-  or identity-provider admin (for `generate-topology`, `allocate` and granting `CanActAs` on each new party).
+  or identity-provider admin (for `generate-topology`, `allocate` and granting `CanActAs` on each new party). The
+  one-time Note DAR upload needs `ParticipantAdmin`; with an identity-provider admin, run `note:upload` with a
+  participant admin's token (`LEDGER_TOKEN`) instead.
 - **Synchronizer ID** of the DevNet global synchronizer (optional when the participant is connected to one).
 - **Scan proxy / registry URLs**: the validator's scan proxy or a public DevNet Scan, and the Amulet registry.
 - **Traffic** on the validator for externally signed submissions (every step above is one).
@@ -148,7 +156,8 @@ wiring standing in for the user's Privy wallet: the server is built as `server.t
    `/v2/commands/completions`;
 6. the non-CC example: the policy refuses a `Note` owned by another party before the ledger, then the party creates a
    `Note` and exercises `Note_Edit` on it, and its active notes show the edited text only. It needs the DAR uploaded
-   first ([Non-CC example](#non-cc-example)); CI's job builds and uploads it.
+   first ([Non-CC example](#non-cc-example)); CI's job builds and uploads it. Not yet seen green on LocalNet: neither
+   this step nor the CI upload has run against a participant.
 
 It prints each step's party, update IDs and offsets (never a token or a key) and exits non-zero on any failure. CI runs
 it in the opt-in `devnet-reference-localnet` job (manual dispatch, or a push to a pull request labelled `localnet`) and
