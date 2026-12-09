@@ -501,6 +501,10 @@ async function messageStatus(
         required: org.spec.keyQuorum.threshold,
       });
     case "rejected":
+      // Privy keeps no rejection time or actor, and the SDK closes an expired intent by rejecting it. A rejected
+      // intent read at or after its expiry therefore stays expired, so the outcome does not change between reads; a
+      // member's rejection is read as rejected until the intent's expiry.
+      if (org.now() >= record.expiresAtMs) throw expired();
       throw terminalError(
         "USER_REJECTED",
         "raw-sign",

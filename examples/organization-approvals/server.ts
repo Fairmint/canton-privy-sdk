@@ -239,10 +239,15 @@ async function route(request: Request, caller: Caller): Promise<Response> {
       });
     }
     if (request.method === "POST" && verb === "approve") {
+      // Optional `{ "mfaToken": "..." }`: a member whose Privy account requires MFA sends the token from completing it.
+      const { mfaToken } = (await request.json().catch(() => ({}))) as {
+        readonly mfaToken?: string;
+      };
       return Response.json(
         await members.approve(ticket, {
           userId: caller.userId,
           jwt: caller.accessToken ?? "",
+          ...(mfaToken ? { mfaToken } : {}),
         }),
       );
     }
@@ -357,15 +362,19 @@ export async function handle(request: Request): Promise<Response> {
     await answer(async () => {
       const verified = await authenticate(request);
       if (verified === null) return new Response(null, { status: 401 });
-      const accessToken = request.headers
-        .get("authorization")
-        ?.replace(/^Bearer /u, "");
+      const accessToken = bearerToken(request);
       return route(request, {
         userId: verified.subject,
         ...(accessToken ? { accessToken } : {}),
       });
     }),
   );
+}
+
+/** `Authorization: Bearer <token>` as `verifyPrivyRequest` reads it: case-insensitive, spaces tolerated. */
+function bearerToken(request: Request): string | undefined {
+  const header = request.headers.get("authorization");
+  return header ? /^Bearer +(\S+)$/iu.exec(header.trim())?.[1] : undefined;
 }
 
 /** Runs one route; a failure is answered with its safe fields only. */

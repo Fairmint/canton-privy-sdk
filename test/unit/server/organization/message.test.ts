@@ -310,6 +310,28 @@ describe("server.organization(spec): message proposals", () => {
     expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps reading expired once the SDK has closed an expired intent by rejecting it", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await messageTicket(env);
+    privyLeavesExpiredPending(env);
+    env.advance(72 * HOUR);
+    const expired = { state: "expired", code: "SIGNING_REQUEST_EXPIRED" };
+    await expect(orgFor(env, "job").status(ticket)).resolves.toEqual(expired);
+    // Privy now reports rejected; the next read is not USER_REJECTED.
+    await expect(orgFor(env, "job").status(ticket)).resolves.toEqual(expired);
+  });
+
+  it("reads a member's rejection before expiry as rejected", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await messageTicket(env);
+    await orgFor(env, BOB).reject(ticket);
+    env.advance(HOUR);
+    await expect(orgFor(env, ALICE).status(ticket)).resolves.toEqual({
+      state: "rejected",
+      code: "USER_REJECTED",
+    });
+  });
+
   it("returns the signature when Privy signed before the expired intent could be closed", async () => {
     const env = await setup({ appKeyMember: false });
     const ticket = await messageTicket(env);
