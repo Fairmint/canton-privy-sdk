@@ -8,7 +8,7 @@
   organization's party (an ownership proof, for example). Once they approve, `status`, `approve` and `resumeByIntent`
   return `{ state: "executed", kind: "message", partyId, message, signature }`, Ed25519 over the UTF-8 bytes, base64,
   only after it verifies against the wallet's key and the current signers approved it. The text follows the provider's
-  `signMessage` rule (64 to 8,192 bytes, no control, invisible or direction-changing characters), so a message can never be a transaction or topology
+  `signMessage` rule (64 to 8,192 bytes, no control characters), so a message can never be a transaction or topology
   hash. New ticket kind `message` (`CantonPrivyOrganizationMessageTicket`), actor input
   `CantonPrivyOrganizationMessageActorInput` (`kind: "message"`, asked for `propose`, `approve`, `reject` and
   `resume`), and `walletPolicy({ messages })` (`CantonPrivyOrganizationMessageRule`); without `messages` the token
@@ -17,14 +17,6 @@
 - **Upgrading:** an actor hook that does not branch on `kind` now also allows message proposals. The wallet policy is
   the second gate: `cantonPrivyOrganizationTokenActions`' denies messages unless given `messages`, but a custom wallet
   policy that allows every intent kind now signs messages its actor hook allows.
-
-### Changed: `signMessage` refuses invisible and direction-changing characters
-
-- **The provider's `signMessage` and organization messages now refuse** Unicode format characters (`Cf`: bidi
-  overrides and isolates, zero-width characters, the BOM, soft hyphens), U+2028/U+2029 and other default-ignorable
-  code points (variation selectors stay allowed), so text read before approving cannot render differently from the
-  bytes signed. **Upgrading:** such a message now fails with `-32602` (`INVALID_SIGNING_REQUEST` for an organization),
-  including emoji joined with U+200D.
 
 ### Added: organizations may opt in to `lock.release`
 

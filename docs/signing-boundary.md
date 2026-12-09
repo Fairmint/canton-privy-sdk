@@ -73,7 +73,7 @@ of its external calls.
 
 A signature over a topology multi-hash authorizes the one `PartyToParticipant` mapping above, and nothing else.
 
-The browser provider's `signMessage` signs only 64-8192 bytes of text without control, invisible or direction-changing characters, so through an honest
+The browser provider's `signMessage` signs only 64-8192 bytes of text without control characters, so through an honest
 provider it is never a 32-byte transaction hash or a 34-byte multi-hash. That is the provider's domain separation for
 honest apps (`src/provider/requests.ts`), not a backend check: a hostile page can call `signRawHash` directly.
 

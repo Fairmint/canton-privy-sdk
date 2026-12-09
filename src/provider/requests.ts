@@ -443,7 +443,7 @@ export async function signMessage<TContext>(
   if (bytes === "text") {
     throw fail(
       CODES.invalidParams,
-      `Only text messages of ${String(MIN_MESSAGE_BYTES)}-${String(MAX_MESSAGE_BYTES)} bytes without control, invisible or direction-changing characters are signed.`,
+      `Only text messages of ${String(MIN_MESSAGE_BYTES)}-${String(MAX_MESSAGE_BYTES)} bytes without control characters are signed.`,
     );
   }
   // A managed wallet has no user to read the message, so it signs none unless the app allows it explicitly.
