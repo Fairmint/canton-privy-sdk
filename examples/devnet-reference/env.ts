@@ -24,7 +24,7 @@ export interface ReferenceEnv {
   readonly registryUrl: string;
   readonly validatorApiUrl: string | undefined;
   /** canton-node-sdk's network name for the node-sdk wiring. */
-  readonly nodeSdkNetwork: "devnet" | "localnet";
+  readonly nodeSdkNetwork: NodeSdkNetwork;
   readonly networkId: string;
   readonly audience: string;
   readonly bindingSecret: string;
@@ -40,6 +40,9 @@ export interface ReferenceEnv {
   readonly noteChoice: string | undefined;
   readonly port: number;
 }
+
+const NODE_SDK_NETWORKS = ["devnet", "testnet", "mainnet", "localnet"] as const;
+type NodeSdkNetwork = (typeof NODE_SDK_NETWORKS)[number];
 
 class EnvError extends Error {
   constructor(name: string, problem: string) {
@@ -115,8 +118,15 @@ export function readReferenceEnv(
     throw new EnvError("LEDGER_CLIENT", "must be wallet-sdk or node-sdk");
   }
   const networkId = optional(source, "NETWORK_ID") ?? "canton:devnet";
-  const nodeSdkNetwork =
-    networkId === "canton:localnet" ? "localnet" : "devnet";
+  const nodeSdkNetwork = NODE_SDK_NETWORKS.find(
+    (network) => networkId === `canton:${network}`,
+  );
+  if (nodeSdkNetwork === undefined) {
+    throw new EnvError(
+      "NETWORK_ID",
+      `must be one of ${NODE_SDK_NETWORKS.map((n) => `canton:${n}`).join(", ")}`,
+    );
+  }
   const bindingSecret = required(source, "BINDING_SECRET");
   if (new TextEncoder().encode(bindingSecret).length < 32) {
     throw new EnvError("BINDING_SECRET", "must be at least 32 bytes");
