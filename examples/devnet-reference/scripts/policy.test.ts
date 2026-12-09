@@ -1,7 +1,8 @@
 /**
  * The reference policy's tap rule against the submission the page and the LocalNet smoke send: wallet-sdk's
  * `AmuletRules_DevNet_Tap` (its template renamed to the package-name reference) with the disclosed contracts Scan
- * answers in package-ID form, after the command builder kept the tap's own (`isTapDisclosure`).
+ * answers in package-ID form, after the command builder kept the tap's own (`isTapDisclosure`). And the non-CC example's
+ * Note commands, as the page and the smoke build them.
  *
  *   npm test
  */
@@ -14,6 +15,7 @@ import type {
 } from "@fairmint/canton-privy-sdk";
 
 import { isTapDisclosure } from "../commands.js";
+import { noteCreateCommand, noteEditCommand } from "../src/note-commands.js";
 import type { ReferenceEnv } from "../env.js";
 import { referencePolicy, type ReferenceCaller } from "../policy.js";
 
@@ -102,5 +104,21 @@ describe("the tap rule", () => {
           (decision as { allow?: unknown }).allow === false,
       );
     }
+  });
+});
+
+describe("the Note rules (examples/daml)", () => {
+  it("allow the page's create of the caller's own note and its Note_Edit", async () => {
+    assert.deepEqual(await check(noteCreateCommand(PARTY, "Buy milk"), []), {
+      allow: true,
+    });
+    assert.deepEqual(await check(noteEditCommand("00n1", "Buy oat milk"), []), {
+      allow: true,
+    });
+  });
+
+  it("refuse a note owned by another party", async () => {
+    const decision = await check(noteCreateCommand("bob::1220bb", "x"), []);
+    assert.equal((decision as { allow?: unknown }).allow, false);
   });
 });

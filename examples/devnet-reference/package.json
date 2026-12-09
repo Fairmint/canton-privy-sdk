@@ -9,6 +9,7 @@
     "check:wirings": "node scripts/check-wirings.mjs",
     "dev:page": "vite",
     "evidence": "tsx scripts/record-evidence.ts",
+    "note:upload": "tsx scripts/upload-note-dar.ts",
     "smoke:localnet": "tsx scripts/localnet-smoke.ts",
     "start": "tsx server.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit && node scripts/check-wirings.mjs",

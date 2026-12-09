@@ -316,9 +316,18 @@ jobs:
           npx --yes @fairmint/canton-dev-tools@0.2.1 start
           npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
 
+      - name: Install dpm (Daml SDK 3.4.11)
+        run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
+
+      # The smoke's non-CC step needs examples/daml's package on the participant.
+      - name: Build and upload the example DAR
+        run: |
+          examples/daml/build.sh
+          npm --prefix examples/devnet-reference run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
+
       - name: Reference flow against LocalNet, both wirings
         # Party allocation (and the repeated allocation), its topology update id, the party's synchronizers, a tap
-        # signed by a local key through prepare and execute, and the duplicate executes.
+        # signed by a local key through prepare and execute, the duplicate executes, and a Note created and edited.
         run: |
           set -o pipefail
           npm --prefix examples/devnet-reference run smoke:localnet 2>&1 | tee localnet-smoke.log

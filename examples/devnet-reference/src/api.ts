@@ -5,11 +5,6 @@ export interface ReferenceConfig {
   readonly audience: string;
   readonly privyAppId: string;
   readonly wiring: "wallet-sdk" | "node-sdk";
-  /** TODO(H2): H2's Note choice; until then the template and choice the server's NOTE_* variables name, or null. */
-  readonly noteChoice: {
-    readonly templateId: string;
-    readonly choice: string;
-  } | null;
 }
 
 /** A command built by the server (wallet-sdk), as CIP-0103 `prepareExecuteAndWait` takes it. */
@@ -27,7 +22,7 @@ export async function loadConfig(): Promise<ReferenceConfig> {
 
 /** POSTs to `/api/build/<route>` with the Privy identity token. */
 export async function build<T>(
-  route: "tap" | "transfer" | "pending" | "accept",
+  route: "tap" | "transfer" | "pending" | "accept" | "notes",
   body: Readonly<Record<string, string>>,
   headers: Readonly<Record<string, string>>,
 ): Promise<T> {
