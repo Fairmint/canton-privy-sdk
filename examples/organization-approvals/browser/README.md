@@ -63,3 +63,9 @@ text from `GET /api/organization/proposals/:id/review` (the ticket's `message`) 
 calls `../server.ts`'s `GET /api/organization/proposals/:id/review` and `POST /api/organization/proposals/:id/approve`,
 with the member's access token and identity token (the server's `verifyPrivyRequest` reads both). The page runs on
 another origin than the backend, so the backend answers the browser's CORS preflight for `PAGE_ORIGIN` only.
+
+## Live check
+
+`live-check/` is this page's code path without the backend or buttons: `scripts/live-privy-browser-checks.mjs` serves
+it on `http://127.0.0.1:5173` and drives it in Chromium against the SDK's Privy dev app (`npm run live:privy-browser`,
+CI job `live-privy-browser`; see CONTRIBUTING.md, "Live checks").

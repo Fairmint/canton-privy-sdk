@@ -40,6 +40,11 @@
   traffic (only what reaches the sequencers is: `execute`'s confirmation request and responses, party allocation); the
   free base rate, extra traffic bought with CC at a USD price per MB, the validator app's top-ups, and pausing your own
   writes before the balance runs out. The unsupported onboarding-fee claim is gone.
+- `scripts/live-privy-browser-checks.mjs` (`npm run live:privy-browser`, manual CI job `live-privy-browser`): the
+  organization member's browser half in Chromium with Privy's React SDK, on the dev app. The member reads its intent
+  from Privy with its own token (`readPrivyIntent`), and signs the server's approval request with
+  `useAuthorizationSignature` through `signCantonPrivyOrganizationApproval`; Privy must execute the intent. `playwright`
+  1.63.0 is a dev dependency.
 - `scripts/live-privy-checks.ts` also runs as the manual CI job `live-privy-owner` (every check but `window-*`, on the
   SDK's Privy dev app; each run creates objects there that Privy cannot delete). It now exits 1 when a regression check
   (live facts 3 to 7) no longer holds and prints that finding as `FAILED`; the open questions are still only reported.
