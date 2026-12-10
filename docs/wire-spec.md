@@ -695,7 +695,7 @@ Checked live against Privy on 30 November 2026:
 - Checked on 10 December 2026: the reject JSON body (`{}`) is answered `rejected` (without a body Privy answers 415);
   a member's browser reads its pending intent with its own access token (CORS allows it; a made-up token gets 401, an
   unknown intent 404); the signature `useAuthorizationSignature` makes over the SDK helper's request is accepted and
-  the intent executes, and a user outside the quorum is refused the intent read (404). Details:
+  the intent executes, and a user outside the quorum is refused the pending intent read (404). Details:
   [privy-setup.md](privy-setup.md#verified-against-privy).
 - Not verified live yet: a delivery from Privy itself.
   Webhook verification runs live on self-signed deliveries (`test/live/webhook.test.ts`, and with the app's configured

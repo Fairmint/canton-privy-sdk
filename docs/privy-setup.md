@@ -172,7 +172,7 @@ Checked live on Privy's dev app on 10 December 2026 (CI jobs `live-privy-owner` 
 - From a browser page: a member reads their pending intent (`GET /v1/intents/<id>`) with their own access token (200,
   no CORS block); a made-up token gets 401, an unknown intent 404. `useAuthorizationSignature`'s
   `generateAuthorizationSignature` signs the SDK helper's request; Privy accepts it, executes the intent and counts the
-  member as approver. A user outside the quorum reading that intent is refused (404).
+  member as approver. A user outside the quorum reading the member's pending intent is refused (404).
 
 ## Live checks without the app secret
 

@@ -412,6 +412,55 @@ try {
           `${readDetail(read)}, wallet matches ${String(read.walletId === wallet.walletId)}, hash matches ${String(read.hashHex === hashHex)}`,
         );
 
+        // a) A user outside the quorum is refused the same intent while it is still pending, then the member
+        // logs back in to approve it.
+        if (!OUTSIDER_EMAIL || !OUTSIDER_OTP) {
+          skip(
+            "a. a user outside the quorum is refused the pending intent",
+            "no outsider account: set privy.outsiderTestAccount in test/live/config.json or PRIVY_TEST_OUTSIDER_EMAIL and PRIVY_TEST_OUTSIDER_OTP",
+          );
+        } else {
+          try {
+            await page.evaluate(() => window.liveCheck.logout());
+            await openPage();
+            const outsiderId = await login(OUTSIDER_EMAIL, OUTSIDER_OTP);
+            if (canonicalPrivyUserId(outsiderId) === member) {
+              result(
+                "a. a user outside the quorum is refused the pending intent",
+                false,
+                "the outsider is the member",
+              );
+            } else {
+              const outsider = await page.evaluate(
+                (id) => window.liveCheck.readIntent(id),
+                intentId,
+              );
+              result(
+                "a. a user outside the quorum is refused the pending intent",
+                !outsider.ok &&
+                  !outsider.corsBlocked &&
+                  (outsider.status === 404 || outsider.status === 403),
+                `user ${String(outsiderId)}, ${readDetail(outsider)}`,
+              );
+            }
+          } catch (error) {
+            result(
+              "a. a user outside the quorum is refused the pending intent",
+              false,
+              pageError(error),
+            );
+          }
+        }
+        if (OUTSIDER_EMAIL && OUTSIDER_OTP) {
+          await page.evaluate(() => window.liveCheck.logout());
+          await openPage();
+          const again = await login(EMAIL, OTP);
+          if (canonicalPrivyUserId(again) !== member) {
+            result("member logs back in", false, `user ${String(again)}`);
+            throw new Error("stop");
+          }
+        }
+
         // b) The server's approval request, checked and signed in the browser, relayed by the server.
         try {
           const { request } = await adapter.intentAuthorizationRequest({
@@ -485,45 +534,6 @@ try {
               ? pageError(error)
               : codeOf(error),
           );
-        }
-
-        // a) A user outside the quorum is refused the same intent.
-        if (!OUTSIDER_EMAIL || !OUTSIDER_OTP) {
-          skip(
-            "a. a user outside the quorum is refused",
-            "no outsider account: set privy.outsiderTestAccount in test/live/config.json or PRIVY_TEST_OUTSIDER_EMAIL and PRIVY_TEST_OUTSIDER_OTP",
-          );
-        } else {
-          try {
-            await page.evaluate(() => window.liveCheck.logout());
-            await openPage();
-            const outsiderId = await login(OUTSIDER_EMAIL, OUTSIDER_OTP);
-            if (canonicalPrivyUserId(outsiderId) === member) {
-              result(
-                "a. a user outside the quorum is refused",
-                false,
-                "the outsider is the member",
-              );
-            } else {
-              const outsider = await page.evaluate(
-                (id) => window.liveCheck.readIntent(id),
-                intentId,
-              );
-              result(
-                "a. a user outside the quorum is refused",
-                !outsider.ok &&
-                  !outsider.corsBlocked &&
-                  (outsider.status === 404 || outsider.status === 403),
-                `user ${String(outsiderId)}, ${readDetail(outsider)}`,
-              );
-            }
-          } catch (error) {
-            result(
-              "a. a user outside the quorum is refused",
-              false,
-              pageError(error),
-            );
-          }
         }
       }
     }
