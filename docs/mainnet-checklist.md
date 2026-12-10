@@ -52,11 +52,14 @@ Your participant prepares and executes every transaction your users sign.
   participant spends it for the parties it hosts: the confirmation request it sends when it `execute`s a user's
   transaction, its confirmation responses as the participant hosting the external party with confirmation rights, and
   topology transactions such as a party allocation. `prepare` is answered by your participant and reaches no
-  synchronizer; `execute` is what is sequenced. Accounting is per participant: every party it hosts shares one balance.
+  synchronizer; `execute` is what is sequenced. It also spends some traffic with no user activity (periodic ACS
+  commitments, DAR vetting, built-in workflows such as rewards collection), so budget a baseline above your users'
+  volume. Accounting is per participant: every party it hosts shares one balance.
 - **Paying for it.** A free base rate (`burstAmount` per `burstWindow`) is spent first. Beyond it, the participant buys
   extra traffic by burning Canton Coin, priced in USD per MB (`extraTrafficPrice`) and converted at the open mining
   round's CC price, at least `minTopupAmount` per purchase. The validator app can buy it automatically: it tops up
-  `target throughput × minimum top-up interval` bytes when the balance falls below that and the interval has passed.
+  `target throughput × minimum top-up interval` bytes (at least `minTopupAmount`) when the extra traffic balance falls
+  below that and the interval has passed.
   The values are set by SV governance and read from Scan; check them there, not here.
 - **Running out.** With no base-rate or extra traffic left, the sequencers refuse your participant's messages until the
   base rate recovers or a top-up lands. Near a reserved balance the validator app aborts only its own submissions, so
