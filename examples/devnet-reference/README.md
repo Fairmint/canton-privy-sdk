@@ -156,8 +156,8 @@ wiring standing in for the user's Privy wallet: the server is built as `server.t
    `/v2/commands/completions`;
 6. the non-CC example: the policy refuses a `Note` owned by another party before the ledger, then the party creates a
    `Note` and exercises `Note_Edit` on it, and its active notes show the edited text only. It needs the DAR uploaded
-   first ([Non-CC example](#non-cc-example)); CI's job builds and uploads it. Not yet seen green on LocalNet: neither
-   this step nor the CI upload has run against a participant.
+   first ([Non-CC example](#non-cc-example)); CI's job builds and uploads it. Green on LocalNet on both wirings (CI,
+   10 Dec 2026), the upload included; the shared-secret `ledger-api-user` may upload packages there.
 
 It prints each step's party, update IDs and offsets (never a token or a key) and exits non-zero on any failure. CI runs
 it in the opt-in `devnet-reference-localnet` job (manual dispatch, or a push to a pull request labelled `localnet`) and
