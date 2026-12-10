@@ -6,6 +6,9 @@ code and docs alone is the list at the bottom. Delete this file once that list i
 
 ## Settled
 
+- The traffic and fee wording in `mainnet-checklist.md`, checked against Canton's synchronizer traffic and local
+  traffic management docs: `execute` and party allocation are sequenced, `prepare` is not; base rate first, then CC
+  bought at a USD price per MB. No MainNet run needed: it quotes no figures.
 - A browser transport timeout or network failure is `TRANSPORT_FAILED` (category `timeout` or `unavailable`),
   retryable only when nothing was submitted: a provider's prepare (reported as -32000, keeping `data.transport`), its
   `ledgerApi` reads, onboarding's prepare and lookups, the config `GET`, a call never sent. A timed-out `execute` is
@@ -51,6 +54,5 @@ code and docs alone is the list at the bottom. Delete this file once that list i
   `@privy-io/react-auth` 3.51.4's pin-equality guard (`supported-versions.md`).
 - Live run: an approval near Canton's 24-hour record-time tolerance (only a lowered 180-second tolerance ran, on
   LocalNet; `wire-spec.md` "Verified against Privy").
-- Review against a MainNet run: the traffic and fee wording in `mainnet-checklist.md`.
 - dev-docs (Nick): copy `differences-from-grant.md` into the task doc's "Where we differ".
 - Every merge: re-run `npm run docs:sizes` and update the table in `differences-from-grant.md` (e).

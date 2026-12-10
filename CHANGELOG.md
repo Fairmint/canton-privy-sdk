@@ -36,6 +36,10 @@
 
 ### Docs and integrations
 
+- `docs/mainnet-checklist.md`: the traffic and fee wording follows Canton's synchronizer traffic docs. `prepare` is not
+  traffic (only what reaches the sequencers is: `execute`'s confirmation request and responses, party allocation); the
+  free base rate, extra traffic bought with CC at a USD price per MB, the validator app's top-ups, and pausing your own
+  writes before the balance runs out. The unsupported onboarding-fee claim is gone.
 - `scripts/live-privy-checks.ts` also runs as the manual CI job `live-privy-owner` (every check but `window-*`, on the
   SDK's Privy dev app; each run creates objects there that Privy cannot delete). It now exits 1 when a regression check
   (live facts 3 to 7) no longer holds and prints that finding as `FAILED`; the open questions are still only reported.
