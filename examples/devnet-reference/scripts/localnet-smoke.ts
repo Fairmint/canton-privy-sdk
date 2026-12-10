@@ -567,12 +567,12 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
     const createdNote = await submitNote(noteCreateCommand(partyId, text));
     await readTransaction(ledgerApi, createdNote.updateId, partyId);
     const before = await readActiveNotes(ledgerApi, partyId);
-    const note = before.find((active) => active.text === text);
+    const note = before.notes.find((active) => active.text === text);
     if (note === undefined) fail("the created note is not active.");
     const newText = `${text} (edited)`;
     const edited = await submitNote(noteEditCommand(note.contractId, newText));
     await readTransaction(ledgerApi, edited.updateId, partyId);
-    const after = await readActiveNotes(ledgerApi, partyId);
+    const { notes: after } = await readActiveNotes(ledgerApi, partyId);
     if (
       after.some((active) => active.contractId === note.contractId) ||
       !after.some((active) => active.text === newText)

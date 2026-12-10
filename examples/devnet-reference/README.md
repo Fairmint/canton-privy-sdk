@@ -86,8 +86,10 @@ DAR's package ID against `examples/daml/package-id`, uploads and vets it, and ch
 Without the package, the Note steps fail on the ledger. The smoke's package check proves presence only: the commands
 name the package by name, so the participant runs its highest vetted `canton-privy-note` version.
 
-`/api/build/notes` reads at most 100 of the party's active notes (the JSON API refuses an unpaged list above its
-element limit, 200 by default).
+`/api/build/notes` reads one page of at most 100 of the party's active notes (`POST /v2/state/active-contracts-page`)
+and answers `truncated: true` when there are more, which the page shows. Canton 3.5 does not serve the paged endpoint,
+so there it reads the unpaged list: no cap, and a party with more notes than the participant's
+`http-list-max-elements-limit` (200 by default) gets a clear error, because the participant refuses (413) rather than cuts.
 
 ## DevNet access list
 

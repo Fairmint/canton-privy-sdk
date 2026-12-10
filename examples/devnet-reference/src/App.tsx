@@ -184,6 +184,7 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
   const [noteText, setNoteText] = useState("My first Canton note");
   const [newNoteText, setNewNoteText] = useState("Edited with my Privy wallet");
   const [notes, setNotes] = useState<readonly Note[]>([]);
+  const [notesTruncated, setNotesTruncated] = useState(false);
   const [editCid, setEditCid] = useState("");
   const [log, setLog] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -347,12 +348,12 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
   /** The sender's active notes; selects the first when the selected one is gone (edited or archived). */
   const refreshNotes = useCallback(
     async (partyId: string) => {
-      const answer = await build<{ notes: readonly Note[] }>(
-        "notes",
-        { partyId },
-        await headers(),
-      );
+      const answer = await build<{
+        notes: readonly Note[];
+        truncated: boolean;
+      }>("notes", { partyId }, await headers());
       setNotes(answer.notes);
+      setNotesTruncated(answer.truncated);
       setEditCid((current) =>
         answer.notes.some((note) => note.contractId === current)
           ? current
@@ -554,6 +555,11 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
             ))}
           </select>
         </label>
+        {notesTruncated && (
+          <p data-testid="notes-truncated">
+            Showing the first {notes.length} notes; the party has more.
+          </p>
+        )}
         <label>
           New text{" "}
           <input

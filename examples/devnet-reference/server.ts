@@ -30,7 +30,7 @@ import { createCommandBuilder, type CommandBuilder } from "./commands.js";
 import { readReferenceEnv, type ReferenceEnv } from "./env.js";
 import { ledgerApiFor } from "./ledger-clients.js";
 import { nodeSdkLedgerApi, nodeSdkLedgerClient } from "./node-sdk-transport.js";
-import { readActiveNotes, type ActiveNote } from "./notes.js";
+import { readActiveNotes, type ActiveNotes } from "./notes.js";
 import {
   callerOwnsParty,
   referencePolicy,
@@ -199,7 +199,7 @@ async function handleBuild(
   route: string,
   authenticate: (request: Request) => Promise<ReferenceCaller | null>,
   builder: CommandBuilder,
-  notes: (partyId: string) => Promise<readonly ActiveNote[]>,
+  notes: (partyId: string) => Promise<ActiveNotes>,
 ): Promise<Response> {
   if (request.method !== "POST") return json(405, { error: "POST only." });
   const caller = await authenticate(request);
@@ -244,7 +244,7 @@ async function handleBuild(
         await builder.accept(stringField(body, "transferInstructionCid")),
       );
     case "notes":
-      return json(200, { notes: await notes(own("partyId")) });
+      return json(200, await notes(own("partyId")));
     default:
       return json(404, { error: "Unknown route." });
   }
