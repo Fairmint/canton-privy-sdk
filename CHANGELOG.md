@@ -36,6 +36,9 @@
 
 ### Docs and integrations
 
+- `scripts/live-privy-checks.ts` also runs as the manual CI job `live-privy-owner` (every check but `window-*`, on the
+  SDK's Privy dev app; each run creates objects there that Privy cannot delete). It now exits 1 when a regression check
+  (live facts 3 to 7) no longer holds and prints that finding as `FAILED`; the open questions are still only reported.
 - `docs/versioning.md`: fixes land on the latest release only; getting one may mean upgrading, across a major version
   too. No backports to older minors or majors.
 - `docs/wallet-gateway.md`: the driver's content policy (it signs every transaction it can check) is the chosen

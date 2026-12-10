@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Live checks of Privy behaviour the SDK relies on but cannot prove with its fakes. Owner-run, not CI: it creates users,
- * key quorums, policies and `canton` wallets on the Privy app it is pointed at (Privy cannot delete them). Run it
- * against Privy's DEV app only, with Node 24 (it runs as TypeScript with type stripping; `npx tsx` works too):
+ * Live checks of Privy behaviour the SDK relies on but cannot prove with its fakes. It creates users, key quorums,
+ * policies and `canton` wallets on the Privy app it is pointed at (Privy cannot delete them). Run it against Privy's DEV
+ * app only, by hand or in CI: the manual job `live-privy-owner` ("Run workflow" on ci.yml) runs it with no check named
+ * against the SDK's dev app. Node 24 (it runs as TypeScript with type stripping; `npx tsx` works too):
  *
  *   npm run build
  *   PRIVY_APP_ID=... PRIVY_APP_SECRET=... node scripts/live-privy-checks.ts [check ...]
@@ -13,6 +14,9 @@
  *
  * It never prints the app secret, a private key, a token or an exported key: only Privy IDs, booleans, statuses, SDK
  * error codes and HTTP status codes. Privy's error bodies are not printed either (they can echo the request).
+ *
+ * Exit codes: 0 done, 1 a check did not complete or a regression check below printed FAILED (the open questions are
+ * reported, never failed), 2 a missing setting or an unknown check.
  *
  * Open questions it answers (each printed as a finding):
  *   delegated-owner  What `owner_id` a user's pregenerated canton wallet has, that another user's listing never includes
@@ -86,8 +90,13 @@ function failure(error: unknown): string {
   return parts.join(", ");
 }
 
-function finding(id: string, text: string): void {
-  console.log(`- ${id}: ${text}`);
+/** Set when a regression check (live facts 3 to 7) no longer holds; the run then exits 1. */
+let regressed = false;
+
+/** Prints a finding. `holds` is given by the regression checks only: `false` marks the line FAILED. */
+function finding(id: string, text: string, holds?: boolean): void {
+  if (holds === false) regressed = true;
+  console.log(`- ${id}: ${holds === false ? "FAILED: " : ""}${text}`);
 }
 
 const did = (userId: string) =>
@@ -646,9 +655,9 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
         idempotencyKey: `${run.name}-policy`,
         expiresAtMs: Date.now() + 2 * 60_000,
       });
-      finding("policy-enforced", "NOT enforced: Privy signed");
+      finding("policy-enforced", "NOT enforced: Privy signed", false);
     } catch (error) {
-      finding("policy-enforced", `refused (${failure(error)})`);
+      finding("policy-enforced", `refused (${failure(error)})`, true);
     }
   },
 
@@ -664,12 +673,9 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
     });
     const read = await run.client.keyQuorums().get(quorum.keyQuorumId);
     const back = read.authorization_keys.map((key) => key.public_key);
-    finding(
-      "quorum-keys-der",
-      `returned byte for byte: ${String(
-        sent.length === back.length && sent.every((key) => back.includes(key)),
-      )}`,
-    );
+    const same =
+      sent.length === back.length && sent.every((key) => back.includes(key));
+    finding("quorum-keys-der", `returned byte for byte: ${String(same)}`, same);
   },
 
   async "app-secret-alone"(run) {
@@ -687,9 +693,13 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       await run.client
         .wallets()
         .rawSign(walletId, { params: { hash: `0x${hash()}` } });
-      finding("app-secret-alone", "NOT refused: the app secret alone signed");
+      finding(
+        "app-secret-alone",
+        "NOT refused: the app secret alone signed",
+        false,
+      );
     } catch (error) {
-      finding("app-secret-alone", `refused (${failure(error)})`);
+      finding("app-secret-alone", `refused (${failure(error)})`, true);
     }
   },
 
@@ -706,18 +716,27 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
         intentId: earlier.intentId,
         authorizationKeyRef: await appKeyRef(c.adapter),
       });
-      finding("removed-member", "NOT refused: the removed key authorized");
+      finding(
+        "removed-member",
+        "NOT refused: the removed key authorized",
+        false,
+      );
     } catch (error) {
       finding(
         "removed-member",
         `the removed key's first approval is refused (${failure(error)}; expected HTTP 400)`,
+        true,
       );
     }
     const read = await method(
       a.adapter,
       "getIntent",
     )({ intentId: earlier.intentId });
-    finding("removed-member intent", `${read.status} (expected pending)`);
+    finding(
+      "removed-member intent",
+      `${read.status} (expected pending)`,
+      read.status === "pending",
+    );
   },
 
   async "removed-earlier-approval"(run) {
@@ -779,19 +798,16 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
         },
       });
     } catch (error) {
-      finding("quorum-patch", `update failed (${failure(error)})`);
+      finding("quorum-patch", `update failed (${failure(error)})`, false);
       return;
     }
     const read = await run.client.keyQuorums().get(quorum.keyQuorumId);
     const keys = read.authorization_keys.map((key) => key.public_key);
-    finding(
-      "quorum-patch",
-      `omitted fields kept: ${String(
-        read.authorization_threshold === 2 &&
-          keys.length === sent.length &&
-          sent.every((key) => keys.includes(key)),
-      )}`,
-    );
+    const kept =
+      read.authorization_threshold === 2 &&
+      keys.length === sent.length &&
+      sent.every((key) => keys.includes(key));
+    finding("quorum-patch", `omitted fields kept: ${String(kept)}`, kept);
   },
 
   async "expiry-cap"(run) {
@@ -888,7 +904,7 @@ async function main(): Promise<void> {
       finding(name, `did not complete (${failure(error)})`);
     }
   }
-  if (failed) process.exitCode = 1;
+  if (failed || regressed) process.exitCode = 1;
 }
 
 main().catch((error: unknown) => {

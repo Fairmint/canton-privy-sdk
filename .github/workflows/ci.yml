@@ -548,3 +548,57 @@ jobs:
             exit 0
           fi
           npx vitest run test/live
+
+  # The owner checks (scripts/live-privy-checks.ts, every check but the two `window-*` ones) against the SDK's Privy dev
+  # app: live facts 3 to 7 as regression checks, and the open questions it reports. Manual runs only ("Run workflow"):
+  # each run creates users, key quorums, policies and canton wallets on the dev app that Privy cannot delete. A check
+  # that does not complete or a regression check printed FAILED fails the job; its output is uploaded either way.
+  live-privy-owner:
+    if: github.event_name == 'workflow_dispatch'
+    environment: live-checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # Node 24: the script runs as TypeScript with type stripping.
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Build
+        run: npm run build
+
+      - name: Live Privy owner checks
+        env:
+          PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
+          PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
+        run: |
+          if [ -z "$PRIVY_APP_SECRET" ] || [ -z "$PRIVY_AUTHORIZATION_KEY" ]; then
+            echo "::error::Set the PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY secrets in the live-checks environment."
+            exit 1
+          fi
+          PRIVY_APP_ID="$(node -p 'require("./test/live/config.json").privy.appId')"
+          if [ "$PRIVY_APP_ID" = "null" ]; then
+            echo "::error::test/live/config.json names no Privy app (privy.appId is null)."
+            exit 1
+          fi
+          export PRIVY_APP_ID
+          set -o pipefail
+          node scripts/live-privy-checks.ts 2>&1 | tee live-privy-owner.log
+
+      - name: Upload the checks' output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-privy-owner
+          path: live-privy-owner.log
+          if-no-files-found: warn

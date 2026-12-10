@@ -73,6 +73,7 @@ app that uses the SDK.
 | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- |
 | Server wallets: raw sign, key-quorum intents, DENY export, delegated override, archive, webhooks                                      | `npx vitest run test/live`                   | `live-privy` (`ci.yml`): every push to `main`, weekly, manual runs                |
 | User wallets, by a test account's email OTP: browser signer, provider, token checks, approvals, access-token subject                  | `npm run live:privy-user`                    | `live-privy-user` (`ci.yml`): manual runs only (Privy's login limits)             |
+| Owner checks: live facts 3 to 7 as regressions, and open questions (delegated owner, DENY export, override policy, reject body…)      | `node scripts/live-privy-checks.ts`          | `live-privy-owner` (`ci.yml`): manual runs only                                   |
 | Record-time tolerance on LocalNet: an organization's late approval, inside and outside the tolerance and past a V3/V4 `maxRecordTime` | `npm --prefix demo run localnet:record-time` | `localnet-record-time` (`ci.yml`): manual runs, pull requests labelled `localnet` |
 
 The Canton checks run on LocalNet: the reference backend's smoke (`npm run smoke:localnet` in
@@ -101,6 +102,12 @@ non-secret configuration is in code: [`test/live/config.json`](test/live/config.
 not configured) and, for the playground's app id, `demo/privy.config.json`. `PRIVY_APP_ID` overrides the file, so a
 local run can point at another dev app. Never put a secret, a login email or an OTP in the file. Without its secrets
 `test/live` skips; a script exits 2 on a missing secret or a required setting that is still `null`.
+
+`scripts/live-privy-checks.ts` (Node 24, after `npm run build`) runs every check but the two `window-*` ones when no
+check is named, as `live-privy-owner` does; the `window-*` pair needs a day between its two runs and stays a local run.
+Each run creates users, key quorums, policies and `canton` wallets on the dev app that Privy cannot delete, so start it
+when a change needs it, not routinely. It exits 1 when a check does not complete or a regression check prints `FAILED`;
+the open questions are reported in the job's output (artifact `live-privy-owner`), never failed.
 
 The secrets live in the `live-checks` GitHub environment (Settings, Environments), and it holds nothing else:
 `PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP`
