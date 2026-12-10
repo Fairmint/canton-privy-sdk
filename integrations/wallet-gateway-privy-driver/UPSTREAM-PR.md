@@ -63,7 +63,8 @@ Commit with a sign-off (`git commit -s`; the repository's Husky hook adds it) an
 Adds `@canton-network/core-signing-privy`, a signing driver for Privy server wallets, and registers it in the
 Wallet Gateway as the `privy` signing provider.
 
-- Keys are Privy `canton` wallets owned by the Gateway's Privy authorization key, one set per Gateway user (`sub`).
+- Keys are Privy `canton` wallets owned by the Gateway's Privy authorization key, one set per Gateway user, keyed by
+  the SHA-256 of the exact `sub` (from any identity provider; `alice` and `did:privy:alice` are two users).
 - External parties. Before signing, the driver recomputes the hash from `tx` (under the configured `hashingSchemeVersion`, V3 by default) or from the topology
   transactions, binds a transaction to the key's party and a topology to the configured participant, and verifies
   the signature. It never signs a hash it cannot recompute. Privy enforces its own policies on every signature.

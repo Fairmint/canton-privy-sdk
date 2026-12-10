@@ -8,7 +8,7 @@
   `unknown`, not retryable). The browser transport's own failure (`data.transport` `"timeout"`, category `timeout`, or
   `"network"`, category `unavailable`) is retryable only when nothing was submitted. A provider's prepare that fails
   this way is -32000 with `submitted: false` (it keeps `data.transport`), so it reads as `TRANSPORT_FAILED`, not
-  submitted and retryable; onboarding's `prepareParty` and a provider `ledgerApi` read (the backend serves reads only)
+  submitted and retryable, and so does an `execute` that failed before it was sent (its `getHeaders` threw); onboarding's `prepareParty` and a provider `ledgerApi` read (the backend serves reads only)
   are marked `submitted: false` too. A timed-out `execute` stays -32002 (`LEDGER_OUTCOME_UNKNOWN`), and any other sent
   call without `submitted: false` stays outcome `unknown`, not retryable. `connectCantonPrivy`'s config `GET` timeout
   reads the same as a read `POST`'s. `CantonProviderError.category` follows (`timeout` or `unavailable`).
@@ -22,7 +22,9 @@
 - `docs/wallet-gateway.md`: the Privy signing driver for Canton's Wallet Gateway, its setup and limits.
   `integrations/wallet-gateway-privy-driver/` holds the driver package prepared for `canton-network/wallet`, its
   wiring patch and the upstream PR steps (`npm run check:gateway-driver`; a non-blocking CI job). It is not in a
-  Gateway release yet.
+  Gateway release yet. The driver keys a user's keys by the SHA-256 of the exact JWT `sub` (any identity provider), so
+  `alice` and `did:privy:alice` are two users. `privySigningDriverMethods` reads `userId` as a Privy user ID
+  (`did:privy:` dropped): a gateway whose subjects are not all Privy user IDs passes an ID derived from the exact subject.
 
 ### Examples
 

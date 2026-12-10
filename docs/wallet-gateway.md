@@ -13,8 +13,10 @@ use it.
 ## How it works
 
 - Each Gateway user's key is a Privy `canton` wallet, owned by the Gateway's Privy authorization key and carrying the
-  configured Privy policies. The driver finds it by an external ID derived from the user (the JWT `sub`) and the key's
-  name, so a user reaches only their own keys.
+  configured Privy policies. The driver finds it by an external ID derived from the user and the key's name, so a user
+  reaches only their own keys. The user is the SHA-256 of the exact JWT `sub`: the `sub` comes from any identity
+  provider, and the SDK reads a Privy user ID as the same user with or without `did:privy:`, so the raw `sub` would
+  give `alice` and `did:privy:alice` one set of keys.
 - The parties are external parties (`PartyMode.EXTERNAL`): the Gateway builds the party's topology from the key, the
   driver signs it, and the Gateway allocates the party on its participant (upstream
   `wallet-gateway/remote/src/ledger/wallet-allocation/signing-providers/external-wallet-allocator.ts` at

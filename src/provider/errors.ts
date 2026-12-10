@@ -103,7 +103,7 @@ export function beforeSubmitError<TContext>(
 /**
  * A failure after the signature was handed to the backend. A ledger rejection is -32003. A failure the backend found
  * before asking the ledger to execute (`submitted: false`: a bad signature or token, another account's operation) is
- * -32000. Anything else is -32002, including an abort or disconnect while the backend executes, and an expired or
+ * -32000, keeping the local transport's `data.transport` when the execute was never sent. Anything else is -32002, including an abort or disconnect while the backend executes, and an expired or
  * already claimed operation: the outcome is unknown and the dApp must not resubmit.
  */
 export function afterSubmitError<TContext>(
@@ -124,11 +124,15 @@ export function afterSubmitError<TContext>(
       error.data?.["submitted"] === false &&
       error.code !== CODES.resourceUnavailable
     ) {
+      // Only the local transport sets `transport` (a backend reply's is dropped when decoded): an execute that was
+      // never sent keeps it, so the SDK reads it as TRANSPORT_FAILED, not submitted and retryable.
+      const transport = error.data["transport"];
       return fail(CODES.invalidInput, error.message, {
         commandId,
         submitted: false,
         backendCode: error.code,
         ...facts,
+        ...(transport !== undefined && { transport }),
       });
     }
     return fail(

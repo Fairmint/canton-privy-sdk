@@ -111,17 +111,29 @@ describe('PrivySigningDriver', () => {
         expect(driver.controller({ sub: 'user-1' })).not.toBe(second)
     })
 
-    test('answers a user ID it cannot serve with an RPC error, not a throw', async () => {
+    test('answers an empty user ID with an RPC error, not a throw', async () => {
         const { client, listMock } = fakeClient(async () => ({ data: [] }))
         const controller = new PrivySigningDriver(config(), {
             client,
-        }).controller({ sub: 'x'.repeat(257) })
+        }).controller({ sub: ' ' })
 
         expect(isRpcError(await controller.getKeys())).toBe(true)
         expect(
             await controller.subscribeTransactions({ txIds: ['tx-1'] })
         ).toEqual(expect.objectContaining({ txId: 'tx-1', status: 'failed' }))
         expect(listMock).not.toHaveBeenCalled()
+    })
+
+    test('serves a subject of any length', async () => {
+        const { client } = fakeClient(async () => ({
+            data: [],
+            next_cursor: null,
+        }))
+        const controller = new PrivySigningDriver(config(), {
+            client,
+        }).controller({ sub: 'x'.repeat(4_096) })
+
+        expect(await controller.getKeys()).toEqual({ keys: [] })
     })
 
     test('refuses every message without calling Privy', async () => {

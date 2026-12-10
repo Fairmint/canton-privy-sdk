@@ -1675,11 +1675,17 @@ describe("CIP-0103 provider", () => {
         return {};
       },
     });
-    await expect(
-      provider.request(prepareExecute({ commandId: "cmd-g" })),
-    ).rejects.toMatchObject({
+    const error: unknown = await provider
+      .request(prepareExecute({ commandId: "cmd-g" }))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
       code: -32000,
-      data: { commandId: "cmd-g", submitted: false },
+      data: { commandId: "cmd-g", submitted: false, transport: "network" },
+    });
+    expect(toCantonPrivyError(error)).toMatchObject({
+      code: "TRANSPORT_FAILED",
+      outcome: "not-submitted",
+      retryable: true,
     });
     expect(ops).toEqual(["prepare"]);
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();

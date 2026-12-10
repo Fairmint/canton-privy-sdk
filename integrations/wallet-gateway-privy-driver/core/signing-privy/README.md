@@ -39,7 +39,9 @@ const driver = new PrivySigningDriver(config)
 The driver uses external parties (`PartyMode.EXTERNAL`): the Wallet Gateway takes the public key
 from `createKey`, builds the party's topology transactions, has the driver sign their hash, and
 allocates the party. It needs the user's `sub` claim: each Wallet Gateway user reaches only their
-own keys.
+own keys. The `sub` may come from any identity provider, so the driver keys a user's wallets by the
+SHA-256 of the exact `sub`, never by the `sub` itself: `alice` and `did:privy:alice` are two users
+with separate keys.
 
 ### Features
 
@@ -64,8 +66,8 @@ own keys.
       never a secret.
     - `setConfiguration`: Changes nothing; the configuration is fixed when the driver is built.
 
-`signMessage` is not supported: the driver returns an error without calling Privy. A `sub` the
-driver cannot serve (blank, or over 256 characters) gets an error from every method.
+`signMessage` is not supported: the driver returns an error without calling Privy. A blank `sub`
+gets an error from every method.
 
 ## Configuration
 

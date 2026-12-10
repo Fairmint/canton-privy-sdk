@@ -585,8 +585,8 @@ Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomp
   it was sent, without `submitted` (unknown).
 - The SDK reads both as `TRANSPORT_FAILED` (category `timeout` for a timeout, `unavailable` for a network failure),
   retryable only when `submitted` is false: a call never sent, or one that submits nothing. The provider marks its
-  `ledgerApi` reads (`-32603`, `submitted: false`) and reports a failed prepare as `-32000` with `submitted: false`,
-  keeping `data.transport`; onboarding marks `prepareParty`, `listParties` and `findParty`. Any other sent call keeps
+  `ledgerApi` reads (`-32603`, `submitted: false`) and reports a failed prepare, and an `execute` that failed before it
+  was sent (its `getHeaders` threw), as `-32000` with `submitted: false`, keeping `data.transport`; onboarding marks `prepareParty`, `listParties` and `findParty`. Any other sent call keeps
   outcome unknown.
 - A provider's `execute` that times out or loses its answer is `-32002` (outcome unknown, `LEDGER_OUTCOME_UNKNOWN`),
   as is onboarding's `allocateParty`: never resubmit automatically.

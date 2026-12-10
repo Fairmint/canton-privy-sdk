@@ -55,7 +55,7 @@ async function setup(overrides: Partial<PrivyConfig> = {}) {
   const created = await alice.createKey({ name: "main" });
   if ("error" in created) throw new Error(created.error);
   const rawSigns = () => api.calls("POST", /\/raw_sign$/u).length;
-  return { key, alice, created, driverFor, rawSigns };
+  return { api, key, alice, created, driverFor, rawSigns };
 }
 
 describe("PrivySigningDriver signing boundary", () => {
@@ -148,6 +148,39 @@ describe("PrivySigningDriver signing boundary", () => {
     expect(
       await s.alice.signTransaction(await request(TEST_PARTICIPANT_UID)),
     ).toEqual(expect.objectContaining({ status: "signed" }));
+  });
+
+  test("keeps subjects that one Privy user ID would merge apart", async () => {
+    const s = await setup();
+    const other = s.driverFor().controller({ sub: "did:privy:alice" });
+    const created = await other.createKey({ name: "main" });
+    if ("error" in created) throw new Error(created.error);
+    const externalIds = s.api
+      .calls("POST", /\/v1\/wallets$/u)
+      .map((call) => call.body?.["external_id"]);
+
+    expect(created.id).not.toBe(s.created.id);
+    expect(new Set(externalIds).size).toBe(2);
+    expect(await s.alice.getKeys()).toEqual({
+      keys: [expect.objectContaining({ id: s.created.id })],
+    });
+    expect(await other.getKeys()).toEqual({
+      keys: [expect.objectContaining({ id: created.id })],
+    });
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+      scheme: "HASHING_SCHEME_VERSION_V3",
+      maxRecordTime: "2100-01-01T00:00:00Z",
+    });
+    expect(
+      await other.signTransaction({
+        tx: tx.preparedTransaction,
+        txHash: base64OfHex(tx.preparedTransactionHashHex),
+        keyIdentifier: { id: s.created.id },
+      }),
+    ).toEqual(expect.objectContaining({ error: "NO_CANTON_WALLET" }));
+    expect(s.rawSigns()).toBe(0);
   });
 
   test("refuses a message for a real key, without calling Privy", async () => {

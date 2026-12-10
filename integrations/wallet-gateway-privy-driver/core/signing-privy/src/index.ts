@@ -16,6 +16,7 @@ import {
     type PrivySigningDriverPolicy,
 } from '@fairmint/canton-privy-sdk/privy-node'
 import { PrivyClient } from '@privy-io/node'
+import { createHash } from 'node:crypto'
 
 export type PrivyHashingSchemeVersion =
     | 'HASHING_SCHEME_VERSION_V2'
@@ -71,6 +72,19 @@ function required(value: string | undefined, name: string): string {
         throw new Error(`Privy signing driver: ${name} is required`)
     }
     return value
+}
+
+/**
+ * The SDK user ID of a Wallet Gateway subject: a fixed prefix and the SHA-256
+ * of the exact `sub`. The Gateway's `sub` comes from any identity provider,
+ * and the SDK canonicalizes a Privy user ID (`did:privy:alice` and `alice`
+ * are one Privy user), so the raw `sub` would give two subjects one set of
+ * keys. The hash keeps every distinct `sub` apart, bounds the ID's length and
+ * never starts with `did:privy:`.
+ */
+function gatewayUserId(sub: string): string {
+    const digest = createHash('sha256').update(sub, 'utf8').digest('hex')
+    return `wallet-gateway-sub:${digest}`
 }
 
 function refusal(error: string, description: string) {
@@ -133,7 +147,8 @@ export default class PrivySigningDriver implements SigningDriverInterface<'sub'>
     private readonly policy: PrivySigningDriverPolicy
     private readonly now: (() => number) | undefined
     // The driver remembers a key's signed transactions per user, for
-    // getTransaction: one controller per user, not one per request
+    // getTransaction: one controller per user (keyed by the exact `sub`),
+    // not one per request
     private readonly controllers = new Map<string, Methods>()
 
     constructor(config: PrivyConfig, options: PrivyDriverOptions = {}) {
@@ -177,13 +192,16 @@ export default class PrivySigningDriver implements SigningDriverInterface<'sub'>
         }
     }
 
-    private methodsFor(userId: string): PrivySigningDriverMethods {
+    private methodsFor(sub: string): PrivySigningDriverMethods {
+        if (!sub.trim()) {
+            throw new Error('The Wallet Gateway user has no sub')
+        }
         return privySigningDriverMethods({
             client: this.client,
             authorizationKey: this.authorizationKey,
             policy: this.policy,
             participantId: this.participantId,
-            userId,
+            userId: gatewayUserId(sub),
             ...(this.now && { now: this.now }),
         })
     }
