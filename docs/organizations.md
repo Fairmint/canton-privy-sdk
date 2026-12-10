@@ -340,9 +340,11 @@ conditions }`: a name of at most 50 characters, `ALLOW` or `DENY`, and 1 to 32 c
   confirm the move through your own process and pass the ticket without `recovered`. Rejecting it needs no
   confirmation.
 
-Limits: a rule's new ID is not returned; read the policy. Whether Privy lists a rule update or delete intent under the
-policy (its `resource_id`) is not yet confirmed live (`scripts/live-privy-checks.ts change-intents`); one it does not is
-found by neither `listIntents` nor `recoverChanges`. Like signers changes, there is no browser
+Limits: a rule's new ID is not returned; read the policy. Privy names the rule, not the policy, as a rule update's or
+delete's `resource_id` (seen live on DevNet, `scripts/live-privy-checks.ts change-intents`), so `listIntents` and
+`recoverChanges`, which read each policy's intents, may not find a pending rule update or delete: keep its ticket. A
+rule create is refused on live Privy for now: the SDK does not accept Privy's answer to it (`PRIVY_INVALID_RESPONSE`),
+which the live check is to describe. Like signers changes, there is no browser
 helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approve with `{ userId, jwt }`,
 `{ authorizationKey: true }`, or a signature over `approvalRequest(ticket)` made with Privy's own
 `generateAuthorizationSignature`.

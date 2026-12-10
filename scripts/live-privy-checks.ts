@@ -43,7 +43,9 @@
  *   change-intents   Does each organization change's Privy intent (WALLET additional signers, POLICY update and owner,
  *                    RULE create, update and delete) read back as exactly the change the SDK asked for (`CHANGE`, not
  *                    `OTHER`: the adapter matches `request_details` exactly), on which `resource_id`, and does a listing
- *                    of the policy's intents include its rule intents? Each intent is rejected after it is read.
+ *                    of the policy's intents include its rule intents? Each intent is rejected after it is read. When the adapter refuses
+ *                    Privy's answer to a rule create, or the policy listing, it prints that answer's shape (`shapeOf`:
+ *                    field names, value types and which known ID `resource_id` is, never a value).
  *
  * Also reported, not yet a live fact:
  *   removed-earlier-approval  Does an approval a key gave before its removal still count when another member approves?
@@ -88,6 +90,71 @@ function failure(error: unknown): string {
     parts.push(error instanceof Error ? error.name : "unknown error");
   }
   return parts.join(", ");
+}
+
+/**
+ * The shape of an answer of Privy's the SDK refused: its field names and value types, `intent_type` and `status` when
+ * they are Privy's known words, which known ID `resource_id` is, the request's method and URL path with every ID
+ * segment named or masked, and the body's and authorization entries' field names. Never a value.
+ */
+function shapeOf(raw: unknown, ids: Readonly<Record<string, string>>): string {
+  const kind = (value: unknown): string =>
+    value === null
+      ? "null"
+      : Array.isArray(value)
+        ? `array(${String(value.length)})`
+        : value === ""
+          ? "empty string"
+          : typeof value;
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isObject(raw)) return `not an object (${kind(raw)})`;
+  const keys = (value: unknown): string =>
+    isObject(value) ? `{${Object.keys(value).sort().join(",")}}` : kind(value);
+  const word = (value: unknown, known: readonly string[]): string =>
+    typeof value === "string" && known.includes(value)
+      ? value
+      : `unknown ${kind(value)}`;
+  const idName = (value: unknown): string =>
+    typeof value === "string" && value
+      ? (Object.entries(ids).find(([, id]) => id === value)?.[0] ??
+        "another ID")
+      : kind(value);
+  const details = raw.request_details;
+  const url = isObject(details) ? details.url : undefined;
+  let path = kind(url);
+  if (typeof url === "string") {
+    try {
+      path = new URL(url, "https://privy.invalid").pathname
+        .split("/")
+        .map((part) =>
+          ["", "v1", "intents", "wallets", "policies", "rules"].includes(part)
+            ? part
+            : `{${idName(decodeURIComponent(part))}}`,
+        )
+        .join("/");
+    } catch {
+      path = "unparsable URL";
+    }
+  }
+  const authorization = raw.authorization_details;
+  return [
+    `fields ${Object.keys(raw)
+      .sort()
+      .map((key) => `${key}:${kind(raw[key])}`)
+      .join(" ")}`,
+    `intent_type ${word(raw.intent_type, ["WALLET", "POLICY", "RULE", "KEY_QUORUM", "RAW_SIGN", "RPC", "TRANSFER", "CONDITION_SET", "CONDITION_SET_ITEM"])}`,
+    `status ${word(raw.status, ["pending", "processing", "executed", "failed", "expired", "rejected", "dismissed"])}`,
+    `resource_id ${idName(raw.resource_id)}`,
+    `request ${isObject(details) ? word(details.method, ["POST", "PUT", "PATCH", "DELETE"]) : kind(details)} ${path} body ${
+      isObject(details) ? keys(details.body) : "none"
+    }`,
+    `authorization_details ${
+      Array.isArray(authorization)
+        ? `[${authorization.map(keys).join(" ")}]`
+        : kind(authorization)
+    }`,
+  ].join("; ");
 }
 
 /** Set when a regression check (live facts 3 to 7) no longer holds; the run then exits 1. */
@@ -293,6 +360,12 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       { type: "rule.update" as const, policyId, ruleId, rule },
       { type: "rule.delete" as const, policyId, ruleId },
     ];
+    const ids = {
+      policy: policyId,
+      wallet: walletId,
+      rule: ruleId,
+      keyQuorum: keyQuorumId,
+    };
     const opened: string[] = [];
     for (const change of changes) {
       try {
@@ -323,18 +396,79 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
         );
       } catch (error) {
         finding(`change-intents ${change.type}`, `refused (${failure(error)})`);
+        if (
+          change.type === "rule.create" &&
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "PRIVY_INVALID_RESPONSE"
+        ) {
+          // The adapter refused Privy's answer: open the same intent with @privy-io/node and print its shape.
+          try {
+            const raw: unknown = await run.client
+              .intents()
+              .createPolicyRule(policyId, {
+                ...(rule as unknown as Omit<
+                  Parameters<
+                    ReturnType<PrivyClient["intents"]>["createPolicyRule"]
+                  >[1],
+                  "request_expiry"
+                >),
+                request_expiry: Date.now() + HOUR,
+              });
+            finding("change-intents rule.create answer", shapeOf(raw, ids));
+            const intentId =
+              typeof raw === "object" && raw !== null && "intent_id" in raw
+                ? raw.intent_id
+                : undefined;
+            if (typeof intentId === "string") opened.push(intentId);
+          } catch (rawError) {
+            finding(
+              "change-intents rule.create answer",
+              `refused (${failure(rawError)})`,
+            );
+          }
+        }
       }
     }
+    let listingError: unknown;
     const listed = await method(
       a.adapter,
       "listIntents",
-    )({ resourceId: policyId, status: "pending" }).catch(() => undefined);
+    )({ resourceId: policyId, status: "pending" }).catch((error: unknown) => {
+      listingError = error;
+      return undefined;
+    });
     finding(
       "change-intents policy listing",
       listed === undefined
-        ? "could not be read"
+        ? `could not be read (${failure(listingError)})`
         : `${String(listed.length)} pending intent(s) on the policy, of ${String(opened.length)} opened`,
     );
+    if (listed === undefined) {
+      // What Privy listed, each intent's shape, read with @privy-io/node (at most 20).
+      try {
+        let count = 0;
+        for await (const intent of run.client
+          .intents()
+          .list({ resource_id: policyId, status: "pending" })) {
+          count += 1;
+          if (count > 20) break;
+          finding(
+            `change-intents policy listing #${String(count)}`,
+            shapeOf(intent, ids),
+          );
+        }
+        if (count === 0) {
+          finding("change-intents policy listing raw", "no intents");
+        }
+      } catch (rawError) {
+        finding(
+          "change-intents policy listing raw",
+          `refused (${failure(rawError)})`,
+        );
+      }
+    }
     for (const intentId of opened) {
       await method(
         a.adapter,

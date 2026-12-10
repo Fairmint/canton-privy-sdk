@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Documented: organization rule changes on live Privy
+
+- **Privy names the rule as a rule update's or delete's `resource_id`** (seen live on DevNet), not its policy, so
+  `listIntents` and `recoverChanges` may not find a pending one: keep its ticket. A `rule.create` change is refused with
+  `PRIVY_INVALID_RESPONSE` on live Privy for now (`docs/organizations.md`, Limits).
+
 ### Changed: the browser transport's failures are `TRANSPORT_FAILED`
 
 - **A call that timed out or could not reach the backend is `TRANSPORT_FAILED`** (was `BACKEND_REFUSED`, category
