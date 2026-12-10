@@ -245,6 +245,85 @@ describe("toCantonPrivyError", () => {
         { code: "INVALID_SIGNING_REQUEST" },
       ],
       [new CantonProviderError(-32601, "No op."), { code: "BACKEND_REFUSED" }],
+      // The browser transport's own failures: a read (nothing submitted) may be retried, a sent write may not.
+      [
+        new CantonProviderError(-32603, "Timed out.", {
+          transport: "timeout",
+          submitted: false,
+        }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "timeout",
+          outcome: "not-submitted",
+          retryable: true,
+        },
+      ],
+      [
+        new CantonProviderError(-32603, "Timed out.", { transport: "timeout" }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "timeout",
+          outcome: "unknown",
+          retryable: false,
+        },
+      ],
+      [
+        new CantonProviderError(-32603, "Unreachable.", {
+          transport: "network",
+          submitted: false,
+        }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "unavailable",
+          outcome: "not-submitted",
+          retryable: true,
+        },
+      ],
+      [
+        new CantonProviderError(-32603, "Lost.", { transport: "network" }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "unavailable",
+          outcome: "unknown",
+          retryable: false,
+        },
+      ],
+      // The provider's pre-submit -32000 keeps the transport's marker (a prepare that timed out): retryable.
+      [
+        new CantonProviderError(-32000, "Timed out.", {
+          transport: "timeout",
+          submitted: false,
+          backendCode: -32603,
+        }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "timeout",
+          outcome: "not-submitted",
+          retryable: true,
+        },
+      ],
+      // A timed-out execute is -32002: outcome unknown, never a transport failure.
+      [
+        new CantonProviderError(-32002, "Unknown.", { transport: "timeout" }),
+        {
+          code: "LEDGER_OUTCOME_UNKNOWN",
+          outcome: "unknown",
+          retryable: false,
+        },
+      ],
+      // A named category still wins over the transport's; the code stays TRANSPORT_FAILED.
+      [
+        new CantonProviderError(-32603, "Lost.", {
+          transport: "network",
+          category: "not-allowed",
+        }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "not-allowed",
+          outcome: "unknown",
+          retryable: false,
+        },
+      ],
     ];
     for (const [rpc, expected] of cases) {
       const wrapped = toCantonPrivyError(rpc);

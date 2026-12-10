@@ -12,7 +12,8 @@ These are frozen for 1.x. They may grow; nothing in them is renamed or removed w
 - **The wire protocol** `canton-privy-rpc` version 1 ([wire-spec.md](wire-spec.md)) and its
   [vectors](vectors/). A backend written against v1 keeps working with every 1.x browser.
 - **Error codes, categories and outcomes** ([errors.md](errors.md)). Each list only grows; a new value goes at the end.
-- **Wallet kinds** (`user`, `server`, and the kinds 1.0 adds).
+- **Wallet kinds** (`CantonPrivyWalletKind`: `user`, `server`, `delegated`). An organization's wallet is a `server`
+  wallet whose owner is a key quorum.
 - **Port and transport interfaces** an app implements: the ledger transport, the replay store, the rate limiter, the
   storage the browser session uses.
 - **Derivations**: stable IDs, operation IDs, external IDs and default party hints. A change would move a user to a

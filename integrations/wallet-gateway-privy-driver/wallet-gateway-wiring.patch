@@ -1,0 +1,697 @@
+diff --git a/README.md b/README.md
+index 4a6f137..1e104d5 100644
+--- a/README.md
++++ b/README.md
+@@ -80,6 +80,7 @@ Shared libraries used by the Wallet Gateway, SDKs, and signing providers:
+ | `core-signing-blockdaemon`    | [`core/signing-blockdaemon`](core/signing-blockdaemon)       | Blockdaemon signing driver integration                                  |
+ | `core-signing-securosys`      | [`core/signing-securosys`](core/signing-securosys)           | Securosys TSB signing driver integration                                |
+ | `core-signing-dsrv`           | [`core/signing-dsrv`](core/signing-dsrv)                     | DSRV signing API driver integration                                     |
++| `core-signing-privy`          | [`core/signing-privy`](core/signing-privy)                   | Privy server wallet signing driver integration                          |
+ | **RPC & Transport**           |                                                              |                                                                         |
+ | `core-types`                  | [`core/types`](core/types)                                   | Shared types and transport-agnostic parsers                             |
+ | `core-rpc-transport`          | [`core/rpc-transport`](core/rpc-transport)                   | RPC transport implementations                                           |
+diff --git a/core/signing-lib/src/config/schema.ts b/core/signing-lib/src/config/schema.ts
+index 25eed2a..a24bc4d 100644
+--- a/core/signing-lib/src/config/schema.ts
++++ b/core/signing-lib/src/config/schema.ts
+@@ -12,6 +12,7 @@ export enum SigningProvider {
+     SECUROSYS = 'securosys',
+     BITGO = 'bitgo',
+     DSRV = 'dsrv',
++    PRIVY = 'privy',
+ }
+ 
+ export const SIGN_MESSAGE_CAPABLE_SIGNING_PROVIDERS: readonly SigningProvider[] =
+diff --git a/core/wallet-services/src/transaction-service.ts b/core/wallet-services/src/transaction-service.ts
+index 9732e02..b6600d9 100644
+--- a/core/wallet-services/src/transaction-service.ts
++++ b/core/wallet-services/src/transaction-service.ts
+@@ -125,7 +125,8 @@ export class TransactionService {
+             case SigningProvider.SECUROSYS:
+             case SigningProvider.FIREBLOCKS:
+             case SigningProvider.BLOCKDAEMON:
+-            case SigningProvider.DSRV: {
++            case SigningProvider.DSRV:
++            case SigningProvider.PRIVY: {
+                 return this.signWithDriver(
+                     driver,
+                     signingProvider,
+diff --git a/core/wallet-ui-components/src/docs-pages.ts b/core/wallet-ui-components/src/docs-pages.ts
+index 797b87a..ea0f441 100644
+--- a/core/wallet-ui-components/src/docs-pages.ts
++++ b/core/wallet-ui-components/src/docs-pages.ts
+@@ -30,6 +30,7 @@ export const DOCS_PAGES = {
+         'securosys',
+         'bitgo',
+         'dsrv',
++        'privy',
+     ],
+     'docs/wallet-gateway/use/approve-and-sign.mdx': ['sign-a-message'],
+     'docs/wallet-gateway/use/party-management.mdx': [
+diff --git a/docs/wallet-gateway/operate/signing-providers.mdx b/docs/wallet-gateway/operate/signing-providers.mdx
+index 4a76302..af9dbb9 100644
+--- a/docs/wallet-gateway/operate/signing-providers.mdx
++++ b/docs/wallet-gateway/operate/signing-providers.mdx
+@@ -56,6 +56,7 @@ deprecated and will be removed.
+ | [Securosys](#securosys)     | Securosys TSB (HSM-backed)            | Yes                                                |
+ | [BitGo](#bitgo)             | BitGo (MPC)                           | Yes                                                |
+ | [DSRV](#dsrv)               | DSRV (MPC)                            | Yes                                                |
++| [Privy](#privy)             | Privy server wallets                  | Yes                                                |
+ 
+ <Warning>
+ 
+@@ -219,3 +220,30 @@ then set the following config fields and environment variables:
+ | `DSRV_SIGNING_API_TOKEN` | yes      | Bearer token sent as `Authorization: Bearer` on every request. Override name with `bearerTokenEnv`. |
+ 
+ The provider is not available in the legacy discovery mode.
++
++## Privy
++
++Keys are [Privy](https://www.privy.io/) server wallets on the `canton` chain, owned by the
++Wallet Gateway's Privy authorization key. Create the authorization key and a Privy policy for the
++keys in the Privy dashboard, and see the
++[Privy signing documentation](https://github.com/canton-network/wallet/tree/main/core/signing-privy),
++then set the following config fields and environment variables:
++
++| Config field                                 | Required | Description                                                                                     |
++| -------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------- |
++| `signingProviders.privy`                     | yes      | Include this object to opt in. Requires `appId`, `participantId` and `privyPolicyIds`.          |
++| `signingProviders.privy.appId`               | yes      | Privy app ID.                                                                                   |
++| `signingProviders.privy.participantId`       | yes      | The participant that hosts the parties. The driver signs a party topology for it only.         |
++| `signingProviders.privy.privyPolicyIds`      | yes      | Privy policy IDs that every key gets and must carry.                                            |
++| `signingProviders.privy.appSecretEnv`        | no       | Name of the env var that holds the app secret. Defaults to `PRIVY_APP_SECRET`.                  |
++| `signingProviders.privy.authorizationKeyEnv` | no       | Name of the env var that holds the authorization private key. Defaults to `PRIVY_AUTHORIZATION_KEY`. |
++| `signingProviders.privy.hashingSchemeVersion` | no      | The only hashing scheme the driver signs under. Set it to `hashingScheme.version`. Defaults to V3. |
++
++| Environment variable      | Required | Description                                                                                 |
++| ------------------------- | -------- | ------------------------------------------------------------------------------------------- |
++| `PRIVY_APP_SECRET`        | yes      | Privy app secret. Override name with `appSecretEnv`.                                        |
++| `PRIVY_AUTHORIZATION_KEY` | yes      | Authorization private key, base64 PKCS#8 P-256. Override name with `authorizationKeyEnv`. |
++
++A value that is missing, or that the driver refuses (a malformed participant ID or
++authorization key), leaves the provider unregistered, with a startup warning. The provider is not
++available in the legacy discovery mode.
+diff --git a/docs/wallet-gateway/operate/troubleshooting.mdx b/docs/wallet-gateway/operate/troubleshooting.mdx
+index 302329e..7df2db5 100644
+--- a/docs/wallet-gateway/operate/troubleshooting.mdx
++++ b/docs/wallet-gateway/operate/troubleshooting.mdx
+@@ -140,6 +140,12 @@ permissions:
+   signing API did not accept the bearer token: check the env var named by
+   `signingProviders.dsrv.bearerTokenEnv` and restart after changing it. A wallet or transaction
+   that stays pending is waiting on the signing API, for example for an approval.
++- **Privy**: `signingProviders.privy.appId`, `participantId` and `privyPolicyIds` set, and the app
++  secret and authorization private key in the env vars named by `appSecretEnv` and
++  `authorizationKeyEnv`. `PRIVY_POLICY_DENIED` means a Privy policy refused the signature;
++  `WALLET_POLICY_MISMATCH` means the key does not carry exactly `privyPolicyIds`. A topology
++  for another participant than `participantId` is refused. `HASH_MISMATCH` on every transaction
++  means `hashingSchemeVersion` differs from `hashingScheme.version`.
+ 
+ See [Signing providers](signing-providers.mdx) for each
+ provider's setup.
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index bf192a8..504e62e 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -40,6 +40,7 @@ catalog:
+     '@dfns/sdk-keysigner': ^0.8.38
+     '@emotion/react': ^11.14.0
+     '@emotion/styled': ^11.14.1
++    '@fairmint/canton-privy-sdk': ^0.4.1
+     '@fireblocks/ts-sdk': ^37.1.0
+     '@fontsource/inter': ^5.3.1
+     '@inquirer/prompts': ^8.8.2
+@@ -63,6 +64,7 @@ catalog:
+     '@open-rpc/mock-server': ^1.7.8
+     '@open-wc/testing-helpers': ^3.0.1
+     '@playwright/test': ^1.65.2
++    '@privy-io/node': ^0.42.0
+     '@protobuf-ts/plugin': ^2.11.1
+     '@protobuf-ts/protoc': ^2.11.1
+     '@protobuf-ts/runtime': ^2.11.1
+diff --git a/tsconfig.json b/tsconfig.json
+index 54018f1..325dc0f 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -44,6 +44,9 @@
+         {
+             "path": "./core/signing-participant"
+         },
++        {
++            "path": "./core/signing-privy"
++        },
+         {
+             "path": "./core/signing-fireblocks"
+         },
+diff --git a/wallet-gateway/remote/README.md b/wallet-gateway/remote/README.md
+index 8386815..5f39944 100644
+--- a/wallet-gateway/remote/README.md
++++ b/wallet-gateway/remote/README.md
+@@ -182,6 +182,27 @@ Get the signing API base URL and a bearer token for your Wallet Gateway from DSR
+ See [`@canton-network/core-signing-dsrv`](../../core/signing-dsrv/README.md)
+ for the signing API the driver calls.
+ 
++### Privy
++
++Create a Privy app, an authorization key and a policy for the keys in the Privy dashboard.
++
++**Gateway config:**
++
++- `signingProviders.privy` - include this object to enable
++- `signingProviders.privy.appId` - required, the Privy app ID
++- `signingProviders.privy.participantId` - required, the participant that hosts the parties
++- `signingProviders.privy.privyPolicyIds` - required, the Privy policy IDs every key gets
++- `signingProviders.privy.appSecretEnv` - optional name of the env var that holds the app secret, defaults to `PRIVY_APP_SECRET`
++- `signingProviders.privy.authorizationKeyEnv` - optional name of the env var that holds the authorization private key, defaults to `PRIVY_AUTHORIZATION_KEY`
++- `signingProviders.privy.hashingSchemeVersion` - optional, the only hashing scheme the driver signs under; set it to `hashingScheme.version`, defaults to `HASHING_SCHEME_VERSION_V3`
++
++**Environment variables:**
++
++- The variables named by `appSecretEnv` and `authorizationKeyEnv` (defaults above)
++
++See [`@canton-network/core-signing-privy`](../../core/signing-privy/README.md)
++for the Privy setup and driver behavior.
++
+ ## Postgres connection
+ 
+ To create a Postgres database you need to:
+diff --git a/wallet-gateway/remote/package.json b/wallet-gateway/remote/package.json
+index c20b3a4..3c7059d 100644
+--- a/wallet-gateway/remote/package.json
++++ b/wallet-gateway/remote/package.json
+@@ -56,6 +56,7 @@
+         "@canton-network/core-signing-internal": "workspace:",
+         "@canton-network/core-signing-lib": "workspace:",
+         "@canton-network/core-signing-participant": "workspace:",
++        "@canton-network/core-signing-privy": "workspace:",
+         "@canton-network/core-signing-securosys": "workspace:",
+         "@canton-network/core-signing-store-sql": "workspace:",
+         "@canton-network/core-tx-visualizer": "workspace:",
+diff --git a/wallet-gateway/remote/src/config/Config.test.ts b/wallet-gateway/remote/src/config/Config.test.ts
+index 87d4e3e..9476fc6 100644
+--- a/wallet-gateway/remote/src/config/Config.test.ts
++++ b/wallet-gateway/remote/src/config/Config.test.ts
+@@ -325,3 +325,25 @@ test('dsrv in config requires a base URL and names the bearer token env var', ()
+         },
+     })
+ })
++
++test('privy in config requires the app, participant and policy IDs and names the secret env vars', () => {
++    const privy = {
++        appId: 'privy-app',
++        participantId: 'participant1::1220abcd',
++        privyPolicyIds: ['policy-1'],
++    }
++    expect(() =>
++        signingProvidersConfigSchema.parse({ privy: { appId: 'privy-app' } })
++    ).toThrow()
++    expect(
++        signingProvidersConfigSchema.parse({
++            privy: { ...privy, appSecret: 'inline values are dropped' },
++        })
++    ).toEqual({
++        privy: {
++            ...privy,
++            appSecretEnv: 'PRIVY_APP_SECRET',
++            authorizationKeyEnv: 'PRIVY_AUTHORIZATION_KEY',
++        },
++    })
++})
+diff --git a/wallet-gateway/remote/src/config/Config.ts b/wallet-gateway/remote/src/config/Config.ts
+index 7ecadb2..5ad041d 100644
+--- a/wallet-gateway/remote/src/config/Config.ts
++++ b/wallet-gateway/remote/src/config/Config.ts
+@@ -308,6 +308,43 @@ export const signingProvidersConfigSchema = z
+                 description:
+                     'Include this object to opt in DSRV. Requires baseUrl. The bearer token is read from the environment variable named by bearerTokenEnv and sent as Authorization: Bearer; it identifies the calling Wallet Gateway, not the user or the request. Not available in legacy discovery mode.',
+             }),
++        privy: z
++            .object({
++                appId: z.string().min(1).meta({
++                    description: 'Privy app ID.',
++                }),
++                participantId: z.string().min(1).meta({
++                    description:
++                        'The participant that hosts the parties of Privy keys (name::1220...). The driver signs a party topology only for this participant.',
++                }),
++                privyPolicyIds: z.array(z.string().min(1)).min(1).meta({
++                    description:
++                        'Privy policy IDs that every key the driver creates gets, and every key it signs with must carry.',
++                }),
++                appSecretEnv: secretEnvName(
++                    'PRIVY_APP_SECRET',
++                    'the Privy app secret'
++                ),
++                authorizationKeyEnv: secretEnvName(
++                    'PRIVY_AUTHORIZATION_KEY',
++                    'the Privy authorization private key (base64 PKCS#8 P-256) that owns the keys'
++                ),
++                hashingSchemeVersion: z
++                    .enum([
++                        'HASHING_SCHEME_VERSION_V2',
++                        'HASHING_SCHEME_VERSION_V3',
++                    ])
++                    .optional()
++                    .meta({
++                        description:
++                            'The only hashing scheme the driver signs transactions under. Set it to hashingScheme.version. Defaults to HASHING_SCHEME_VERSION_V3.',
++                    }),
++            })
++            .optional()
++            .meta({
++                description:
++                    'Include this object to opt in Privy. Requires appId, participantId and privyPolicyIds. The app secret and the authorization private key are read from the environment variables named by appSecretEnv and authorizationKeyEnv. Not available in legacy discovery mode.',
++            }),
+     })
+     .meta({
+         description:
+diff --git a/wallet-gateway/remote/src/example-config.ts b/wallet-gateway/remote/src/example-config.ts
+index bb74604..4657034 100644
+--- a/wallet-gateway/remote/src/example-config.ts
++++ b/wallet-gateway/remote/src/example-config.ts
+@@ -64,6 +64,13 @@ export default {
+             baseUrl: 'https://api.dsrv.example',
+             bearerTokenEnv: 'DSRV_SIGNING_API_TOKEN',
+         },
++        privy: {
++            appId: 'privy-app-id',
++            participantId: 'participant1::1220...',
++            privyPolicyIds: ['privy-policy-id'],
++            appSecretEnv: 'PRIVY_APP_SECRET',
++            authorizationKeyEnv: 'PRIVY_AUTHORIZATION_KEY',
++        },
+     },
+     signingStore: {
+         connection: {
+diff --git a/wallet-gateway/remote/src/signing-providers-registration.test.ts b/wallet-gateway/remote/src/signing-providers-registration.test.ts
+index a5eb329..01d02d0 100644
+--- a/wallet-gateway/remote/src/signing-providers-registration.test.ts
++++ b/wallet-gateway/remote/src/signing-providers-registration.test.ts
+@@ -22,6 +22,7 @@ const providerConstructors = vi.hoisted(() => {
+         dfns: mockDriver('dfns'),
+         dsrv: mockDriver('dsrv'),
+         fireblocks: mockDriver('fireblocks'),
++        privy: mockDriver('privy'),
+         securosys: mockDriver('securosys'),
+     }
+ })
+@@ -48,6 +49,9 @@ vi.mock('@canton-network/core-signing-dsrv', () => ({
+ vi.mock('@canton-network/core-signing-fireblocks', () => ({
+     default: providerConstructors.fireblocks,
+ }))
++vi.mock('@canton-network/core-signing-privy', () => ({
++    default: providerConstructors.privy,
++}))
+ vi.mock('@canton-network/core-signing-securosys', () => ({
+     default: providerConstructors.securosys,
+ }))
+@@ -77,6 +81,8 @@ const signingProviderEnvVars = [
+     'BITGO_ENTERPRISE_ID',
+     'BITGO_COIN',
+     'DSRV_SIGNING_API_TOKEN',
++    'PRIVY_APP_SECRET',
++    'PRIVY_AUTHORIZATION_KEY',
+ ]
+ 
+ describe('registerSigningProviders', () => {
+@@ -212,6 +218,21 @@ describe('registerSigningProviders', () => {
+             expect(drivers[SigningProvider.DSRV]).toBeUndefined()
+             expect(providerConstructors.dsrv).not.toHaveBeenCalled()
+         })
++
++        test('does not register Privy', () => {
++            vi.stubEnv('PRIVY_APP_SECRET', 'app-secret')
++            vi.stubEnv('PRIVY_AUTHORIZATION_KEY', 'authorization-key')
++
++            const drivers = registerSigningProviders(
++                undefined,
++                signingStore,
++                logger,
++                notices
++            )
++
++            expect(drivers[SigningProvider.PRIVY]).toBeUndefined()
++            expect(providerConstructors.privy).not.toHaveBeenCalled()
++        })
+     })
+ 
+     describe('explicit mode (signingProviders present)', () => {
+@@ -743,5 +764,169 @@ describe('registerSigningProviders', () => {
+                 expect(providerConstructors.dsrv).not.toHaveBeenCalled()
+             })
+         })
++
++        describe('Privy', () => {
++            const privy = {
++                appId: 'privy-app',
++                participantId: 'participant1::1220abcd',
++                privyPolicyIds: ['policy-1'],
++            }
++
++            test('rejects config without a Privy policy ID', () => {
++                expect(() =>
++                    signingProvidersConfigSchema.parse({
++                        privy: { ...privy, privyPolicyIds: [] },
++                    })
++                ).toThrow()
++            })
++
++            test('registers with the secrets from the default env vars', () => {
++                vi.stubEnv('PRIVY_APP_SECRET', 'app-secret')
++                vi.stubEnv('PRIVY_AUTHORIZATION_KEY', 'authorization-key')
++
++                const drivers = registerSigningProviders(
++                    signingProvidersConfigSchema.parse({ privy }),
++                    signingStore,
++                    logger,
++                    notices
++                )
++
++                expect(drivers[SigningProvider.PRIVY]).toBeDefined()
++                expect(providerConstructors.privy).toHaveBeenCalledWith({
++                    appId: 'privy-app',
++                    appSecret: 'app-secret',
++                    authorizationKey: 'authorization-key',
++                    participantId: 'participant1::1220abcd',
++                    privyPolicyIds: ['policy-1'],
++                })
++                expect(notices.list()).toEqual([])
++            })
++
++            test('reads the secrets from the configured env var names', () => {
++                vi.stubEnv('MY_PRIVY_SECRET', 'custom-secret')
++                vi.stubEnv('MY_PRIVY_KEY', 'custom-key')
++
++                registerSigningProviders(
++                    signingProvidersConfigSchema.parse({
++                        privy: {
++                            ...privy,
++                            appSecretEnv: 'MY_PRIVY_SECRET',
++                            authorizationKeyEnv: 'MY_PRIVY_KEY',
++                        },
++                    }),
++                    signingStore,
++                    logger,
++                    notices
++                )
++
++                expect(providerConstructors.privy).toHaveBeenCalledWith(
++                    expect.objectContaining({
++                        appSecret: 'custom-secret',
++                        authorizationKey: 'custom-key',
++                    })
++                )
++            })
++
++            test('passes the pinned hashing scheme to the driver', () => {
++                vi.stubEnv('PRIVY_APP_SECRET', 'app-secret')
++                vi.stubEnv('PRIVY_AUTHORIZATION_KEY', 'authorization-key')
++
++                registerSigningProviders(
++                    signingProvidersConfigSchema.parse({
++                        privy: {
++                            ...privy,
++                            hashingSchemeVersion: 'HASHING_SCHEME_VERSION_V2',
++                        },
++                    }),
++                    signingStore,
++                    logger,
++                    notices
++                )
++
++                expect(providerConstructors.privy).toHaveBeenCalledWith(
++                    expect.objectContaining({
++                        hashingSchemeVersion: 'HASHING_SCHEME_VERSION_V2',
++                    })
++                )
++            })
++
++            test('does not register with a blank secret', () => {
++                vi.stubEnv('PRIVY_APP_SECRET', '  ')
++                vi.stubEnv('PRIVY_AUTHORIZATION_KEY', 'authorization-key')
++
++                const drivers = registerSigningProviders(
++                    signingProvidersConfigSchema.parse({
++                        participant: {},
++                        privy,
++                    }),
++                    signingStore,
++                    logger,
++                    notices
++                )
++
++                expect(drivers[SigningProvider.PRIVY]).toBeUndefined()
++                expect(providerConstructors.privy).not.toHaveBeenCalled()
++                expect(notices.list()).toEqual([
++                    expect.objectContaining({
++                        id: 'signing-provider-unavailable:privy',
++                    }),
++                ])
++            })
++
++            test('reports a driver that refuses its config instead of failing startup', () => {
++                vi.stubEnv('PRIVY_APP_SECRET', 'app-secret')
++                vi.stubEnv('PRIVY_AUTHORIZATION_KEY', 'not-a-key')
++                providerConstructors.privy.mockImplementationOnce(function () {
++                    throw new Error(
++                        'Privy signing driver: The Privy authorization key must be a base64 PKCS#8 P-256 private key.'
++                    )
++                })
++
++                const drivers = registerSigningProviders(
++                    signingProvidersConfigSchema.parse({
++                        participant: {},
++                        privy,
++                    }),
++                    signingStore,
++                    logger,
++                    notices
++                )
++
++                expect(drivers[SigningProvider.PRIVY]).toBeUndefined()
++                expect(notices.list()).toEqual([
++                    expect.objectContaining({
++                        id: 'signing-provider-unavailable:privy',
++                        severity: 'warning',
++                        message: expect.stringContaining('authorization key'),
++                    }),
++                ])
++                expect(JSON.stringify(notices.list())).not.toContain(
++                    'not-a-key'
++                )
++            })
++
++            test('does not register when the authorization key is missing', () => {
++                vi.stubEnv('PRIVY_APP_SECRET', 'app-secret')
++
++                const drivers = registerSigningProviders(
++                    signingProvidersConfigSchema.parse({
++                        participant: {},
++                        privy,
++                    }),
++                    signingStore,
++                    logger,
++                    notices
++                )
++
++                expect(drivers[SigningProvider.PRIVY]).toBeUndefined()
++                expect(providerConstructors.privy).not.toHaveBeenCalled()
++                expect(notices.list()).toEqual([
++                    expect.objectContaining({
++                        id: 'signing-provider-unavailable:privy',
++                        severity: 'warning',
++                    }),
++                ])
++            })
++        })
+     })
+ })
+diff --git a/wallet-gateway/remote/src/signing-providers-registration.ts b/wallet-gateway/remote/src/signing-providers-registration.ts
+index 233a670..dbae164 100644
+--- a/wallet-gateway/remote/src/signing-providers-registration.ts
++++ b/wallet-gateway/remote/src/signing-providers-registration.ts
+@@ -14,6 +14,7 @@ import {
+     type SigningDriverInterface,
+ } from '@canton-network/core-signing-lib'
+ import { ParticipantSigningDriver } from '@canton-network/core-signing-participant'
++import PrivySigningProvider from '@canton-network/core-signing-privy'
+ import SecurosysSigningProvider, {
+     type TsbSignatureAlgorithm,
+ } from '@canton-network/core-signing-securosys'
+@@ -37,6 +38,7 @@ const securosysSchema =
+     signingProvidersConfigSchema.shape.securosys.unwrap().shape
+ const bitgoSchema = signingProvidersConfigSchema.shape.bitgo.unwrap().shape
+ const dsrvSchema = signingProvidersConfigSchema.shape.dsrv.unwrap().shape
++const privySchema = signingProvidersConfigSchema.shape.privy.unwrap().shape
+ 
+ type ProviderSecrets = {
+     fireblocksApiKey: string | undefined
+@@ -51,6 +53,8 @@ type ProviderSecrets = {
+     dfnsAuthToken: string | undefined
+     bitgoAccessToken: string | undefined
+     dsrvBearerToken: string | undefined
++    privyAppSecret: string | undefined
++    privyAuthorizationKey: string | undefined
+ }
+ 
+ type ProviderSettings = {
+@@ -67,6 +71,13 @@ type ProviderSettings = {
+     bitgoEnterpriseId: string | undefined
+     bitgoCoin: string | undefined
+     dsrvBaseUrl: string | undefined
++    privyAppId: string | undefined
++    privyParticipantId: string | undefined
++    privyPolicyIds: string[]
++    privyHashingSchemeVersion:
++        | 'HASHING_SCHEME_VERSION_V2'
++        | 'HASHING_SCHEME_VERSION_V3'
++        | undefined
+ }
+ 
+ type ProviderSelection = {
+@@ -78,6 +89,7 @@ type ProviderSelection = {
+     dfns: boolean
+     bitgo: boolean
+     dsrv: boolean
++    privy: boolean
+ }
+ 
+ type UnavailableProvider =
+@@ -88,6 +100,7 @@ type UnavailableProvider =
+     | 'dfns'
+     | 'bitgo'
+     | 'dsrv'
++    | 'privy'
+ 
+ // Why an enabled provider is unavailable, depending on whether providers are
+ // configured in signingProviders (explicit) or not (legacy). Legacy mode
+@@ -132,6 +145,11 @@ const UNAVAILABLE_PROVIDER_MESSAGES: Record<
+             'DSRV is unavailable because signingProviders.dsrv.baseUrl is empty or the environment variable named by signingProviders.dsrv.bearerTokenEnv is not set. Set them, or remove signingProviders.dsrv.',
+         legacy: 'DSRV is not registered because it is only configured through signingProviders.',
+     },
++    privy: {
++        explicit:
++            'Privy is unavailable because signingProviders.privy.appId or participantId is empty or the environment variables named by signingProviders.privy.appSecretEnv and authorizationKeyEnv are not set. Set them, or remove signingProviders.privy.',
++        legacy: 'Privy is not registered because it is only configured through signingProviders.',
++    },
+ }
+ 
+ function readLegacySecrets(): ProviderSecrets {
+@@ -162,6 +180,8 @@ function readLegacySecrets(): ProviderSecrets {
+         dfnsAuthToken: Env.get(dfnsSchema.authTokenEnv.parse(undefined)),
+         bitgoAccessToken: Env.get(bitgoSchema.accessTokenEnv.parse(undefined)),
+         dsrvBearerToken: undefined,
++        privyAppSecret: undefined,
++        privyAuthorizationKey: undefined,
+     }
+ }
+ 
+@@ -225,6 +245,14 @@ function readExplicitSecrets(
+                 signingProviders.dsrv?.bearerTokenEnv
+             )
+         ),
++        privyAppSecret: Env.get(
++            privySchema.appSecretEnv.parse(signingProviders.privy?.appSecretEnv)
++        ),
++        privyAuthorizationKey: Env.get(
++            privySchema.authorizationKeyEnv.parse(
++                signingProviders.privy?.authorizationKeyEnv
++            )
++        ),
+     }
+ }
+ 
+@@ -251,6 +279,10 @@ function legacySettings(): ProviderSettings {
+         bitgoEnterpriseId: Env.get('BITGO_ENTERPRISE_ID'),
+         bitgoCoin: Env.get('BITGO_COIN'),
+         dsrvBaseUrl: undefined,
++        privyAppId: undefined,
++        privyParticipantId: undefined,
++        privyPolicyIds: [],
++        privyHashingSchemeVersion: undefined,
+     }
+ }
+ 
+@@ -281,6 +313,10 @@ function explicitSettings(
+         bitgoEnterpriseId: signingProviders.bitgo?.enterpriseId,
+         bitgoCoin: signingProviders.bitgo?.coin,
+         dsrvBaseUrl: signingProviders.dsrv?.baseUrl,
++        privyAppId: signingProviders.privy?.appId,
++        privyParticipantId: signingProviders.privy?.participantId,
++        privyPolicyIds: signingProviders.privy?.privyPolicyIds ?? [],
++        privyHashingSchemeVersion: signingProviders.privy?.hashingSchemeVersion,
+     }
+ }
+ 
+@@ -448,6 +484,41 @@ function buildDrivers(
+         }
+     }
+ 
++    if (selected.privy) {
++        if (
++            settings.privyAppId?.trim() &&
++            settings.privyParticipantId?.trim() &&
++            secrets.privyAppSecret?.trim() &&
++            secrets.privyAuthorizationKey?.trim()
++        ) {
++            try {
++                register(
++                    new PrivySigningProvider({
++                        appId: settings.privyAppId,
++                        appSecret: secrets.privyAppSecret,
++                        authorizationKey: secrets.privyAuthorizationKey,
++                        participantId: settings.privyParticipantId,
++                        privyPolicyIds: settings.privyPolicyIds,
++                        ...(settings.privyHashingSchemeVersion && {
++                            hashingSchemeVersion:
++                                settings.privyHashingSchemeVersion,
++                        }),
++                    })
++                )
++            } catch (error) {
++                // The driver checks the participant ID and the key when built;
++                // its messages name the setting, never a value
++                notices.report({
++                    id: 'signing-provider-unavailable:privy',
++                    severity: 'warning',
++                    message: `Privy is unavailable: ${error instanceof Error ? error.message : 'invalid configuration'}`,
++                })
++            }
++        } else {
++            reportUnavailable('privy')
++        }
++    }
++
+     return drivers
+ }
+ 
+@@ -480,6 +551,8 @@ export function registerSigningProviders(
+                 bitgo: true,
+                 // Not discovered from the environment, needs signingProviders.dsrv
+                 dsrv: false,
++                // Not discovered from the environment, needs signingProviders.privy
++                privy: false,
+             },
+             legacySettings(),
+             secrets,
+@@ -500,6 +573,7 @@ export function registerSigningProviders(
+             dfns: signingProviders.dfns !== undefined,
+             bitgo: signingProviders.bitgo !== undefined,
+             dsrv: signingProviders.dsrv !== undefined,
++            privy: signingProviders.privy !== undefined,
+         },
+         explicitSettings(signingProviders),
+         secrets,
+diff --git a/wallet-gateway/remote/tsconfig.json b/wallet-gateway/remote/tsconfig.json
+index 1286a11..b000d2a 100644
+--- a/wallet-gateway/remote/tsconfig.json
++++ b/wallet-gateway/remote/tsconfig.json
+@@ -39,6 +39,9 @@
+         {
+             "path": "../../core/signing-participant"
+         },
++        {
++            "path": "../../core/signing-privy"
++        },
+         {
+             "path": "../../core/signing-lib"
+         },

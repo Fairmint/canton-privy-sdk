@@ -113,9 +113,9 @@ export interface CantonPrivyConnection {
   /**
    * The server's config, read with `GET` once and cached (a failed read is not cached). Concurrent callers share one
    * read, bounded by `timeoutMs` only; each caller's `signal` ends that caller's own wait (`SIGNING_ABORTED`, not
-   * submitted) and never the shared read. Rejects with `TRANSPORT_FAILED` when the route cannot be reached, the same
-   * error as a timed-out read `POST` when it did not answer within `timeoutMs` (`rpcCode` -32603, not submitted,
-   * `safeContext.transport: "timeout"`), `BACKEND_REFUSED` when it refuses (`safeContext.status`), and
+   * submitted) and never the shared read. Rejects with `TRANSPORT_FAILED` when the route cannot be reached or did not
+   * answer within `timeoutMs` (then the same error as a timed-out read `POST`: `rpcCode` -32603, category `timeout`,
+   * retryable, not submitted, `safeContext.transport: "timeout"`), `BACKEND_REFUSED` when it refuses (`safeContext.status`), and
    * `TRANSPORT_INVALID_RESPONSE` (category `schema`) when it answers another protocol or version.
    */
   config(options?: CantonPrivyConfigOptions): Promise<CantonPrivyServerConfig>;

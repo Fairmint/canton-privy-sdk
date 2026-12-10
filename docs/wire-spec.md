@@ -583,6 +583,13 @@ Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomp
   caller's signal ends only its own wait, as an abort before dispatch.
 - A network failure before the request was sent is `-32603` with `transport: "network"` and `submitted: false`; after
   it was sent, without `submitted` (unknown).
+- The SDK reads both as `TRANSPORT_FAILED` (category `timeout` for a timeout, `unavailable` for a network failure),
+  retryable only when `submitted` is false: a call never sent, or one that submits nothing. The provider marks its
+  `ledgerApi` reads (`-32603`, `submitted: false`) and reports a failed prepare, and an `execute` that failed before it
+  was sent (its `getHeaders` threw), as `-32000` with `submitted: false`, keeping `data.transport`; onboarding marks `prepareParty`, `listParties` and `findParty`. Any other sent call keeps
+  outcome unknown.
+- A provider's `execute` that times out or loses its answer is `-32002` (outcome unknown, `LEDGER_OUTCOME_UNKNOWN`),
+  as is onboarding's `allocateParty`: never resubmit automatically.
 - An abort before dispatch is not submitted (`4900` when the provider disconnected).
 - `not-submitted`: preparing again is safe; a new prepare gives a new token (and, for the same payload, the same
   `operationId`).
@@ -624,23 +631,23 @@ with their outcome, category, wire code and retry rule, are in [errors.md](error
 
 ## Vectors and conformance
 
-`npm run docs:vectors` writes these from real computation (the built server, `@canton-network/core-tx-hashing`,
+`npm run docs:vectors` writes these (all but the tickets, which are the tests' own files) from real computation (the built server, `@canton-network/core-tx-hashing`,
 `node:crypto`); `npm run docs:vectors:check` fails CI when they drift.
 
-| File                                                                                                       | Holds                                                                        |
-| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| [`vectors/conformance.json`](vectors/conformance.json)                                                     | The conformance configuration and test keys (public seeds).                  |
-| [`vectors/envelopes.json`](vectors/envelopes.json)                                                         | Requests and the TypeScript server's exact answers, every op and refusal.    |
-| [`vectors/binding-token.json`](vectors/binding-token.json)                                                 | An issued token, its MAC inputs, and the answer to each tampered submission. |
-| [`vectors/stable-ids.json`](vectors/stable-ids.json)                                                       | Operation IDs and Privy idempotency keys.                                    |
-| [`vectors/prepared-transactions.json`](vectors/prepared-transactions.json)                                 | Prepared transactions, recomputed hashes and metadata.                       |
-| [`vectors/ledger-fixtures/conformance.json`](vectors/ledger-fixtures/conformance.json)                     | A participant's canned prepare, execute and read answers.                    |
-| [`vectors/rpc-codes.json`](vectors/rpc-codes.json), [`vectors/error-codes.json`](vectors/error-codes.json) | The code tables.                                                             |
+| File                                                                                                       | Holds                                                                                    |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [`vectors/conformance.json`](vectors/conformance.json)                                                     | The conformance configuration and test keys (public seeds).                              |
+| [`vectors/envelopes.json`](vectors/envelopes.json)                                                         | Requests and the TypeScript server's exact answers, every op and refusal.                |
+| [`vectors/binding-token.json`](vectors/binding-token.json)                                                 | An issued token, its MAC inputs, and the answer to each tampered submission.             |
+| [`vectors/stable-ids.json`](vectors/stable-ids.json)                                                       | Operation IDs and Privy idempotency keys.                                                |
+| [`vectors/prepared-transactions.json`](vectors/prepared-transactions.json)                                 | Prepared transactions, recomputed hashes and metadata.                                   |
+| [`vectors/ledger-fixtures/conformance.json`](vectors/ledger-fixtures/conformance.json)                     | A participant's canned prepare, execute and read answers.                                |
+| [`vectors/rpc-codes.json`](vectors/rpc-codes.json), [`vectors/error-codes.json`](vectors/error-codes.json) | The code tables.                                                                         |
+| [`test/vectors/tickets/`](../test/vectors/tickets/)                                                        | Organization ticket v1, one per kind: transaction, party, signers, message, each change. |
+| [`vectors/derivations/stable-ids.json`](vectors/derivations/stable-ids.json)                               | Wallet external IDs, Privy idempotency keys and other internal derivations.              |
 
-Organization ticket v1 vectors (one per kind: transaction, party, signers, each change) are in
-[`test/vectors/tickets/`](../test/vectors/tickets/), and the external-ID and idempotency-key derivations in
-[`test/vectors/derivations/stable-ids.json`](../test/vectors/derivations/stable-ids.json). They are not copied into
-`docs/vectors/` yet.
+The tickets are the tests' golden vectors, linked where they live, not computed by the script. The derivations are a
+copy of `test/vectors/derivations/` with each one recomputed.
 
 **Conformance runner.** `node scripts/conformance.mjs <url>` drives the package's own browser provider and raw HTTP
 against a backend and prints each check with its basis: `real` (the server must compute it: configuration, envelope

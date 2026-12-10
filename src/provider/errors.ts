@@ -32,7 +32,9 @@ const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
  * wallet's policy denial is -32000 with `category: "not-allowed"` and `backendCode: "MANAGED_POLICY_DENIED"` (the app's
  * policy) or `"PRIVY_POLICY_DENIED"` (Privy's policy for the wallet, HTTP 400 on its raw sign). Privy's MFA and rate-limit
  * failures are -32000 with `backendCode` `"PRIVY_MFA_REQUIRED"`, `"PRIVY_MFA_FAILED"` or `"PRIVY_RATE_LIMITED"` (the
- * last with `category: "rate-limited"` and `retryAfterMs` when Privy gave one).
+ * last with `category: "rate-limited"` and `retryAfterMs` when Privy gave one). A browser transport failure (a prepare
+ * that timed out or could not reach the backend) keeps its `data.transport`, so the SDK reads it as `TRANSPORT_FAILED`,
+ * not submitted and retryable.
  */
 export function beforeSubmitError<TContext>(
   ctx: ProviderContext<TContext>,
@@ -101,7 +103,7 @@ export function beforeSubmitError<TContext>(
 /**
  * A failure after the signature was handed to the backend. A ledger rejection is -32003. A failure the backend found
  * before asking the ledger to execute (`submitted: false`: a bad signature or token, another account's operation) is
- * -32000. Anything else is -32002, including an abort or disconnect while the backend executes, and an expired or
+ * -32000, keeping the local transport's `data.transport` when the execute was never sent. Anything else is -32002, including an abort or disconnect while the backend executes, and an expired or
  * already claimed operation: the outcome is unknown and the dApp must not resubmit.
  */
 export function afterSubmitError<TContext>(
@@ -122,11 +124,15 @@ export function afterSubmitError<TContext>(
       error.data?.["submitted"] === false &&
       error.code !== CODES.resourceUnavailable
     ) {
+      // Only the local transport sets `transport` (a backend reply's is dropped when decoded): an execute that was
+      // never sent keeps it, so the SDK reads it as TRANSPORT_FAILED, not submitted and retryable.
+      const transport = error.data["transport"];
       return fail(CODES.invalidInput, error.message, {
         commandId,
         submitted: false,
         backendCode: error.code,
         ...facts,
+        ...(transport !== undefined && { transport }),
       });
     }
     return fail(

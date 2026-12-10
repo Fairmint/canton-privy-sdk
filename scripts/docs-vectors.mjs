@@ -610,6 +610,33 @@ json("docs/vectors/stable-ids.json", {
   }),
 });
 
+// ---- Golden vectors kept with the tests ------------------------------------------------------------------------
+
+// The tests own these files (`test/vectors/`); the docs carry an exact copy, each derivation recomputed here.
+const derivations = JSON.parse(
+  await readFile(
+    new URL("test/vectors/derivations/stable-ids.json", ROOT),
+    "utf8",
+  ),
+);
+json("docs/vectors/derivations/stable-ids.json", {
+  description:
+    "Wallet external IDs, Privy idempotency keys and other internal IDs the SDK derives with deriveCantonPrivyStableId (see stable-ids.json for the rule). Frozen: a change orphans every wallet and intent created before it. Copied from test/vectors/derivations/.",
+  cases: derivations.map((item) => {
+    assertSame(
+      `derivation ${item.name}`,
+      deriveCantonPrivyStableId(item.prefix, item.parts),
+      item.id,
+    );
+    assertSame(
+      `derivation ${item.name}`,
+      stableId(item.prefix, item.parts),
+      item.id,
+    );
+    return item;
+  }),
+});
+
 // ---- Error codes ----------------------------------------------------------------------------------------------
 
 const rpcCodes = Object.entries(CIP103_ERROR_CODES).map(([name, code]) => {
@@ -652,6 +679,8 @@ const sdkCodes = CANTON_PRIVY_ERROR_CODES.map((code) => {
     code,
     outcome: error.outcome,
     category: error.category,
+    ...(meta.outcome !== undefined ? { outcomePerCall: meta.outcome } : {}),
+    ...(meta.category !== undefined ? { categoryPerCall: meta.category } : {}),
     ...(meta.rpc !== undefined ? { rpc: meta.rpc } : {}),
     retryable: meta.retryable,
     meaning: meta.meaning,
@@ -659,7 +688,7 @@ const sdkCodes = CANTON_PRIVY_ERROR_CODES.map((code) => {
 });
 json("docs/vectors/error-codes.json", {
   description:
-    "Every CantonPrivyError code (frozen for 1.0; append-only): its default outcome and category, the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
+    "Every CantonPrivyError code (frozen for 1.0; append-only): its default outcome and category (and, for a code whose throw sites set them per call, outcomePerCall and categoryPerCall saying how), the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
   codes: sdkCodes,
 });
 
@@ -673,7 +702,7 @@ const sdkTable = [
   "| --- | --- | --- | --- | --- | --- |",
   ...sdkCodes.map(
     (item) =>
-      `| \`${item.code}\` | \`${item.outcome}\` | \`${item.category}\` | ${rpcText(item.rpc)} | ${cell(item.retryable)} | ${cell(item.meaning)} |`,
+      `| \`${item.code}\` | ${item.outcomePerCall ?? `\`${item.outcome}\``} | ${item.categoryPerCall ?? `\`${item.category}\``} | ${rpcText(item.rpc)} | ${cell(item.retryable)} | ${cell(item.meaning)} |`,
   ),
 ].join("\n");
 const rpcTable = [

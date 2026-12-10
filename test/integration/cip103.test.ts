@@ -293,6 +293,7 @@ async function setup(
     readonly ledger?: ReturnType<typeof createLedger>;
     readonly client?: (inner: CantonPrivyTransport) => CantonPrivyTransport;
     readonly signingTimeoutMs?: number;
+    readonly timeoutMs?: number;
     readonly backendNow?: () => number;
     readonly backendTtlMs?: number;
     readonly maxPreparedTtlMs?: number;
@@ -317,6 +318,9 @@ async function setup(
     url: "/api/canton",
     fetch: backendFetch(backend, options.hook),
     ...(options.getHeaders ? { getHeaders: options.getHeaders } : {}),
+    ...(options.timeoutMs !== undefined
+      ? { timeoutMs: options.timeoutMs }
+      : {}),
   });
   const provider = await createCantonPrivyProvider({
     audience: AUDIENCE,
@@ -1253,6 +1257,59 @@ describe("CIP-0103 provider", () => {
     ).rejects.toMatchObject({ code: -32000, data: { submitted: false } });
   });
 
+  it("reads a timed-out prepare or read as TRANSPORT_FAILED, retryable, and a timed-out execute as outcome unknown", async () => {
+    const hang = (on: string) =>
+      setup({
+        timeoutMs: 20,
+        hook: (op, _body, forward) =>
+          op === on ? new Promise<Response>(() => undefined) : forward(),
+      });
+    const transportFailed = {
+      code: "TRANSPORT_FAILED",
+      category: "timeout",
+      outcome: "not-submitted",
+      retryable: true,
+    };
+
+    const prepare = await hang("prepare");
+    const prepareError = await prepare.provider
+      .request(prepareExecute({ commandId: "cmd-pt" }))
+      .catch((e: unknown) => e);
+    expect(prepareError).toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-pt", submitted: false, transport: "timeout" },
+    });
+    expect(toCantonPrivyError(prepareError)).toMatchObject(transportFailed);
+    expect(prepare.privy.signRawHash).not.toHaveBeenCalled();
+
+    const read = await hang("ledgerApi");
+    const readError = await read.provider
+      .request({
+        method: "ledgerApi",
+        params: { requestMethod: "get", resource: "/v2/state/ledger-end" },
+      })
+      .catch((e: unknown) => e);
+    expect(readError).toMatchObject({
+      code: -32603,
+      data: { submitted: false, transport: "timeout" },
+    });
+    expect(toCantonPrivyError(readError)).toMatchObject(transportFailed);
+
+    const execute = await hang("execute");
+    const executeError = await execute.provider
+      .request(prepareExecute({ commandId: "cmd-et" }))
+      .catch((e: unknown) => e);
+    expect(executeError).toMatchObject({
+      code: -32002,
+      data: { commandId: "cmd-et" },
+    });
+    expect(toCantonPrivyError(executeError)).toMatchObject({
+      code: "LEDGER_OUTCOME_UNKNOWN",
+      outcome: "unknown",
+      retryable: false,
+    });
+  });
+
   it("reports an execute refused before the ledger as not submitted", async () => {
     const tamper = (field: string, value: (old: string) => string) =>
       setup({
@@ -1618,11 +1675,17 @@ describe("CIP-0103 provider", () => {
         return {};
       },
     });
-    await expect(
-      provider.request(prepareExecute({ commandId: "cmd-g" })),
-    ).rejects.toMatchObject({
+    const error: unknown = await provider
+      .request(prepareExecute({ commandId: "cmd-g" }))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
       code: -32000,
-      data: { commandId: "cmd-g", submitted: false },
+      data: { commandId: "cmd-g", submitted: false, transport: "network" },
+    });
+    expect(toCantonPrivyError(error)).toMatchObject({
+      code: "TRANSPORT_FAILED",
+      outcome: "not-submitted",
+      retryable: true,
     });
     expect(ops).toEqual(["prepare"]);
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();

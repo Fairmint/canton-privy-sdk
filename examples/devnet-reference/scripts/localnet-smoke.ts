@@ -17,10 +17,13 @@
  * 5. sends the same signed execute to a second server instance (its own replay store, the same secret): the ledger's
  *    command deduplication refuses it; then taps again through a server whose transport loses the execute's answer and
  *    retries (as a transport may), so the participant answers `DUPLICATE_COMMAND` and the ledger port finds the first
- *    copy in `/v2/commands/completions`: the same update id comes back, executed once.
+ *    copy in `/v2/commands/completions`: the same update id comes back, executed once;
+ * 6. the non-CC example (examples/daml's Note, its DAR uploaded first): the policy refuses a Note owned by another
+ *    party before the ledger, then the party creates a Note and exercises `Note_Edit` on it (each prepared, signed RAW
+ *    and executed as in step 4), and the party's active notes show the edited text only.
  *
  * It prints each step's ids and offsets (never a token or a key) and exits non-zero on any failure. A step the later
- * ones need stops the wiring's run; the others (1b, 2b, 5a, 5b) are reported and the run goes on.
+ * ones need stops the wiring's run; the others (1b, 2b, 5a, 5b, 6) are reported and the run goes on.
  *
  *   npm run smoke:localnet               # both wirings
  *   npm run smoke:localnet -- node-sdk   # one wiring
@@ -53,7 +56,9 @@ import {
 } from "../env.js";
 import { ledgerApiFor } from "../ledger-clients.js";
 import { referencePolicy, type ReferenceCaller } from "../policy.js";
+import { noteDarUploaded, readActiveNotes } from "../notes.js";
 import { createReferenceServer } from "../server.js";
+import { noteCreateCommand, noteEditCommand } from "../src/note-commands.js";
 import { findPartyTopologyUpdate, readLedgerEnd } from "./topology-update.js";
 
 const WIRINGS: readonly LedgerClientKind[] = ["wallet-sdk", "node-sdk"];
@@ -517,6 +522,67 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
     }
     log(
       `5b lost answer retried: DUPLICATE_COMMAND resolved from completions to update ${recovered.updateId} at offset ${String(recovered.completionOffset)}.`,
+    );
+  });
+
+  // 6. The non-CC example: a Note created by the party, then Note_Edit on it, both signed RAW by the local key.
+  await check("6 Note create and Note_Edit", async () => {
+    if (!(await noteDarUploaded(ledgerApi))) {
+      fail(
+        "the participant does not list the canton-privy-note package: upload its DAR first (npm run note:upload, README.md).",
+      );
+    }
+    const submitNote = async (command: Cip103Command) => {
+      const prepared = await rpc(server, caller, "prepare", account, {
+        commandId: randomUUID(),
+        commands: [command],
+        disclosedContracts: [],
+      });
+      return rpc(server, caller, "execute", account, await key.sign(prepared));
+    };
+    // The policy's own-party check, before the ledger: a Note owned by another party is never prepared. The command
+    // differs from the create below only in its owner, so a plain policy denial (category not-allowed, no backendCode:
+    // allowChoices denies with no code, and DISCLOSED_CONTRACT_REFUSED carries one) is the owner rule's.
+    try {
+      await rpc(server, caller, "prepare", account, {
+        commandId: randomUUID(),
+        commands: [noteCreateCommand(`other::${key.fingerprint}`, "x")],
+        disclosedContracts: [],
+      });
+      fail("the policy prepared a Note owned by another party.");
+    } catch (error) {
+      if (!(error instanceof RpcError)) throw error;
+      const data = isRecord(error.error.data) ? error.error.data : {};
+      if (
+        data["category"] !== "not-allowed" ||
+        data["backendCode"] !== undefined ||
+        error.error.message !== "Command not allowed."
+      ) {
+        fail(
+          `a Note owned by another party was refused, but not by the policy: ${error.message}`,
+        );
+      }
+    }
+    const text = `smoke note ${randomUUID().slice(0, 8)}`;
+    const createdNote = await submitNote(noteCreateCommand(partyId, text));
+    await readTransaction(ledgerApi, createdNote.updateId, partyId);
+    const before = await readActiveNotes(ledgerApi, partyId);
+    const note = before.notes.find((active) => active.text === text);
+    if (note === undefined) fail("the created note is not active.");
+    const newText = `${text} (edited)`;
+    const edited = await submitNote(noteEditCommand(note.contractId, newText));
+    await readTransaction(ledgerApi, edited.updateId, partyId);
+    const { notes: after } = await readActiveNotes(ledgerApi, partyId);
+    if (
+      after.some((active) => active.contractId === note.contractId) ||
+      !after.some((active) => active.text === newText)
+    ) {
+      fail(
+        "after Note_Edit the party's notes do not show the edited note only.",
+      );
+    }
+    log(
+      `6 Note created (update ${createdNote.updateId}) and edited with Note_Edit (update ${edited.updateId}).`,
     );
   });
   return problems;

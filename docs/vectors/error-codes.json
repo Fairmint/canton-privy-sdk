@@ -1,5 +1,5 @@
 {
-  "description": "Every CantonPrivyError code (frozen for 1.0; append-only): its default outcome and category, the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
+  "description": "Every CantonPrivyError code (frozen for 1.0; append-only): its default outcome and category (and, for a code whose throw sites set them per call, outcomePerCall and categoryPerCall saying how), the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
   "codes": [
     {
       "code": "INVALID_SIGNING_REQUEST",
@@ -161,8 +161,10 @@
       "code": "TRANSPORT_FAILED",
       "outcome": "unknown",
       "category": "unavailable",
-      "retryable": "no for a write (outcome unknown); yes for a read",
-      "meaning": "The browser could not reach the backend, or the call timed out after it was sent."
+      "outcomePerCall": "per call: `not-submitted` for a prepare, a read or a call never sent; `unknown` for any other call that was sent",
+      "categoryPerCall": "`timeout` or `unavailable`",
+      "retryable": "yes when not submitted; no when the outcome is unknown",
+      "meaning": "The browser transport's own failure: the backend could not be reached, its answer was lost, or the call ran out of `timeoutMs` (`safeContext.transport` `network`, category `unavailable`, or `timeout`, category `timeout`). `rpcCode` is -32603, or -32000 when a provider reports a prepare, or an `execute` never sent (its `getHeaders` threw), that failed this way. Not submitted, so retryable: a provider's or onboarding's prepare, a `ledgerApi` read, the config `GET`, `listParties`, `findParty`, and any call never sent. A provider reports a timed-out `execute` as -32002 (`LEDGER_OUTCOME_UNKNOWN`), and onboarding a timed-out `allocateParty` likewise. A backend's own `data.transport` is dropped when its reply is read, so it never reads as this code."
     },
     {
       "code": "TRANSPORT_INVALID_RESPONSE",
@@ -176,7 +178,7 @@
       "outcome": "not-submitted",
       "category": "invalid-input",
       "retryable": "no",
-      "meaning": "The wallet kind (`user`, `server`) is not the one this function or entry takes."
+      "meaning": "The wallet kind (`user`, `server`, `delegated`) is not the one this function or entry takes."
     },
     {
       "code": "PRIVY_POLICY_DENIED",

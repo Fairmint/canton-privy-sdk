@@ -1,0 +1,17 @@
+{
+  // Stands in for canton-network/wallet's tsconfig.base.json, which core/signing-privy/tsconfig.json extends: the same
+  // compiler options, without the build settings.
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "exactOptionalPropertyTypes": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "noFallthroughCasesInSwitch": true
+  }
+}

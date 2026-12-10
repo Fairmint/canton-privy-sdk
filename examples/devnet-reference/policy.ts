@@ -1,6 +1,7 @@
 /**
  * The reference backend's policy: who may write, which account a caller is, and the commands it may submit. Deny by
- * default: the default token-standard policy (CC transfer and accept, V1) plus explicit rules for what this page adds.
+ * default: the default token-standard policy (CC transfer and accept, V1) plus explicit rules for what this page adds:
+ * the DevNet tap, token standard V2, and examples/daml's Note rules (the non-CC example).
  */
 import {
   assertPrivyIdentityLinkedCantonKey,
@@ -11,6 +12,7 @@ import {
   type CantonTemplateReference,
 } from "@fairmint/canton-privy-sdk/server";
 
+import { NOTE_RULES } from "../daml/note-policy.js";
 import type { ReferenceEnv } from "./env.js";
 
 /** A signed-in Privy user: its Privy DID and the identity token's verified user (with its linked accounts). */
@@ -81,18 +83,6 @@ export const TOKEN_STANDARD_V2_RULES: readonly CantonRule[] = [
   },
 ];
 
-/**
- * TODO(H2): the non-CC choice from H2's examples/daml (the Note package, its DAR and its rule with `describe`). Until
- * it lands this slot allows exactly the template and choice that NOTE_TEMPLATE_ID and NOTE_CHOICE name, any argument,
- * and nothing when they are unset. Replace it with H2's exported rule.
- */
-export function noteChoiceRules(env: ReferenceEnv): readonly CantonRule[] {
-  if (env.noteTemplateId === undefined || env.noteChoice === undefined) {
-    return [];
-  }
-  return [{ templateId: env.noteTemplateId, choice: env.noteChoice }];
-}
-
 /** The fingerprints (Privy `canton` addresses) of the verified identity's linked Privy `canton` embedded wallets. */
 export function linkedCantonAddresses(identity: unknown): readonly string[] {
   if (!isRecord(identity)) return [];
@@ -149,7 +139,7 @@ export function referencePolicy(
       rules: [
         devnetTapRule(env.maxTapAmount),
         ...TOKEN_STANDARD_V2_RULES,
-        ...noteChoiceRules(env),
+        ...NOTE_RULES,
       ],
     }),
   };

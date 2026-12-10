@@ -197,6 +197,12 @@ an app describer takes precedence over the SDK's description), pass your own `co
 command, in order (`Command i of n`); more than 8 is refused, never submitted. A Canton Coin transfer's whole prompt,
 and what it does not show, is in [signing-boundary.md](signing-boundary.md#what-the-user-sees).
 
+The hook covers the user's own wallet only. Granting your server a signer (`grantCantonPrivyServerSigner`, with Privy's
+`useSigners().addSigners`) and a member's organization approval (`signCantonPrivyOrganizationApproval`, with Privy's
+`useAuthorizationSignature`) are plain functions from `/browser`: call them from your component with Privy's hooks
+([Policy-managed server wallet](#policy-managed-server-wallet), [Member's browser](#members-browser)). The hook does not wrap them because they
+need Privy hooks the user wallet does not, and its result is the same for React and Expo.
+
 ### Without React
 
 <!-- docs-typecheck: prelude

@@ -36,5 +36,6 @@ The page imports the SDK from this repository's `src/` (a `paths` alias in `tsco
 repository root needs its own `npm install`. `npm --prefix examples/dapp-sdk-browser run typecheck` checks the page.
 
 The adapter takes the `createCantonPrivySession` session as it is: its `connect()` runs the login, wallet and party
-steps and its `restore()` recovers a returning visit's party silently. The sample command is a placeholder until the
-`examples/daml` Note package lands (TODO(H2)).
+steps and its `restore()` recovers a returning visit's party silently. The sample command creates a
+[`examples/daml`](../daml) `Note`: put your party ID as `owner` (the backend's policy allows only your own), and upload
+the Note DAR to the participant first (the reference backend's README, "Non-CC example").

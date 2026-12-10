@@ -5,7 +5,8 @@
  * only in their `ledgerApi` line; scripts/check-wirings.mjs fails CI otherwise.
  *
  * Other routes: `/api/config` (what the page needs to start), `/api/build/*` (CC commands built by wallet-sdk for the
- * page to submit; nothing is signed or submitted here), and the built page (`dist/`) when present.
+ * page to submit, and the party's active notes; nothing is signed or submitted here), and the built page (`dist/`) when
+ * present.
  */
 import { readFile } from "node:fs/promises";
 import {
@@ -27,7 +28,9 @@ import { PrivyClient } from "@privy-io/node";
 
 import { createCommandBuilder, type CommandBuilder } from "./commands.js";
 import { readReferenceEnv, type ReferenceEnv } from "./env.js";
+import { ledgerApiFor } from "./ledger-clients.js";
 import { nodeSdkLedgerApi, nodeSdkLedgerClient } from "./node-sdk-transport.js";
+import { readActiveNotes, type ActiveNotes } from "./notes.js";
 import {
   callerOwnsParty,
   referencePolicy,
@@ -187,14 +190,16 @@ function stringField(body: unknown, name: string): string {
 }
 
 /**
- * `/api/build/*`: CC commands for the page to submit, built by wallet-sdk. Authenticated like `/api/canton`, and only for
- * the caller's own parties (a party of one of the user's linked Privy `canton` wallets).
+ * `/api/build/*`: CC commands for the page to submit, built by wallet-sdk, and the party's active notes (the Note the
+ * page's `Note_Edit` names). Authenticated like `/api/canton`, and only for the caller's own parties (a party of one of
+ * the user's linked Privy `canton` wallets).
  */
 async function handleBuild(
   request: Request,
   route: string,
   authenticate: (request: Request) => Promise<ReferenceCaller | null>,
   builder: CommandBuilder,
+  notes: (partyId: string) => Promise<ActiveNotes>,
 ): Promise<Response> {
   if (request.method !== "POST") return json(405, { error: "POST only." });
   const caller = await authenticate(request);
@@ -238,6 +243,8 @@ async function handleBuild(
         200,
         await builder.accept(stringField(body, "transferInstructionCid")),
       );
+    case "notes":
+      return json(200, await notes(own("partyId")));
     default:
       return json(404, { error: "Unknown route." });
   }
@@ -279,6 +286,8 @@ export async function startReferenceServer(
 ): Promise<() => Promise<void>> {
   const server = await createReferenceServer(env);
   const builder = createCommandBuilder(env);
+  const ledgerApi = ledgerApiFor(env, env.ledgerClient);
+  const notes = (partyId: string) => readActiveNotes(ledgerApi, partyId);
   const authenticate = privyAuthenticate(env);
   const origin = `http://localhost:${String(env.port)}`;
   const config = {
@@ -286,10 +295,6 @@ export async function startReferenceServer(
     audience: env.audience,
     privyAppId: env.privyAppId,
     wiring: env.ledgerClient,
-    noteChoice:
-      env.noteTemplateId !== undefined && env.noteChoice !== undefined
-        ? { templateId: env.noteTemplateId, choice: env.noteChoice }
-        : null,
   };
 
   const http = createHttpServer((message, out) => {
@@ -308,6 +313,7 @@ export async function startReferenceServer(
             pathname.slice("/api/build/".length),
             authenticate,
             builder,
+            notes,
           );
         } else if (request.method === "GET") {
           response = await serveStatic(pathname);

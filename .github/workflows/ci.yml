@@ -161,6 +161,32 @@ jobs:
       - name: Typecheck documentation blocks
         run: npm run docs:typecheck
 
+  gateway-driver:
+    name: Wallet Gateway driver (not required)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    # Not required: the driver is prepared for canton-network/wallet and not published from here. A failure means
+    # privySigningDriverMethods or the published core-signing-lib changed under it.
+    continue-on-error: true
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Typecheck and test the driver
+        run: npm run check:gateway-driver
+
   conformance:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -316,9 +342,21 @@ jobs:
           npx --yes @fairmint/canton-dev-tools@0.2.1 start
           npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
 
+      # The Note steps are not fatal: smoke step 6 reports a missing DAR, and steps 1-5 still run.
+      - name: Install dpm (Daml SDK 3.4.11)
+        continue-on-error: true
+        run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
+
+      # The smoke's non-CC step needs examples/daml's package on the participant.
+      - name: Build and upload the example DAR
+        continue-on-error: true
+        run: |
+          examples/daml/build.sh
+          npm --prefix examples/devnet-reference run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
+
       - name: Reference flow against LocalNet, both wirings
         # Party allocation (and the repeated allocation), its topology update id, the party's synchronizers, a tap
-        # signed by a local key through prepare and execute, and the duplicate executes.
+        # signed by a local key through prepare and execute, the duplicate executes, and a Note created and edited.
         run: |
           set -o pipefail
           npm --prefix examples/devnet-reference run smoke:localnet 2>&1 | tee localnet-smoke.log

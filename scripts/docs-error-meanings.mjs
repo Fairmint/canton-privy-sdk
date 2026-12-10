@@ -1,7 +1,8 @@
 /**
  * What `docs/errors.md` says about each `CantonPrivyError` code that the code itself cannot: its meaning, the wire code
  * a backend answers it with (`rpc`, checked by `docs-vectors.mjs` through the SDK's own mapping when `rpc.code` is set)
- * and when it is retryable. Outcome and category come from the built package. `docs:vectors:check` fails when a code
+ * and when it is retryable. Outcome and category come from the built package; a code whose throw sites set them per
+ * call gives the table's text in `outcome` and `category`. `docs:vectors:check` fails when a code
  * is missing here or listed here but not in `CANTON_PRIVY_ERROR_CODES`.
  */
 export const ERROR_MEANINGS = {
@@ -111,9 +112,12 @@ export const ERROR_MEANINGS = {
       "Privy answered something the SDK cannot read. Privy may have acted, so the outcome is `unknown`.",
   },
   TRANSPORT_FAILED: {
-    retryable: "no for a write (outcome unknown); yes for a read",
+    outcome:
+      "per call: `not-submitted` for a prepare, a read or a call never sent; `unknown` for any other call that was sent",
+    category: "`timeout` or `unavailable`",
+    retryable: "yes when not submitted; no when the outcome is unknown",
     meaning:
-      "The browser could not reach the backend, or the call timed out after it was sent.",
+      "The browser transport's own failure: the backend could not be reached, its answer was lost, or the call ran out of `timeoutMs` (`safeContext.transport` `network`, category `unavailable`, or `timeout`, category `timeout`). `rpcCode` is -32603, or -32000 when a provider reports a prepare, or an `execute` never sent (its `getHeaders` threw), that failed this way. Not submitted, so retryable: a provider's or onboarding's prepare, a `ledgerApi` read, the config `GET`, `listParties`, `findParty`, and any call never sent. A provider reports a timed-out `execute` as -32002 (`LEDGER_OUTCOME_UNKNOWN`), and onboarding a timed-out `allocateParty` likewise. A backend's own `data.transport` is dropped when its reply is read, so it never reads as this code.",
   },
   TRANSPORT_INVALID_RESPONSE: {
     retryable: "no",
@@ -123,7 +127,7 @@ export const ERROR_MEANINGS = {
   WALLET_KIND_UNSUPPORTED: {
     retryable: "no",
     meaning:
-      "The wallet kind (`user`, `server`) is not the one this function or entry takes.",
+      "The wallet kind (`user`, `server`, `delegated`) is not the one this function or entry takes.",
   },
   PRIVY_POLICY_DENIED: {
     rpc: {

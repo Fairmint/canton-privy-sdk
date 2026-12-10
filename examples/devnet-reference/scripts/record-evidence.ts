@@ -35,6 +35,7 @@ const STEPS = [
   "cc-receive",
   "cc-send",
   "cc-send-accept",
+  "non-cc-create",
   "non-cc-choice",
 ] as const;
 type Step = (typeof STEPS)[number];

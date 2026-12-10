@@ -26,17 +26,18 @@ It leaves out the Python conformance stub, the per-example installs, the replay 
 `dpm`), the LocalNet job, the latest-Privy compatibility run (it rewrites `package.json`) and the live Privy checks (need
 secrets or infra). The table lists each check on its own.
 
-| Command                    | What it checks                                                                          |
-| -------------------------- | --------------------------------------------------------------------------------------- |
-| `npm run validate`         | Prettier, typecheck of `src` and `test`, and the unit and integration tests             |
-| `npm run check:boundaries` | Each entry point imports only what it may (the browser entry never imports server code) |
-| `npm run api:check`        | The public API still matches the snapshot in `api/`                                     |
-| `npm run pack:check`       | What `npm pack` would publish                                                           |
-| `npm run smoke:package`    | Installs the packed tarball in a scratch project and checks every entry's exports       |
-| `npm run check:attw`       | Type resolution of the packed package (Are the types wrong?)                            |
-| `npm run check:publint`    | `package.json` metadata (publint)                                                       |
-| `npm run check:docs-dts`   | TSDoc in the public declarations parses (typedoc)                                       |
-| `npm run check:version`    | `src/core/version.ts` matches `package.json`                                            |
+| Command                        | What it checks                                                                                  |
+| ------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `npm run validate`             | Prettier, typecheck of `src` and `test`, and the unit and integration tests                     |
+| `npm run check:boundaries`     | Each entry point imports only what it may (the browser entry never imports server code)         |
+| `npm run api:check`            | The public API still matches the snapshot in `api/`                                             |
+| `npm run pack:check`           | What `npm pack` would publish                                                                   |
+| `npm run smoke:package`        | Installs the packed tarball in a scratch project and checks every entry's exports               |
+| `npm run check:attw`           | Type resolution of the packed package (Are the types wrong?)                                    |
+| `npm run check:publint`        | `package.json` metadata (publint)                                                               |
+| `npm run check:docs-dts`       | TSDoc in the public declarations parses (typedoc)                                               |
+| `npm run check:version`        | `src/core/version.ts` matches `package.json`                                                    |
+| `npm run check:gateway-driver` | The Wallet Gateway driver in `integrations/` typechecks and passes its tests (CI, not required) |
 
 `npm run format:fix` rewrites formatting.
 

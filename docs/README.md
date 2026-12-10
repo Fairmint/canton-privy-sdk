@@ -22,7 +22,7 @@ These pages are the package's public documentation. They replace the old project
 | [Organizations](organizations.md)       | Organization wallets owned by a Privy key quorum: setup, approvals, signer changes.                              |
 | [Recovery](recovery.md)                 | What survives when a user or signer loses access, and what does not.                                             |
 | [CIP-0103](cip-0103.md)                 | The SDK's provider next to CIP-0103 wallets and the Wallet Gateway. When to use which.                           |
-| Wallet Gateway (coming)                 | The Privy signing driver for the Wallet Gateway. Arrives after 1.0 with `wallet-gateway.md`.                     |
+| [Wallet Gateway](wallet-gateway.md)     | The Privy signing driver for the Wallet Gateway: setup, what it signs, limits. Not in a Gateway release yet.     |
 
 ## Server side
 

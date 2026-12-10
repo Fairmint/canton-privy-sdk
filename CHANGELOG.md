@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Changed: the browser transport's failures are `TRANSPORT_FAILED`
+
+- **A call that timed out or could not reach the backend is `TRANSPORT_FAILED`** (was `BACKEND_REFUSED`, category
+  `unknown`, not retryable). The browser transport's own failure (`data.transport` `"timeout"`, category `timeout`, or
+  `"network"`, category `unavailable`) is retryable only when nothing was submitted. A provider's prepare that fails
+  this way is -32000 with `submitted: false` (it keeps `data.transport`), so it reads as `TRANSPORT_FAILED`, not
+  submitted and retryable, and so does an `execute` that failed before it was sent (its `getHeaders` threw); onboarding's `prepareParty` and a provider `ledgerApi` read (the backend serves reads only)
+  are marked `submitted: false` too. A timed-out `execute` stays -32002 (`LEDGER_OUTCOME_UNKNOWN`), and any other sent
+  call without `submitted: false` stays outcome `unknown`, not retryable. `connectCantonPrivy`'s config `GET` timeout
+  reads the same as a read `POST`'s. `CantonProviderError.category` follows (`timeout` or `unavailable`).
+  **Upgrading:** an app that branched on `BACKEND_REFUSED` for a timeout checks `TRANSPORT_FAILED`.
+  This ships in the next patch release, as every merge does (`docs/versioning.md`).
+- `docs/vectors/derivations/stable-ids.json`: the derivation vectors, recomputed by `npm run docs:vectors`. The ticket v1
+  vectors stay in `test/vectors/tickets/`, which `wire-spec.md` links.
+
+### Docs and integrations
+
+- `docs/wallet-gateway.md`: the Privy signing driver for Canton's Wallet Gateway, its setup and limits.
+  `integrations/wallet-gateway-privy-driver/` holds the driver package prepared for `canton-network/wallet`, its
+  wiring patch and the upstream PR steps (`npm run check:gateway-driver`; a non-blocking CI job). It is not in a
+  Gateway release yet. The driver keys a user's keys by the SHA-256 of the exact JWT `sub` (any identity provider), so
+  `alice` and `did:privy:alice` are two users. `privySigningDriverMethods` reads `userId` as a Privy user ID
+  (`did:privy:` dropped): a gateway whose subjects are not all Privy user IDs passes an ID derived from the exact subject.
+
+### Examples
+
+- `examples/devnet-reference`: the non-CC step is examples/daml's `Note`. The policy allows the package's `NOTE_RULES`,
+  the page creates a Note as the user's party and edits it with `Note_Edit` (the approval dialog shows `noteEditRule`'s
+  "Edit note" prompt), `/api/build/notes` reads the party's active notes, and `npm run note:upload` uploads the DAR as
+  the server's participant user. `NOTE_TEMPLATE_ID` and `NOTE_CHOICE` are gone. The LocalNet smoke adds step 6 (a Note
+  created and edited, and one owned by another party refused), and its CI job builds and uploads the DAR; both ran
+  green on LocalNet on both wirings.
+- `examples/dapp-sdk-browser`: the sample command creates that `Note`.
+
 ## 0.4.0
 
 ### Added: organization messages
@@ -410,7 +444,8 @@ README's organization section lists what was verified ("Verified on DevNet").
 - **`rejectIntent` (`/privy-node`) always failed with HTTP 415**: `@privy-io/node` 0.42's `intents.reject` posts no
   body, which Privy refuses. The adapter now sends an empty JSON body. A 415 from Privy is reported as a request-shape
   error (`INVALID_SIGNING_REQUEST`, category `schema`, outcome `not-submitted`, not retryable), never as transient.
-  Verified live on DevNet: a rejected intent reads back `rejected` (apiv2 preview 1871).
+  Not verified live: the reject with a JSON body has not run against Privy yet (the 415 itself was seen live, 3 of 3);
+  `test/live/privy.test.ts` and `reject-body` in `scripts/live-privy-checks.ts` check it.
 - **Privy policy refusals are `PRIVY_POLICY_DENIED`** (the reserved code): a synchronous raw sign Privy answers with
   400, and an organization's raw-sign intent that ends `failed` with `action_result.status_code` 400 (Privy enforces a
   wallet's `policy_ids` on canton raw signing). Not retryable, nothing was signed; `safeContext.privyStatus` is 400.

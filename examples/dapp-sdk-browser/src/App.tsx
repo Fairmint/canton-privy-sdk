@@ -19,13 +19,13 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { loadBackendContext } from "./config";
 
-// TODO(H2): replace with the Note choice from examples/daml once it lands (its package name, template and party).
+// examples/daml's Note, which the reference backend's policy allows for the caller's own party (replace the owner).
 const SAMPLE = JSON.stringify(
   {
     commands: [
       {
         CreateCommand: {
-          templateId: "#canton-privy-examples:Note:Note",
+          templateId: "#canton-privy-note:Note:Note",
           createArguments: { owner: "<your party id>", text: "hello" },
         },
       },

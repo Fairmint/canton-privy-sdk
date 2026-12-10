@@ -1048,6 +1048,28 @@ describe("user onboarding", () => {
     }
   });
 
+  it("reads a timed-out prepareParty as TRANSPORT_FAILED, not submitted and retryable", async () => {
+    const { signRawHash, onboard } = await userSetup({
+      client: (inner) => ({
+        async call(op, account, params, callOptions) {
+          if (op === "prepareParty") {
+            throw new CantonProviderError(-32603, "Timed out.", {
+              transport: "timeout",
+            });
+          }
+          return inner.call(op, account, params, callOptions);
+        },
+      }),
+    });
+    await expect(onboard()).rejects.toMatchObject({
+      code: "TRANSPORT_FAILED",
+      category: "timeout",
+      outcome: "not-submitted",
+      retryable: true,
+    });
+    expect(signRawHash).not.toHaveBeenCalled();
+  });
+
   it("rejects a reserved Canton party separator before preparing", async () => {
     const { partyLedger, onboard } = await userSetup();
     await expect(onboard({ partyHint: "alice::bob" })).rejects.toThrowError(

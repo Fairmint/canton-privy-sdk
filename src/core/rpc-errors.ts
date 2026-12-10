@@ -69,13 +69,34 @@ function rpcOutcome(
   return "unknown";
 }
 
-/** The category the backend named in `data.category`, else the code's. */
+/**
+ * The client-side transport failure in `data.transport`: `timeout` when the call ran out of `timeoutMs`, `network` when
+ * it could not be sent or its answer was lost. The transport sets it on its -32603; the provider keeps it when it
+ * reports a failure before submission as -32000. A backend reply's `data.transport` is dropped when it is decoded.
+ */
+function transportFailure(
+  code: number,
+  data: Readonly<Record<string, unknown>> | undefined,
+): "timeout" | "network" | undefined {
+  if (code !== CODES.internalError && code !== CODES.invalidInput) {
+    return undefined;
+  }
+  const transport = data?.["transport"];
+  return transport === "timeout" || transport === "network"
+    ? transport
+    : undefined;
+}
+
+/** The category the backend named in `data.category`, else a transport failure's, else the code's. */
 function rpcCategory(
   code: number,
   data: Readonly<Record<string, unknown>> | undefined,
 ): CantonPrivyErrorCategory {
   const named = data?.["category"];
   if (isCantonPrivyErrorCategory(named)) return named;
+  const transport = transportFailure(code, data);
+  if (transport === "timeout") return "timeout";
+  if (transport === "network") return "unavailable";
   switch (code) {
     case CODES.userRejected:
       return "user-rejected";
@@ -119,7 +140,9 @@ function readRetryAfterMs(value: unknown): number | undefined {
  *
  * - `outcome`: `not-submitted` (nothing reached the ledger), `unknown` (-32002: never resubmit automatically) or
  *   `rejected` (-32003: the ledger refused it).
- * - `category`: the backend's `data.category` when it sent one, else the code's.
+ * - `category`: the backend's `data.category` when it sent one, else `timeout` or `unavailable` for the browser
+ *   transport's own failure (`data.transport` `timeout` or `network`, on its -32603 or the provider's pre-submit
+ *   -32000), else the code's.
  * - `cantonErrorId`: the Canton error ID the ledger answered (`data.cantonErrorId`), when there is one.
  * - `reason`: the app's own reason for a refusal, when the backend sent one in `data.reason` (for example the server's
  *   `CantonPrivyPartyRefusedError` with a `reason`): a non-empty single-line string of at most 300 characters, else
@@ -187,6 +210,9 @@ function codeForRpc(error: CantonProviderError): CantonPrivyErrorCode {
   if (error.code === CODES.resourceUnavailable) return "LEDGER_OUTCOME_UNKNOWN";
   if (error.code === CODES.transactionRejected) return "LEDGER_REJECTED";
   if (error.code === CODES.disconnected) return "SIGNING_ABORTED";
+  if (transportFailure(error.code, error.data) !== undefined) {
+    return "TRANSPORT_FAILED";
+  }
   const backendCode = error.data?.["backendCode"];
   if (backendCode === "MANAGED_POLICY_DENIED") return "MANAGED_POLICY_DENIED";
   if (backendCode === "PRIVY_POLICY_DENIED") return "PRIVY_POLICY_DENIED";
@@ -234,9 +260,13 @@ const PRIVY_BACKEND_CODES: ReadonlySet<unknown> = new Set([
 
 /**
  * Whether a wrapped backend failure may be retried: a Privy signing failure says so itself (`data.retryable`, true only
- * when exactly true), anything else is retryable when its category is a rate limit, a timeout or an outage.
+ * when exactly true); a transport failure only when nothing was submitted (a read, or a call never sent), since a sent
+ * write's outcome is unknown; anything else is retryable when its category is a rate limit, a timeout or an outage.
  */
 function rpcRetryable(error: CantonProviderError): boolean {
+  if (transportFailure(error.code, error.data) !== undefined) {
+    return error.outcome === "not-submitted";
+  }
   if (PRIVY_BACKEND_CODES.has(error.data?.["backendCode"])) {
     return (
       error.data?.["retryable"] === true || error.category === "rate-limited"

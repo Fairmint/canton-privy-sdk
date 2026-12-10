@@ -74,17 +74,17 @@ every hash, on the **browser** entry, for the organization member's ticket check
 transaction they approve), and on the **`/privy-node`** entry, whose signers and signing driver recompute the hash of
 every prepared transaction before Privy signs it. The root, `/react` and `/expo` entries do not load it.
 
-Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown 1.3.4, gzip level 9,
+Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown 1.4.0, gzip level 9,
 canton-protocol 0.8.0, measured with the CIP-56 V2 rules, `allocationPack` and their descriptions):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
-| `.` (root)    | 42.4 kB  | none                                    |
-| `/browser`    | 132.3 kB | about 46 kB                             |
-| `/server`     | 178.7 kB | about 53 kB                             |
+| `.` (root)    | 42.5 kB  | none                                    |
+| `/browser`    | 132.4 kB | about 46 kB                             |
+| `/server`     | 180.6 kB | about 53 kB                             |
 | `/privy-node` | 125.4 kB | about 52 kB                             |
-| `/react`      | 75.9 kB  | none                                    |
-| `/expo`       | 76.2 kB  | none                                    |
+| `/react`      | 76.1 kB  | none                                    |
+| `/expo`       | 76.4 kB  | none                                    |
 
 `zod` accounts for about 20 to 25 kB of every entry, and canton-protocol 0.8's Ed25519 verify without WebCrypto
 (`@noble/curves`) for about 11 kB of every entry but the root, which verifies nothing. The "of which" column is the

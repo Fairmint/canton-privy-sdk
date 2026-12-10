@@ -32,12 +32,6 @@ export interface ReferenceEnv {
   readonly privyAppSecret: string;
   /** The largest DevNet tap the policy allows, in CC. */
   readonly maxTapAmount: number;
-  /**
-   * TODO(H2): H2's examples/daml Note package. Until it lands, the non-CC choice is whatever template and choice these
-   * name (package-name reference `#pkg:Module:Entity`), and the policy allows only that one choice.
-   */
-  readonly noteTemplateId: `#${string}:${string}:${string}` | undefined;
-  readonly noteChoice: string | undefined;
   readonly port: number;
 }
 
@@ -109,6 +103,22 @@ function ledgerAuth(source: NodeJS.ProcessEnv): TokenProviderConfig {
   };
 }
 
+/** What a one-off admin script needs: the participant's URL and the participant user's token. */
+export interface LedgerAccessEnv {
+  readonly ledgerApiUrl: string;
+  readonly ledgerAuth: TokenProviderConfig;
+}
+
+/** Reads only `LEDGER_API_URL` and the `LEDGER_*` auth variables; throws an error naming the first bad one. */
+export function readLedgerAccessEnv(
+  source: NodeJS.ProcessEnv = processEnv,
+): LedgerAccessEnv {
+  return {
+    ledgerApiUrl: url(source, "LEDGER_API_URL"),
+    ledgerAuth: ledgerAuth(source),
+  };
+}
+
 /** Reads and checks every variable; throws an error naming the first bad one. */
 export function readReferenceEnv(
   source: NodeJS.ProcessEnv = processEnv,
@@ -135,16 +145,6 @@ export function readReferenceEnv(
   if (!Number.isFinite(maxTapAmount) || maxTapAmount <= 0) {
     throw new EnvError("MAX_TAP_AMOUNT", "must be a positive number");
   }
-  const noteTemplateId = optional(source, "NOTE_TEMPLATE_ID");
-  if (
-    noteTemplateId !== undefined &&
-    !/^#[^:]+:[^:]+:[^:]+$/u.test(noteTemplateId)
-  ) {
-    throw new EnvError(
-      "NOTE_TEMPLATE_ID",
-      "must be a package-name reference #pkg:Module:Entity",
-    );
-  }
   const port = Number(optional(source, "PORT") ?? "8787");
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
     throw new EnvError("PORT", "must be a TCP port");
@@ -166,8 +166,6 @@ export function readReferenceEnv(
     privyAppId: required(source, "PRIVY_APP_ID"),
     privyAppSecret: required(source, "PRIVY_APP_SECRET"),
     maxTapAmount,
-    noteTemplateId: noteTemplateId as ReferenceEnv["noteTemplateId"],
-    noteChoice: optional(source, "NOTE_CHOICE"),
     port,
   };
 }

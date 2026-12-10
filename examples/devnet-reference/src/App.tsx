@@ -39,7 +39,9 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { noteEditRule } from "../../daml/note-policy.js";
 import { build, type BuiltCommand, type ReferenceConfig } from "./api.js";
+import { noteCreateCommand, noteEditCommand } from "./note-commands.js";
 
 /** The evidence steps, as scripts/record-evidence.ts reads them. */
 type EvidenceStep =
@@ -48,7 +50,14 @@ type EvidenceStep =
   | "cc-receive"
   | "cc-send"
   | "cc-send-accept"
+  | "non-cc-create"
   | "non-cc-choice";
+
+/** An active Note of the party, as `/api/build/notes` answers it. */
+interface Note {
+  readonly contractId: string;
+  readonly text: string;
+}
 
 interface Parties {
   readonly sender: string | null;
@@ -138,8 +147,12 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
     [headers],
   );
 
-  // The app's own approval dialog: the only consent (Privy shows no UI for a canton raw-hash signature).
-  const queue = useMemo(() => createCantonPrivyConfirmQueue(), []);
+  // The app's own approval dialog: the only consent (Privy shows no UI for a canton raw-hash signature). The Note rule's
+  // describer gives Note_Edit the app's own prompt ("Edit note"); every other command shows the SDK's description.
+  const queue = useMemo(
+    () => createCantonPrivyConfirmQueue({ describers: [noteEditRule] }),
+    [],
+  );
   // One queue for the page's lifetime: not disposed on unmount, which StrictMode simulates in development.
   const confirmRequest = useSyncExternalStore(
     queue.subscribe,
@@ -168,22 +181,11 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
   const [senderHint, setSenderHint] = useState("reference-sender");
   const [receiverHint, setReceiverHint] = useState("reference-receiver");
   const [amount, setAmount] = useState("10");
-  const [noteCommand, setNoteCommand] = useState(() =>
-    config.noteChoice
-      ? JSON.stringify(
-          {
-            ExerciseCommand: {
-              templateId: config.noteChoice.templateId,
-              contractId: "<the Note contract id>",
-              choice: config.noteChoice.choice,
-              choiceArgument: {},
-            },
-          },
-          null,
-          2,
-        )
-      : "",
-  );
+  const [noteText, setNoteText] = useState("My first Canton note");
+  const [newNoteText, setNewNoteText] = useState("Edited with my Privy wallet");
+  const [notes, setNotes] = useState<readonly Note[]>([]);
+  const [notesTruncated, setNotesTruncated] = useState(false);
+  const [editCid, setEditCid] = useState("");
   const [log, setLog] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(false);
   const providers = useRef(new Map<string, Promise<Cip103Provider>>());
@@ -343,19 +345,55 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
       });
     });
 
-  // TODO(H2): replace the pasted command with H2's examples/daml Note builder and its `describe` rule.
-  const noteChoice = () =>
-    run("Exercise the non-CC choice", async () => {
+  /** The sender's active notes; selects the first when the selected one is gone (edited or archived). */
+  const refreshNotes = useCallback(
+    async (partyId: string) => {
+      const answer = await build<{
+        notes: readonly Note[];
+        truncated: boolean;
+      }>("notes", { partyId }, await headers());
+      setNotes(answer.notes);
+      setNotesTruncated(answer.truncated);
+      setEditCid((current) =>
+        answer.notes.some((note) => note.contractId === current)
+          ? current
+          : (answer.notes[0]?.contractId ?? ""),
+      );
+    },
+    [headers],
+  );
+
+  const createNote = () =>
+    run("Create a note (non-CC)", async () => {
       const sender = parties.sender;
       if (!sender) throw new Error("Allocate the party first.");
-      const command = JSON.parse(noteCommand) as Record<string, unknown>;
-      evidence("non-cc-choice", {
+      evidence("non-cc-create", {
         updateId: await submit(sender, {
-          commands: [command],
+          commands: [noteCreateCommand(sender, noteText)],
           disclosedContracts: [],
         }),
         partyId: sender,
       });
+      await refreshNotes(sender).catch((error: unknown) =>
+        append(`Reading the notes failed: ${errorText(error)}`),
+      );
+    });
+
+  const editNote = () =>
+    run("Edit the note (Note_Edit)", async () => {
+      const sender = parties.sender;
+      if (!sender) throw new Error("Allocate the party first.");
+      if (!editCid) throw new Error("Create a note first.");
+      evidence("non-cc-choice", {
+        updateId: await submit(sender, {
+          commands: [noteEditCommand(editCid, newNoteText)],
+          disclosedContracts: [],
+        }),
+        partyId: sender,
+      });
+      await refreshNotes(sender).catch((error: unknown) =>
+        append(`Reading the notes failed: ${errorText(error)}`),
+      );
     });
 
   if (!ready) return <p>Loading Privy...</p>;
@@ -471,35 +509,72 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
       </section>
 
       <section>
-        <h2>4. Non-CC choice</h2>
-        {config.noteChoice ? (
-          <>
-            <p>
-              TODO(H2): H2&apos;s examples/daml Note choice. Until it lands, the
-              server allows exactly <code>{config.noteChoice.templateId}</code>{" "}
-              <code>{config.noteChoice.choice}</code>.
-            </p>
-            <textarea
-              rows={10}
-              cols={80}
-              value={noteCommand}
-              onChange={(event) => setNoteCommand(event.target.value)}
-            />
-            <button
-              type="button"
-              data-testid="note-choice"
-              disabled={busy || !parties.sender}
-              onClick={() => void noteChoice()}
-            >
-              Exercise it
-            </button>
-          </>
-        ) : (
-          <p>
-            TODO(H2): set NOTE_TEMPLATE_ID and NOTE_CHOICE on the server
-            (H2&apos;s examples/daml is not landed yet).
+        <h2>4. Non-CC choice (a Note)</h2>
+        <p>
+          examples/daml&apos;s <code>canton-privy-note</code> package (its DAR
+          uploaded to the participant): create a note as your party, then edit
+          it with <code>Note_Edit</code>.
+        </p>
+        <label>
+          Note text (on the ledger: never personal data){" "}
+          <input
+            value={noteText}
+            onChange={(event) => setNoteText(event.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          data-testid="note-create"
+          disabled={busy || !parties.sender}
+          onClick={() => void createNote()}
+        >
+          Create the note
+        </button>
+        <button
+          type="button"
+          data-testid="note-refresh"
+          disabled={busy || !parties.sender}
+          onClick={() => {
+            const sender = parties.sender;
+            if (sender) void run("Read my notes", () => refreshNotes(sender));
+          }}
+        >
+          Read my notes
+        </button>
+        <label>
+          Note to edit{" "}
+          <select
+            data-testid="note-select"
+            value={editCid}
+            onChange={(event) => setEditCid(event.target.value)}
+          >
+            {notes.map((note) => (
+              <option key={note.contractId} value={note.contractId}>
+                {note.text}
+              </option>
+            ))}
+          </select>
+        </label>
+        {notesTruncated && (
+          <p data-testid="notes-truncated">
+            Showing the first {notes.length} notes; the party has more.
           </p>
         )}
+        <label>
+          New text{" "}
+          <input
+            value={newNoteText}
+            onChange={(event) => setNewNoteText(event.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          data-testid="note-edit"
+          disabled={busy || !parties.sender || !editCid}
+          onClick={() => void editNote()}
+        >
+          Edit the note
+        </button>
       </section>
 
       <section>

@@ -2,7 +2,11 @@
  * `privySigningDriverMethods`: the nine methods a Canton Wallet Gateway signing driver implements
  * (`@canton-network/core-signing-lib`'s `Methods`), structurally, over Privy `canton` wallets. No Digital Asset package
  * is imported: a driver package wraps these in its `SigningDriverInterface` (`partyMode: EXTERNAL`,
- * `controller: (userId) => privySigningDriverMethods({ ..., userId })`).
+ * `controller: ({ sub }) => privySigningDriverMethods({ ..., userId: <an ID derived from the whole sub> })`).
+ *
+ * `userId` is read as a Privy user ID: `did:privy:alice` and `alice` are one user, with one set of keys. A gateway whose
+ * subjects are not all Privy user IDs passes an ID derived from the exact subject (the Wallet Gateway driver uses a
+ * fixed prefix and the subject's SHA-256), never the raw subject.
  *
  * Every signature follows the external signer rule (`createPrivyCantonSigner`): the gateway hands only `tx` and
  * `txHash`, so the driver recomputes the hash from `tx` (a topology's multi-hash when `extraParams.txPurpose` is
@@ -60,7 +64,10 @@ export interface PrivySigningDriverOptions {
   readonly policy: PrivySigningDriverPolicy;
   /** The participant the gateway's parties are hosted on (`name::1220…`): every topology must be hosted there alone. */
   readonly participantId: string;
-  /** The gateway user (its `AuthContext.userId`): the driver reaches only this user's keys. */
+  /**
+   * The gateway user: the driver reaches only this user's keys. Read as a Privy user ID (`did:privy:` is dropped), so
+   * pass an ID derived from the exact subject when the gateway's subjects are not all Privy user IDs.
+   */
   readonly userId: string;
   readonly now?: () => number;
 }

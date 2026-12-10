@@ -1,0 +1,18 @@
+{
+  // The local check of core/signing-privy, against this checkout's SDK source and local/core-signing-lib.ts.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM"],
+    "types": ["node"],
+    "noEmit": true,
+    "paths": {
+      "@canton-network/core-signing-lib": ["./local/core-signing-lib.ts"],
+      "@fairmint/canton-privy-sdk/privy-node": ["../../src/privy-node.ts"]
+    }
+  },
+  "include": [
+    "core/signing-privy/src/**/*.ts",
+    "local/**/*.ts",
+    "vitest.config.ts"
+  ]
+}
