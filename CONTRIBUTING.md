@@ -99,9 +99,12 @@ hours); it says nothing about the tolerance a given network runs.
 
 Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
 `scripts/live-privy-browser-checks.mjs`, `demo/scripts/localnet-record-time.ts`) lists what it reads. The public,
-non-secret configuration is in code: [`test/live/config.json`](test/live/config.json) (the Privy app id; `null` means
-not configured) and, for the playground's app id, `demo/privy.config.json`. `PRIVY_APP_ID` overrides the file, so a
-local run can point at another dev app. Never put a secret, a login email or an OTP in the file. Without its secrets
+non-secret configuration is in code: [`test/live/config.json`](test/live/config.json) (the Privy app id, `null` meaning
+not configured, and `live-privy-browser`'s outsider account) and, for the playground's app id, `demo/privy.config.json`.
+`PRIVY_APP_ID` overrides the file, so a local run can point at another dev app. The outsider is the dev app's
+documented "Playground" test account, with its fixed OTP: Fairmint's dev test accounts are not secrets (they cannot
+sign in to production), and `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` override it. Never put a secret,
+or any other login email or OTP, in the file. Without its secrets
 `test/live` skips; a script exits 2 on a missing secret or a required setting that is still `null`.
 
 `scripts/live-privy-checks.ts` (Node 24, after `npm run build`) runs every check but the two `window-*` ones when no
@@ -112,8 +115,7 @@ the open questions are reported in the job's output (artifact `live-privy-owner`
 
 The secrets live in the `live-checks` GitHub environment (Settings, Environments), and it holds nothing else:
 `PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP`
-(optional: `PRIVY_WEBHOOK_SECRET`; `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP`, a second test account
-outside the quorum, for `live-privy-browser`'s refusal check). They belong to the SDK's own Privy dev app, never to a production app. No `pull_request` job uses the environment, and pull
+(optional: `PRIVY_WEBHOOK_SECRET`). They belong to the SDK's own Privy dev app, never to a production app. No `pull_request` job uses the environment, and pull
 requests from forks never get secrets. To test a branch live before it merges, push it to this repository and start
 the workflow on it with "Run workflow" (Actions, CI), or run the command locally against your own dev
 app.

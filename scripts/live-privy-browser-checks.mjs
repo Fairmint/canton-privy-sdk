@@ -12,8 +12,10 @@
  *   a) The member's browser reads `GET https://api.privy.io/v1/intents/<id>` with its own access token, through
  *      `readPrivyIntent` (`privy-intent.ts`): whether CORS lets the page read the answer, and its status. Without the
  *      app secret, for a made-up intent ID (the answer's status only); with it, for a pending raw-sign intent on a
- *      wallet a 1-of-1 key quorum of the test user owns (Privy must return it). With PRIVY_TEST_OUTSIDER_EMAIL and
- *      PRIVY_TEST_OUTSIDER_OTP (a second test account, not in the quorum), that account's read must be refused.
+ *      wallet a 1-of-1 key quorum of the test user owns (Privy must return it), and a second account outside the
+ *      quorum must be refused it (404 or 403). The outsider is the dev app's documented "Playground" test account
+ *      (`privy.outsiderTestAccount` in `test/live/config.json`, not a secret); PRIVY_TEST_OUTSIDER_EMAIL and
+ *      PRIVY_TEST_OUTSIDER_OTP override it. It only logs in (the page creates no embedded wallet) and reads.
  *   b) `useAuthorizationSignature().generateAuthorizationSignature` as the source of the SDK browser helper's
  *      signature: without the app secret, `signCantonPrivyOrganizationApproval` over a request for a made-up intent
  *      (only that Privy's hook signs headless, and the shape of what it returns); with it, the server's approval
@@ -69,8 +71,13 @@ const APP_ID =
 const EMAIL = required("PRIVY_TEST_EMAIL");
 const OTP = required("PRIVY_TEST_OTP");
 const APP_SECRET = process.env.PRIVY_APP_SECRET?.trim();
-const OUTSIDER_EMAIL = process.env.PRIVY_TEST_OUTSIDER_EMAIL?.trim();
-const OUTSIDER_OTP = process.env.PRIVY_TEST_OUTSIDER_OTP?.trim();
+// The outsider: a documented test account of the dev app (not a secret), unless the environment names another.
+const OUTSIDER_EMAIL =
+  process.env.PRIVY_TEST_OUTSIDER_EMAIL?.trim() ||
+  CONFIG.privy?.outsiderTestAccount?.email;
+const OUTSIDER_OTP =
+  process.env.PRIVY_TEST_OUTSIDER_OTP?.trim() ||
+  CONFIG.privy?.outsiderTestAccount?.otp;
 
 const results = [];
 let failures = 0;
@@ -479,7 +486,7 @@ try {
         if (!OUTSIDER_EMAIL || !OUTSIDER_OTP) {
           skip(
             "a. a user outside the quorum is refused",
-            "PRIVY_TEST_OUTSIDER_EMAIL and PRIVY_TEST_OUTSIDER_OTP are not set",
+            "no outsider account: set privy.outsiderTestAccount in test/live/config.json or PRIVY_TEST_OUTSIDER_EMAIL and PRIVY_TEST_OUTSIDER_OTP",
           );
         } else {
           try {

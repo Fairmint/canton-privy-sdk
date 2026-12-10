@@ -224,7 +224,17 @@ function Harness() {
 }
 
 createRoot(document.getElementById("root")!).render(
-  <PrivyProvider appId={APP_ID}>
+  <PrivyProvider
+    appId={APP_ID}
+    // The checks only log in and sign with the user's key: no embedded wallet is created on login (the outsider test
+    // account is shared, and its login must not change it).
+    config={{
+      embeddedWallets: {
+        ethereum: { createOnLogin: "off" },
+        solana: { createOnLogin: "off" },
+      },
+    }}
+  >
     <Harness />
   </PrivyProvider>,
 );
