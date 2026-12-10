@@ -81,7 +81,7 @@ const HASH_HEX = /^(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{4})?$/u;
 
 /**
  * Privy's REST API. Per `@privy-io/node`'s `intents.get` (0.42), a user's access token retrieves only the intents that
- * user created, must approve, or has signed (others answer 404). Not yet confirmed live from a browser origin.
+ * user created, must approve, or has signed (others answer 404). Read live from a browser origin on 10 December 2026.
  */
 export const PRIVY_API = "https://api.privy.io";
 

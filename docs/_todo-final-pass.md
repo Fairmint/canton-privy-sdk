@@ -39,24 +39,19 @@ code and docs alone is the list at the bottom. Delete this file once that list i
   across a major version too; no backports to older minors or majors. The 12-month maintenance line stays.
 - `@privy-io/node` 0.43.0 and `@privy-io/expo` 0.81.1 passed the `privy-compat` job (with `@privy-io/react-auth`
   3.53.0); the peer ranges are `>=0.42.0 <0.44.0` and `>=0.80.0 <0.82.0` (`supported-versions.md`).
+- 10 December 2026, `live-privy-browser`: a member's browser reads its pending intent (`GET /v1/intents/<id>`) with its
+  own token, no CORS block (made-up token 401, unknown intent 404).
+- 10 December 2026, `live-privy-owner` `reject-body`: the adapter's empty JSON body is answered `rejected`;
+  `@privy-io/node`'s bodiless reject gets 415 (CHANGELOG, `privy-setup.md`, `wire-spec.md`).
+- 10 December 2026, `live-privy-browser`: `useAuthorizationSignature` signs the SDK helper's request; Privy accepts it,
+  executes the intent and counts the member as approver.
+- 10 December 2026, `privy-compat` `react-18` on PR #146: typecheck and the React, Expo and browser tests pass on React
+  18.3.1, with react-auth 3.51.4's pin-equality guard (`privy-decline.test.ts`).
 
 ## Still open
 
-- Live run on the Privy dev app: a member's browser reads `GET /v1/intents/<id>` with its own token (CORS, and the
-  user-token scoping of `intents.get`); on failure, decide a helper or an alternative and update
-  `integration-guide.md` and `examples/organization-approvals/browser/privy-intent.ts`. Checked by the manual CI job
-  `live-privy-browser` (`scripts/live-privy-browser-checks.mjs`); open until it runs green. A local run (no app secret)
-  showed CORS lets `http://127.0.0.1:5173` read the answer and Privy takes the member's token (a made-up intent: 404;
-  a made-up token: 401); reading a real pending intent, and an outsider's refusal, need the job.
-- Live run on the Privy dev app: the reject JSON body reaching `rejected` (`reject-body` in
-  `scripts/live-privy-checks.ts`); then update CHANGELOG, `privy-setup.md` and `wire-spec.md` "Verified against
-  Privy".
-- Live run in a browser: `useAuthorizationSignature` as the source of `generateAuthorizationSignature` (from Privy's
-  docs only). Checked by `live-privy-browser` (Privy accepts the browser's signature and executes the intent); open
-  until it runs green. A local run showed the hook signs the SDK helper's request headless (a DER signature) but not
-  that Privy accepts it.
-- Test run: React 18 in CI (the `privy-compat` job `react-18`; it passed locally on 18.3.1) and
-  `@privy-io/react-auth` 3.51.4's pin-equality guard (`supported-versions.md`).
+- Outsider refusal: a user outside the quorum reading the intent is refused (`live-privy-browser` skips it until the
+  optional `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` secrets are set).
 - Live run: an approval near Canton's 24-hour record-time tolerance (only a lowered 180-second tolerance ran, on
   LocalNet; `wire-spec.md` "Verified against Privy").
 - dev-docs (Nick): copy `differences-from-grant.md` into the task doc's "Where we differ".

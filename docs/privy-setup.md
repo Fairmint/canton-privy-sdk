@@ -152,8 +152,27 @@ can sign for the user under the app's policy:
 policy, auth })`. The SDK checks the wallet exactly before every sign (`SIGNER_NOT_GRANTED`,
    `WALLET_POLICY_MISMATCH`, `WALLET_OWNERSHIP_MISMATCH`, `NO_CANTON_WALLET`).
 
-Whether Privy enforces a delegated signer's `override_policy_ids` on `canton` raw signing is not yet checked live
-(`scripts/live-privy-checks.ts`); the SDK's own policy is asked either way.
+Privy enforces a delegated signer's `override_policy_ids` on `canton` raw signing (checked live, 10 December 2026: a
+deny policy is refused with `PRIVY_POLICY_DENIED`, an allow policy signs); the SDK's own policy is asked either way.
+
+## Verified against Privy
+
+Checked live on Privy's dev app on 10 December 2026 (CI jobs `live-privy-owner` and `live-privy-browser`):
+
+- A policy that denies export refuses `exportPrivateKey` (HTTP 400); a wallet's policy is enforced on `canton` raw
+  signing (`PRIVY_POLICY_DENIED`, HTTP 400).
+- The app secret alone is refused (HTTP 401). A quorum's DER keys come back byte for byte; a quorum `PATCH` keeps the
+  fields it omits. A member removed from a quorum cannot approve its pending intent, and an approval they gave before
+  removal no longer counts.
+- An intent expiry of 72 hours is accepted, 7 days refused (HTTP 400).
+- A delegated wallet is listed under its user (`owner_id` set, not under another user), its quorum is the user alone
+  (threshold 1), and the user's linked accounts name it.
+- The adapter's reject (an empty JSON body) is answered `rejected` and reads `rejected`; `@privy-io/node`'s own
+  `intents().reject(id)`, with no body, is refused (HTTP 415).
+- From a browser page: a member reads their pending intent (`GET /v1/intents/<id>`) with their own access token (200,
+  no CORS block); a made-up token gets 401, an unknown intent 404. `useAuthorizationSignature`'s
+  `generateAuthorizationSignature` signs the SDK helper's request; Privy accepts it, executes the intent and counts the
+  member as approver. A user outside the quorum being refused is not checked yet.
 
 ## Live checks without the app secret
 

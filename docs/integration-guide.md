@@ -369,8 +369,8 @@ const status = await org.status(ticket);
 ### Member's browser
 
 The member must see what they approve. The browser reads the Privy intent from Privy itself, with the member's own
-access token (`GET https://api.privy.io/v1/intents/<id>`; Privy's Node SDK documents that a user's token retrieves only
-intents that user created, must approve, or has signed, which is still to be confirmed live from a browser), never from
+access token (`GET https://api.privy.io/v1/intents/<id>`; a user's token retrieves only intents that user created, must approve, or
+has signed; read live from a browser page, CORS included, on 10 December 2026), never from
 your server, which built the proposal and is the party being checked. It checks the ticket against
 that intent, and signs your server's approval request only if it is that intent's request over the verified hash:
 

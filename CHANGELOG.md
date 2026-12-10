@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Documented: checked live on Privy, 10 December 2026
+
+- **The reject JSON body ran live**: `rejectIntent`'s empty JSON body is answered `rejected`; `@privy-io/node`'s
+  `intents().reject(id)` without a body is refused with 415. A member's browser reads its pending intent with its own
+  token (CORS allows it), and Privy accepts a `useAuthorizationSignature` approval (`docs/privy-setup.md`, Verified
+  against Privy).
+
 ### Documented: organization rule changes on live Privy
 
 - **Privy names the rule as a rule update's or delete's `resource_id`** (seen live on DevNet), not its policy, so
@@ -483,8 +490,8 @@ README's organization section lists what was verified ("Verified on DevNet").
 - **`rejectIntent` (`/privy-node`) always failed with HTTP 415**: `@privy-io/node` 0.42's `intents.reject` posts no
   body, which Privy refuses. The adapter now sends an empty JSON body. A 415 from Privy is reported as a request-shape
   error (`INVALID_SIGNING_REQUEST`, category `schema`, outcome `not-submitted`, not retryable), never as transient.
-  Not verified live: the reject with a JSON body has not run against Privy yet (the 415 itself was seen live, 3 of 3);
-  `test/live/privy.test.ts` and `reject-body` in `scripts/live-privy-checks.ts` check it.
+  The 415 was seen live (3 of 3); the reject with a JSON body ran live on 10 December 2026 (`reject-body` in
+  `scripts/live-privy-checks.ts`): answered and read `rejected`.
 - **Privy policy refusals are `PRIVY_POLICY_DENIED`** (the reserved code): a synchronous raw sign Privy answers with
   400, and an organization's raw-sign intent that ends `failed` with `action_result.status_code` 400 (Privy enforces a
   wallet's `policy_ids` on canton raw signing). Not retryable, nothing was signed; `safeContext.privyStatus` is 400.
