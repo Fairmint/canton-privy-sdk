@@ -117,43 +117,81 @@ describe("privySigningDriverMethods", () => {
     ).resolves.toMatchObject({ error: "NO_CANTON_WALLET" });
   });
 
-  it("lists a user's keys across pages of other users' wallets, and refuses rather than truncate past the page cap", async () => {
+  it("lists a user's keys across every page of other users' wallets, with no page cap", async () => {
     const s = await setup();
     const created = await s.alice.createKey({ name: "main" });
     if ("error" in created) throw new Error(created.error);
     const bob = s.driverFor("bob");
-    for (let i = 0; i < 10; i += 1) await bob.createKey({ name: `k${i}` });
-    // 11 wallets, two per page: Alice's key is found on any page, and a fresh driver resolves it by public key.
-    s.api.state.pageSize = 2;
+    for (let i = 0; i < 11; i += 1) await bob.createKey({ name: `k${i}` });
+    // One wallet per page: 12 pages, past the old cap of 10. Every page is read.
+    s.api.state.pageSize = 1;
+    const before = s.api.calls("GET", /^\/v1\/wallets$/u).length;
     await expect(s.driverFor("alice").getKeys()).resolves.toEqual({
       keys: [created],
     });
+    expect(s.api.calls("GET", /^\/v1\/wallets$/u).length - before).toBe(12);
+    await expect(bob.getKeys()).resolves.toMatchObject({
+      keys: Array.from({ length: 11 }, (_, i) => ({ name: `k${i}` })),
+    });
+  });
+
+  it("looks a key up by public key with one listing filtered to its address, and only ever the user's own", async () => {
+    const s = await setup();
+    const created = await s.alice.createKey({ name: "main" });
+    if ("error" in created) throw new Error(created.error);
+    const bob = s.driverFor("bob");
+    for (let i = 0; i < 11; i += 1) await bob.createKey({ name: `k${i}` });
+    // The fake gives every wallet one key: move Bob's to other addresses, so only Alice's has her key's.
+    for (const wallet of s.api.wallets.slice(1)) {
+      wallet.address = `other-${wallet.id}`;
+    }
+    s.api.state.pageSize = 1;
     const byKey = { keyIdentifier: { publicKey: created.publicKey } };
+    const address = s.api.wallets[0]?.address;
+    expect(address).toBeTruthy();
+    const listings = () => s.api.calls("GET", /^\/v1\/wallets$/u);
+    const before = listings().length;
     const reached = await s
       .driverFor("alice")
       .signTransaction({ tx: "AA==", txHash: "AA==", ...byKey });
     expect(reached).toHaveProperty("error");
     expect(reached).not.toMatchObject({ error: "NO_CANTON_WALLET" });
-    expect(reached).not.toMatchObject({ error: "PRIVY_UNAVAILABLE" });
-    // One wallet per page: 11 pages, past the cap of 10. Refused, never a partial list.
-    s.api.state.pageSize = 1;
-    const fresh = s.driverFor("alice");
-    await expect(fresh.getKeys()).resolves.toMatchObject({
-      error: "PRIVY_UNAVAILABLE",
-    });
+    const made = listings().slice(before);
+    expect(made).toHaveLength(1);
+    expect(made[0]?.search.get("address")).toBe(address);
+    expect(made[0]?.search.get("chain_type")).toBe("canton");
+    // Bob's filtered listing finds Alice's wallet, which is not his.
     await expect(
       s
-        .driverFor("alice")
+        .driverFor("bob")
         .signTransaction({ tx: "AA==", txHash: "AA==", ...byKey }),
-    ).resolves.toMatchObject({ error: "PRIVY_UNAVAILABLE" });
-    // A driver that created (or listed) the key resolves it without listing.
-    const known = await s.alice.signTransaction({
-      tx: "AA==",
-      txHash: "AA==",
-      ...byKey,
+    ).resolves.toMatchObject({ error: "NO_CANTON_WALLET" });
+    // A Privy that ignored the address filter: every page is read and the address is checked here.
+    s.api.state.ignoreAddressFilter = true;
+    const unfiltered = await s
+      .driverFor("alice")
+      .signTransaction({ tx: "AA==", txHash: "AA==", ...byKey });
+    expect(unfiltered).not.toMatchObject({ error: "NO_CANTON_WALLET" });
+    await expect(
+      s
+        .driverFor("bob")
+        .signTransaction({ tx: "AA==", txHash: "AA==", ...byKey }),
+    ).resolves.toMatchObject({ error: "NO_CANTON_WALLET" });
+  });
+
+  it("refuses a wallet listing that repeats a page cursor, rather than loop", async () => {
+    const s = await setup();
+    await s.alice.createKey({ name: "main" });
+    s.api.state.override = (request) =>
+      request.method === "GET" && request.path === "/v1/wallets"
+        ? new Response(JSON.stringify({ data: [], next_cursor: "same" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        : undefined;
+    await expect(s.driverFor("alice").getKeys()).resolves.toMatchObject({
+      error: "PRIVY_INVALID_RESPONSE",
     });
-    expect(known).not.toMatchObject({ error: "PRIVY_UNAVAILABLE" });
-    expect(known).not.toMatchObject({ error: "NO_CANTON_WALLET" });
   });
 
   it("derives external IDs exactly (golden vectors)", () => {

@@ -87,9 +87,8 @@ Limits:
 - Signed transactions are kept in the Gateway process (1,000 per user, the 1,000 most recently active users), so
   after a restart, on another replica or after eviction the Gateway cannot read a signature made before.
 - One driver serves one participant.
-- About 1,000 keys in all: every key is owned by the one authorization key, Privy lists wallets by owner, and the
-  driver reads at most 10 pages of 100 before refusing. Past that, listing keys, creating a party and signing by
-  public key fail.
+- Every key is owned by the one authorization key and Privy lists wallets by owner, so listing a user's keys reads
+  every page of all users' keys and grows with their number. Signing by public key looks the key up by its address.
 - No content policy: the driver signs every transaction it can check; the Gateway user's approval is the decision, so
   a compromised Gateway can sign anything with its users' keys.
 
@@ -127,7 +126,7 @@ In a clone of upstream at the commit above (9 December 2026), with this director
   compromised Gateway can sign anything with its users' keys. A
   stricter default (for example the SDK's token rules) would need a policy configured in code, which the Gateway's
   JSON config cannot express.
-- The 1,000-key ceiling. Privy lists by owner key, so the SDK scans every user's wallets. Lifting it needs an SDK
-  change (for example a per-user owner, or a Privy lookup by public key) before many users onboard.
+- Resolved: the 1,000-key ceiling. The SDK now reads every page when it lists a user's keys and looks a key named by
+  public key up by its address, so there is no key limit. Listing a user's keys still scans every user's wallets.
 - Signed transactions live in memory, so a restart or a second replica loses them. A durable fix would need either the
   Gateway's signing store or a `txId` that carries the signature (an SDK change).

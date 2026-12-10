@@ -99,11 +99,10 @@ const { policyId } = await createPrivyCantonPolicy({
 
 - **One participant.** A driver signs topologies for one participant. A Gateway network on another participant cannot
   create parties with it.
-- **About 1,000 keys in all.** Every user's key is owned by the one authorization key, and Privy lists wallets by
-  owner. A listing reads at most 10 pages of 100 wallets, every user's included, and refuses past that
-  (`PRIVY_UNAVAILABLE`). The Gateway lists a user's keys before it creates a party and names a key by its public key
-  when it signs, so past about 1,000 keys a user can neither create a party nor sign, unless the driver created or
-  listed that key since the Gateway started. Lifting it needs an SDK change.
+- **Listing keys reads every key.** Every user's key is owned by the one authorization key, and Privy lists wallets
+  by owner, not by user. Listing a user's keys (`getKeys`, `getTransactions` by public key) reads every page of the
+  authorization key's wallets, so it takes longer as the total number of keys grows. Signing by public key looks the
+  key up directly, with Privy's listing filtered to that key's address.
 - **Memory only.** Signed transactions are kept in the Gateway process: up to 1,000 per user, for the 1,000 most
   recently active users. After a restart, on another replica, or once a user's history is evicted, the Gateway cannot
   read a transaction signed before; the user signs again. Run a single Gateway replica.

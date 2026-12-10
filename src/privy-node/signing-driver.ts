@@ -166,11 +166,6 @@ export function driverWalletExternalId(userId: string, name: string): string {
 
 const KEY_NAME = /^[A-Za-z0-9 _.:-]{1,64}$/u;
 const WALLET_ID = /^[A-Za-z0-9_-]{1,128}$/u;
-/**
- * The most wallet pages one key listing reads (Privy's page holds up to 100). Privy lists by the gateway's key, not by
- * user, so a listing scans every user's keys: past this many pages it is refused, never returned in part.
- */
-const MAX_LISTED_PAGES = 10;
 /** The most signed transactions the driver remembers for `getTransaction`. */
 const MAX_REMEMBERED = 1000;
 /** The most transactions one `getTransactions` returns. */
@@ -252,15 +247,18 @@ export function privySigningDriverMethods(
     appKeyOf(privy, undefined);
 
   /**
-   * Every key of this user: wallets the gateway's key owns whose external ID is the user's and the name's. Privy's
-   * listing is by owner key, so this reads every page up to {@link MAX_LISTED_PAGES} and refuses (`PRIVY_UNAVAILABLE`)
-   * when more remain rather than answer a partial list.
+   * This user's keys: wallets the gateway's key owns whose external ID is the user's and the name's. Privy lists by
+   * owner key, not by user, so listing every key (no `address`) reads every page of every user's wallets; with
+   * `address` (a key's fingerprint, a `canton` wallet's address) Privy filters to that one key, and the address is
+   * checked here too. Every page is read: never a partial list. A cursor Privy already returned is refused
+   * (`PRIVY_INVALID_RESPONSE`) rather than followed in a loop.
    */
-  async function listKeys(): Promise<readonly ListedKey[]> {
+  async function listKeys(address?: string): Promise<readonly ListedKey[]> {
     const { publicKeyDer } = await appKey();
     const keys: ListedKey[] = [];
+    const cursors = new Set<string>();
     let cursor: string | undefined;
-    for (let page = 0; page < MAX_LISTED_PAGES; page += 1) {
+    for (;;) {
       let answer: Awaited<
         ReturnType<ReturnType<PrivyNodeClient["wallets"]>["list"]>
       >;
@@ -268,6 +266,7 @@ export function privySigningDriverMethods(
         answer = await client.wallets().list({
           authorization_key: p256PublicKeyDer(publicKeyDer),
           chain_type: "canton",
+          ...(address !== undefined ? { address } : {}),
           ...(cursor !== undefined ? { cursor } : {}),
         });
       } catch (error) {
@@ -287,7 +286,8 @@ export function privySigningDriverMethods(
           typeof name !== "string" ||
           !KEY_NAME.test(name) ||
           wallet.external_id !== driverWalletExternalId(userId, name) ||
-          wallet.archived_at != null
+          wallet.archived_at != null ||
+          (address !== undefined && wallet.address !== address)
         ) {
           continue;
         }
@@ -315,13 +315,16 @@ export function privySigningDriverMethods(
       }
       const next = answer.next_cursor;
       if (typeof next !== "string" || next === "") return keys;
+      if (cursors.has(next)) {
+        throw new CantonPrivyError(
+          "PRIVY_INVALID_RESPONSE",
+          "wallet",
+          "Privy's wallet listing repeated a page cursor.",
+        );
+      }
+      cursors.add(next);
       cursor = next;
     }
-    throw new CantonPrivyError(
-      "PRIVY_UNAVAILABLE",
-      "wallet",
-      `The gateway's key owns more than ${MAX_LISTED_PAGES} pages of wallets, so this user's keys cannot all be listed; name a key by its id.`,
-    );
   }
 
   /** The user's wallet `walletId`, read in full, or `NO_CANTON_WALLET` for any wallet that is not this user's. */
@@ -356,11 +359,12 @@ export function privySigningDriverMethods(
     }
     const { id, publicKey } = identifier;
     let wanted: string | undefined;
+    let fingerprint: string | undefined;
     if (publicKey !== undefined) {
       if (typeof publicKey !== "string") {
         throw invalid("keyIdentifier.publicKey must be a base64 Ed25519 key.");
       }
-      wanted = cantonPublicKeyOf(publicKey).der;
+      ({ der: wanted, fingerprint } = cantonPublicKeyOf(publicKey));
     }
     let walletId: string;
     if (typeof id === "string") {
@@ -368,7 +372,8 @@ export function privySigningDriverMethods(
     } else if (wanted !== undefined) {
       const known =
         knownKeys.get(wanted) ??
-        (await listKeys()).find((key) => key.der === wanted)?.walletId;
+        (await listKeys(fingerprint)).find((key) => key.der === wanted)
+          ?.walletId;
       if (known === undefined) {
         throw new CantonPrivyError(
           "NO_CANTON_WALLET",

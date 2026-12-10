@@ -17,6 +17,15 @@
 - `docs/vectors/derivations/stable-ids.json`: the derivation vectors, recomputed by `npm run docs:vectors`. The ticket v1
   vectors stay in `test/vectors/tickets/`, which `wire-spec.md` links.
 
+### Changed: the Wallet Gateway driver has no key limit
+
+- **`privySigningDriverMethods` reads every page of the gateway key's wallets** when it lists a user's keys
+  (`getKeys`, `getTransactions` by public key), with no page cap: past 10 pages of 100 it no longer refuses with
+  `PRIVY_UNAVAILABLE`. A listing whose cursor repeats throws `PRIVY_INVALID_RESPONSE`.
+- **A key named by public key is looked up by its address** (`signTransaction`, `signMessage`):
+  Privy's listing is filtered to the key's fingerprint, and the address, owner, external ID and public key are still
+  checked here.
+
 ### Docs and integrations
 
 - `docs/wallet-gateway.md`: the Privy signing driver for Canton's Wallet Gateway, its setup and limits.

@@ -133,12 +133,10 @@ Wallet Gateway does not register the provider and reports a warning at startup.
 - Signed transactions are kept in memory. After a Wallet Gateway restart, on another replica, or
   once the user's history is evicted (more than 1,000 users since the user's last request),
   `getTransaction` does not find a transaction signed before; sign it again.
-- About 1,000 keys in all. Privy lists wallets by owner, not by user, and every user's key has
-  the same owner: the authorization key. A listing reads at most 10 pages of 100 wallets, every
-  user's included. Past that, `getKeys`, `getTransactions` by public key and `signTransaction` by
-  public key fail with `PRIVY_UNAVAILABLE`, unless the driver created or listed that key since
-  the Wallet Gateway started. The Wallet Gateway names keys by public key when it signs a
-  transaction, and lists them before it creates a party.
+- Privy lists wallets by owner, not by user, and every user's key has the same owner: the
+  authorization key. `getKeys` and `getTransactions` by public key read every page of every
+  user's keys, so they take longer as the total number of keys grows. `signTransaction` by
+  public key looks the key up by its address.
 - Hashing scheme V4 is not used: the Wallet Gateway configures V2 or V3.
 - Errors carry the Canton Privy error code (for example `PRIVY_POLICY_DENIED`) and a safe
   message, never Privy's response body or a secret.

@@ -103,6 +103,8 @@ export function createFakePrivyApi(key: TestKey) {
     replaceResponse?: (request: RecordedRequest) => Response | undefined;
     /** How many intents one page of `GET /v1/intents` holds. */
     pageSize: number;
+    /** `GET /v1/wallets` ignores its `address` filter (a Privy that does not honour it). */
+    ignoreAddressFilter?: boolean;
   } = { signWith: key, pageSize: 100 };
   let ids = 0;
 
@@ -361,6 +363,9 @@ export function createFakePrivyApi(key: TestKey) {
       const userId = request.search.get("user_id");
       const chainType = request.search.get("chain_type");
       const authorizationKey = request.search.get("authorization_key");
+      const address = state.ignoreAddressFilter
+        ? null
+        : request.search.get("address");
       if (userId !== null && authorizationKey !== null) {
         return json(400, { error: "user_id and authorization_key conflict" });
       }
@@ -372,6 +377,7 @@ export function createFakePrivyApi(key: TestKey) {
           // Privy names users `did:privy:<id>` here; the fake matches that form exactly.
           (userId === null || walletUsers.get(wallet.id) === userId) &&
           (chainType === null || wallet.chain_type === chainType) &&
+          (address === null || wallet.address === address) &&
           (authorizationKey === null ||
             (quorums.get(wallet.owner_id ?? "")?.authorization_keys ?? []).some(
               ({ public_key }) => public_key === authorizationKey,
