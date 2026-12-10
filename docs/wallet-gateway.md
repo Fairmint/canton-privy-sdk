@@ -6,9 +6,10 @@ provider named `privy`, built on this SDK's `privySigningDriverMethods` (`/privy
 
 **Status:** the driver is prepared in this repository
 ([`integrations/wallet-gateway-privy-driver`](../integrations/wallet-gateway-privy-driver)) as the package
-`@canton-network/core-signing-privy` for canton-network/wallet. It is not in a released Wallet Gateway yet. The
-Gateway loads only the providers it ships, so until the upstream pull request is merged and released, no Gateway can
-use it.
+`@canton-network/core-signing-privy` for canton-network/wallet. It is not in a released Wallet Gateway, and no
+upstream pull request is planned for now: the SDK stays private and pre-1.0 (owner, 10 December 2026). The Gateway
+loads only the providers it ships, so no Gateway can use the driver until the SDK is public and the driver is merged
+and released upstream.
 
 ## How it works
 
@@ -99,11 +100,10 @@ const { policyId } = await createPrivyCantonPolicy({
 
 - **One participant.** A driver signs topologies for one participant. A Gateway network on another participant cannot
   create parties with it.
-- **About 1,000 keys in all.** Every user's key is owned by the one authorization key, and Privy lists wallets by
-  owner. A listing reads at most 10 pages of 100 wallets, every user's included, and refuses past that
-  (`PRIVY_UNAVAILABLE`). The Gateway lists a user's keys before it creates a party and names a key by its public key
-  when it signs, so past about 1,000 keys a user can neither create a party nor sign, unless the driver created or
-  listed that key since the Gateway started. Lifting it needs an SDK change.
+- **Listing keys reads every key.** Every user's key is owned by the one authorization key, and Privy lists wallets
+  by owner, not by user. Listing a user's keys (`getKeys`, `getTransactions` by public key) reads every page of the
+  authorization key's wallets, so it takes longer as the total number of keys grows. Signing by public key looks the
+  key up directly, with Privy's listing filtered to that key's address.
 - **Memory only.** Signed transactions are kept in the Gateway process: up to 1,000 per user, for the 1,000 most
   recently active users. After a restart, on another replica, or once a user's history is evicted, the Gateway cannot
   read a transaction signed before; the user signs again. Run a single Gateway replica.
@@ -112,9 +112,11 @@ const { policyId } = await createPrivyCantonPolicy({
   (`wallet-gateway/remote/src/config/Config.ts`, `src/init.ts`). The driver signs under its `hashingSchemeVersion`
   alone, V3 unless configured, so it signs no V2 transaction (no ledger-enforced expiry) unless set to.
 - **No content policy.** The driver's own policy allows every transaction it could check: the Gateway user's approval
-  is the decision, so a compromised Gateway can sign anything with its users' keys. This is an open owner decision. Privy's policy limits methods and time, not content (see
+  is the decision, so a compromised Gateway can sign anything with its users' keys. This is the chosen default and an
+  accepted risk (owner, 10 December 2026). Privy's policy limits methods and time, not content (see
   [Privy policies cannot read Canton transactions](privy-setup.md#privy-policies-cannot-read-canton-transactions)).
-- **Released versions.** It needs a Gateway release with the driver and a public release of this SDK.
+- **Released versions.** It needs a Gateway release with the driver and a public release of this SDK, neither of
+  which is planned yet (see Status).
 
 ## CIP-0103 composition
 

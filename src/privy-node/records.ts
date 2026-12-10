@@ -16,7 +16,10 @@ import type {
   PrivyKeyQuorumUpdateIntentRecord,
 } from "../server/managed/types.js";
 import { boundedRetryAfterMs } from "../core/privy-limits.js";
-import { readPrivyChangeRequest } from "../server/managed/change.js";
+import {
+  readPrivyChangeRequest,
+  readPrivyRuleRequestTarget,
+} from "../server/managed/change.js";
 
 /**
  * Privy's key quorum (`key-quorums.get` or `create`) as the core reads it, strictly: an ID equal to the one asked for,
@@ -105,12 +108,16 @@ const INTENT_STATUSES: ReadonlySet<string> = new Set<IntentStatus>([
  * formed, is a key-quorum update (an executed one needs a 2xx `action_result.status_code`); a `WALLET`, `POLICY` or
  * `RULE` intent whose request reads as exactly one resource change (`readPrivyChangeRequest`) is a `CHANGE` (the same
  * status-code rule); any other intent is `OTHER`.
+ *
+ * A `RULE` intent's resource is its policy ({@link ruleIntentPolicyId}): Privy lists it among the policy's intents.
  * The core checks the resource, the hash or update, and every status's meaning.
  */
 export function toIntentRecord(raw: unknown): PrivyIntentRecord {
   if (!isRecord(raw)) throw invalidIntent();
-  const { intent_id: intentId, resource_id: resourceId, status } = raw;
+  const { intent_id: intentId, status } = raw;
   const intentType: unknown = raw.intent_type;
+  const resourceId: unknown =
+    intentType === "RULE" ? ruleIntentPolicyId(raw) : raw.resource_id;
   const expiresAtMs: unknown = raw.expires_at;
   const createdAtMs: unknown = raw.created_at;
   if (
@@ -239,6 +246,55 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
     ...(executedAtMs !== undefined ? { executedAtMs } : {}),
     ...approvals(),
   };
+}
+
+/**
+ * The policy a `RULE` intent changes, which the record names as its resource. Privy answers (live on DevNet, 10 December
+ * 2026) a `policy` object and a request URL `/v1/policies/{policy}/rules[/{rule}]`; both must name the same policy. Its
+ * `resource_id` is the rule for an update or delete, which must be the URL's rule, and empty for a create (`POST` to
+ * `.../rules`, no rule exists yet): only there may it be empty or absent. An executed create may instead name the rule
+ * it made, so it is accepted there only when the intent's own `policy` object lists that rule (not yet seen live; the
+ * `rule-create-executed` live check reports it). `PRIVY_INVALID_RESPONSE` otherwise.
+ */
+function ruleIntentPolicyId(raw: Record<string, unknown>): string {
+  const target = readPrivyRuleRequestTarget(
+    field(raw, "request_details", "url"),
+  );
+  const policy: unknown = raw.policy;
+  const resourceId: unknown = raw.resource_id;
+  if (
+    target === undefined ||
+    !isRecord(policy) ||
+    policy.id !== target.policyId
+  ) {
+    throw invalidIntent();
+  }
+  if (target.ruleId === undefined) {
+    if (
+      field(raw, "request_details", "method") !== "POST" ||
+      (resourceId !== undefined &&
+        resourceId !== "" &&
+        !(raw.status === "executed" && policyListsRule(policy, resourceId)))
+    ) {
+      throw invalidIntent();
+    }
+  } else if (resourceId !== target.ruleId) {
+    throw invalidIntent();
+  }
+  return target.policyId;
+}
+
+/** Whether a rule intent's `policy` object lists a rule whose ID is `ruleId`. */
+function policyListsRule(
+  policy: Record<string, unknown>,
+  ruleId: unknown,
+): boolean {
+  const rules: unknown = policy.rules;
+  return (
+    typeof ruleId === "string" &&
+    Array.isArray(rules) &&
+    rules.some((rule) => isRecord(rule) && rule.id === ruleId)
+  );
 }
 
 const KEY_QUORUM_UPDATE_FIELDS: ReadonlySet<string> = new Set([

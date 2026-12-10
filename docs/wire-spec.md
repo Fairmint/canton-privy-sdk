@@ -692,9 +692,12 @@ Checked live against Privy on 30 November 2026:
 "PRIVY_POLICY_DENIED"` and `category: "not-allowed"`. Not retryable.
 - A Privy HTTP 415 and a Privy HTTP 400 on intent creation are `INVALID_SIGNING_REQUEST` (category `schema` for the
   415), never transient.
-- Not verified live yet: the reject JSON body and a delivery from Privy itself. An owner-run check of the reject body
-  exists (`reject-body` in `scripts/live-privy-checks.ts`); its result is not recorded here. Webhook verification runs
-  live on self-signed deliveries (`test/live/webhook.test.ts`, and with the app's configured `PRIVY_WEBHOOK_SECRET` in
-  `test/live/privy.test.ts`), not on a delivery Privy sent. The record-time tolerance is the ledger's, not Privy's. A LocalNet check shows a late
-  approval executing inside a lowered (180-second) tolerance and refused past it; an approval near the 24-hour
-  default is not verified here ([signing-boundary.md](signing-boundary.md)).
+- Checked on 10 December 2026: the reject JSON body (`{}`) is answered `rejected` (without a body Privy answers 415);
+  a member's browser reads its pending intent with its own access token (CORS allows it; a made-up token gets 401, an
+  unknown intent 404); the signature `useAuthorizationSignature` makes over the SDK helper's request is accepted and
+  the intent executes. Details: [privy-setup.md](privy-setup.md#verified-against-privy).
+- Not verified live yet: a delivery from Privy itself, and a user outside the quorum being refused the intent read.
+  Webhook verification runs live on self-signed deliveries (`test/live/webhook.test.ts`, and with the app's configured
+  `PRIVY_WEBHOOK_SECRET` in `test/live/privy.test.ts`), not on a delivery Privy sent. The record-time tolerance is the
+  ledger's, not Privy's. A LocalNet check shows a late approval executing inside a lowered (180-second) tolerance and
+  refused past it; an approval near the 24-hour default is not verified here ([signing-boundary.md](signing-boundary.md)).

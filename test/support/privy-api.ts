@@ -103,6 +103,8 @@ export function createFakePrivyApi(key: TestKey) {
     replaceResponse?: (request: RecordedRequest) => Response | undefined;
     /** How many intents one page of `GET /v1/intents` holds. */
     pageSize: number;
+    /** `GET /v1/wallets` ignores its `address` filter (a Privy that does not honour it). */
+    ignoreAddressFilter?: boolean;
   } = { signWith: key, pageSize: 100 };
   let ids = 0;
 
@@ -187,7 +189,11 @@ export function createFakePrivyApi(key: TestKey) {
     const view: Record<string, unknown> = {
       intent_id: intent.id,
       intent_type: intent.kind ?? "RAW_SIGN",
-      resource_id: intent.walletId,
+      resource_id: intent.resourceId ?? intent.walletId,
+      // A rule intent names its policy in a `policy` object (seen live on DevNet, 10 December 2026).
+      ...(intent.kind === "RULE"
+        ? { policy: { ...policies.get(intent.walletId), id: intent.walletId } }
+        : {}),
       status: intent.status,
       created_at: 1_700_000_000_000,
       created_by_display_name: "app",
@@ -361,6 +367,9 @@ export function createFakePrivyApi(key: TestKey) {
       const userId = request.search.get("user_id");
       const chainType = request.search.get("chain_type");
       const authorizationKey = request.search.get("authorization_key");
+      const address = state.ignoreAddressFilter
+        ? null
+        : request.search.get("address");
       if (userId !== null && authorizationKey !== null) {
         return json(400, { error: "user_id and authorization_key conflict" });
       }
@@ -372,6 +381,7 @@ export function createFakePrivyApi(key: TestKey) {
           // Privy names users `did:privy:<id>` here; the fake matches that form exactly.
           (userId === null || walletUsers.get(wallet.id) === userId) &&
           (chainType === null || wallet.chain_type === chainType) &&
+          (address === null || wallet.address === address) &&
           (authorizationKey === null ||
             (quorums.get(wallet.owner_id ?? "")?.authorization_keys ?? []).some(
               ({ public_key }) => public_key === authorizationKey,
@@ -916,6 +926,13 @@ export function createFakePrivyApi(key: TestKey) {
         kind,
         method: request.method as "PATCH" | "POST" | "DELETE",
         walletId: resourceId,
+        // Privy names the rule as a rule update's or delete's `resource_id`, and nothing (`""`) as a rule create's,
+        // never its policy (seen live on DevNet, 10 December 2026, `live-privy-checks.ts change-intents`).
+        ...(rawRuleId
+          ? { resourceId: decodeURIComponent(rawRuleId) }
+          : rules
+            ? { resourceId: "" }
+            : {}),
         url: `${API_URL}/v1/${resource ?? ""}/${resourceId}${rules ? `/rules${rawRuleId ? `/${decodeURIComponent(rawRuleId)}` : ""}` : ""}`,
         body: rest,
         status: "pending",
@@ -938,7 +955,10 @@ export function createFakePrivyApi(key: TestKey) {
         })
         .filter(
           (intent) =>
-            (resourceId === null || intent.walletId === resourceId) &&
+            (resourceId === null ||
+              (intent.resourceId ?? intent.walletId) === resourceId ||
+              // Listing a policy's intents includes its rules' (seen live on DevNet, 10 December 2026).
+              (intent.kind === "RULE" && intent.walletId === resourceId)) &&
             (status === null || intent.status === status) &&
             (intentType === null || (intent.kind ?? "RAW_SIGN") === intentType),
         );
@@ -1144,6 +1164,8 @@ export interface FakeIntent {
   readonly method?: "PATCH" | "POST" | "DELETE";
   /** The resource: the wallet for a raw sign or wallet change, the key quorum for an update, the policy for a rule. */
   readonly walletId: string;
+  /** The `resource_id` Privy answers when it is not `walletId`: the rule for a rule update or delete, `""` for a create. */
+  readonly resourceId?: string;
   readonly url: string;
   readonly body: Record<string, unknown>;
   status: string;

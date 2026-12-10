@@ -103,6 +103,43 @@ export function privyChangeRequest(
 }
 
 /**
+ * The policy and rule a `RULE` intent's request URL names: `/v1/policies/{policyId}/rules` (a rule create, no rule) or
+ * `/v1/policies/{policyId}/rules/{ruleId}`, optionally under `/v1/intents`. Undefined for any other URL. Never throws.
+ */
+export function readPrivyRuleRequestTarget(
+  url: unknown,
+): { readonly policyId: string; readonly ruleId?: string } | undefined {
+  try {
+    const path = requestPath(url);
+    if (
+      path === undefined ||
+      path[0] !== "policies" ||
+      path[2] !== "rules" ||
+      (path.length !== 3 && path.length !== 4)
+    ) {
+      return undefined;
+    }
+    return path.length === 4
+      ? { policyId: path[1] as string, ruleId: path[3] as string }
+      : { policyId: path[1] as string };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A request URL's path after `/v1` (and `/intents`), each segment an ID; undefined for any other URL. */
+function requestPath(url: unknown): string[] | undefined {
+  if (typeof url !== "string" || url.length > 2_048) return undefined;
+  const parts = new URL(url, "https://privy.invalid").pathname
+    .split("/")
+    .map((part) => decodeURIComponent(part));
+  // "", "v1", ["intents"], resource...
+  if (parts[0] !== "" || parts[1] !== "v1") return undefined;
+  const path = parts.slice(parts[2] === "intents" ? 3 : 2);
+  return path.some((part) => !isId(part)) ? undefined : path;
+}
+
+/**
  * A Privy intent's request read back as one change, or undefined for anything else (another method, path, field, or a
  * malformed body). The URL's path must be the resource's own (`/v1/...`) or its intents path (`/v1/intents/...`);
  * additional signers carry no override policies. Never throws.
@@ -127,16 +164,8 @@ function readRequest(input: {
   readonly body: unknown;
 }): PrivyResourceChange | undefined {
   const { method, privyIntentType } = input;
-  if (typeof input.url !== "string" || input.url.length > 2_048) {
-    return undefined;
-  }
-  const parts = new URL(input.url, "https://privy.invalid").pathname
-    .split("/")
-    .map((part) => decodeURIComponent(part));
-  // "", "v1", ["intents"], resource...
-  if (parts[0] !== "" || parts[1] !== "v1") return undefined;
-  const path = parts.slice(parts[2] === "intents" ? 3 : 2);
-  if (path.some((part) => !isId(part))) return undefined;
+  const path = requestPath(input.url);
+  if (path === undefined) return undefined;
   const body: unknown = input.body ?? {};
   if (!isRecord(body)) return undefined;
   const [resource, id, sub, ruleId] = path;

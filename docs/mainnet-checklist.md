@@ -48,15 +48,30 @@ Your participant prepares and executes every transaction your users sign.
 - **Who hosts the party.** Your participant, the one behind `ledgerApi`. The backend refuses a topology that hosts the
   party anywhere else. If you use a hosting provider, their participant hosts the party and you agree the terms with
   them.
-- **Traffic purchase.** External-party submissions use synchronizer traffic like any other submission. The participant
-  that submits the transaction pays for it. Buy enough traffic for your expected volume, and monitor its balance.
-  Every write is traffic: `prepare` and `execute`, party allocation, and organization actions.
-- **Validator fees.** Running a MainNet validator has costs: infrastructure, operations, and any fees for its
-  onboarding. A hosting provider charges for hosting instead. Budget for one of the two.
-- **What it costs.** The total is your traffic for every submission plus the cost of the validator or the hosting
-  provider. The SDK adds no fee of its own.
+- **Traffic.** On the Global Synchronizer, traffic is the messages its sequencers must order and deliver. Your
+  participant spends it for the parties it hosts: the confirmation request it sends when it `execute`s a user's
+  transaction, its confirmation responses as the participant hosting the external party with confirmation rights, and
+  topology transactions such as a party allocation. `prepare` is answered by your participant and reaches no
+  synchronizer; `execute` is what is sequenced. It also spends some traffic with no user activity (periodic ACS
+  commitments, DAR vetting, built-in workflows such as rewards collection), so budget a baseline above your users'
+  volume. Accounting is per participant: every party it hosts shares one balance.
+- **Paying for it.** A free base rate (`burstAmount` per `burstWindow`) is spent first. Beyond it, the participant buys
+  extra traffic by burning Canton Coin, priced in USD per MB (`extraTrafficPrice`) and converted at the open mining
+  round's CC price, at least `minTopupAmount` per purchase. The validator app can buy it automatically: it tops up
+  `target throughput × minimum top-up interval` bytes (at least `minTopupAmount`) when the extra traffic balance falls
+  below that and the interval has passed.
+  The values are set by SV governance and read from Scan; check them there, not here.
+- **Running out.** With no base-rate or extra traffic left, the sequencers refuse your participant's messages until the
+  base rate recovers or a top-up lands. Near a reserved balance the validator app aborts only its own submissions, so
+  monitor the balance and pause your app's writes before it runs out.
+- **What it costs.** Your participant's traffic, plus running the validator or paying a hosting provider. The SDK adds
+  no fee of its own.
 - **Deduplication.** Keep the participant's maximum deduplication duration (Canton's default is 7 days) above the
   longest operation lifetime plus 5 minutes: at most 24 hours and 5 minutes.
+
+Canton's [Synchronizer traffic](https://docs.canton.network/global-synchronizer/deployment/synchronizer-traffic) and
+[Local traffic management](https://docs.canton.network/global-synchronizer/production-operations/local-traffic-management)
+(per-party accounting on your participant) have the details and the queries for the current values.
 
 ## Server
 
@@ -64,7 +79,7 @@ Check these before the first MainNet transaction. They apply on DevNet too, but 
 
 - [ ] **Several instances.** Pass a shared `replayStore` (a unique-key row, or Redis `SET NX` without expiry) and a
       shared rate limiter. The in-memory ones work for one process only. See [replay-stores.md](replay-stores.md).
-- [ ] **Rate limits.** Every write costs traffic. Set `limits.writesPerMinute` and `limits.readsPerMinute` per caller.
+- [ ] **Rate limits.** Every `execute` and party allocation costs traffic. Set `limits.writesPerMinute` and `limits.readsPerMinute` per caller.
 - [ ] **Identity.** `authenticate` reads the caller from your session headers (for example `verifyPrivyRequest`),
       never from the request body. The caller's `subject` is a stable user ID, never a token.
 - [ ] **Writes.** `policy.writes` decides who may write (a feature flag, a KYC state). Deny by default.

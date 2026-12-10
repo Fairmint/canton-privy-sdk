@@ -70,6 +70,7 @@
     "docs:sizes": "npm run build && node scripts/docs-sizes.mjs",
     "examples:typecheck": "npm run build && npm --prefix examples/react-user-wallet install --package-lock=false --silent && tsc -p examples/react-user-wallet/tsconfig.json && tsc -p examples/organization-approvals/tsconfig.browser.json",
     "fixtures:token-standard": "node scripts/generate-token-standard-fixtures.mjs",
+    "live:privy-browser": "npm run build && node scripts/live-privy-browser-checks.mjs",
     "live:privy-user": "npm run build && node scripts/live-privy-user-checks.mjs",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
@@ -94,8 +95,8 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@privy-io/expo": ">=0.80.0 <0.81.0",
-    "@privy-io/node": ">=0.42.0 <0.43.0",
+    "@privy-io/expo": ">=0.80.0 <0.82.0",
+    "@privy-io/node": ">=0.42.0 <0.44.0",
     "@privy-io/react-auth": ">=3.51.4 <4",
     "react": ">=18.0.0 <20"
   },
@@ -131,6 +132,7 @@
     "@privy-io/react-auth": "3.52.1",
     "@types/node": "26.6.6",
     "@types/react": "19.3.0",
+    "playwright": "1.63.0",
     "prettier": "3.10.0",
     "publint": "0.3.25",
     "react": "19.3.1",

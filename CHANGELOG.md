@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Documented: checked live on Privy, 10 December 2026
+
+- **The reject JSON body ran live**: `rejectIntent`'s empty JSON body is answered `rejected`; `@privy-io/node`'s
+  `intents().reject(id)` without a body is refused with 415. A member's browser reads its pending intent with its own
+  token (CORS allows it), and Privy accepts a `useAuthorizationSignature` approval (`docs/privy-setup.md`, Verified
+  against Privy).
+
+### Fixed: organization rule changes on live Privy
+
+- **A `rule.create` change works on live Privy** (was `PRIVY_INVALID_RESPONSE`): Privy answers it with an empty
+  `resource_id` and a `policy` object (seen live on DevNet, 10 December 2026). A rule intent is read as its policy's:
+  the `policy` object and the request URL must name the same policy, a rule update's or delete's `resource_id` must be
+  the URL's rule, and only a rule create may have none; anything else is still `PRIVY_INVALID_RESPONSE`. An executed
+  rule create may instead name the rule it made, when the intent's `policy` object lists that rule (not yet seen live;
+  the new `rule-create-executed` live check, run by `live-privy-owner`, executes one and reads it back).
+- **`listIntents`, `recoverChanges` and the sweep find a policy's pending rule changes.** Privy lists them among the
+  policy's intents; the adapter failed the whole listing on a rule create, and the core refused a rule update or delete
+  as naming another resource. A listed intent of another policy is still refused. A custom adapter's rule change
+  record may name its policy or, for an update or delete, its rule as `resourceId` (`docs/organizations.md`).
+
 ### Changed: the browser transport's failures are `TRANSPORT_FAILED`
 
 - **A call that timed out or could not reach the backend is `TRANSPORT_FAILED`** (was `BACKEND_REFUSED`, category
@@ -17,8 +37,41 @@
 - `docs/vectors/derivations/stable-ids.json`: the derivation vectors, recomputed by `npm run docs:vectors`. The ticket v1
   vectors stay in `test/vectors/tickets/`, which `wire-spec.md` links.
 
+### Changed: the Wallet Gateway driver has no key limit
+
+- **`privySigningDriverMethods` reads every page of the gateway key's wallets** when it lists a user's keys
+  (`getKeys`, `getTransactions` by public key), with no page cap: past 10 pages of 100 it no longer refuses with
+  `PRIVY_UNAVAILABLE`. A listing whose cursor repeats throws `PRIVY_INVALID_RESPONSE`.
+- **A key named by public key is looked up by its address** (`signTransaction`, `signMessage`):
+  Privy's listing is filtered to the key's fingerprint, and the address, owner, external ID and public key are still
+  checked here.
+
+### Changed: wider Privy peer ranges
+
+- **`@privy-io/node` is `>=0.42.0 <0.44.0`** (was `<0.43.0`) and **`@privy-io/expo` is `>=0.80.0 <0.82.0`** (was
+  `<0.81.0`): the Privy compatibility job passed the suite and the typecheck on `@privy-io/node` 0.43.0,
+  `@privy-io/react-auth` 3.53.0 and `@privy-io/expo` 0.81.1. `@privy-io/react-auth` stays `>=3.51.4 <4`.
+- The compatibility workflow's new `react-18` job typechecks and runs the React, Expo and browser session tests on
+  React 18, which the `react` peer range already allowed.
+
 ### Docs and integrations
 
+- `docs/mainnet-checklist.md`: the traffic and fee wording follows Canton's synchronizer traffic docs. `prepare` is not
+  traffic (only what reaches the sequencers is: `execute`'s confirmation request and responses, party allocation); the
+  free base rate, extra traffic bought with CC at a USD price per MB, the validator app's top-ups, and pausing your own
+  writes before the balance runs out. The unsupported onboarding-fee claim is gone.
+- `scripts/live-privy-browser-checks.mjs` (`npm run live:privy-browser`, manual CI job `live-privy-browser`): the
+  organization member's browser half in Chromium with Privy's React SDK, on the dev app. The member reads its intent
+  from Privy with its own token (`readPrivyIntent`), and signs the server's approval request with
+  `useAuthorizationSignature` through `signCantonPrivyOrganizationApproval`; Privy must execute the intent. `playwright`
+  1.63.0 is a dev dependency.
+- `scripts/live-privy-checks.ts` also runs as the manual CI job `live-privy-owner` (every check but `window-*`, on the
+  SDK's Privy dev app; each run creates objects there that Privy cannot delete). It now exits 1 when a regression check
+  (live facts 3 to 7) no longer holds and prints that finding as `FAILED`; the open questions are still only reported.
+- `docs/versioning.md`: fixes land on the latest release only; getting one may mean upgrading, across a major version
+  too. No backports to older minors or majors.
+- `docs/wallet-gateway.md`: the driver's content policy (it signs every transaction it can check) is the chosen
+  default and an accepted risk, no longer an open decision.
 - `docs/wallet-gateway.md`: the Privy signing driver for Canton's Wallet Gateway, its setup and limits.
   `integrations/wallet-gateway-privy-driver/` holds the driver package prepared for `canton-network/wallet`, its
   wiring patch and the upstream PR steps (`npm run check:gateway-driver`; a non-blocking CI job). It is not in a
@@ -444,8 +497,8 @@ README's organization section lists what was verified ("Verified on DevNet").
 - **`rejectIntent` (`/privy-node`) always failed with HTTP 415**: `@privy-io/node` 0.42's `intents.reject` posts no
   body, which Privy refuses. The adapter now sends an empty JSON body. A 415 from Privy is reported as a request-shape
   error (`INVALID_SIGNING_REQUEST`, category `schema`, outcome `not-submitted`, not retryable), never as transient.
-  Not verified live: the reject with a JSON body has not run against Privy yet (the 415 itself was seen live, 3 of 3);
-  `test/live/privy.test.ts` and `reject-body` in `scripts/live-privy-checks.ts` check it.
+  The 415 was seen live (3 of 3); the reject with a JSON body ran live on 10 December 2026 (`reject-body` in
+  `scripts/live-privy-checks.ts`): answered and read `rejected`.
 - **Privy policy refusals are `PRIVY_POLICY_DENIED`** (the reserved code): a synchronous raw sign Privy answers with
   400, and an organization's raw-sign intent that ends `failed` with `action_result.status_code` 400 (Privy enforces a
   wallet's `policy_ids` on canton raw signing). Not retryable, nothing was signed; `safeContext.privyStatus` is 400.

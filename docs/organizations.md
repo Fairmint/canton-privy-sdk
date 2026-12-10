@@ -340,9 +340,16 @@ conditions }`: a name of at most 50 characters, `ALLOW` or `DENY`, and 1 to 32 c
   confirm the move through your own process and pass the ticket without `recovered`. Rejecting it needs no
   confirmation.
 
-Limits: a rule's new ID is not returned; read the policy. Whether Privy lists a rule update or delete intent under the
-policy (its `resource_id`) is not yet confirmed live (`scripts/live-privy-checks.ts change-intents`); one it does not is
-found by neither `listIntents` nor `recoverChanges`. Like signers changes, there is no browser
+Rule intents belong to their policy. Privy answers a rule intent with a `policy` object and a request URL
+`/v1/policies/{policy}/rules[/{rule}]`, names the rule as a rule update's or delete's `resource_id` and nothing as a
+rule create's, and lists a policy's rule intents among its own (seen live on DevNet, 10 December 2026,
+`scripts/live-privy-checks.ts change-intents`). The SDK reads a rule intent as its policy's: the `policy` object and the
+URL must name the same policy, a rule update's or delete's `resource_id` must be the URL's rule, and only a rule create
+may have none (an executed rule create may also name the rule it made, if the intent's `policy` object lists it; not
+yet seen live, `rule-create-executed` reports it); anything else is `PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule
+changes under their policy, and a listing that names another policy is still refused.
+
+Limits: a rule's new ID is not returned; read the policy. Like signers changes, there is no browser
 helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approve with `{ userId, jwt }`,
 `{ authorizationKey: true }`, or a signature over `approvalRequest(ticket)` made with Privy's own
 `generateAuthorizationSignature`.

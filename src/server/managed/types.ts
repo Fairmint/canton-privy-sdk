@@ -188,7 +188,7 @@ export interface PrivyOtherIntentRecord {
   readonly intentType: "OTHER";
   /** Privy's own `intent_type`. */
   readonly privyIntentType: string;
-  /** `resource_id`. */
+  /** `resource_id`; for a `RULE` intent, its policy (Privy lists it among the policy's intents). */
   readonly resourceId: string;
   readonly status: PrivyIntentStatus;
   readonly expiresAtMs: number;
@@ -256,7 +256,11 @@ export interface PrivyChangeIntentRecord {
   readonly intentType: "CHANGE";
   /** Privy's `intent_type`. */
   readonly privyIntentType: "WALLET" | "POLICY" | "RULE";
-  /** `resource_id`. */
+  /**
+   * The resource whose intents list this one: `resource_id` for a wallet or policy change; for a `RULE` intent its
+   * policy, which Privy names in the intent's `policy` object and URL (its `resource_id` is the rule, or empty for a
+   * create). The core also accepts the rule of a rule update or delete here.
+   */
   readonly resourceId: string;
   /** What `request_details` (method, URL path and body) asks for. */
   readonly change: PrivyResourceChange;

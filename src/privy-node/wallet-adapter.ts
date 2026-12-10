@@ -169,7 +169,9 @@ export interface PrivyAdapterOptions {
  *   `KEY_QUORUM` `PATCH` whose body this reads to a key-quorum update record (an executed one needs a 2xx
  *   `action_result.status_code`); a `WALLET`, `POLICY` or `RULE` intent whose request reads as one resource change to a
  *   change record (the same status-code rule); any other intent (a key-quorum delete, a body with other fields) to an
- *   `OTHER` record, which never matches a ticket. Approvals name who signed: user IDs and key
+ *   `OTHER` record, which never matches a ticket. A `RULE` intent's resource is its policy, which its `policy` object
+ *   and request URL must both name (its `resource_id`, the rule, must be the URL's; a rule create's is empty), so a
+ *   policy's listing includes its rule intents. Approvals name who signed: user IDs and key
  *   members' public keys. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
  * - Intent expiries: `createRawSignIntent`, `createKeyQuorumUpdateIntent` and `createChangeIntent` refuse an `expiresAtMs` more than 72 hours
  *   away, beyond 30 seconds of clock skew (`INVALID_SIGNING_REQUEST`, before any request): Privy honoured 72 hours
