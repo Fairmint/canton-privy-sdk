@@ -3,6 +3,9 @@
 Everything the pull request to [canton-network/wallet](https://github.com/canton-network/wallet) needs. Only the
 owner opens it: it is public.
 
+The pull request is on hold (owner, 10 December 2026): the SDK stays private and pre-1.0 for now, so there is no
+public release for upstream to install. The steps below apply once that changes.
+
 | Path                          | What it is                                                                                 |
 | ----------------------------- | ------------------------------------------------------------------------------------------ |
 | `core/signing-privy/`         | The driver package. Copy it to `core/signing-privy/` upstream as is (upstream's format).   |

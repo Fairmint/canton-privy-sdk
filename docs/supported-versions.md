@@ -5,8 +5,9 @@ This page lists the Canton, Splice, Privy and runtime versions the package works
 
 The [Privy compatibility workflow](../.github/workflows/privy-compat.yml) installs the latest `@privy-io/node`,
 `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing` every Monday and on every pull request,
-and runs the whole suite. A peer range widens only after that job passes on the new version. The newer versions in the
-"Tested" column below are the ones that job passed on.
+and runs the whole suite. A peer range widens only after that job passes on the new version. The newer Privy versions
+in the "Tested" column below are the ones that job passed on. React 18.3.1 passed locally; the workflow's `react-18`
+job covers it from now on.
 
 ## Canton
 
