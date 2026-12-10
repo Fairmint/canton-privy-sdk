@@ -15,7 +15,7 @@
  *      wallet a 1-of-1 key quorum of the test user owns (Privy must return it), and a second account outside the
  *      quorum must be refused it (404 or 403). The outsider is the dev app's documented "Playground" test account
  *      (`privy.outsiderTestAccount` in `test/live/config.json`, not a secret); PRIVY_TEST_OUTSIDER_EMAIL and
- *      PRIVY_TEST_OUTSIDER_OTP override it. It only logs in (the page creates no embedded wallet) and reads.
+ *      PRIVY_TEST_OUTSIDER_OTP override it, together. It only logs in (the page creates no embedded wallet) and reads.
  *   b) `useAuthorizationSignature().generateAuthorizationSignature` as the source of the SDK browser helper's
  *      signature: without the app secret, `signCantonPrivyOrganizationApproval` over a request for a made-up intent
  *      (only that Privy's hook signs headless, and the shape of what it returns); with it, the server's approval
@@ -71,13 +71,18 @@ const APP_ID =
 const EMAIL = required("PRIVY_TEST_EMAIL");
 const OTP = required("PRIVY_TEST_OTP");
 const APP_SECRET = process.env.PRIVY_APP_SECRET?.trim();
-// The outsider: a documented test account of the dev app (not a secret), unless the environment names another.
-const OUTSIDER_EMAIL =
-  process.env.PRIVY_TEST_OUTSIDER_EMAIL?.trim() ||
-  CONFIG.privy?.outsiderTestAccount?.email;
-const OUTSIDER_OTP =
-  process.env.PRIVY_TEST_OUTSIDER_OTP?.trim() ||
-  CONFIG.privy?.outsiderTestAccount?.otp;
+// The outsider: a documented test account of the dev app (not a secret), unless the environment names
+// another as a pair (an email or OTP alone would mix two accounts).
+const OUTSIDER_ENV = {
+  email: process.env.PRIVY_TEST_OUTSIDER_EMAIL?.trim(),
+  otp: process.env.PRIVY_TEST_OUTSIDER_OTP?.trim(),
+};
+const OUTSIDER =
+  OUTSIDER_ENV.email && OUTSIDER_ENV.otp
+    ? OUTSIDER_ENV
+    : CONFIG.privy?.outsiderTestAccount;
+const OUTSIDER_EMAIL = OUTSIDER?.email;
+const OUTSIDER_OTP = OUTSIDER?.otp;
 
 const results = [];
 let failures = 0;

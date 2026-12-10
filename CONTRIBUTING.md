@@ -103,7 +103,7 @@ non-secret configuration is in code: [`test/live/config.json`](test/live/config.
 not configured, and `live-privy-browser`'s outsider account) and, for the playground's app id, `demo/privy.config.json`.
 `PRIVY_APP_ID` overrides the file, so a local run can point at another dev app. The outsider is the dev app's
 documented "Playground" test account, with its fixed OTP: Fairmint's dev test accounts are not secrets (they cannot
-sign in to production), and `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` override it. Never put a secret,
+sign in to production), and `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` override it as a pair. Never put a secret,
 or any other login email or OTP, in the file. Without its secrets
 `test/live` skips; a script exits 2 on a missing secret or a required setting that is still `null`.
 
