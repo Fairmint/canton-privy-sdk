@@ -695,8 +695,9 @@ Checked live against Privy on 30 November 2026:
 - Checked on 10 December 2026: the reject JSON body (`{}`) is answered `rejected` (without a body Privy answers 415);
   a member's browser reads its pending intent with its own access token (CORS allows it; a made-up token gets 401, an
   unknown intent 404); the signature `useAuthorizationSignature` makes over the SDK helper's request is accepted and
-  the intent executes. Details: [privy-setup.md](privy-setup.md#verified-against-privy).
-- Not verified live yet: a delivery from Privy itself, and a user outside the quorum being refused the intent read.
+  the intent executes, and a user outside the quorum is refused the intent read (404). Details:
+  [privy-setup.md](privy-setup.md#verified-against-privy).
+- Not verified live yet: a delivery from Privy itself.
   Webhook verification runs live on self-signed deliveries (`test/live/webhook.test.ts`, and with the app's configured
   `PRIVY_WEBHOOK_SECRET` in `test/live/privy.test.ts`), not on a delivery Privy sent. The record-time tolerance is the
   ledger's, not Privy's. A LocalNet check shows a late approval executing inside a lowered (180-second) tolerance and
