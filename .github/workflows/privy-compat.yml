@@ -3,7 +3,7 @@ name: Privy compatibility
 # Runs the suite against the latest @privy-io/node, @privy-io/react-auth, @privy-io/expo and
 # @canton-network/core-tx-hashing, not the pinned dev dependencies. Weekly, and on every pull request, so a release
 # that breaks the SDK shows up before users hit it. A failure here means: widen nothing, fix the SDK or the
-# peer range (docs/supported-versions.md).
+# peer range (docs/supported-versions.md). The react-18 job runs the React side on React 18.
 
 on:
   pull_request:
@@ -48,3 +48,37 @@ jobs:
         run: |
           grep -q "rejects an intent with an empty JSON body" test/unit/privy-node/privy-node.test.ts
           npx vitest run test/unit/privy-node/privy-node.test.ts -t "rejects an intent with an empty JSON body"
+
+  # React 18 is in the `react` peer range. Against the pinned Privy releases, swap React 19 for 18 and run the
+  # typecheck and the tests of the React, Expo and browser session code. `--force`: react-native (a peer of
+  # @privy-io/expo) needs React 19, so npm refuses the tree otherwise; `/expo` itself is not supported on React 18.
+  react-18:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Use React 18
+        run: npm pkg set devDependencies.react=^18 devDependencies.react-dom=^18 devDependencies.@types/react=^18
+
+      - name: Install dependencies
+        run: npm install --package-lock=false --force
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: React 18 is the one installed
+        run: |
+          node -e 'for (const p of ["react", "react-dom", "@types/react"]) { const v = require(`${p}/package.json`).version; console.log(p, v); if (!v.startsWith("18.")) process.exit(1); }'
+
+      - name: Test
+        run: npx vitest run test/unit/react test/unit/expo test/unit/browser test/types test/unit/internal/privy-decline.test.ts

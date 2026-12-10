@@ -120,13 +120,15 @@ In a clone of upstream at the commit above (9 December 2026), with this director
 
 ## Questions for the owner
 
-- Publishing the SDK publicly on npm, and the version range in the catalog (`^0.4.1`).
-- The files carry upstream's Digital Asset copyright header (its lint requires it) under Apache-2.0; the SDK stays MIT.
-- The driver's own policy allows every transaction it can check, because the Gateway user approves each one, so a
-  compromised Gateway can sign anything with its users' keys. A
-  stricter default (for example the SDK's token rules) would need a policy configured in code, which the Gateway's
-  JSON config cannot express.
+The pull request is on hold (owner, 10 December 2026): the SDK stays private and pre-1.0 for now, so there is no
+public release for upstream to install.
+
+- Answered: publishing the SDK publicly on npm. Not yet; the catalog's version range (`^0.4.1`) is set when it is.
+- Open: the files carry upstream's Digital Asset copyright header (its lint requires it) under Apache-2.0; the SDK
+  stays MIT.
+- Answered: the content policy. Keep the default: the driver allows every transaction it can check, because the
+  Gateway user approves each one. A compromised Gateway can sign anything with its users' keys; that risk is accepted.
 - Resolved: the 1,000-key ceiling. The SDK now reads every page when it lists a user's keys and looks a key named by
   public key up by its address, so there is no key limit. Listing a user's keys still scans every user's wallets.
-- Signed transactions live in memory, so a restart or a second replica loses them. A durable fix would need either the
-  Gateway's signing store or a `txId` that carries the signature (an SDK change).
+- Answered: signed transactions live in memory, so a restart or a second replica loses them. Accepted, with a single
+  Gateway replica.

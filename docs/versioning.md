@@ -67,8 +67,9 @@ The supported ranges are in [supported-versions.md](supported-versions.md).
 
 - Fairmint maintains the package for at least 12 months after the grant's adoption milestone (Milestone 3) is
   accepted. That covers security fixes, Canton and Splice compatibility, Privy API changes, and integrator questions.
-- Security fixes go into the latest release. See [SECURITY.md](../SECURITY.md).
-- Within 1.x, fixes land on the latest minor. We do not backport to older minors.
+- Fixes, security fixes included, land on the latest release only. See [SECURITY.md](../SECURITY.md).
+- Getting a fix may mean upgrading, across a major version when the latest release is one. We do not backport to
+  older minors or majors.
 
 ## Contact
 

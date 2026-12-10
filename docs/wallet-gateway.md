@@ -111,7 +111,8 @@ const { policyId } = await createPrivyCantonPolicy({
   (`wallet-gateway/remote/src/config/Config.ts`, `src/init.ts`). The driver signs under its `hashingSchemeVersion`
   alone, V3 unless configured, so it signs no V2 transaction (no ledger-enforced expiry) unless set to.
 - **No content policy.** The driver's own policy allows every transaction it could check: the Gateway user's approval
-  is the decision, so a compromised Gateway can sign anything with its users' keys. This is an open owner decision. Privy's policy limits methods and time, not content (see
+  is the decision, so a compromised Gateway can sign anything with its users' keys. This is the chosen default and an
+  accepted risk (owner, 10 December 2026). Privy's policy limits methods and time, not content (see
   [Privy policies cannot read Canton transactions](privy-setup.md#privy-policies-cannot-read-canton-transactions)).
 - **Released versions.** It needs a Gateway release with the driver and a public release of this SDK.
 

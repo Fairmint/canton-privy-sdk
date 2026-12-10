@@ -26,8 +26,20 @@
   Privy's listing is filtered to the key's fingerprint, and the address, owner, external ID and public key are still
   checked here.
 
+### Changed: wider Privy peer ranges
+
+- **`@privy-io/node` is `>=0.42.0 <0.44.0`** (was `<0.43.0`) and **`@privy-io/expo` is `>=0.80.0 <0.82.0`** (was
+  `<0.81.0`): the Privy compatibility job passed the suite and the typecheck on `@privy-io/node` 0.43.0,
+  `@privy-io/react-auth` 3.53.0 and `@privy-io/expo` 0.81.1. `@privy-io/react-auth` stays `>=3.51.4 <4`.
+- The compatibility workflow's new `react-18` job typechecks and runs the React, Expo and browser session tests on
+  React 18, which the `react` peer range already allowed.
+
 ### Docs and integrations
 
+- `docs/versioning.md`: fixes land on the latest release only; getting one may mean upgrading, across a major version
+  too. No backports to older minors or majors.
+- `docs/wallet-gateway.md`: the driver's content policy (it signs every transaction it can check) is the chosen
+  default and an accepted risk, no longer an open decision.
 - `docs/wallet-gateway.md`: the Privy signing driver for Canton's Wallet Gateway, its setup and limits.
   `integrations/wallet-gateway-privy-driver/` holds the driver package prepared for `canton-network/wallet`, its
   wiring patch and the upstream PR steps (`npm run check:gateway-driver`; a non-blocking CI job). It is not in a
