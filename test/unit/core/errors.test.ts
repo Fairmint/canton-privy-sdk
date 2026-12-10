@@ -288,10 +288,28 @@ describe("toCantonPrivyError", () => {
           retryable: false,
         },
       ],
-      // Only a -32603 is a transport failure.
+      // The provider's pre-submit -32000 keeps the transport's marker (a prepare that timed out): retryable.
+      [
+        new CantonProviderError(-32000, "Timed out.", {
+          transport: "timeout",
+          submitted: false,
+          backendCode: -32603,
+        }),
+        {
+          code: "TRANSPORT_FAILED",
+          category: "timeout",
+          outcome: "not-submitted",
+          retryable: true,
+        },
+      ],
+      // A timed-out execute is -32002: outcome unknown, never a transport failure.
       [
         new CantonProviderError(-32002, "Unknown.", { transport: "timeout" }),
-        { code: "LEDGER_OUTCOME_UNKNOWN" },
+        {
+          code: "LEDGER_OUTCOME_UNKNOWN",
+          outcome: "unknown",
+          retryable: false,
+        },
       ],
       // A named category still wins over the transport's; the code stays TRANSPORT_FAILED.
       [

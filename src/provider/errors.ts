@@ -32,7 +32,9 @@ const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
  * wallet's policy denial is -32000 with `category: "not-allowed"` and `backendCode: "MANAGED_POLICY_DENIED"` (the app's
  * policy) or `"PRIVY_POLICY_DENIED"` (Privy's policy for the wallet, HTTP 400 on its raw sign). Privy's MFA and rate-limit
  * failures are -32000 with `backendCode` `"PRIVY_MFA_REQUIRED"`, `"PRIVY_MFA_FAILED"` or `"PRIVY_RATE_LIMITED"` (the
- * last with `category: "rate-limited"` and `retryAfterMs` when Privy gave one).
+ * last with `category: "rate-limited"` and `retryAfterMs` when Privy gave one). A browser transport failure (a prepare
+ * that timed out or could not reach the backend) keeps its `data.transport`, so the SDK reads it as `TRANSPORT_FAILED`,
+ * not submitted and retryable.
  */
 export function beforeSubmitError<TContext>(
   ctx: ProviderContext<TContext>,

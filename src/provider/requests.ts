@@ -577,6 +577,16 @@ export async function ledgerApi<TContext>(
       throw fail(CODES.disconnected, "The Privy Canton provider disconnected.");
     }
     if (error instanceof CantonProviderError && isCip103ErrorCode(error.code)) {
+      // The backend serves reads only, so a transport failure (a timeout or a lost answer) submitted nothing.
+      if (
+        error.code === CODES.internalError &&
+        error.data?.["transport"] !== undefined
+      ) {
+        throw fail(error.code, error.message, {
+          ...error.data,
+          submitted: false,
+        });
+      }
       throw error;
     }
     throw fail(CODES.internalError, "The ledger read failed.");

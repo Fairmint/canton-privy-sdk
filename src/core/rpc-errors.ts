@@ -70,15 +70,17 @@ function rpcOutcome(
 }
 
 /**
- * The client-side transport failure a -32603 carries in `data.transport`: `timeout` when the call ran out of `timeoutMs`,
- * `network` when it could not be sent or its answer was lost. Only the transport sets it: a backend reply's
- * `data.transport` is dropped when it is decoded.
+ * The client-side transport failure in `data.transport`: `timeout` when the call ran out of `timeoutMs`, `network` when
+ * it could not be sent or its answer was lost. The transport sets it on its -32603; the provider keeps it when it
+ * reports a failure before submission as -32000. A backend reply's `data.transport` is dropped when it is decoded.
  */
 function transportFailure(
   code: number,
   data: Readonly<Record<string, unknown>> | undefined,
 ): "timeout" | "network" | undefined {
-  if (code !== CODES.internalError) return undefined;
+  if (code !== CODES.internalError && code !== CODES.invalidInput) {
+    return undefined;
+  }
   const transport = data?.["transport"];
   return transport === "timeout" || transport === "network"
     ? transport
@@ -139,7 +141,8 @@ function readRetryAfterMs(value: unknown): number | undefined {
  * - `outcome`: `not-submitted` (nothing reached the ledger), `unknown` (-32002: never resubmit automatically) or
  *   `rejected` (-32003: the ledger refused it).
  * - `category`: the backend's `data.category` when it sent one, else `timeout` or `unavailable` for the browser
- *   transport's own -32603 (`data.transport` `timeout` or `network`), else the code's.
+ *   transport's own failure (`data.transport` `timeout` or `network`, on its -32603 or the provider's pre-submit
+ *   -32000), else the code's.
  * - `cantonErrorId`: the Canton error ID the ledger answered (`data.cantonErrorId`), when there is one.
  * - `reason`: the app's own reason for a refusal, when the backend sent one in `data.reason` (for example the server's
  *   `CantonPrivyPartyRefusedError` with a `reason`): a non-empty single-line string of at most 300 characters, else

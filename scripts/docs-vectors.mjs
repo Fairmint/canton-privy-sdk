@@ -679,6 +679,8 @@ const sdkCodes = CANTON_PRIVY_ERROR_CODES.map((code) => {
     code,
     outcome: error.outcome,
     category: error.category,
+    ...(meta.outcome !== undefined ? { outcomePerCall: meta.outcome } : {}),
+    ...(meta.category !== undefined ? { categoryPerCall: meta.category } : {}),
     ...(meta.rpc !== undefined ? { rpc: meta.rpc } : {}),
     retryable: meta.retryable,
     meaning: meta.meaning,
@@ -686,7 +688,7 @@ const sdkCodes = CANTON_PRIVY_ERROR_CODES.map((code) => {
 });
 json("docs/vectors/error-codes.json", {
   description:
-    "Every CantonPrivyError code (frozen for 1.0; append-only): its default outcome and category, the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
+    "Every CantonPrivyError code (frozen for 1.0; append-only): its default outcome and category (and, for a code whose throw sites set them per call, outcomePerCall and categoryPerCall saying how), the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
   codes: sdkCodes,
 });
 
@@ -700,7 +702,7 @@ const sdkTable = [
   "| --- | --- | --- | --- | --- | --- |",
   ...sdkCodes.map(
     (item) =>
-      `| \`${item.code}\` | ${ERROR_MEANINGS[item.code].outcome ?? `\`${item.outcome}\``} | ${ERROR_MEANINGS[item.code].category ?? `\`${item.category}\``} | ${rpcText(item.rpc)} | ${cell(item.retryable)} | ${cell(item.meaning)} |`,
+      `| \`${item.code}\` | ${item.outcomePerCall ?? `\`${item.outcome}\``} | ${item.categoryPerCall ?? `\`${item.category}\``} | ${rpcText(item.rpc)} | ${cell(item.retryable)} | ${cell(item.meaning)} |`,
   ),
 ].join("\n");
 const rpcTable = [

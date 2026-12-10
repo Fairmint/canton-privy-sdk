@@ -456,9 +456,7 @@ jobs:
         with:
           node-version: "22.14"
 
-      # The Note steps are not fatal: smoke step 6 reports a missing DAR, and steps 1-5 still run.
       - name: Install dpm (Daml SDK 3.4.11)
-        continue-on-error: true
         run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
 
       - name: Build and check the package id

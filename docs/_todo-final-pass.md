@@ -7,10 +7,13 @@ code and docs alone is the list at the bottom. Delete this file once that list i
 ## Settled
 
 - A browser transport timeout or network failure is `TRANSPORT_FAILED` (category `timeout` or `unavailable`),
-  retryable only when nothing was submitted; the config `GET` timeout reads the same as a read `POST`'s
-  (`src/core/rpc-errors.ts`, `errors.md`, `wire-spec.md` "Retry and timeout").
-- `tokenStandardPolicy`, `TOKEN_WALLET_ACTIONS` and `token-standard.md` say "the CIP-56 shape both node-sdk and DA's
-  wallet SDK build".
+  retryable only when nothing was submitted: a provider's prepare (reported as -32000, keeping `data.transport`), its
+  `ledgerApi` reads, onboarding's prepare and lookups, the config `GET`, a call never sent. A timed-out `execute` is
+  -32002, `LEDGER_OUTCOME_UNKNOWN` (`src/core/rpc-errors.ts`, `src/provider/`, `errors.md`, `wire-spec.md` "Retry and
+  timeout").
+- `tokenStandardPolicy`, `TOKEN_WALLET_ACTIONS` and `token-standard.md` say the rules accept the shape node-sdk's
+  wallet builds; only the four CIP-56 transfer actions are also the shape DA's wallet SDK builds (the DA Utility
+  Registry and Amulet actions are not).
 - No tap pack: `token-standard.md` and `supported-versions.md` say an app adds its own tap rule, as the DevNet
   reference does (`devnet-funding.md`).
 - `@privy-io/node`: the code needs 0.41.0 (the `canton` chain type; 0.40.0 does not typecheck), the range starts at

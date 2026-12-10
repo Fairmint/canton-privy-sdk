@@ -5,11 +5,14 @@
 ### Changed: the browser transport's failures are `TRANSPORT_FAILED`
 
 - **A call that timed out or could not reach the backend is `TRANSPORT_FAILED`** (was `BACKEND_REFUSED`, category
-  `unknown`, not retryable). The browser transport's own -32603 with `data.transport: "timeout"` has category
-  `timeout`, with `"network"` category `unavailable`; either is retryable only when nothing was submitted (a read, or
-  a call never sent). A written call that timed out stays outcome `unknown` and not retryable. `connectCantonPrivy`'s
-  config `GET` timeout reads the same as a read `POST`'s. `CantonProviderError.category` follows (`timeout` or
-  `unavailable`). **Upgrading:** an app that branched on `BACKEND_REFUSED` for a timeout checks `TRANSPORT_FAILED`.
+  `unknown`, not retryable). The browser transport's own failure (`data.transport` `"timeout"`, category `timeout`, or
+  `"network"`, category `unavailable`) is retryable only when nothing was submitted. A provider's prepare that fails
+  this way is -32000 with `submitted: false` (it keeps `data.transport`), so it reads as `TRANSPORT_FAILED`, not
+  submitted and retryable; onboarding's `prepareParty` and a provider `ledgerApi` read (the backend serves reads only)
+  are marked `submitted: false` too. A timed-out `execute` stays -32002 (`LEDGER_OUTCOME_UNKNOWN`), and any other sent
+  call without `submitted: false` stays outcome `unknown`, not retryable. `connectCantonPrivy`'s config `GET` timeout
+  reads the same as a read `POST`'s. `CantonProviderError.category` follows (`timeout` or `unavailable`).
+  **Upgrading:** an app that branched on `BACKEND_REFUSED` for a timeout checks `TRANSPORT_FAILED`.
   This ships in the next patch release, as every merge does (`docs/versioning.md`).
 - `docs/vectors/derivations/stable-ids.json`: the derivation vectors, recomputed by `npm run docs:vectors`. The ticket v1
   vectors stay in `test/vectors/tickets/`, which `wire-spec.md` links.

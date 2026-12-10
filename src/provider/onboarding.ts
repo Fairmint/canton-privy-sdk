@@ -464,17 +464,29 @@ async function runOnboarding<TContext>(options: {
       partyId,
       partyHint,
     } as const;
-    const prepared = validatePreparedOperation(
-      await client.call(
+    let preparedRaw: unknown;
+    try {
+      preparedRaw = await client.call(
         "prepareParty",
         account,
         { requestId, partyHint },
-        {
-          signal,
-        },
-      ),
-      expected,
-    );
+        { signal },
+      );
+    } catch (error) {
+      // A prepare submits nothing: a transport timeout or lost answer may be retried.
+      if (
+        error instanceof CantonProviderError &&
+        error.data?.["transport"] !== undefined &&
+        error.data["submitted"] !== false
+      ) {
+        throw new CantonProviderError(error.code, error.message, {
+          ...error.data,
+          submitted: false,
+        });
+      }
+      throw error;
+    }
+    const prepared = validatePreparedOperation(preparedRaw, expected);
     throwIfAborted(signal, abortPhase);
     const recheck = () => {
       validatePreparedOperation(prepared, expected);

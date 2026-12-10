@@ -112,11 +112,12 @@ export const ERROR_MEANINGS = {
       "Privy answered something the SDK cannot read. Privy may have acted, so the outcome is `unknown`.",
   },
   TRANSPORT_FAILED: {
-    outcome: "per call (`unknown` for a sent write)",
-    category: "`unavailable` or `timeout`",
-    retryable: "no for a write (outcome unknown); yes for a read",
+    outcome:
+      "per call: `not-submitted` for a prepare, a read or a call never sent; `unknown` for any other call that was sent",
+    category: "`timeout` or `unavailable`",
+    retryable: "yes when not submitted; no when the outcome is unknown",
     meaning:
-      "The browser could not reach the backend, or the call timed out after it was sent. `rpcCode` is -32603 when it wraps the browser transport's own failure (`safeContext.transport` `network` or `timeout`); a timeout has category `timeout`. A backend's own `data.transport` is dropped when its reply is read, so it never reads as this code.",
+      "The browser transport's own failure: the backend could not be reached, its answer was lost, or the call ran out of `timeoutMs` (`safeContext.transport` `network`, category `unavailable`, or `timeout`, category `timeout`). `rpcCode` is -32603, or -32000 when a provider reports a prepare that failed this way. Not submitted, so retryable: a provider's or onboarding's prepare, a `ledgerApi` read, the config `GET`, `listParties`, `findParty`, and any call never sent. A provider reports a timed-out `execute` as -32002 (`LEDGER_OUTCOME_UNKNOWN`), and onboarding a timed-out `allocateParty` likewise. A backend's own `data.transport` is dropped when its reply is read, so it never reads as this code.",
   },
   TRANSPORT_INVALID_RESPONSE: {
     retryable: "no",

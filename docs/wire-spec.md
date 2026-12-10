@@ -584,7 +584,12 @@ Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomp
 - A network failure before the request was sent is `-32603` with `transport: "network"` and `submitted: false`; after
   it was sent, without `submitted` (unknown).
 - The SDK reads both as `TRANSPORT_FAILED` (category `timeout` for a timeout, `unavailable` for a network failure),
-  retryable only when `submitted` is false: a read, or a call never sent.
+  retryable only when `submitted` is false: a call never sent, or one that submits nothing. The provider marks its
+  `ledgerApi` reads (`-32603`, `submitted: false`) and reports a failed prepare as `-32000` with `submitted: false`,
+  keeping `data.transport`; onboarding marks `prepareParty`, `listParties` and `findParty`. Any other sent call keeps
+  outcome unknown.
+- A provider's `execute` that times out or loses its answer is `-32002` (outcome unknown, `LEDGER_OUTCOME_UNKNOWN`),
+  as is onboarding's `allocateParty`: never resubmit automatically.
 - An abort before dispatch is not submitted (`4900` when the provider disconnected).
 - `not-submitted`: preparing again is safe; a new prepare gives a new token (and, for the same payload, the same
   `operationId`).
