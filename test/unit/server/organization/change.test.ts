@@ -9,6 +9,7 @@ import type {
   CantonPrivyOrganizationChange,
   CantonPrivyOrganizationChangeActorInput,
   CantonPrivyOrganizationChangeTicket,
+  PrivyIntentRecord,
   PrivyKeyQuorumOwner,
   PrivyPolicyRule,
 } from "../../../../src/server.js";
@@ -940,6 +941,79 @@ describe("organization changes: listing, sweep and recovery", () => {
     });
     expect(env.privy.intents.get("intent-1")?.status).toBe("rejected");
     await expect(org.recoverChanges()).resolves.toEqual([]);
+  });
+
+  it("recovers a policy's rule changes, listed under the policy or the rule, and refuses another policy's", async () => {
+    const env = await setupChanges();
+    const org = orgFor(env, { actor: () => true });
+    const created = await propose(env, {
+      type: "rule.create",
+      policyId: "policy-1",
+      rule: RULE,
+    });
+    const updated = await propose(env, {
+      type: "rule.update",
+      policyId: "policy-1",
+      ruleId: "rule-7",
+      rule: RULE,
+    });
+    const deleted = await propose(env, {
+      type: "rule.delete",
+      policyId: "policy-1",
+      ruleId: "rule-7",
+    });
+    // An adapter may name a rule update's or delete's rule as its resource, as Privy's resource_id does.
+    const list = env.privy.adapter.listIntents.getMockImplementation()!;
+    const listed = async (): Promise<PrivyIntentRecord[]> =>
+      (await list({
+        resourceId: "policy-1",
+        status: "pending",
+      })) as PrivyIntentRecord[];
+    const asRule = (record: PrivyIntentRecord): PrivyIntentRecord =>
+      record.intentType === "CHANGE" &&
+      (record.change.type === "rule.update" ||
+        record.change.type === "rule.delete")
+        ? { ...record, resourceId: record.change.ruleId }
+        : record;
+    env.privy.adapter.listIntents.mockImplementation(
+      async ({ resourceId, status, intentType }) =>
+        resourceId === "policy-1" && intentType === undefined
+          ? (await listed())
+              .map(asRule)
+              .filter(
+                (record) => status === undefined || record.status === status,
+              )
+          : [],
+    );
+    expect(
+      (await org.recoverChanges()).map((ticket) => ticket.intentId),
+    ).toEqual([created.intentId, updated.intentId, deleted.intentId]);
+    // A rule change of another policy, or one naming a rule other than its own, is not this policy's listing.
+    const [record] = (await listed()).filter(
+      (entry) => entry.intentId === updated.intentId,
+    );
+    if (
+      record?.intentType !== "CHANGE" ||
+      record.change.type !== "rule.update"
+    ) {
+      throw new Error("expected the rule update");
+    }
+    for (const foreign of [
+      { ...record, change: { ...record.change, policyId: "policy-other" } },
+      { ...record, resourceId: "rule-8" },
+      {
+        ...record,
+        resourceId: "policy-other",
+        change: { ...record.change, policyId: "policy-other" },
+      },
+    ]) {
+      env.privy.adapter.listIntents.mockImplementation(
+        async ({ resourceId }) => (resourceId === "policy-1" ? [foreign] : []),
+      );
+      await expect(org.recoverChanges()).rejects.toMatchObject({
+        code: "PRIVY_INVALID_RESPONSE",
+      });
+    }
   });
 
   it("refuses a policy change when Privy reports the policy owned by anyone but the organization's quorum", async () => {

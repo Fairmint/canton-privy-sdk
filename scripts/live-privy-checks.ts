@@ -43,9 +43,10 @@
  *   change-intents   Does each organization change's Privy intent (WALLET additional signers, POLICY update and owner,
  *                    RULE create, update and delete) read back as exactly the change the SDK asked for (`CHANGE`, not
  *                    `OTHER`: the adapter matches `request_details` exactly), on which `resource_id`, and does a listing
- *                    of the policy's intents include its rule intents? Each intent is rejected after it is read. When the adapter refuses
- *                    Privy's answer to a rule create, or the policy listing, it prints that answer's shape (`shapeOf`:
- *                    field names, value types and which known ID `resource_id` is, never a value).
+ *                    of the policy's intents include its rule intents? Each intent is rejected after it is read. A rule
+ *                    create that does not read back as `CHANGE` on its policy, or a policy listing the adapter cannot
+ *                    read, FAILS (both fixed after the 10 December 2026 run); the check then prints Privy's answer's
+ *                    shape (`shapeOf`: field names, value types and which known ID `resource_id` is, never a value).
  *
  * Also reported, not yet a live fact:
  *   removed-earlier-approval  Does an approval a key gave before its removal still count when another member approves?
@@ -393,9 +394,17 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
                 ? "the rule"
                 : "something else"
           }`,
+          // The SDK reads Privy's rule create (empty resource_id, a `policy` object) as its change (10 December 2026).
+          change.type === "rule.create"
+            ? record.intentType === "CHANGE" && resource === expected
+            : undefined,
         );
       } catch (error) {
-        finding(`change-intents ${change.type}`, `refused (${failure(error)})`);
+        finding(
+          `change-intents ${change.type}`,
+          `refused (${failure(error)})`,
+          change.type === "rule.create" ? false : undefined,
+        );
         if (
           change.type === "rule.create" &&
           typeof error === "object" &&
@@ -444,6 +453,8 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       listed === undefined
         ? `could not be read (${failure(listingError)})`
         : `${String(listed.length)} pending intent(s) on the policy, of ${String(opened.length)} opened`,
+      // Privy lists the policy's rule intents with it, which the SDK attributes to the policy (10 December 2026).
+      listed !== undefined,
     );
     if (listed === undefined) {
       // What Privy listed, each intent's shape, read with @privy-io/node (at most 20).

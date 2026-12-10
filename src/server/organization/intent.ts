@@ -670,14 +670,30 @@ function listedIntentType(
     : record.intentType;
 }
 
-/** The resource an intent acts on: the wallet, the key quorum, or whatever Privy names. */
-function intentResourceId(record: PrivyIntentRecord): string {
+/**
+ * The resource whose intents list this one: the wallet, the key quorum, a change's wallet or policy (a rule change is
+ * listed among its policy's intents, as Privy lists it), or whatever Privy names. A change whose `resourceId` is neither
+ * that resource nor, for a rule update or delete, the rule names no resource (undefined), and never matches a listing.
+ */
+function intentResourceId(record: PrivyIntentRecord): string | undefined {
   switch (record.intentType) {
     case "RAW_SIGN":
       return record.walletId;
     case "KEY_QUORUM":
       return record.keyQuorumId;
-    case "CHANGE":
+    case "CHANGE": {
+      const { change } = record;
+      const resource =
+        change.type === "wallet.owner" ||
+        change.type === "wallet.additionalSigners"
+          ? change.walletId
+          : change.policyId;
+      return record.resourceId === resource ||
+        ((change.type === "rule.update" || change.type === "rule.delete") &&
+          record.resourceId === change.ruleId)
+        ? resource
+        : undefined;
+    }
     case "OTHER":
       return record.resourceId;
   }

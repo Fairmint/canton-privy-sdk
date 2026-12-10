@@ -54,6 +54,7 @@ import { createCantonPrivyOrganizationWallet } from "../../../src/server/organiz
 import {
   approveCantonPrivyOrganizationChange,
   proposeCantonPrivyOrganizationChange,
+  recoverCantonPrivyOrganizationChanges,
   resumeCantonPrivyOrganizationChange,
 } from "../../../src/server/organization/change.js";
 import { toIntentRecord } from "../../../src/privy-node/records.js";
@@ -3708,6 +3709,49 @@ describe("organization changes over a fake Privy API", () => {
     expect(rules.map((rule) => rule.name)).toContain(RULE.name);
   });
 
+  it("lists a policy's pending rule create, update and delete with its intents, as Privy does, and recovers them", async () => {
+    const s = await changeSetup();
+    const { policyId } = s.organization;
+    const ruleId = (
+      s.api.policies.get(policyId)?.["rules"] as { id: string }[]
+    )[0]!.id;
+    const changes = [
+      { type: "rule.create", policyId, rule: RULE },
+      { type: "rule.update", policyId, ruleId, rule: RULE },
+      { type: "rule.delete", policyId, ruleId },
+    ] as const;
+    const proposed = [];
+    for (const change of changes) {
+      const status = await proposeCantonPrivyOrganizationChange({
+        ...s.options,
+        change,
+        ttlMs: HOUR,
+      });
+      expect(status).toMatchObject({ status: "pending", ticket: { change } });
+      proposed.push(status.ticket.intentId);
+    }
+    // Privy answers a rule create with an empty resource_id and a rule update or delete with the rule's, each naming
+    // its policy in a `policy` object and its URL.
+    const views = proposed.map(
+      (id) => s.api.intents.get(id) as { resourceId?: string },
+    );
+    expect(views.map((view) => view.resourceId)).toEqual(["", ruleId, ruleId]);
+    const recovered = await recoverCantonPrivyOrganizationChanges({
+      wallet: s.wallet,
+    });
+    expect(
+      recovered.map((ticket) => [ticket.intentId, ticket.change.type]),
+    ).toEqual([
+      [proposed[0], "rule.create"],
+      [proposed[1], "rule.update"],
+      [proposed[2], "rule.delete"],
+    ]);
+    // The recovered rule create reads back and executes like the proposed one.
+    await expect(s.approveAll(recovered[0]!)).resolves.toMatchObject({
+      status: "executed",
+    });
+  });
+
   it("changes the wallet's additional signers and owner, and reads each back from Privy", async () => {
     const s = await changeSetup();
     const backup = s.members[0]!;
@@ -3820,6 +3864,110 @@ describe("organization changes over a fake Privy API", () => {
         ticket: owner.ticket,
       }),
     ).resolves.toMatchObject({ status: "executed", keyQuorum: to });
+  });
+
+  it("attributes a rule intent to the policy its `policy` object and URL both name, and nothing else", () => {
+    const rule = {
+      intent_id: "intent-r",
+      intent_type: "RULE",
+      status: "pending",
+      created_at: 1,
+      expires_at: 2,
+      authorization_details: [],
+      policy: { id: "policy-1" },
+    };
+    const create = {
+      ...rule,
+      resource_id: "",
+      request_details: {
+        method: "POST",
+        url: "https://api.privy.io/v1/policies/policy-1/rules",
+        body: RULE,
+      },
+    };
+    const update = {
+      ...rule,
+      resource_id: "rule-1",
+      request_details: {
+        method: "PATCH",
+        url: "https://api.privy.io/v1/policies/policy-1/rules/rule-1",
+        body: RULE,
+      },
+    };
+    expect(toIntentRecord(create)).toMatchObject({
+      intentType: "CHANGE",
+      privyIntentType: "RULE",
+      resourceId: "policy-1",
+      change: { type: "rule.create", policyId: "policy-1" },
+    });
+    const { resource_id: _absent, ...noResource } = create;
+    expect(toIntentRecord(noResource)).toMatchObject({
+      resourceId: "policy-1",
+    });
+    expect(toIntentRecord(update)).toMatchObject({
+      intentType: "CHANGE",
+      resourceId: "policy-1",
+      change: { type: "rule.update", policyId: "policy-1", ruleId: "rule-1" },
+    });
+    const refused = [
+      // The policy object and the URL disagree, or the policy object is missing.
+      { ...create, policy: { id: "policy-2" } },
+      { ...update, policy: { id: "policy-2" } },
+      (({ policy: _policy, ...rest }) => rest)(update),
+      // A rule update or delete must name the URL's rule.
+      { ...update, resource_id: "rule-2" },
+      { ...update, resource_id: "policy-1" },
+      { ...update, resource_id: "" },
+      {
+        ...update,
+        resource_id: "",
+        request_details: {
+          method: "DELETE",
+          url: "https://api.privy.io/v1/policies/policy-1/rules/rule-1",
+          body: {},
+        },
+      },
+      // Only a rule create (a POST) may have no resource; and a rule create names none.
+      {
+        ...create,
+        request_details: { ...create.request_details, method: "PATCH" },
+      },
+      { ...create, resource_id: "policy-1" },
+      // A URL that is not a policy's rules.
+      {
+        ...create,
+        request_details: {
+          ...create.request_details,
+          url: "https://api.privy.io/v1/policies/policy-1",
+        },
+      },
+      // An empty resource on any other intent.
+      {
+        ...rule,
+        intent_type: "POLICY",
+        resource_id: "",
+        request_details: {
+          method: "PATCH",
+          url: "https://api.privy.io/v1/policies/policy-1",
+          body: { owner_id: "kq-1" },
+        },
+      },
+      {
+        ...rule,
+        intent_type: "WALLET",
+        resource_id: "",
+        request_details: {
+          method: "PATCH",
+          url: "https://api.privy.io/v1/wallets/wallet-1",
+          body: { owner_id: "kq-1" },
+        },
+      },
+    ];
+    for (const raw of refused) {
+      expect(() => toIntentRecord(raw), JSON.stringify(raw)).toThrow(
+        expect.objectContaining({ code: "PRIVY_INVALID_RESPONSE" }),
+      );
+    }
   });
 
   it("maps a wallet intent with a body it cannot read to OTHER, which never matches a ticket", () => {

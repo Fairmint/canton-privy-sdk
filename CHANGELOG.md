@@ -9,11 +9,16 @@
   token (CORS allows it), and Privy accepts a `useAuthorizationSignature` approval (`docs/privy-setup.md`, Verified
   against Privy).
 
-### Documented: organization rule changes on live Privy
+### Fixed: organization rule changes on live Privy
 
-- **Privy names the rule as a rule update's or delete's `resource_id`** (seen live on DevNet), not its policy, so
-  `listIntents` and `recoverChanges` may not find a pending one: keep its ticket. A `rule.create` change is refused with
-  `PRIVY_INVALID_RESPONSE` on live Privy for now (`docs/organizations.md`, Limits).
+- **A `rule.create` change works on live Privy** (was `PRIVY_INVALID_RESPONSE`): Privy answers it with an empty
+  `resource_id` and a `policy` object (seen live on DevNet, 10 December 2026). A rule intent is read as its policy's:
+  the `policy` object and the request URL must name the same policy, a rule update's or delete's `resource_id` must be
+  the URL's rule, and only a rule create may have none; anything else is still `PRIVY_INVALID_RESPONSE`.
+- **`listIntents`, `recoverChanges` and the sweep find a policy's pending rule changes.** Privy lists them among the
+  policy's intents; the adapter failed the whole listing on a rule create, and the core refused a rule update or delete
+  as naming another resource. A listed intent of another policy is still refused. A custom adapter's rule change
+  record may name its policy or, for an update or delete, its rule as `resourceId` (`docs/organizations.md`).
 
 ### Changed: the browser transport's failures are `TRANSPORT_FAILED`
 

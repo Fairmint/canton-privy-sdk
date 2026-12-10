@@ -190,6 +190,10 @@ export function createFakePrivyApi(key: TestKey) {
       intent_id: intent.id,
       intent_type: intent.kind ?? "RAW_SIGN",
       resource_id: intent.resourceId ?? intent.walletId,
+      // A rule intent names its policy in a `policy` object (seen live on DevNet, 10 December 2026).
+      ...(intent.kind === "RULE"
+        ? { policy: { ...policies.get(intent.walletId), id: intent.walletId } }
+        : {}),
       status: intent.status,
       created_at: 1_700_000_000_000,
       created_by_display_name: "app",
@@ -922,9 +926,13 @@ export function createFakePrivyApi(key: TestKey) {
         kind,
         method: request.method as "PATCH" | "POST" | "DELETE",
         walletId: resourceId,
-        // Privy names the rule as a rule update's or delete's `resource_id`, not its policy (seen live on DevNet,
-        // 10 December 2026, `live-privy-checks.ts change-intents`).
-        ...(rawRuleId ? { resourceId: decodeURIComponent(rawRuleId) } : {}),
+        // Privy names the rule as a rule update's or delete's `resource_id`, and nothing (`""`) as a rule create's,
+        // never its policy (seen live on DevNet, 10 December 2026, `live-privy-checks.ts change-intents`).
+        ...(rawRuleId
+          ? { resourceId: decodeURIComponent(rawRuleId) }
+          : rules
+            ? { resourceId: "" }
+            : {}),
         url: `${API_URL}/v1/${resource ?? ""}/${resourceId}${rules ? `/rules${rawRuleId ? `/${decodeURIComponent(rawRuleId)}` : ""}` : ""}`,
         body: rest,
         status: "pending",
@@ -948,7 +956,9 @@ export function createFakePrivyApi(key: TestKey) {
         .filter(
           (intent) =>
             (resourceId === null ||
-              (intent.resourceId ?? intent.walletId) === resourceId) &&
+              (intent.resourceId ?? intent.walletId) === resourceId ||
+              // Listing a policy's intents includes its rules' (seen live on DevNet, 10 December 2026).
+              (intent.kind === "RULE" && intent.walletId === resourceId)) &&
             (status === null || intent.status === status) &&
             (intentType === null || (intent.kind ?? "RAW_SIGN") === intentType),
         );
@@ -1154,7 +1164,7 @@ export interface FakeIntent {
   readonly method?: "PATCH" | "POST" | "DELETE";
   /** The resource: the wallet for a raw sign or wallet change, the key quorum for an update, the policy for a rule. */
   readonly walletId: string;
-  /** The `resource_id` Privy answers when it is not `walletId`: the rule, for a rule update or delete. */
+  /** The `resource_id` Privy answers when it is not `walletId`: the rule for a rule update or delete, `""` for a create. */
   readonly resourceId?: string;
   readonly url: string;
   readonly body: Record<string, unknown>;
