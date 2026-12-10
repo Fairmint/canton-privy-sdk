@@ -47,12 +47,12 @@ code and docs alone is the list at the bottom. Delete this file once that list i
   executes the intent and counts the member as approver.
 - 10 December 2026, `privy-compat` `react-18` on PR #146: typecheck and the React, Expo and browser tests pass on React
   18.3.1, with react-auth 3.51.4's pin-equality guard (`privy-decline.test.ts`).
+- 10 December 2026, `live-privy-browser`: a user outside the quorum (the dev app's Playground test account) reading the
+  member's pending intent is refused (404, no CORS block).
+- 10 December 2026, dev-docs #459: the task doc carries `differences-from-grant.md`'s "Where we differ".
 
 ## Still open
 
-- Outsider refusal: a user outside the quorum reading the intent is refused (`live-privy-browser` skips it until the
-  optional `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` secrets are set).
 - Live run: an approval near Canton's 24-hour record-time tolerance (only a lowered 180-second tolerance ran, on
-  LocalNet; `wire-spec.md` "Verified against Privy").
-- dev-docs (Nick): copy `differences-from-grant.md` into the task doc's "Where we differ".
+  LocalNet; `wire-spec.md` "Verified against Privy"). Not pursued (Nick, 10 December 2026).
 - Every merge: re-run `npm run docs:sizes` and update the table in `differences-from-grant.md` (e).
