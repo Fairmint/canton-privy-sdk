@@ -42,11 +42,13 @@
  *
  *   change-intents   Does each organization change's Privy intent (WALLET additional signers, POLICY update and owner,
  *                    RULE create, update and delete) read back as exactly the change the SDK asked for (`CHANGE`, not
- *                    `OTHER`: the adapter matches `request_details` exactly), on which `resource_id`, and does a listing
+ *                    `OTHER`: the adapter matches `request_details` exactly), the record's resource (a rule intent's is its
+ *                    policy) beside Privy's raw `resource_id` (read with @privy-io/node), and does a listing
  *                    of the policy's intents include its rule intents? Each intent is rejected after it is read. A rule
- *                    create that does not read back as `CHANGE` on its policy, or a policy listing the adapter cannot
- *                    read, FAILS (both fixed after the 10 December 2026 run); the check then prints Privy's answer's
- *                    shape (`shapeOf`: field names, value types and which known ID `resource_id` is, never a value).
+ *                    intent that does not read back as `CHANGE` on its policy, or whose raw `resource_id` is not the
+ *                    rule (empty on a create), or a policy listing the adapter cannot read, FAILS (fixed after the 10
+ *                    December 2026 run). A refused rule create or listing then prints Privy's answer's shape (`shapeOf`:
+ *                    field names, value types and which known ID `resource_id` is, never a value).
  *
  * Also reported, not yet a live fact:
  *   removed-earlier-approval  Does an approval a key gave before its removal still count when another member approves?
@@ -381,22 +383,41 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
             : "";
         const expected =
           "walletId" in change ? change.walletId : change.policyId;
+        // The record names a rule intent's policy; Privy's own resource_id is read raw (the rule, or empty on a create).
+        const raw = await run.client
+          .intents()
+          .get(record.intentId)
+          .then((intent) => intent.resource_id as unknown)
+          .catch(() => undefined);
+        const rawName =
+          raw === undefined
+            ? "unread"
+            : raw === ""
+              ? "empty"
+              : (Object.entries(ids).find(([, id]) => id === raw)?.[0] ??
+                "another ID");
+        const expectedRaw =
+          change.type === "rule.create"
+            ? "empty"
+            : "ruleId" in change
+              ? "rule"
+              : "walletId" in change
+                ? "wallet"
+                : "policy";
         finding(
           `change-intents ${change.type}`,
           `${record.intentType}${
             record.intentType === "CHANGE" || record.intentType === "OTHER"
               ? ` (${record.privyIntentType})`
               : ""
-          }; resource_id is ${
-            resource === expected
-              ? "the wallet or policy"
-              : "ruleId" in change && resource === change.ruleId
-                ? "the rule"
-                : "something else"
-          }`,
-          // The SDK reads Privy's rule create (empty resource_id, a `policy` object) as its change (10 December 2026).
-          change.type === "rule.create"
-            ? record.intentType === "CHANGE" && resource === expected
+          }; record resource is ${
+            resource === expected ? "the wallet or policy" : "something else"
+          }; Privy's resource_id is ${rawName}`,
+          // Rule intents (10 December 2026): Privy's resource_id is the rule (empty on a create), the record's the policy.
+          change.type.startsWith("rule.")
+            ? record.intentType === "CHANGE" &&
+                resource === expected &&
+                rawName === expectedRaw
             : undefined,
         );
       } catch (error) {
