@@ -49,6 +49,10 @@
  *                    rule (empty on a create), or a policy listing the adapter cannot read, FAILS (fixed after the 10
  *                    December 2026 run). A refused rule create or listing then prints Privy's answer's shape (`shapeOf`:
  *                    field names, value types and which known ID `resource_id` is, never a value).
+ *   rule-create-executed  A rule create on a throwaway policy whose one-key quorum the script holds, authorized to
+ *                    execution, then read raw (`shapeOf`, which known ID `resource_id` is, the new rule included; whether
+ *                    the intent's `policy` object lists the new rule) and through the adapter (`getIntent` and the
+ *                    policy's executed listing). The adapter refusing the executed create FAILS.
  *
  * Also reported, not yet a live fact:
  *   removed-earlier-approval  Does an approval a key gave before its removal still count when another member approves?
@@ -506,6 +510,168 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
         a.adapter,
         "rejectIntent",
       )({ intentId }).catch(() => undefined);
+    }
+  },
+
+  async "rule-create-executed"(run) {
+    // A policy of its own, owned by a quorum of one fresh key, so the rule it adds stays on a throwaway policy.
+    const a = await freshKey(run);
+    const quorum = await sdk.createPrivyKeyQuorum({
+      client: run.client,
+      userIds: [],
+      publicKeysDer: [a.publicKeyDer],
+      threshold: 1,
+      displayName: `${run.name} rule-exec`.slice(0, 50),
+    });
+    const { policyId } = await sdk.createPrivyCantonPolicy({
+      client: run.client,
+      name: `${run.name} rule-exec`,
+      owner: { keyQuorumId: quorum.keyQuorumId },
+    });
+    const ruleIdsOf = async (): Promise<readonly string[]> =>
+      (await run.client.policies().get(policyId)).rules.map((rule) => rule.id);
+    const before = await ruleIdsOf();
+    const rule = {
+      name: "Live check executed rule",
+      method: "exportPrivateKey",
+      action: "DENY" as const,
+      conditions: [
+        {
+          field_source: "system",
+          field: "current_unix_timestamp",
+          operator: "gte",
+          value: "0",
+        },
+      ],
+    };
+    const opened = await method(
+      a.adapter,
+      "createChangeIntent",
+    )({
+      change: { type: "rule.create", policyId, rule },
+      expiresAtMs: Date.now() + HOUR,
+    });
+    const intentId = opened.intentId;
+    try {
+      const answered = await method(
+        a.adapter,
+        "authorizeIntent",
+      )({ intentId, authorizationKeyRef: await appKeyRef(a.adapter) });
+      finding("rule-create-executed authorize", `answered ${answered.status}`);
+    } catch (error) {
+      finding(
+        "rule-create-executed authorize",
+        `refused (${failure(error)})`,
+        false,
+      );
+    }
+    const added = (await ruleIdsOf()).filter((id) => !before.includes(id));
+    const ids: Record<string, string> = {
+      policy: policyId,
+      keyQuorum: quorum.keyQuorumId,
+      ...Object.fromEntries(
+        before.map((id, index) => [`oldRule${String(index)}`, id]),
+      ),
+      ...Object.fromEntries(
+        added.map((id, index) => [`newRule${String(index)}`, id]),
+      ),
+    };
+    finding(
+      "rule-create-executed policy",
+      `${String(added.length)} rule(s) added, ${String(before.length)} before`,
+    );
+    // Privy's executed intent, read raw: its shape and which known ID resource_id is (the new rule is now known).
+    let status: unknown;
+    try {
+      const raw: unknown = await run.client.intents().get(intentId);
+      finding("rule-create-executed raw", shapeOf(raw, ids));
+      const record =
+        typeof raw === "object" && raw !== null
+          ? (raw as Record<string, unknown>)
+          : {};
+      status = record.status;
+      const held = record.policy;
+      const rules =
+        typeof held === "object" && held !== null && "rules" in held
+          ? held.rules
+          : undefined;
+      const result = record.action_result;
+      finding(
+        "rule-create-executed raw policy",
+        `policy ${
+          typeof held === "object" && held !== null
+            ? `{${Object.keys(held).sort().join(",")}}`
+            : held === null
+              ? "null"
+              : typeof held
+        }; its rules ${
+          Array.isArray(rules)
+            ? `array(${String(rules.length)}), new rule listed: ${String(
+                rules.some(
+                  (entry: unknown) =>
+                    typeof entry === "object" &&
+                    entry !== null &&
+                    "id" in entry &&
+                    added.includes(entry.id as string),
+                ),
+              )}`
+            : "absent"
+        }; action_result ${
+          typeof result === "object" && result !== null
+            ? `{${Object.keys(result).sort().join(",")}}`
+            : result === null
+              ? "null"
+              : typeof result
+        }`,
+      );
+    } catch (error) {
+      finding("rule-create-executed raw", `refused (${failure(error)})`);
+    }
+    // The SDK reads the executed rule create as the policy's change (records.ts accepts the new rule as its resource_id
+    // only when the intent's policy object lists it).
+    try {
+      const record = await method(a.adapter, "getIntent")({ intentId });
+      finding(
+        "rule-create-executed getIntent",
+        `${record.intentType}${
+          record.intentType === "CHANGE" ? ` ${record.change.type}` : ""
+        }, ${record.status}; record resource is ${
+          record.intentType === "CHANGE" || record.intentType === "OTHER"
+            ? record.resourceId === policyId
+              ? "the policy"
+              : "something else"
+            : "none"
+        }`,
+        record.intentType === "CHANGE" &&
+          record.change.type === "rule.create" &&
+          record.resourceId === policyId,
+      );
+    } catch (error) {
+      finding(
+        "rule-create-executed getIntent",
+        `refused (${failure(error)}); Privy's status ${
+          typeof status === "string" ? status : "unread"
+        }`,
+        false,
+      );
+    }
+    try {
+      const listed = await method(
+        a.adapter,
+        "listIntents",
+      )({ resourceId: policyId, status: "executed" });
+      const found = listed.some((entry) => entry.intentId === intentId);
+      finding(
+        "rule-create-executed policy listing",
+        `${String(listed.length)} executed intent(s) on the policy, the rule create among them: ${String(found)}`,
+        found,
+      );
+    } catch (error) {
+      finding(
+        "rule-create-executed policy listing",
+        `could not be read (${failure(error)})`,
+        false,
+      );
     }
   },
 

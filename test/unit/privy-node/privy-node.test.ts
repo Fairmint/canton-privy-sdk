@@ -3752,6 +3752,46 @@ describe("organization changes over a fake Privy API", () => {
     });
   });
 
+  it("reads an executed rule create that names the rule it made, a rule its policy lists, and nothing else", async () => {
+    const s = await changeSetup();
+    const { policyId } = s.organization;
+    const proposed = await proposeCantonPrivyOrganizationChange({
+      ...s.options,
+      change: { type: "rule.create", policyId, rule: RULE },
+      ttlMs: HOUR,
+    });
+    await expect(s.approveAll(proposed.ticket)).resolves.toMatchObject({
+      status: "executed",
+    });
+    const intent = s.api.intents.get(proposed.ticket.intentId) as {
+      resourceId?: string;
+    };
+    const rules = s.api.policies.get(policyId)?.["rules"] as { id: string }[];
+    // Should Privy name the new rule once the create has executed, the intent still reads and lists as the policy's.
+    intent.resourceId = rules[rules.length - 1]!.id;
+    const getIntent = s.privy.getIntent!;
+    await expect(
+      getIntent({ intentId: proposed.ticket.intentId }),
+    ).resolves.toMatchObject({
+      intentType: "CHANGE",
+      status: "executed",
+      resourceId: policyId,
+      change: { type: "rule.create", policyId },
+    });
+    await expect(
+      s.privy.listIntents!({ resourceId: policyId, status: "executed" }),
+    ).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ intentId: proposed.ticket.intentId }),
+      ]),
+    );
+    // A rule the policy does not list is still refused.
+    intent.resourceId = "rule-elsewhere";
+    await expect(
+      getIntent({ intentId: proposed.ticket.intentId }),
+    ).rejects.toMatchObject({ code: "PRIVY_INVALID_RESPONSE" });
+  });
+
   it("changes the wallet's additional signers and owner, and reads each back from Privy", async () => {
     const s = await changeSetup();
     const backup = s.members[0]!;
@@ -3885,6 +3925,11 @@ describe("organization changes over a fake Privy API", () => {
         body: RULE,
       },
     };
+    const executedCreate = {
+      ...create,
+      status: "executed",
+      action_result: { status_code: 200, executed_at: 3 },
+    };
     const update = {
       ...rule,
       resource_id: "rule-1",
@@ -3903,6 +3948,16 @@ describe("organization changes over a fake Privy API", () => {
     const { resource_id: _absent, ...noResource } = create;
     expect(toIntentRecord(noResource)).toMatchObject({
       resourceId: "policy-1",
+    });
+    expect(
+      toIntentRecord({
+        ...executedCreate,
+        resource_id: "rule-1",
+        policy: { id: "policy-1", rules: [{ id: "rule-1" }] },
+      }),
+    ).toMatchObject({
+      resourceId: "policy-1",
+      change: { type: "rule.create", policyId: "policy-1" },
     });
     expect(toIntentRecord(update)).toMatchObject({
       intentType: "CHANGE",
@@ -3933,6 +3988,23 @@ describe("organization changes over a fake Privy API", () => {
         request_details: { ...create.request_details, method: "PATCH" },
       },
       { ...create, resource_id: "policy-1" },
+      // Only an executed create may name a rule, and only one its policy object lists.
+      {
+        ...create,
+        resource_id: "rule-1",
+        policy: { id: "policy-1", rules: [{ id: "rule-1" }] },
+      },
+      {
+        ...executedCreate,
+        resource_id: "rule-2",
+        policy: { id: "policy-1", rules: [{ id: "rule-1" }] },
+      },
+      { ...executedCreate, resource_id: "rule-1" },
+      {
+        ...executedCreate,
+        resource_id: "policy-1",
+        policy: { id: "policy-1", rules: [] },
+      },
       // A URL that is not a policy's rules.
       {
         ...create,

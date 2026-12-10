@@ -345,7 +345,8 @@ Rule intents belong to their policy. Privy answers a rule intent with a `policy`
 rule create's, and lists a policy's rule intents among its own (seen live on DevNet, 10 December 2026,
 `scripts/live-privy-checks.ts change-intents`). The SDK reads a rule intent as its policy's: the `policy` object and the
 URL must name the same policy, a rule update's or delete's `resource_id` must be the URL's rule, and only a rule create
-may have none; anything else is `PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule
+may have none (an executed rule create may also name the rule it made, if the intent's `policy` object lists it; not
+yet seen live, `rule-create-executed` reports it); anything else is `PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule
 changes under their policy, and a listing that names another policy is still refused.
 
 Limits: a rule's new ID is not returned; read the policy. Like signers changes, there is no browser

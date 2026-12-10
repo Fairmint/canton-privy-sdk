@@ -14,7 +14,9 @@
 - **A `rule.create` change works on live Privy** (was `PRIVY_INVALID_RESPONSE`): Privy answers it with an empty
   `resource_id` and a `policy` object (seen live on DevNet, 10 December 2026). A rule intent is read as its policy's:
   the `policy` object and the request URL must name the same policy, a rule update's or delete's `resource_id` must be
-  the URL's rule, and only a rule create may have none; anything else is still `PRIVY_INVALID_RESPONSE`.
+  the URL's rule, and only a rule create may have none; anything else is still `PRIVY_INVALID_RESPONSE`. An executed
+  rule create may instead name the rule it made, when the intent's `policy` object lists that rule (not yet seen live;
+  the new `rule-create-executed` live check, run by `live-privy-owner`, executes one and reads it back).
 - **`listIntents`, `recoverChanges` and the sweep find a policy's pending rule changes.** Privy lists them among the
   policy's intents; the adapter failed the whole listing on a rule create, and the core refused a rule update or delete
   as naming another resource. A listed intent of another policy is still refused. A custom adapter's rule change

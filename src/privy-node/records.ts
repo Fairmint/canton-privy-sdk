@@ -252,7 +252,9 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
  * The policy a `RULE` intent changes, which the record names as its resource. Privy answers (live on DevNet, 10 December
  * 2026) a `policy` object and a request URL `/v1/policies/{policy}/rules[/{rule}]`; both must name the same policy. Its
  * `resource_id` is the rule for an update or delete, which must be the URL's rule, and empty for a create (`POST` to
- * `.../rules`, no rule exists yet): only there may it be empty or absent. `PRIVY_INVALID_RESPONSE` otherwise.
+ * `.../rules`, no rule exists yet): only there may it be empty or absent. An executed create may instead name the rule
+ * it made, so it is accepted there only when the intent's own `policy` object lists that rule (not yet seen live; the
+ * `rule-create-executed` live check reports it). `PRIVY_INVALID_RESPONSE` otherwise.
  */
 function ruleIntentPolicyId(raw: Record<string, unknown>): string {
   const target = readPrivyRuleRequestTarget(
@@ -270,7 +272,9 @@ function ruleIntentPolicyId(raw: Record<string, unknown>): string {
   if (target.ruleId === undefined) {
     if (
       field(raw, "request_details", "method") !== "POST" ||
-      (resourceId !== undefined && resourceId !== "")
+      (resourceId !== undefined &&
+        resourceId !== "" &&
+        !(raw.status === "executed" && policyListsRule(policy, resourceId)))
     ) {
       throw invalidIntent();
     }
@@ -278,6 +282,19 @@ function ruleIntentPolicyId(raw: Record<string, unknown>): string {
     throw invalidIntent();
   }
   return target.policyId;
+}
+
+/** Whether a rule intent's `policy` object lists a rule whose ID is `ruleId`. */
+function policyListsRule(
+  policy: Record<string, unknown>,
+  ruleId: unknown,
+): boolean {
+  const rules: unknown = policy.rules;
+  return (
+    typeof ruleId === "string" &&
+    Array.isArray(rules) &&
+    rules.some((rule) => isRecord(rule) && rule.id === ruleId)
+  );
 }
 
 const KEY_QUORUM_UPDATE_FIELDS: ReadonlySet<string> = new Set([
