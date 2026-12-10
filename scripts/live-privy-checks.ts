@@ -33,21 +33,23 @@
  *
  * Regression checks of facts answered on 30 November 2026 (live facts 3 to 7):
  *   policy-enforced  A canton wallet whose Privy policy allows nothing yet: raw sign refused with 400
- *                    (`PRIVY_POLICY_DENIED`).
+ *                    (`PRIVY_POLICY_DENIED`); any other error FAILS.
  *   quorum-keys-der  Key-quorum authorization keys come back as the DER SPKI sent, byte for byte.
- *   app-secret-alone The app secret alone cannot raw-sign with a key-quorum-owned wallet (401).
+ *   app-secret-alone The app secret alone cannot raw-sign with a key-quorum-owned wallet (401; any other error FAILS).
  *   quorum-patch     A key-quorum update is a `PATCH`: an update naming only the display name keeps keys and threshold.
  *   removed-member   A key removed from the quorum that first approves an intent opened before the change is refused
- *                    (400), and the intent then reads `pending`.
+ *                    (400; any other error FAILS), and the intent then reads `pending`.
  *
  *   change-intents   Does each organization change's Privy intent (WALLET additional signers, POLICY update and owner,
  *                    RULE create, update and delete) read back as exactly the change the SDK asked for (`CHANGE`, not
  *                    `OTHER`: the adapter matches `request_details` exactly), the record's resource (a rule intent's is its
  *                    policy) beside Privy's raw `resource_id` (read with @privy-io/node), and does a listing
  *                    of the policy's intents include its rule intents? Each intent is rejected after it is read. A rule
- *                    intent that does not read back as `CHANGE` on its policy, or whose raw `resource_id` is not the
- *                    rule (empty on a create), or a policy listing the adapter cannot read, FAILS (fixed after the 10
- *                    December 2026 run). A refused rule create or listing then prints Privy's answer's shape (`shapeOf`:
+ *                    create, update or delete Privy or the adapter refuses, or that does not read back as `CHANGE` on
+ *                    its policy, or whose raw `resource_id` is not the rule (empty on a create), or a policy listing
+ *                    the adapter cannot read or that lacks any of the three rule intents (by intent ID, as `CHANGE`),
+ *                    FAILS (fixed after the 10 December 2026 run). A refused rule create or listing then prints
+ *                    Privy's answer's shape (`shapeOf`:
  *                    field names, value types and which known ID `resource_id` is, never a value).
  *   rule-create-executed  A rule create on a throwaway policy whose one-key quorum the script holds, authorized to
  *                    execution, then read raw (`shapeOf`, which known ID `resource_id` is, the new rule included; whether
@@ -77,21 +79,38 @@ function required(name: string): string {
   return value;
 }
 
+/** The SDK's error code of a failed call, if it has one. */
+function codeOf(error: unknown): string | undefined {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+/** Privy's HTTP status of a failed call: @privy-io/node's `status`, or the SDK error's `safeContext.privyStatus`. */
+function statusOf(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  if ("status" in error && typeof error.status === "number") {
+    return error.status;
+  }
+  return "safeContext" in error &&
+    typeof error.safeContext === "object" &&
+    error.safeContext !== null &&
+    "privyStatus" in error.safeContext &&
+    typeof error.safeContext.privyStatus === "number"
+    ? error.safeContext.privyStatus
+    : undefined;
+}
+
 /** Privy's HTTP status of a failed call, or the SDK's error code: never a message or a body. */
 function failure(error: unknown): string {
   if (typeof error !== "object" || error === null) return "unknown error";
   const parts: string[] = [];
-  if ("code" in error && typeof error.code === "string") parts.push(error.code);
-  const status =
-    "status" in error && typeof error.status === "number"
-      ? error.status
-      : "safeContext" in error &&
-          typeof error.safeContext === "object" &&
-          error.safeContext !== null &&
-          "privyStatus" in error.safeContext &&
-          typeof error.safeContext.privyStatus === "number"
-        ? error.safeContext.privyStatus
-        : undefined;
+  const code = codeOf(error);
+  if (code !== undefined) parts.push(code);
+  const status = statusOf(error);
   if (status !== undefined) parts.push(`HTTP ${String(status)}`);
   if (parts.length === 0) {
     parts.push(error instanceof Error ? error.name : "unknown error");
@@ -374,6 +393,8 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       keyQuorum: keyQuorumId,
     };
     const opened: string[] = [];
+    /** The adapter's intent ID of each rule change it opened. */
+    const ruleIntents = new Map<string, string>();
     for (const change of changes) {
       try {
         const record = await method(
@@ -381,6 +402,9 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
           "createChangeIntent",
         )({ change, expiresAtMs: Date.now() + HOUR });
         opened.push(record.intentId);
+        if (change.type.startsWith("rule.")) {
+          ruleIntents.set(change.type, record.intentId);
+        }
         const resource =
           record.intentType === "CHANGE" || record.intentType === "OTHER"
             ? record.resourceId
@@ -428,7 +452,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
         finding(
           `change-intents ${change.type}`,
           `refused (${failure(error)})`,
-          change.type === "rule.create" ? false : undefined,
+          change.type.startsWith("rule.") ? false : undefined,
         );
         if (
           change.type === "rule.create" &&
@@ -473,13 +497,27 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       listingError = error;
       return undefined;
     });
+    // Privy lists the policy's rule intents with it, which the SDK attributes to the policy (10 December 2026): each
+    // rule intent opened must be listed as a CHANGE.
+    const missing = ["rule.create", "rule.update", "rule.delete"].filter(
+      (type) => {
+        const intentId = ruleIntents.get(type);
+        return !listed?.some(
+          (intent) =>
+            intent.intentId === intentId && intent.intentType === "CHANGE",
+        );
+      },
+    );
     finding(
       "change-intents policy listing",
       listed === undefined
         ? `could not be read (${failure(listingError)})`
-        : `${String(listed.length)} pending intent(s) on the policy, of ${String(opened.length)} opened`,
-      // Privy lists the policy's rule intents with it, which the SDK attributes to the policy (10 December 2026).
-      listed !== undefined,
+        : `${String(listed.length)} pending intent(s) on the policy, of ${String(opened.length)} opened; ${
+            missing.length === 0
+              ? "every rule intent listed as CHANGE"
+              : `not listed as CHANGE: ${missing.join(", ")}`
+          }`,
+      listed !== undefined && missing.length === 0,
     );
     if (listed === undefined) {
       // What Privy listed, each intent's shape, read with @privy-io/node (at most 20).
@@ -989,7 +1027,11 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       });
       finding("policy-enforced", "NOT enforced: Privy signed", false);
     } catch (error) {
-      finding("policy-enforced", `refused (${failure(error)})`, true);
+      finding(
+        "policy-enforced",
+        `refused (${failure(error)}; expected PRIVY_POLICY_DENIED, HTTP 400)`,
+        codeOf(error) === "PRIVY_POLICY_DENIED" && statusOf(error) === 400,
+      );
     }
   },
 
@@ -1031,7 +1073,11 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
         false,
       );
     } catch (error) {
-      finding("app-secret-alone", `refused (${failure(error)})`, true);
+      finding(
+        "app-secret-alone",
+        `refused (${failure(error)}; expected HTTP 401)`,
+        statusOf(error) === 401,
+      );
     }
   },
 
@@ -1040,6 +1086,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
     const setup = await removalSetup(run, "removed");
     const { a, c, earlier } = setup;
     await removeC(run, setup, "removed-member");
+    let refusedAs400 = false;
     try {
       await method(
         c.adapter,
@@ -1054,12 +1101,14 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
         false,
       );
     } catch (error) {
+      refusedAs400 = statusOf(error) === 400;
       finding(
         "removed-member",
         `the removed key's first approval is refused (${failure(error)}; expected HTTP 400)`,
-        true,
+        refusedAs400,
       );
     }
+    if (!refusedAs400) return;
     const read = await method(
       a.adapter,
       "getIntent",
