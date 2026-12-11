@@ -84,6 +84,12 @@ Check these before the first MainNet transaction. They apply on DevNet too, but 
       never from the request body. The caller's `subject` is a stable user ID, never a token.
 - [ ] **Writes.** `policy.writes` decides who may write (a feature flag, a KYC state). Deny by default.
 - [ ] **Commands.** `policy.commands` allows only the actions your app needs. Leave out DevNet-only packs.
+- [ ] **Token packages.** Transfer and allocation commands run the token factory contract's own code, so vet on your
+      participant only the token packages you trust.
+- [ ] **Organization wallets on the user route.** Choose `verifyPrivyRequest`'s `personalWalletsOnly`. With `false`
+      (the default), Privy lists an organization's key-quorum wallet among each member's linked accounts, so a member
+      whose signature alone satisfies the quorum can act for the organization's party through the user route. Pass
+      `true` to keep only the user's own wallets.
 - [ ] **Organizations.** One durable `replayStore` shared by every instance. Prefer a backup signer to a single signer.
 - [ ] **Logs.** Log `onError` events on the server. `authenticate` must never throw an error that quotes a token.
 - [ ] **Browser.** A strict `Content-Security-Policy` (`script-src` your origin and Privy's, no inline scripts) and

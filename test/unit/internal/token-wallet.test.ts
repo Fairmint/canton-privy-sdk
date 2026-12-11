@@ -74,7 +74,7 @@ const extraArgs = () => ({
 
 // Hand-copied from `@fairmint/canton-node-sdk` 0.0.286's `wallets/commands.js`, kept as the base the refusal tests
 // mutate. The reference is node-sdk 0.0.301's generated output (`test/fixtures/token-standard`); delete this copy with
-// the reader rewrite (D8), deriving the mutations from the generated fixtures.
+// the reader rewrite, deriving the mutations from the generated fixtures.
 const nodeSdk = {
   transfer: (
     overrides: { transfer?: Record<string, unknown> } & Record<
@@ -806,7 +806,7 @@ describe("token-wallet policy", () => {
   });
 
   it("narrows burn requests to a deadline window and UTC instants when the app asks", async () => {
-    // apiv2's rule: node-sdk's 7-day default plus a day of slack, UTC instants only.
+    // An app rule: node-sdk's 7-day default plus a day of slack, UTC instants only.
     const burn = { maxExecuteBeforeMs: 8 * DAY, requireUtcInstant: true };
     const policy = asFn(tokenStandardPolicy({ burn, now: () => NOW }));
     const loose = asFn(tokenStandardPolicy({ now: () => NOW }));

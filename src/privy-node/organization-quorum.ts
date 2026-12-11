@@ -78,7 +78,7 @@ export interface PrivyNodeOrganizationQuorumOptions {
  * wallet, its party and everything it holds. Prefer a backup signer. The policy is the app's; the SDK enforces none.
  *
  * Privy deduplicates key quorum creates: a create identical to an earlier one (same members, threshold and display
- * name) answers the earlier quorum (seen live by apiv2). So `organizationId`, the app's own stable and unique ID for the
+ * name) answers the earlier quorum (observed against Privy's API). So `organizationId`, the app's own stable and unique ID for the
  * organization, is required: Privy's display name is `displayName` (shortened to fit Privy's 50 characters) then ` · `
  * and a short hash of `organizationId`, so two organizations with the same name, members and threshold get two quorums,
  * never one shared quorum, and a retry for one organization answers its own quorum. When the policy cannot be created

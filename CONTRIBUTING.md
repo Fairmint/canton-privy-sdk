@@ -5,12 +5,18 @@ problems privately, as [`SECURITY.md`](SECURITY.md) describes.
 
 ## Setup
 
-You need Node 22.12 or newer. CI uses Node 22.14 and npm 11.12.1.
+You need Node 22.12 or newer and npm 11. CI uses Node 22.14 and npm 11.12.1.
 
 ```bash
+npm install --global npm@11   # Node 22 ships npm 10
 npm install --package-lock=false
 npm run build
 ```
+
+npm 10 cannot install this package's dev dependencies: its peer-dependency resolver crashes with
+`Cannot read properties of null (reading 'edgesOut')`. This is an npm bug, not a version conflict, and npm 11 resolves
+the same tree. Do not work around it with `--legacy-peer-deps`: that leaves out the Privy SDKs' own peer dependencies
+(about 440 packages, React Native and Expo among them), so your tree would not be the one CI tests.
 
 There is no lockfile, on purpose. Do not commit `package-lock.json` (it is in `.gitignore`) and always pass
 `--package-lock=false`. Every dependency is pinned to an exact version in `package.json` instead
@@ -58,10 +64,9 @@ secrets or infra). The table lists each check on its own.
 - **Tests do not call the network.** Use the fakes in `test/support`. Never put real party IDs, keys, tokens or
   amounts in a test, a fixture or a doc.
 - **No real Canton network in CI or the playground.** The playground simulates Canton, and this repository's checks
-  run Canton on LocalNet; none of them, and no configuration here, reaches DevNet, TestNet or MainNet (owner decision,
-  7 December 2026). DevNet and MainNet appear only as networks an integrator points the SDK, or an example, at with
+  run Canton on LocalNet; none of them, and no configuration here, reaches DevNet, TestNet or MainNet. DevNet and MainNet appear only as networks an integrator points the SDK, or an example, at with
   their own validator. End-to-end DevNet runs belong to the apps that use the SDK.
-- **Dependencies.** Adding a runtime dependency is an owner decision. Dev dependencies are exact versions.
+- **Dependencies.** Adding a runtime dependency needs a maintainer's agreement. Dev dependencies are exact versions.
 
 ## Live checks
 
@@ -100,11 +105,10 @@ hours); it says nothing about the tolerance a given network runs.
 Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
 `scripts/live-privy-browser-checks.mjs`, `demo/scripts/localnet-record-time.ts`) lists what it reads. The public,
 non-secret configuration is in code: [`test/live/config.json`](test/live/config.json) (the Privy app id, `null` meaning
-not configured, and `live-privy-browser`'s outsider account) and, for the playground's app id, `demo/privy.config.json`.
-`PRIVY_APP_ID` overrides the file, so a local run can point at another dev app. The outsider is the dev app's
-documented "Playground" test account, with its fixed OTP: Fairmint's dev test accounts are not secrets (they cannot
-sign in to production), and `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` override it as a pair. Never put a secret,
-or any other login email or OTP, in the file. Without its secrets
+not configured) and, for the playground's app id, `demo/privy.config.json`.
+`PRIVY_APP_ID` overrides the file, so a local run can point at another dev app. The outsider account `live-privy-browser` uses to check that a user outside a quorum is refused comes
+from the secrets `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` only (both together); without them that check
+is skipped. Never put a secret, or any login email or OTP, in the file. Without its secrets
 `test/live` skips; a script exits 2 on a missing secret or a required setting that is still `null`.
 
 `scripts/live-privy-checks.ts` (Node 24, after `npm run build`) runs every check but the two `window-*` ones when no

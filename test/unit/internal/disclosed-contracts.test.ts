@@ -1,4 +1,4 @@
-/** The disclosed-contracts policy (D6): rule-declared templates, enforced by default, and the app's own hook. */
+/** The disclosed-contracts policy: rule-declared templates, enforced by default, and the app's own hook. */
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -423,7 +423,7 @@ describe("expectedDisclosure", () => {
       1,
       "",
       ":Utility.Registry.App.V0.Model.Mint:MintOffer",
-      // A package id is 64 lowercase hex characters: a short one is refused (owner decision, 02b question 4).
+      // A package id is 64 lowercase hex characters: a short one is refused.
       "0123abcd:Utility.Registry.App.V0.Model.Mint:MintOffer",
       `${PACKAGE_ID}0:Utility.Registry.App.V0.Model.Mint:MintOffer`,
       `${PACKAGE_ID.toUpperCase()}:Utility.Registry.App.V0.Model.Mint:MintOffer`,

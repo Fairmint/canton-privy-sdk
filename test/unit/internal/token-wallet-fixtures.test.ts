@@ -3,7 +3,7 @@
  * token reader (`@fairmint/canton-protocol/token-standard`'s `parseCantonTokenCommand`) and the default command policy.
  *
  * Every fixture is classified once: the default policy allows it (node-sdk's 11, and CIP-56 transfers and transfer
- * instruction answers, V1 and V2), only `allocationPack` allows it (CIP-56 allocations, opt-in: owner decision D10), or
+ * instruction answers, V1 and V2), only `allocationPack` allows it (CIP-56 allocations, opt-in), or
  * no token action names it. A new fixture fails the suite until it is classified.
  */
 import { describe, expect, it } from "vitest";
@@ -118,7 +118,7 @@ function registryChoiceContext(entry: TokenStandardFixture): {
 /**
  * What the reader reads, and the default policy allows acting as the fixture's party: CIP-56 V1 (Canton Coin's
  * transfer among them: Amulet's transfer factory is a CIP-56 V1 `TransferFactory`) and V2 transfers and transfer
- * instruction answers (owner decision D11), and node-sdk's 11.
+ * instruction answers, and node-sdk's 11.
  */
 const DEFAULT_ALLOWS = Object.freeze([
   "da-wallet-sdk:v1.transfer",
@@ -143,7 +143,7 @@ const DEFAULT_ALLOWS = Object.freeze([
   "node-sdk:lock.release",
 ]);
 
-/** CIP-56 allocations: no default rule allows them; `allocationPack` (opt-in, owner decision D10) does. */
+/** CIP-56 allocations: no default rule allows them; `allocationPack` (opt-in) does. */
 const ALLOCATION_PACK_ALLOWS = Object.freeze([
   "da-wallet-sdk:v1.allocation.allocate",
   "da-wallet-sdk:v1.allocation.execute",

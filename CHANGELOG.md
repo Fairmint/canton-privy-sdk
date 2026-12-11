@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Changed: a member's browser checks the whole approval request
+
+- **`signCantonPrivyOrganizationApproval` compares the whole relayed request** with the intent's request as the member
+  read it from Privy, not only its intent ID and hash. It takes two new required options: `intentRequest` (the intent's
+  `request_details` method, URL and body, and `String(expires_at)` as `requestExpiry` for an intent with a custom
+  expiry; the new `CantonPrivyOrganizationIntentRequest` type) and `appId` (your Privy app ID). A request whose URL, body
+  or expiry header differ is refused with `SIGNER_PARTY_MISMATCH` (`safeContext.reason` `"request"`), and one that names
+  another app with `SIGNER_PARTY_MISMATCH` (`"app"`), before anything is signed. A body with the right hash and an extra
+  field is now refused too. **Upgrading:** pass the `request_details` you already read from Privy for
+  `verifyCantonPrivyOrganizationTicket`, and your app ID. The organization-approvals example shows both.
+
+### Documented: choices the app makes
+
+- **Organization wallets on the user route.** README and `docs/mainnet-checklist.md`: with `verifyPrivyRequest`'s
+  default `personalWalletsOnly: false`, a member whose signature alone satisfies an organization's key quorum can act
+  for the organization's party through the user route. The default is unchanged; the app chooses.
+- **Token packages.** `docs/mainnet-checklist.md`: transfer and allocation commands run the token factory contract's own
+  code, so vet on your participant only the token packages you trust.
+- **Why V2 stays the default hashing scheme.** V3 needs protocol version 35 (Canton 3.5), and the SDK supports Canton
+  3.4 participants, which run protocol version 34. The `hashingSchemeVersion` TSDoc, `docs/supported-versions.md` and
+  `docs/signing-boundary.md` say so, and recommend V3 on protocol version 35 or later for a ledger-enforced expiry.
+
 ### Documented: checked live on Privy, 10 December 2026
 
 - **The reject JSON body ran live**: `rejectIntent`'s empty JSON body is answered `rejected`; `@privy-io/node`'s
@@ -121,14 +143,14 @@
 
 ### Changed: app describers apply to any command and take precedence; package ids are 64 hex characters
 
-- **An app describer may describe any exercise command** (owner decision, Handoff 02b question 6), Splice, Amulet,
+- **An app describer may describe any exercise command**, Splice, Amulet,
   token-standard and DA Utility Registry choices included: `describeCantonPrivySigningIntent` no longer reserves
   Splice and `Utility.Registry` modules or the token-standard interface choices. When an app describer returns a valid
   prompt for a command, that prompt is used, ahead of the SDK's own description (before, the SDK's description of a
   token-wallet action won, and an app describer for one was ignored); otherwise the SDK's description applies, then the
   raw JSON. The confirm queue's `describers` work the same way. An app that passes describers for token choices now
   gets its own words in the prompt: remove those describers to keep the SDK's.
-- **App prompt text may be any text** (owner decision). The title, button text, detail labels and values may be in any
+- **App prompt text may be any text**. The title, button text, detail labels and values may be in any
   language and use any punctuation and any words, the SDK's own labels included (`Party`, `Command 2 of 2`,
   `External call 1 input`): the reserved labels, ASCII-only labels, the no-colon rule and the letter-or-digit-at-each-end
   rule are gone. A text is refused only when it is empty or whitespace-only, has a hidden or control character
@@ -138,13 +160,12 @@
   losslessly (a look-alike, right-to-left character or unusual spacing is escaped, with a `Warning` line), a prompt
   with one bad part is still dropped whole, and the SDK still adds its own lines after the app's (template, choice,
   contract, external calls, the submission, party and expiry).
-- **A package id in a template reference must be 64 lowercase hex characters** (owner decision, Handoff 02b question
-  4), as canton-protocol's `parseTemplateId` reads it. A disclosed contract whose `templateId` has a shorter id (such
+- **A package id in a template reference must be 64 lowercase hex characters**, as canton-protocol's `parseTemplateId` reads it. A disclosed contract whose `templateId` has a shorter id (such
   as `0123abcd:Module:Entity`) is now refused with `DISCLOSED_CONTRACT_REFUSED`; before, any lowercase hex was matched
   on `Module:Entity`. Rule and describer template ids are checked with the same parser (rules still take the
   package-name form only). Name templates by package name, `#package-name:Module:Entity`, in your own code: a package
   id changes with every version of the package.
-- **The `disclosedContracts` hook keeps replacing the default check** (Handoff 02b question 3): no change, now
+- **The `disclosedContracts` hook keeps replacing the default check**: no change, now
   documented as the settled design in `docs/token-standard.md`.
 
 ### Changed: `@fairmint/canton-protocol` 0.8.0; Ed25519 verification without WebCrypto, no Ed25519 polyfill
@@ -182,7 +203,7 @@ check: on a LocalNet whose `preparationTimeRecordTimeTolerance` is lowered to 18
 is refused outside it (V2), and is refused past the signed `maxRecordTime` (V3, V4). No Privy app or secret. Users need
 to do nothing.
 
-### Added: keep organization wallets out of a member's personal wallet (ENG-3268)
+### Added: keep organization wallets out of a member's personal wallet
 
 Privy lists every `canton` wallet owned by a key quorum the user is a member of (an organization's or company's
 wallet) among the user's linked accounts, with the same fields as the user's own embedded wallet. Nothing in the SDK
@@ -260,14 +281,14 @@ unchanged.
 ### Changed: the default token rules accept CIP-56 V2; `allocationPack` for allocations
 
 - **Behaviour change: `tokenStandardPolicy()` (the backend default) now allows CIP-56 V2 transfers and V2
-  transfer-instruction accept, reject and withdraw** (owner decision D11), next to V1. `tokenStandardPack.rules` holds
+  transfer-instruction accept, reject and withdraw**, next to V1. `tokenStandardPack.rules` holds
   each action's V1 rule, then its V2 rule. The V2 rules check what the V1 rules do, adapted to V2: a transfer's sender
   account is the caller's and the caller is its only actor, with `requestedAt` fresh and `executeBefore` ahead within
   a year; an answer's only actor is the caller. They expect the same registry disclosures as V1.
   `tokenStandardPolicy({ actions: ["transfer"] })` and `packs: [tokenStandardPack]` include V2 too. To keep V1 only,
   refuse `action.standard === "v2"` in `authorize`, or use `allowChoices(Object.values(TOKEN_WALLET_ACTIONS))`, which
   stays V1.
-- **`allocationPack`** (`./server`, new export; owner decision D10): opt-in rules for `allocation.allocate` (V1 and
+- **`allocationPack`** (`./server`, new export): opt-in rules for `allocation.allocate` (V1 and
   V2), `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1). Allocating needs the caller to be the V1 leg's
   sender, or the V2 authorizer account's owner and only actor; `requestedAt` fresh; V1 `allocateBefore` and
   `settleBefore` ahead, within a year; V2 a `settlementDeadline`, when it has one, ahead within a year. No stricter
@@ -362,7 +383,7 @@ unchanged.
 ### Changed: the token reader and CNTN builders come from canton-protocol 0.6.0
 
 - **`parseCantonTokenCommand`, `buildCntnRegistryCommand` and the token types are `@fairmint/canton-protocol`
-  0.6.0's `./token-standard`** (owner decisions D8 and D9), re-exported from the root entry under the same names
+  0.6.0's `./token-standard`**, re-exported from the root entry under the same names
   (`CNTN_TOKEN_ACTIONS`, `CantonTokenAction`, `CantonTokenCommand`, `CantonTokenCommandOf`, `CantonInstrumentId`,
   `BuildCntnRegistryCommandOptions`, `CantonRegistryChoiceContext`, `CntnRegistrySubmission`). The SDK's own copies
   are gone. `DEFAULT_TOKEN_ACTIONS` and `CantonTokenActionRequest` stay this SDK's. The dependency is pinned at 0.6.0
@@ -479,7 +500,7 @@ unchanged.
 
 ### Fixed: live checks on DevNet (30 November 2026)
 
-Organization wallets ran end to end on Privy's dev app and Canton DevNet through apiv2's organizations (preview 1871):
+Organization wallets ran end to end on Privy's dev app and Canton DevNet:
 party allocation, 1-of-n and 2-of-2 transactions, a signers change and an organization accepting a CNTN mint offer. The
 README's organization section lists what was verified ("Verified on DevNet").
 
@@ -641,7 +662,7 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   - the backend's hashing schemes are canton-protocol's `HASHING_SCHEMES`;
   - `listParties` reads discovery failures as canton-protocol's `ExternalPartyDiscoveryError`.
 
-- Disclosed contracts are checked by default (D6). A command rule names the templates its command may disclose
+- Disclosed contracts are checked by default. A command rule names the templates its command may disclose
   (`disclosed`); `allowChoices` and `tokenStandardPolicy` refuse any other disclosed contract, or one without a
   `templateId`, before the ledger with `DISCLOSED_CONTRACT_REFUSED` (`submitted: false`). Package-id references match
   on `Module:Entity`. The default registry actions (transfer, transfer accept/reject/withdraw, mint offer accept, burn
@@ -667,13 +688,13 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   transfers, instruction accept/reject/withdraw, allocations) and node-sdk 0.0.301 (its 11 token-wallet actions), with
   disclosed contracts and choice context, all ids fake (`npm run fixtures:token-standard`, `-- --check` fails on
   drift). Neither package becomes a dependency. V2 and allocation reads are `it.todo` until the reader moves to
-  canton-protocol `./token-standard` (D8).
+  canton-protocol `./token-standard`.
 - `./server`: `CantonRulePack` (branded: only the SDK's packs typecheck) and the named packs `tokenStandardPack`
   (transfer, transfer.accept/reject/withdraw), `cntnRegistryPack` (mintOffer.accept/reject, burn.request/cancel,
   preapproval.create/remove) and `amuletPack` (lock.release). `DEFAULT_TOKEN_ACTIONS` is exactly the three, in that
   order; the organization default stays `CNTN_TOKEN_ACTIONS`. `tokenStandardPolicy({ packs })` without `actions` allows
   the packs' actions only (`packs: [tokenStandardPack]` is transfers only); with `actions`, their union; anything but the SDK's packs throws
-  `INVALID_SIGNING_REQUEST`. `allocationPack` (D10) and `amuletDevNetTapPack` follow the reader move (D8).
+  `INVALID_SIGNING_REQUEST`. `allocationPack` and `amuletDevNetTapPack` follow the reader move.
 - `docs/token-standard.md`: the token actions and their standard choices, packs and defaults, disclosed-contract
   expectations per action, burn policy, app rules (`allowChoices`), app describers, and the app-side fetch of a
   registry's choice context and disclosed contracts.
@@ -860,7 +881,7 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   checked, so a later approval of the named member could meet the threshold on top of another member's signature. When
   the intent cannot be read again, the approval is refused with outcome `unknown` and remembered per process: the next
   approval of the intent through that process attributes it first and refuses (rejecting the intent) on a mismatch.
-- Webhooks and the sweep (ENG-2969): `resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a verified
+- Webhooks and the sweep: `resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a verified
   delivery or a listed intent, re-reading the intent from Privy, idempotent through the replay claim (others answer
   `{ state: "claimed" }`). `listIntents({ status?, pendingMemberId?, cursor?, includeSuperseded? })` pages the
   organization's intents; `recoverSigners()` and `recoverChanges()` return tickets the app never stored. A recovered
@@ -897,7 +918,7 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   (`transfer`, `transfer.accept`/`reject`/`withdraw`, `mintOffer.accept`/`reject`, `burn.request`/`cancel`,
   `preapproval.create`/`remove`), named by `type` as `CantonTokenActionRequest` names it (so a proposal's `action` and
   its `submission` read alike), byte-identical to `@fairmint/canton-node-sdk` 0.0.301's builders (golden vector
-  `test/vectors/submissions/node-sdk.json`), so an app on DA's wallet SDK never writes a template ID (D9). No I/O: the
+  `test/vectors/submissions/node-sdk.json`), so an app on DA's wallet SDK never writes a template ID. No I/O: the
   app passes the registry's choice-context answer (`CantonRegistryChoiceContext`, its `debug*` fields dropped; a
   missing `values` is no values, as node-sdk reads it). Each option is read once, and each command is read back with
   `parseCantonTokenCommand` before it is returned; anything the reader refuses, or a command not acting as
@@ -932,7 +953,7 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
 - `examples/wallet-sdk-server-wallet` (a server wallet as DA's wallet SDK's signer) and
   `examples/organization-approvals/server.ts` (propose, approve by signature, webhook route and sweep).
 - `test/live/` runs against Privy's dev app when the secrets are set, in CI's `live-privy` job on pushes to `main`;
-  `scripts/live-privy-checks.ts` (owner-run) re-checks the live facts and prints no secret.
+  `scripts/live-privy-checks.ts` (run by hand) re-checks the live facts and prints no secret.
 - `npm run live:privy-user` (`scripts/live-privy-user-checks.mjs`) checks the user-wallet paths against Privy's dev app
   with a test account's email OTP and no app secret: the browser signer's `signTopology` and `signMessage` and the
   provider's `signMessage` over a live `raw_sign`, `verifyUserJwt` and `verifyPrivyRequest` with the real tokens (and
@@ -964,7 +985,7 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
 
 ### Developer experience
 
-Summary of H4 (developer experience, docs and release):
+Developer experience, docs and release:
 
 - **Breaking**: the four wallet finders and `createCantonPrivyUserWallet` are removed; use `userWallet`. The session's
   `asWalletOption()` and `CantonPrivyWalletOption` are removed; a session is a `CantonPrivySessionLike`. Storage may
@@ -1022,7 +1043,7 @@ Details:
 - **Conformance runner**: `npm run conformance -- <url>` checks a server against the spec (31 checks).
   `npm run conformance:ts` runs it against this package's server; `examples/conformance-python/` is a standard-library
   Python server that passes it.
-- **Demo** is now "Playground (simulation)", with two token-wallet paths (owner decision, 1 December 2026): one
+- **Demo** is now "Playground (simulation)", with two token-wallet paths: one
   built with `@fairmint/canton-node-sdk` (`demo/integrations/node-sdk/`), one with DA's `@canton-network/wallet-sdk`
   1.7.0 (`demo/integrations/wallet-sdk/`). A header switch and `?sdk=node-sdk|wallet-sdk` pick the path; both read
   the same simulated ledger and have the same features. Each path's folder holds its page half and its app server
@@ -1045,7 +1066,7 @@ Details:
 - **README rewritten** (about 300 lines, was 2,009): the browser quick start, three flows (a user wallet with `/react`,
   a server wallet, organization approvals), the server setup over DA's `LedgerProvider`, a ledger-clients table, the
   security model and links to `docs/` and `examples/`. It no longer mentions `@privy-io/server-auth`, the `/node-sdk`
-  entry or the private wiki.
+  entry.
 - **`npm run docs:typecheck`** typechecks every `ts` and `tsx` block of `README.md` and `docs/**/*.md` against the
   built package. A `<!-- docs-typecheck: skip ... -->` marker leaves a block out; a `prelude` marker declares the
   names a block takes as given. Its CI job blocks: every block typechecks but one that waits for canton-node-sdk's
@@ -2145,7 +2166,7 @@ Stellar wallet showed an address of another chain. Privy signs the prepared hash
   lossless: every line break shown is one `\n` of the signed text, and everything else is unchanged. A line break that
   leads or ends the message or borders a run of two or more blank lines is still written `\u{A}`; tabs, `\r`, other
   control characters, zero-width and bidi characters, unusual Unicode spaces and leading, trailing or doubled spaces
-  are still escaped, and each still adds the warning. An app that worked around the old escapes (apiv2's approval
+  are still escaped, and each still adds the warning. An app that worked around the old escapes (an approval
   summary) can drop the workaround.
 
 ## 0.1.0-rc.10

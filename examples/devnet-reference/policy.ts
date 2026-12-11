@@ -60,9 +60,8 @@ export function devnetTapRule(maxAmount: number): CantonRule {
 }
 
 /**
- * TODO(H2): token standard V2. H2's `tokenStandardPolicy()` will accept DA's V1 and V2 transfer commands with their
- * argument checks; until it lands, these explicit rules allow V2's transfer from the caller's own account and V2's
- * accept (the ledger lets only the instruction's receiver exercise it). Remove them once H2's policy covers V2.
+ * Token standard V2: explicit rules that allow V2's transfer from the caller's own account and V2's accept (the ledger
+ * lets only the instruction's receiver exercise it). Drop them once the SDK's token standard policy covers V2.
  */
 export const TOKEN_STANDARD_V2_RULES: readonly CantonRule[] = [
   {

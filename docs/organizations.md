@@ -473,8 +473,9 @@ timestamp:
 
 <!-- docs-typecheck: prelude
 import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
-import type { CantonPrivyOrganizationIntent, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyOrganizationIntent, CantonPrivyOrganizationIntentRequest, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
 declare const ticket: CantonPrivyOrganizationTicket, intent: CantonPrivyOrganizationIntent, walletId: string, partyId: string;
+declare const intentRequest: CantonPrivyOrganizationIntentRequest, appId: string;
 declare const request: PrivyAuthorizationRequest;
 declare const user: { readonly id: string };
 declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"]; -->
@@ -496,6 +497,8 @@ const verified = await verifyCantonPrivyOrganizationTicket({
 const approval = await signCantonPrivyOrganizationApproval({
   request, // from the server's org.approvalRequest(ticket)
   verified,
+  intentRequest, // the intent's method, URL, body and expiry, read from Privy with the intent
+  appId, // your Privy app ID
   userId: user.id, // usePrivy().user, the signed-in member
   generateAuthorizationSignature,
 });

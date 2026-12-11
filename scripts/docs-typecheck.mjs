@@ -6,7 +6,7 @@
 // repository's own tsc checks them in strict mode. Run `npm run docs:typecheck` (it builds first).
 //
 // Markers, as HTML comments on the lines just before a block (blank lines between are fine):
-//   <!-- docs-typecheck: skip <reason> -->   leave the block out (list it in docs/_todo-final-pass.md)
+//   <!-- docs-typecheck: skip <reason> -->   leave the block out
 //   <!-- docs-typecheck: prelude <code> -->  prepend hidden code, e.g. `declare const user: PrivyUserLike;`
 // A prelude may span several lines; its lines do not shift the reported positions.
 

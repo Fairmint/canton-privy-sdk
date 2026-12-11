@@ -37,7 +37,7 @@ export const TRANSACTION_SPECIFIERS = Object.freeze([
 export const TRANSACTION_ENTRIES = Object.freeze([
   "server",
   "browser",
-  // H3: the standalone signer and Wallet Gateway driver recompute hashes and read transactions back.
+  // The standalone signer and Wallet Gateway driver recompute hashes and read transactions back.
   "privy-node",
 ]);
 

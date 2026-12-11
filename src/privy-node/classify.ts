@@ -62,8 +62,7 @@ export interface ClassifyPrivyCantonWalletOptions {
  * The wallet is the user's own only when Privy reports, for the same address and chain: not archived, no policy, no
  * external ID, and an owner key quorum whose members are exactly the user, with no authorization key, no nested key
  * quorum and a threshold of 1 (or none). Its display name, additional signers and parent wallet are not read (a
- * user's later wallet may be derived under an organization's wallet). The rule is the same as the app's backend's
- * (apiv2 `classifyLinkedCantonWallet`, ENG-3268): change both together.
+ * user's later wallet may be derived under an organization's wallet).
  *
  * Privy answering 404 is `privy-not-found`. Any other Privy failure throws the mapped `CantonPrivyError`
  * (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED` with `retryAfterMs`, ...), never "not the user's own": an unknown answer

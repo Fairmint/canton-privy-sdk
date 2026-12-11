@@ -85,6 +85,8 @@ function Approval() {
         await signCantonPrivyOrganizationApproval({
           request: verified.approvalRequest,
           verified: verified.check,
+          intentRequest: verified.intentRequest,
+          appId: APP_ID,
           userId: user.id,
           generateAuthorizationSignature,
         });

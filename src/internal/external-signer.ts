@@ -1,5 +1,5 @@
 /**
- * Standalone Canton signers (H3): the checks every one runs before a signature and the signer built on them, shared by
+ * Standalone Canton signers: the checks every one runs before a signature and the signer built on them, shared by
  * `/privy-node`'s `createPrivyCantonSigner` and Wallet Gateway driver, a server wallet's `signer()` and `/browser`'s
  * `createCantonPrivyBrowserSigner`. Not a package entry point. Browser-safe: no server code, no Privy SDK; it loads
  * canton-protocol's `/transaction` entry and the protobuf messages, so only the server, browser and Privy node entries

@@ -18,6 +18,7 @@
     "type": "git",
     "url": "git+https://github.com/Fairmint/canton-privy-sdk.git"
   },
+  "author": "Fairmint, Inc. and contributors",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

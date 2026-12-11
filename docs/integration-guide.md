@@ -375,13 +375,13 @@ your server, which built the proposal and is the party being checked. It checks 
 that intent, and signs your server's approval request only if it is that intent's request over the verified hash:
 
 <!-- docs-typecheck: prelude
-import type { CantonPrivyOrganizationIntent, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyOrganizationIntent, CantonPrivyOrganizationIntentRequest, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
 import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
 import type { useAuthorizationSignature } from "@privy-io/react-auth";
-declare const ticket: CantonPrivyOrganizationTicket, ticketId: string, walletId: string, partyId: string, accessToken: string;
+declare const ticket: CantonPrivyOrganizationTicket, ticketId: string, walletId: string, partyId: string, accessToken: string, appId: string;
 declare const approvalRequest: PrivyAuthorizationRequest, user: { readonly id: string };
 declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"];
-declare function readIntentFromPrivy(intentId: string, accessToken: string): Promise<CantonPrivyOrganizationIntent>; -->
+declare function readIntentFromPrivy(intentId: string, accessToken: string): Promise<{ intent: CantonPrivyOrganizationIntent; request: CantonPrivyOrganizationIntentRequest }>; -->
 
 ```ts
 import {
@@ -389,11 +389,12 @@ import {
   signCantonPrivyOrganizationApproval,
 } from "@fairmint/canton-privy-sdk/browser";
 
-// The intent as Privy holds it, read with the member's token: { intentId, walletId: resource_id, hashHex }.
-const intent = await readIntentFromPrivy(ticket.intentId, accessToken);
+// The intent as Privy holds it, read with the member's token: { intentId, walletId: resource_id, hashHex } and its
+// request_details (method, URL, body) with its custom expiry.
+const fromPrivy = await readIntentFromPrivy(ticket.intentId, accessToken);
 const check = await verifyCantonPrivyOrganizationTicket({
   ticket,
-  intent,
+  intent: fromPrivy.intent,
   walletId,
   partyId,
 });
@@ -401,6 +402,8 @@ const check = await verifyCantonPrivyOrganizationTicket({
 const approval = await signCantonPrivyOrganizationApproval({
   request: approvalRequest, // from org.approvalRequest(ticket), via your API: refused unless it is check's intent and hash
   verified: check,
+  intentRequest: fromPrivy.request, // refused unless the server's request has exactly this URL, body and expiry
+  appId, // your Privy app ID: refused unless the request names it
   userId: user.id, // usePrivy().user: the signed-in member
   generateAuthorizationSignature, // Privy's useAuthorizationSignature
 });
@@ -413,10 +416,11 @@ await fetch("/api/org/approve", {
 
 `verifyCantonPrivyOrganizationTicket` recomputes the transaction's hash from its bytes and refuses a ticket whose hash,
 party, wallet or intent differ from what the member is about to sign. It makes no network call, so it is only as good
-as the `intent` you pass: read it from Privy in the member's browser. The
-[organization-approvals example](../examples/organization-approvals/browser/) reads the intent and checks the approval
-request's intent ID, method, URL, body and headers against it, its payload bytes against that input, and its timestamp
-and deadline against the clock, before signing.
+as the `intent` you pass: read it from Privy in the member's browser. `signCantonPrivyOrganizationApproval` then
+refuses an approval request whose intent ID, method, URL, body, expiry header or app ID differ from that intent's
+request and your app, and one past its deadline. The
+[organization-approvals example](../examples/organization-approvals/browser/) also checks the request's payload bytes
+against its input before signing.
 
 One signer works but is discouraged: if that person loses their Privy login, the organization loses its party. Prefer
 a backup signer. Lifecycle, signer changes and recovery are in [organizations.md](organizations.md).

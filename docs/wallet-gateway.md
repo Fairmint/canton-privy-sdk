@@ -7,9 +7,8 @@ provider named `privy`, built on this SDK's `privySigningDriverMethods` (`/privy
 **Status:** the driver is prepared in this repository
 ([`integrations/wallet-gateway-privy-driver`](../integrations/wallet-gateway-privy-driver)) as the package
 `@canton-network/core-signing-privy` for canton-network/wallet. It is not in a released Wallet Gateway, and no
-upstream pull request is planned for now: the SDK stays private and pre-1.0 (owner, 10 December 2026). The Gateway
-loads only the providers it ships, so no Gateway can use the driver until the SDK is public and the driver is merged
-and released upstream.
+upstream pull request is open yet. The Gateway loads only the providers it ships, so no Gateway can use the driver
+until the driver is merged and released upstream.
 
 ## How it works
 
@@ -113,7 +112,7 @@ const { policyId } = await createPrivyCantonPolicy({
   alone, V3 unless configured, so it signs no V2 transaction (no ledger-enforced expiry) unless set to.
 - **No content policy.** The driver's own policy allows every transaction it could check: the Gateway user's approval
   is the decision, so a compromised Gateway can sign anything with its users' keys. This is the chosen default and an
-  accepted risk (owner, 10 December 2026). Privy's policy limits methods and time, not content (see
+  accepted risk. Privy's policy limits methods and time, not content (see
   [Privy policies cannot read Canton transactions](privy-setup.md#privy-policies-cannot-read-canton-transactions)).
 - **Released versions.** It needs a Gateway release with the driver and a public release of this SDK, neither of
   which is planned yet (see Status).

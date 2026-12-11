@@ -3,7 +3,8 @@
  *
  * Source: https://github.com/canton-network/wallet/tree/91627a6901d6360426b8169f3a7e0d2b3f994c4a/core/tx-visualizer/src
  * (`__tests__/fixtures/generate-topology-3.7.2.json` and the three-transaction vector in `Tx.test.ts`). Apache-2.0,
- * Copyright Digital Asset (Switzerland) GmbH and/or its affiliates.
+ * Copyright Digital Asset (Switzerland) GmbH and/or its affiliates. This file stays under Apache-2.0
+ * (`LICENSE-APACHE-2.0` in this folder), not the repository's MIT license.
  */
 
 /** The party of both generate-topology vectors: `alice` and the fingerprint of {@link GENERATED_TOPOLOGY_PUBLIC_KEY}. */

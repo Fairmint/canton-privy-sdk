@@ -1,13 +1,13 @@
 # Differences from the grant
 
 The SDK is funded by a Canton Development Fund grant. This page records where 1.0 differs from the proposal as filed,
-and why. The filed text is `Fairmint/canton-dev-fund` at commit `945966f`; line numbers below are that file's.
+and why.
 
 Each item says what the proposal says, what 1.0 does, and why. Item (d) was a gap that 1.0 closes in code. Item (f) is half closed: 1.0 depends on no Ledger API client, but ledger calls still go through the package.
 
 ## (a) Wallet chain: Privy `canton` wallets, not Solana or Stellar
 
-**Filed (lines 61-64, the custody-mode table):** browser-approved signing uses a "Privy embedded / linked wallet
+**Filed (the custody-mode table):** browser-approved signing uses a "Privy embedded / linked wallet
 (Solana Ed25519 in v1)"; policy-managed signing uses a "Privy managed signer (Solana or Stellar Ed25519)".
 
 **1.0:** both modes use Privy's `canton` wallets only (chain type `canton`). The SDK refuses a wallet of any other
@@ -19,7 +19,7 @@ also signs for a Solana or Stellar account.
 
 ## (b) Consent: the app's dialog and `signRawHash`, not Privy's `signMessage` prompt
 
-**Filed (lines 79-80):** "Browser path: user-approved Privy `signMessage` with an operation-specific prompt."
+**Filed:** "Browser path: user-approved Privy `signMessage` with an operation-specific prompt."
 
 **1.0:** the browser signs with Privy's `signRawHash` (`useSignRawHash` from the `extended-chains` entry). That call
 shows no Privy UI. The consent is the app's own approval dialog (`confirm`), which runs after the backend prepared the
@@ -33,7 +33,7 @@ the proposal promised exists; it is rendered by the app instead of by Privy.
 
 ## (c) The browser proposes the transaction; the backend decides
 
-**Filed (line 80):** "The browser sends public keys and signatures only; a small fetch transport posts those to the
+**Filed:** "The browser sends public keys and signatures only; a small fetch transport posts those to the
 application backend."
 
 **1.0:** the browser's CIP-0103 provider proposes what to prepare: the commands, disclosed contracts, synchronizer and
@@ -47,7 +47,7 @@ policy does not allow. See [signing-boundary.md](signing-boundary.md).
 
 ## (d) Disclosed contracts: checked by the policy (fixed in 1.0)
 
-**Filed (line 106):** a hostile browser cannot "set `actAs`, `readAs`, or disclosed contracts (the backend owns those)".
+**Filed:** a hostile browser cannot "set `actAs`, `readAs`, or disclosed contracts (the backend owns those)".
 
 **1.0:** the browser may propose disclosed contracts (item c), and the command policy checks them. Each rule declares
 the templates it expects disclosed (`CantonRule.disclosed`, `#pkg:Module:Entity` references; the default token
@@ -60,7 +60,7 @@ This gap was closed in code before 1.0 (the "Protocol and semantics" work in the
 
 ## (e) Runtime dependencies: Canton's own hashing and proto libraries
 
-**Filed (lines 86-88):** "The signing package depends only on a hashing library and a schema validator. It does not
+**Filed:** "The signing package depends only on a hashing library and a schema validator. It does not
 ship a Canton client and does not depend on one."
 
 **1.0:** runtime dependencies are `@fairmint/canton-protocol` (Canton's formats, hashes and cryptography), `zod` (the
@@ -90,13 +90,13 @@ canton-protocol 0.8.0, measured with the CIP-56 V2 rules, `allocationPack` and t
 (`@noble/curves`) for about 11 kB of every entry but the root, which verifies nothing. The "of which" column is the
 entry's size minus its size with core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction` left out.
 
-**Why:** the backend must recompute the hash rather than trust the participant's (filed lines 109-113). Digital
+**Why:** the backend must recompute the hash rather than trust the participant's. Digital
 Asset's hashing library is the one `@canton-network/wallet-sdk` ships, so the SDK uses it through canton-protocol
 instead of writing its own. It needs the prepared-transaction protobuf messages to read the transaction.
 
 ## (f) Ledger calls: through a transport the app supplies
 
-**Filed (lines 96-97):** "Ledger, validator, and scan calls never enter this package, so either SDK can be swapped for
+**Filed:** "Ledger, validator, and scan calls never enter this package, so either SDK can be swapped for
 another Ledger API client."
 
 **1.0:** the `/node-sdk` entry is gone, and the SDK depends on no Ledger API client. The server takes a `ledgerApi`
@@ -111,7 +111,7 @@ remains a difference from the filed text.
 
 ## (g) The SDK ships an in-process CIP-0103 provider
 
-**Filed (line 134):** "This SDK is not a CIP-0103 wallet and adds no discovery protocol."
+**Filed:** "This SDK is not a CIP-0103 wallet and adds no discovery protocol."
 
 **1.0:** every wallet kind returns a CIP-0103 provider (`Cip103Provider`) that runs in the app's own page or server.
 `createCantonPrivyProviderAdapter` plugs a user session (`createCantonPrivySession`, or any `CantonPrivySessionLike`) into `@canton-network/dapp-sdk` through dapp-sdk's own adapter
@@ -126,12 +126,12 @@ app code works with this SDK and with any CIP-0103 wallet. [cip-0103.md](cip-010
 **Expiry.** An earlier delivery plan used a 15-minute expiry. 1.0 uses:
 
 - 5 minutes by default for a prepared operation, at most 24 hours: inside the 24-hour submission window CIP-0107
-  gives end-user CC transactions (filed lines 229-230).
+  gives end-user CC transactions.
 - At most 24 hours for an organization transaction, Canton's preparation tolerance.
 - At most 72 hours for an organization's party or signers proposal. These are Privy intents, and Privy refused a
   7-day expiry on DevNet while it honoured 72 hours.
 
-**Release order.** 1.0.0 is published as `latest` only after Fairmint's own investor app integrates the SDK on DevNet.
+**Release order.** 1.0.0 is published as `latest` only after a production app integrates the SDK on DevNet.
 That is the first production-shaped consumer, and it gates the freeze.
 
 ## Unchanged

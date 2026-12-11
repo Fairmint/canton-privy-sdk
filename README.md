@@ -169,9 +169,12 @@ the token-standard and CNTN actions; anything else needs a rule in `policy.comma
 
 The same applies on the server: `assertPrivyIdentityLinkedCantonKey` accepts any linked `canton` wallet, an
 organization's included, unless you pass the organization wallets as `excludedWalletAddresses` (or classify the
-matched wallet, whose `walletId` it returns, with `classifyPrivyCantonWallet`). `verifyPrivyRequest({ client,
-personalWalletsOnly: true })` keeps only the user's own wallets in `identity.cantonWallets`; it costs Privy calls per
-wallet (4 at a time, each verdict kept a minute), and a Privy outage while classifying is answered 503, not 401.
+matched wallet, whose `walletId` it returns, with `classifyPrivyCantonWallet`). Your app chooses
+`personalWalletsOnly`. With the default, `false`, Privy lists an organization's key-quorum wallet among each member's
+linked accounts, so a member whose signature alone satisfies that quorum can act for the organization's party
+through this user route. `verifyPrivyRequest({ client, personalWalletsOnly: true })` keeps only the user's own wallets
+in `identity.cantonWallets`; it costs Privy calls per wallet (4 at a time, each verdict kept a minute), and a Privy
+outage while classifying is answered 503, not 401.
 
 ### Ledger clients
 
@@ -289,13 +292,13 @@ const status = await org.status(ticket); // state: pending, executed, rejected, 
 Each member's browser checks the ticket against the intent it reads from Privy, then signs only the approval:
 
 <!-- docs-typecheck: prelude
-import type { CantonPrivyOrganizationIntent, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyOrganizationIntent, CantonPrivyOrganizationIntentRequest, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
 import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
 import type { useAuthorizationSignature } from "@privy-io/react-auth";
-declare const ticket: CantonPrivyOrganizationTicket, walletId: string, partyId: string, accessToken: string;
+declare const ticket: CantonPrivyOrganizationTicket, walletId: string, partyId: string, accessToken: string, appId: string;
 declare const request: PrivyAuthorizationRequest, user: { readonly id: string };
 declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"];
-declare function readIntentFromPrivy(intentId: string, accessToken: string): Promise<CantonPrivyOrganizationIntent>;
+declare function readIntentFromPrivy(intentId: string, accessToken: string): Promise<{ intent: CantonPrivyOrganizationIntent; request: CantonPrivyOrganizationIntentRequest }>;
 declare function showPrompt(description: import("@fairmint/canton-privy-sdk").CantonPrivyIntentDescription): void; -->
 
 ```ts
@@ -305,10 +308,10 @@ import {
 } from "@fairmint/canton-privy-sdk/browser";
 
 // The intent from Privy itself (GET /v1/intents/<id> with the member's token), never from your server.
-const intent = await readIntentFromPrivy(ticket.intentId, accessToken);
+const fromPrivy = await readIntentFromPrivy(ticket.intentId, accessToken);
 const checked = await verifyCantonPrivyOrganizationTicket({
   ticket, // from your server: untrusted
-  intent, // { intentId, walletId, hashHex }
+  intent: fromPrivy.intent, // { intentId, walletId, hashHex }
   walletId,
   partyId,
 });
@@ -316,6 +319,8 @@ showPrompt(checked.description); // what the hash means, recomputed locally
 const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
   request, // org.approvalRequest(ticket), from your server: refused unless it is that intent's
   verified: checked,
+  intentRequest: fromPrivy.request, // the intent's method, URL, body and expiry, as Privy returned them
+  appId, // your Privy app ID
   userId: user.id, // usePrivy().user: the signed-in member
   generateAuthorizationSignature, // Privy's useAuthorizationSignature
 });

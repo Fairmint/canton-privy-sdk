@@ -61,7 +61,7 @@ jobs:
       - name: Build demo
         run: npm --prefix demo run build
 
-  # H1: every example under examples/ typechecks against its own pinned dependencies (devnet-reference: DA's
+  # Every example under examples/ typechecks against its own pinned dependencies (devnet-reference: DA's
   # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.308). The examples compile the SDK from src, so the root installs first.
   examples-typecheck:
     name: Examples typecheck (every example, organization-approvals page)
@@ -294,7 +294,7 @@ jobs:
       - name: Lint the TSDoc of the public declarations
         run: npm run check:docs-dts
 
-  # H1: opt-in (manual dispatch, or a push to a pull request labelled `localnet`). Starts Canton LocalNet with
+  # Opt-in (manual dispatch, or a push to a pull request labelled `localnet`). Starts Canton LocalNet with
   # @fairmint/canton-dev-tools (Docker) and runs the reference backend on both wirings, signing with a local Ed25519 key
   # (party allocation, its topology update, synchronizers, a tap, duplicate executes). Only the page's Privy signing
   # needs a Privy user (examples/devnet-reference/README.md).
@@ -505,7 +505,7 @@ jobs:
           fi
           npm run live:privy-user
 
-  # H3: live checks against the SDK's Privy dev app (test/live, every file): managed wallet, quorum intent authorize
+  # Live checks against the SDK's Privy dev app (test/live, every file): managed wallet, quorum intent authorize
   # and reject, DENY export, delegated override, archive, webhook verification. They need only the app secret and
   # authorization key (the checks with a logged-in user are in live-privy-user). The secrets live in the `live-checks`
   # environment. No pull_request job uses it and forks get no secrets; to test a branch, push it to this repository and
@@ -549,7 +549,7 @@ jobs:
           fi
           npx vitest run test/live
 
-  # The owner checks (scripts/live-privy-checks.ts, every check but the two `window-*` ones) against the SDK's Privy dev
+  # The live Privy checks (scripts/live-privy-checks.ts, every check but the two `window-*` ones) against the SDK's Privy dev
   # app: live facts 3 to 7 as regression checks, and the open questions it reports. Manual runs only ("Run workflow"):
   # each run creates users, key quorums, policies and canton wallets on the dev app that Privy cannot delete. A check
   # that does not complete or a regression check printed FAILED fails the job; its output is uploaded either way.

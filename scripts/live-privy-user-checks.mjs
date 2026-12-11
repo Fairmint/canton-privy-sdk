@@ -894,6 +894,8 @@ function expiredForeignJwt(jwt) {
     hashHex,
     expiresAtMs: now + 60 * 60_000,
   };
+  // The intent's request as the member would read it from Privy (no custom expiry, so no expiry header).
+  const intentRequest = { ...madeUpIntent.request_details };
   // Privy's useAuthorizationSignature().generateAuthorizationSignature: ECDSA P-256 / SHA-256 over the canonical
   // request, with the member's session authorization key.
   let generated = 0;
@@ -917,6 +919,8 @@ function expiredForeignJwt(jwt) {
     const approval = await browser.signCantonPrivyOrganizationApproval({
       request,
       verified,
+      intentRequest,
+      appId: APP_ID,
       generateAuthorizationSignature,
       userId,
     });
@@ -950,6 +954,8 @@ function expiredForeignJwt(jwt) {
         ...verified,
         hashHex: crypto.randomBytes(32).toString("hex"),
       },
+      intentRequest,
+      appId: APP_ID,
       generateAuthorizationSignature,
       userId,
     }),
