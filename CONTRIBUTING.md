@@ -8,12 +8,13 @@ problems privately, as [`SECURITY.md`](SECURITY.md) describes.
 You need Node 22.12 or newer and npm 11 or later. CI uses Node 22.14 and npm 11.21.3.
 
 ```bash
-npm install --global npm@11   # Node 22 ships npm 10
+(cd ~ && npm install --global npm@11)   # Node 22 ships npm 10; run it outside the checkout
 npm install --package-lock=false
 npm run build
 ```
 
-`package.json` refuses npm 10 (`devEngines`): its peer-dependency resolver crashes on this tree. Do not use
+`package.json` refuses npm 10 (`devEngines`): its peer-dependency resolver crashes on this tree. That refusal covers
+every npm command inside the checkout, the npm upgrade itself included, so upgrade from another directory. Do not use
 `--legacy-peer-deps`: it leaves out the Privy SDKs' own peer dependencies, so your tree would not be the one CI tests.
 
 There is no lockfile, on purpose. Do not commit `package-lock.json` (it is in `.gitignore`) and always pass

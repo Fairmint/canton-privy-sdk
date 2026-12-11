@@ -27,8 +27,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -76,8 +79,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -124,8 +130,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -150,8 +159,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -177,8 +189,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -199,6 +214,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -206,6 +222,8 @@ jobs:
           python-version: "3.12"
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -237,8 +255,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -261,8 +282,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -284,8 +308,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -328,8 +355,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -405,8 +435,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -455,6 +488,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install dpm (Daml SDK 3.4.11)
         run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
@@ -486,8 +520,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -525,8 +562,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -567,8 +607,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "24"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
@@ -623,8 +666,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "24"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
         run: npm install --global npm@11.21.3
 
       - name: Install dependencies
