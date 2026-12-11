@@ -90,7 +90,7 @@
     "prebuild": "node scripts/write-version.mjs"
   },
   "dependencies": {
-    "@fairmint/canton-protocol": "0.8.0",
+    "@fairmint/canton-protocol": "0.8.1",
     "@noble/hashes": "2.4.0",
     "zod": "4.6.7"
   },
