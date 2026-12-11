@@ -114,8 +114,7 @@ const { policyId } = await createPrivyCantonPolicy({
   is the decision, so a compromised Gateway can sign anything with its users' keys. This is the chosen default and an
   accepted risk. Privy's policy limits methods and time, not content (see
   [Privy policies cannot read Canton transactions](privy-setup.md#privy-policies-cannot-read-canton-transactions)).
-- **Released versions.** It needs a Gateway release with the driver and a public release of this SDK, neither of
-  which is planned yet (see Status).
+- **Released versions.** It needs a Gateway release that includes the driver (see Status).
 
 ## CIP-0103 composition
 

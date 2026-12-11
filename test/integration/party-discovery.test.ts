@@ -174,11 +174,11 @@ async function allocateDirectly(backend: Backend, key: TestKey) {
 describe("suggestCantonPrivyPartyHint", () => {
   it("is short and readable, from the app's base name or wallet", () => {
     expect(suggestCantonPrivyPartyHint()).toBe("wallet");
-    expect(suggestCantonPrivyPartyHint({ base: "Nick O'Brien" })).toBe(
-      "nick-o-brien",
+    expect(suggestCantonPrivyPartyHint({ base: "Dana O'Brien" })).toBe(
+      "dana-o-brien",
     );
-    expect(suggestCantonPrivyPartyHint({ base: "nick.s+test" })).toBe(
-      "nick-s-test",
+    expect(suggestCantonPrivyPartyHint({ base: "dana.s+test" })).toBe(
+      "dana-s-test",
     );
     expect(suggestCantonPrivyPartyHint({ base: "José" })).toBe("jose");
     expect(suggestCantonPrivyPartyHint({ base: "  ***  " })).toBe("wallet");
@@ -191,17 +191,17 @@ describe("suggestCantonPrivyPartyHint", () => {
     expect(suggestCantonPrivyPartyHint({ taken: ["wallet"] })).toBe("wallet-2");
     expect(
       suggestCantonPrivyPartyHint({
-        base: "nick",
-        taken: ["nick", "nick-2", "wallet"],
+        base: "dana",
+        taken: ["dana", "dana-2", "wallet"],
       }),
-    ).toBe("nick-3");
+    ).toBe("dana-3");
   });
 
   it("gives a hint deriveCantonPrivyPartyId accepts", async () => {
     const key = await createEd25519Key();
-    const hint = suggestCantonPrivyPartyHint({ base: "Nick" });
+    const hint = suggestCantonPrivyPartyHint({ base: "Dana" });
     expect(deriveCantonPrivyPartyId(key.publicKeyDer, hint)).toBe(
-      `nick::${key.fingerprint}`,
+      `dana::${key.fingerprint}`,
     );
   });
 });
@@ -450,7 +450,7 @@ describe("backend listParties", () => {
   it("skips a failed exact lookup when the list is complete, instead of failing the listing", async () => {
     const key = await createEd25519Key();
     const partyLedger = createTestPartyLedger({
-      existing: [`nick::${key.fingerprint}`],
+      existing: [`dana::${key.fingerprint}`],
     });
     partyLedger.findPartyMock.mockRejectedValue(new Error("lookup down"));
     const backend = await backendWith(partyLedger);
@@ -463,7 +463,7 @@ describe("backend listParties", () => {
       ).body,
     ).toMatchObject({
       result: {
-        parties: [{ partyId: `nick::${key.fingerprint}` }],
+        parties: [{ partyId: `dana::${key.fingerprint}` }],
         complete: true,
       },
     });
@@ -789,19 +789,19 @@ describe("listCantonPrivyParties and the default onboarding", () => {
   it("returns the found parties and a suggestion unique among them", async () => {
     const key = await createEd25519Key();
     const partyLedger = createTestPartyLedger({
-      existing: [`nick::${key.fingerprint}`, `wallet::${key.fingerprint}`],
+      existing: [`dana::${key.fingerprint}`, `wallet::${key.fingerprint}`],
     });
     const backend = clientFor(await backendWith(partyLedger));
     const found = await listCantonPrivyParties({
       wallet: walletOf(key),
       transport: backend,
-      hintBase: "Nick",
+      hintBase: "Dana",
     });
     expect(found).toEqual({
       parties: [
         {
-          partyId: `nick::${key.fingerprint}`,
-          partyHint: "nick",
+          partyId: `dana::${key.fingerprint}`,
+          partyHint: "dana",
           hostedHere: true,
         },
         {
@@ -811,7 +811,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         },
       ],
       complete: true,
-      suggestedHint: "nick-2",
+      suggestedHint: "dana-2",
     });
     await expect(
       listCantonPrivyParties({ wallet: walletOf(key), transport: backend }),
@@ -1169,17 +1169,17 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     });
 
     const unhosted = createTestPartyLedger({
-      notHosted: [`nick::${key.fingerprint}`],
+      notHosted: [`dana::${key.fingerprint}`],
     });
     await expect(
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
         transport: clientFor(await backendWith(unhosted)),
-        hintBase: "Nick",
+        hintBase: "Dana",
       }),
     ).resolves.toMatchObject({
-      partyId: `nick-2::${key.fingerprint}`,
+      partyId: `dana-2::${key.fingerprint}`,
       outcome: "created",
     });
   });

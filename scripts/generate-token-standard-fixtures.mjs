@@ -6,7 +6,7 @@
  *   npm run fixtures:token-standard -- --check # fail when the committed fixtures differ from a fresh run
  *
  * The builders are installed at exact pins into a fresh directory under `os.tmpdir()` and run there: neither package
- * becomes a dependency of this SDK (owner goal: node-sdk is no dependency of any kind for these tests). Nothing reaches
+ * becomes a dependency of this SDK (node-sdk must not become a dependency of any kind for these tests). Nothing reaches
  * a ledger or a registry: the registry client each builder calls is stubbed with canned answers, the ledger provider
  * throws if anything touches it, and the clock is pinned. Every party id, contract id, blob and amount is fake.
  *

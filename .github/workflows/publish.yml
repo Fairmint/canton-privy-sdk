@@ -18,7 +18,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # Every push to main publishes the package (publishConfig.access "restricted"): package.json's version
+    # Every push to main publishes the package (access from package.json's publishConfig): package.json's version
     # when it is new, else the next patch (scripts/prepare-release.mjs).
     if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]'))
     permissions:

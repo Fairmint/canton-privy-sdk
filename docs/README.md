@@ -32,7 +32,7 @@ These pages are the package's public documentation. They replace the old project
 | [Errors](errors.md)                 | Every error code with its outcome, category, wire code and retry rule.               |
 | [Replay stores](replay-stores.md)   | Claim-once storage for several server instances, and its contract test.              |
 | [DevNet funding](devnet-funding.md) | How to get Canton Coin on DevNet for a test party.                                   |
-| [Vectors](vectors/)                 | JSON test vectors generated from the test suite.                                     |
+| [Vectors](vectors/)                 | JSON test vectors generated from the test suite. See its README for licensing.       |
 
 ## Project
 

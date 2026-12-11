@@ -1330,7 +1330,7 @@ over HTTP, and the backend refuses every operation prepared under signers that h
 
 Canton's formats and cryptography now come from `@fairmint/canton-protocol` 0.1.0, a new runtime dependency, instead of
 this package's own copy of node-sdk's external-party code (`src/internal/external-parties.ts`, deleted with the
-differential test that kept it identical to node-sdk's). Fairmint's naming policy for new hints (40 characters,
+differential test that kept it identical to node-sdk's). The naming policy for new hints (40 characters,
 URL-safe, the suggestion), which canton-protocol leaves out because it is not Canton's, stays in this package.
 
 ### Breaking
