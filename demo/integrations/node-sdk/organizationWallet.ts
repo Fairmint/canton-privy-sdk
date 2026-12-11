@@ -129,6 +129,8 @@ export function tokenActionRequest(
       };
     case "removeTransferPreapproval":
       return { type: "preapproval.remove", contractId: action.preapprovalCid };
+    case "releaseExpiredLock":
+      return { type: "lock.release", contractId: action.lockedHoldingCid };
   }
 }
 
