@@ -238,10 +238,10 @@ and `execute` checks again, under the option in force then, before the replay cl
   backend's clock says. It does not show what a given network runs: on a network with a shorter tolerance, keep
   lifetimes under it. The SDK reports both refusals as `-32002` (outcome unknown), as the participant does not mark
   them definite.
-- **Under V2 the ledger does not bound the operation.** V2 signs no `maxRecordTime`, so the binding token alone
-  bounds it. V2 stays the default because V3 needs protocol version 35 (Canton 3.5) and Canton 3.4 runs 34. On
-  protocol version 35 or later, configure `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3"` (or `_V4` on 36 or
-  later) for a ledger-enforced expiry.
+- **The ledger enforces the expiry by default.** The server prepares under V3 unless configured otherwise, so every
+  transaction signs the operation's expiry as its `maxRecordTime` and the synchronizer refuses it after that.
+  `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"` is opt-in, for a synchronizer older than protocol version 35.
+  V2 signs no `maxRecordTime`, so the ledger does not bound the operation: the binding token alone does.
 - **External calls are shown, not interpreted.** Under V4 the prompt shows every external call as the transaction
   states it; the SDK does not know what an extension does. By default it does not limit which extensions a transaction
   may call: the server's `externalCalls` option refuses every call or allows listed extensions only (not functions). A
@@ -256,9 +256,9 @@ and `execute` checks again, under the option in force then, before the replay cl
   value shown losslessly (a value too large to show in full refuses the approval), and its own lines (the template,
   choice and contract, external calls, the submission, the party and the expiry) added after the app's.
 
-## Grant M1 negative tests
+## Negative tests
 
-The grant's milestone 1 negative tests. The names are stable: renaming one changes this table. Run one with
+The signing boundary's negative tests. The names are stable: renaming one changes this table. Run one with
 `npx vitest run <file> -t "<name>"`.
 
 | Case                                       | File                                     | Test                                                                                                 |

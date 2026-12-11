@@ -275,14 +275,14 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    */
   readonly ttlMs?: number;
   /**
-   * The hashing scheme every transaction is prepared and signed under. Defaults to `HASHING_SCHEME_VERSION_V2`, the
-   * one scheme every supported participant accepts: V3 needs protocol version 35 (Canton 3.5), and Canton 3.4 runs
-   * protocol version 34. Under V2 the ledger does not bound the operation; the binding token alone does. Under
-   * `HASHING_SCHEME_VERSION_V3` or `HASHING_SCHEME_VERSION_V4` the server also sends the operation's expiry as
-   * `maxRecordTime` and requires the transaction to carry it, so the synchronizer refuses it after its expiry. Choose
-   * V3 when your synchronizer runs protocol version 35 or later. V4 (Canton 3.6, protocol version 36) also hashes the
-   * transaction's external calls: the backend reads them from the bytes it hashed and returns them with the operation
-   * (`externalCalls`), so the approval shows every one, and refuses one too large to show.
+   * The hashing scheme every transaction is prepared and signed under. Defaults to `HASHING_SCHEME_VERSION_V3`, which
+   * needs protocol version 35 (Canton 3.5) or later, as every current Canton Network synchronizer runs. Under V3 or
+   * `HASHING_SCHEME_VERSION_V4` the server sends the operation's expiry as `maxRecordTime` and requires the transaction
+   * to carry it, so the synchronizer refuses it after its expiry. `HASHING_SCHEME_VERSION_V2` is for a synchronizer on
+   * an older protocol version: under V2 the ledger does not bound the operation, the binding token alone does. V4
+   * (Canton 3.6, protocol version 36) also hashes the transaction's external calls: the backend reads them from the
+   * bytes it hashed and returns them with the operation (`externalCalls`), so the approval shows every one, and refuses
+   * one too large to show.
    */
   readonly hashingSchemeVersion?: CantonHashingScheme;
   /**

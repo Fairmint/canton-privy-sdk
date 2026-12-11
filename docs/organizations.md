@@ -509,7 +509,7 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
 
 The ticket check needs WebCrypto's `crypto.subtle.digest` (a secure context) for a transaction ticket. It loads
 canton-protocol's `/transaction` entry and the protobuf messages, about 46 kB gzipped on `/browser`
-([differences from the grant](differences-from-grant.md) has every entry's figure).
+([supported versions](supported-versions.md#bundle-size) has every entry's figure).
 
 `policy.organization.actor` receives `approver` on `approve`, for every kind of proposal:
 

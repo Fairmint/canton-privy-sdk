@@ -37,7 +37,7 @@ There are no deprecated aliases. When a name changes in a major version, the old
 
 ## Privy changes
 
-Privy ships often, and some changes break signing. The rule, from the grant:
+Privy ships often, and some changes break signing. The rule:
 
 > Breaking Privy signing changes are handled in a minor or patch on the 1.x line, or documented as a 2.0 with a
 > migration note, not as a silent break.

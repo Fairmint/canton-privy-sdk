@@ -10,7 +10,7 @@ On MainNet none of this applies: there is no tap, and CC comes from a real trans
 ### 1. The DevNet tap, signed by the user (what the reference uses)
 
 Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet_Tap`, which creates CC for a receiver.
-`examples/devnet-reference` uses it as the grant's "receive CC" step:
+`examples/devnet-reference` uses it as its "receive CC" step:
 
 1. The backend builds the command with DA's wallet-sdk: `sdk.amulet.tap(partyId, amount)` returns
    `[command, disclosedContracts]`. It reads `AmuletRules` and the open mining round from Scan (`SCAN_API_URL`). It

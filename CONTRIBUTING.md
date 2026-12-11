@@ -5,7 +5,7 @@ problems privately, as [`SECURITY.md`](SECURITY.md) describes.
 
 ## Setup
 
-You need Node 22.12 or newer and npm 11. CI uses Node 22.14 and npm 11.12.1.
+You need Node 22.12 or newer and npm 11 or later. CI uses Node 22.14 and npm 11.21.3.
 
 ```bash
 npm install --global npm@11   # Node 22 ships npm 10
@@ -13,10 +13,8 @@ npm install --package-lock=false
 npm run build
 ```
 
-npm 10 cannot install this package's dev dependencies: its peer-dependency resolver crashes with
-`Cannot read properties of null (reading 'edgesOut')`. This is an npm bug, not a version conflict, and npm 11 resolves
-the same tree. Do not work around it with `--legacy-peer-deps`: that leaves out the Privy SDKs' own peer dependencies
-(about 440 packages, React Native and Expo among them), so your tree would not be the one CI tests.
+`package.json` refuses npm 10 (`devEngines`): its peer-dependency resolver crashes on this tree. Do not use
+`--legacy-peer-deps`: it leaves out the Privy SDKs' own peer dependencies, so your tree would not be the one CI tests.
 
 There is no lockfile, on purpose. Do not commit `package-lock.json` (it is in `.gitignore`) and always pass
 `--package-lock=false`. Every dependency is pinned to an exact version in `package.json` instead

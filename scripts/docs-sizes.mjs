@@ -2,7 +2,7 @@
 /**
  * Prints the minified and gzip size of each built entry with every runtime dependency bundled and peers left out, and
  * the size of the same entry without the prepared-transaction stack (DA's core-tx-hashing and core-ledger-proto, and
- * canton-protocol's `/transaction`). docs/differences-from-grant.md, item (e), quotes these numbers.
+ * canton-protocol's `/transaction`). docs/supported-versions.md, Bundle size, quotes these numbers.
  *
  * Run `npm run docs:sizes` (it builds first). It bundles with rolldown, which vitest installs through vite; it is not
  * a dependency of its own, so the script fails with a clear message when it is missing.

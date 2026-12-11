@@ -400,8 +400,8 @@ All docs live in [docs/](docs/README.md), in this repository: the [integration g
 and a conformance runner, enough to write the backend in another language), [ledger clients](docs/ledger-clients.md),
 [Privy setup](docs/privy-setup.md) (dashboard, authorization key, policies, quorums, webhooks, delegated wallets),
 [organizations](docs/organizations.md), [recovery](docs/recovery.md) (lost logins, departed signers, key export),
-[errors](docs/errors.md), [supported versions](docs/supported-versions.md), [versioning](docs/versioning.md), the
-[MainNet checklist](docs/mainnet-checklist.md) and [differences from the grant](docs/differences-from-grant.md).
+[errors](docs/errors.md), [supported versions](docs/supported-versions.md) (with each entry's bundle size),
+[versioning](docs/versioning.md) and the [MainNet checklist](docs/mainnet-checklist.md).
 
 - [examples/react-user-wallet](examples/react-user-wallet): a React page with `@privy-io/react-auth` and `/react`.
 - [examples/organization-approvals](examples/organization-approvals): a member page and its backend.

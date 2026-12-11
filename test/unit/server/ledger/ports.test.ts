@@ -579,8 +579,14 @@ describe("built-in ledger port", () => {
     });
     const ledger = createBuiltInLedgerPort({ ledgerApi, userId: "app-user" });
     // Two instances, each with its own in-memory replay store: only the ledger can refuse the second execute.
-    const first = await createTestBackend({ ledger: ledger as never });
-    const second = await createTestBackend({ ledger: ledger as never });
+    const first = await createTestBackend({
+      ledger: ledger as never,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    const second = await createTestBackend({
+      ledger: ledger as never,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
     const prepared = await first.backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-1",
@@ -642,7 +648,10 @@ describe("built-in ledger port", () => {
       hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     }));
     const ledger = createBuiltInLedgerPort({ ledgerApi, userId: "app-user" });
-    const { backend } = await createTestBackend({ ledger: ledger as never });
+    const { backend } = await createTestBackend({
+      ledger: ledger as never,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
     await expect(
       backend.handle(
         envelope("prepare", key, {
@@ -935,7 +944,10 @@ describe("built-in ledger port: the outcome of a deduplicated execute", () => {
       },
     };
     const run = async (ledger: unknown) => {
-      const { backend } = await createTestBackend({ ledger: ledger as never });
+      const { backend } = await createTestBackend({
+        ledger: ledger as never,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      });
       const prepared = await backend.handle(
         envelope("prepare", key, {
           commandId: "cmd-1",

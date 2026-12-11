@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Changed: hashing scheme V3 is the server's default
+
+- **The server prepares and signs under `HASHING_SCHEME_VERSION_V3` by default** (was V2). Every prepare now sends
+  the operation's expiry as `maxRecordTime`, the transaction must carry it, and the signature covers it, so the
+  synchronizer refuses the transaction after the operation expires. V3 needs protocol version 35 (Canton 3.5) or later.
+  Canton MainNet runs protocol version 36 and DevNet runs 37, so every current Canton Network synchronizer supports it.
+  The supported participant floor is now Canton 3.5 (`docs/supported-versions.md`). V2 is still accepted.
+  **Upgrading:** an app on a synchronizer older than protocol version 35 passes
+  `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"`. Operations prepared under V2 before the upgrade fail closed at
+  `execute` (their scheme differs from the backend's); prepare them again. A custom `CantonLedgerPort` forwards
+  `maxRecordTime` to the participant's prepare. The standalone signers' `submit` (DA's wallet SDK names no scheme)
+  still expects V2 by default.
+
 ### Changed: a member's browser checks the whole approval request
 
 - **`signCantonPrivyOrganizationApproval` compares the whole relayed request** with the intent's request as the member
@@ -13,6 +26,11 @@
   field is now refused too. **Upgrading:** pass the `request_details` you already read from Privy for
   `verifyCantonPrivyOrganizationTicket`, and your app ID. The organization-approvals example shows both.
 
+### Changed: development needs npm 11 or later
+
+- **Working on the SDK needs npm 11 or later**: `devEngines` refuses npm 10 with `EBADDEVENGINES` instead of its
+  resolver crash, and CI pins npm 11.21.3. Consumers are unaffected: `devEngines` applies only to the SDK's own checkout.
+
 ### Documented: choices the app makes
 
 - **Organization wallets on the user route.** README and `docs/mainnet-checklist.md`: with `verifyPrivyRequest`'s
@@ -20,9 +38,6 @@
   for the organization's party through the user route. The default is unchanged; the app chooses.
 - **Token packages.** `docs/mainnet-checklist.md`: transfer and allocation commands run the token factory contract's own
   code, so vet on your participant only the token packages you trust.
-- **Why V2 stays the default hashing scheme.** V3 needs protocol version 35 (Canton 3.5), and the SDK supports Canton
-  3.4 participants, which run protocol version 34. The `hashingSchemeVersion` TSDoc, `docs/supported-versions.md` and
-  `docs/signing-boundary.md` say so, and recommend V3 on protocol version 35 or later for a ledger-enforced expiry.
 
 ### Documented: checked live on Privy, 10 December 2026
 
@@ -186,7 +201,7 @@
 - **Size:** about 11 kB gzip more on every entry but the root (`@noble/curves`' Ed25519 verify, inside
   canton-protocol): `/browser` 121.9 to 132.4 kB, `/server` 167.4 to 178.6 kB, `/privy-node` 114.5 to 125.4 kB,
   `/react` 64.8 to 76.1 kB, `/expo` 65.5 to 76.4 kB (`/expo` left `@noble/curves` out before, as a peer); the root is
-  unchanged at 42.7 kB. See `docs/differences-from-grant.md` (e).
+  unchanged at 42.7 kB. See `docs/supported-versions.md`, Bundle size.
 
 ### Changed: no real Canton network in the repository
 
@@ -995,8 +1010,8 @@ Developer experience, docs and release:
 - **Peers**: new optional `react`, `@privy-io/expo` and `@noble/curves`. `@privy-io/react-auth` stays >=3.51.4 <4 and
   `@privy-io/node` stays >=0.42.0 <0.43.0.
 - **Docs**: a shorter README with typechecked blocks, a public `docs/` index that replaces the wiki, the wire spec,
-  error table and vectors, and the integration guide, supported versions, MainNet checklist, versioning,
-  differences from the grant and DevNet evidence.
+  error table and vectors, and the integration guide, supported versions, MainNet checklist, versioning and DevNet
+  evidence.
 - **Tooling**: a conformance runner with a Python reference server, the examples typecheck, the docs typecheck,
   attw, publint, typedoc, a generated version constant, a gated publish workflow and a weekly Privy compatibility job.
 - **Demo**: relabelled "Playground (simulation)", with two token-wallet paths to compare: canton-node-sdk and DA's
@@ -1038,7 +1053,7 @@ Details:
   implement the server side. `docs/errors.md` lists every error code and wire code. `docs/vectors/` holds vectors
   generated from the built package (`npm run docs:vectors`; `docs:vectors:check` fails on drift).
 - **Public docs** in `docs/` replace the project wiki: an index (`docs/README.md`), the integration guide, supported
-  versions, the MainNet checklist, versioning and support, the differences from the grant, and DevNet evidence.
+  versions, the MainNet checklist, versioning and support, and DevNet evidence.
   `npm run docs:sizes` prints each entry's gzip size.
 - **Conformance runner**: `npm run conformance -- <url>` checks a server against the spec (31 checks).
   `npm run conformance:ts` runs it against this package's server; `examples/conformance-python/` is a standard-library

@@ -40,7 +40,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false

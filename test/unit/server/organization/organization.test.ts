@@ -51,6 +51,7 @@ import {
   backendFor,
   decide,
   NETWORK_ID,
+  type TestHashingScheme,
 } from "../../../support/index.js";
 import { createCantonPrivyOperationIssuer } from "../../../../src/internal/issuer.js";
 import {
@@ -1923,7 +1924,11 @@ describe("approval over time (Privy intents)", () => {
   });
 
   it("caps an organization operation's lifetime at executeBefore right before issuance, with or without ttlMs", async () => {
-    const env = await setup({ commands: decide(() => true) });
+    // Under V2, so the backend's own cap is what refuses a slow preparation (under V3 the signed maxRecordTime does).
+    const env = await setup({
+      commands: decide(() => true),
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
     const account = {
       partyId: env.partyId,
       publicKeyDer: env.key.publicKeyDer,
@@ -2025,34 +2030,53 @@ describe("approval over time (Privy intents)", () => {
   });
 
   it("refuses an operation whose preparation used up its whole lifetime, with no executeBefore, as not submitted", async () => {
-    const env = await setup({ commands: decide(() => true) });
-    const original = env.ledger.prepareSubmission.getMockImplementation()!;
-    env.ledger.prepareSubmission.mockImplementationOnce(async (input) => {
-      env.advance(2 * HOUR);
-      return original(input);
-    });
-    const response = await env.backend.handle(
-      {
-        protocol: "canton-privy-rpc",
-        version: 1,
-        op: "prepare",
-        account: {
-          partyId: env.partyId,
-          publicKeyDer: env.key.publicKeyDer,
+    const slowPrepare = async (
+      hashingSchemeVersion: TestHashingScheme | undefined,
+    ) => {
+      const env = await setup({
+        commands: decide(() => true),
+        ...(hashingSchemeVersion !== undefined ? { hashingSchemeVersion } : {}),
+      });
+      const original = env.ledger.prepareSubmission.getMockImplementation()!;
+      env.ledger.prepareSubmission.mockImplementationOnce(async (input) => {
+        env.advance(2 * HOUR);
+        return original(input);
+      });
+      return env.backend.handle(
+        {
+          protocol: "canton-privy-rpc",
+          version: 1,
+          op: "prepare",
+          account: {
+            partyId: env.partyId,
+            publicKeyDer: env.key.publicKeyDer,
+          },
+          params: {
+            commandId: "slow-mint",
+            commands: [mintOfferCommand()],
+            organization: { ttlMs: 2 * HOUR },
+          },
         },
-        params: {
-          commandId: "slow-mint",
-          commands: [mintOfferCommand()],
-          organization: { ttlMs: 2 * HOUR },
+        { userId: ALICE },
+      );
+    };
+    // Under V2 the backend's own check refuses it.
+    expect((await slowPrepare("HASHING_SCHEME_VERSION_V2")).body).toMatchObject(
+      {
+        error: {
+          code: -32603,
+          message:
+            "Preparing the transaction used up its lifetime; nothing was signed.",
+          data: { submitted: false },
         },
       },
-      { userId: ALICE },
     );
-    expect(response.body).toMatchObject({
+    // Under V3 (the default) the transaction's signed maxRecordTime has passed, which refuses it first.
+    expect((await slowPrepare(undefined)).body).toMatchObject({
       error: {
         code: -32603,
         message:
-          "Preparing the transaction used up its lifetime; nothing was signed.",
+          "The prepared transaction's maxRecordTime leaves no time to sign; nothing was signed.",
         data: { submitted: false },
       },
     });

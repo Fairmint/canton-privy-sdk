@@ -31,7 +31,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

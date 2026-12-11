@@ -28,7 +28,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Use the latest Privy and hashing releases
         run: node scripts/compat-latest.mjs
@@ -65,7 +65,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Use React 18
         run: npm pkg set devDependencies.react=^18 devDependencies.react-dom=^18 devDependencies.@types/react=^18

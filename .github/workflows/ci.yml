@@ -29,7 +29,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -78,7 +78,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -126,7 +126,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -152,7 +152,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -179,7 +179,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -206,7 +206,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -239,7 +239,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -263,7 +263,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -286,7 +286,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -330,7 +330,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: |
@@ -407,7 +407,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: |
@@ -488,7 +488,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -527,7 +527,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -569,7 +569,7 @@ jobs:
           node-version: "24"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -625,7 +625,7 @@ jobs:
           node-version: "24"
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: |
@@ -643,8 +643,8 @@ jobs:
           PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
           PRIVY_TEST_EMAIL: ${{ secrets.PRIVY_TEST_EMAIL }}
           PRIVY_TEST_OTP: ${{ secrets.PRIVY_TEST_OTP }}
-          # Optional: overrides the outsider account in test/live/config.json (the dev app's Playground test account),
-          # whose read of the intent must be refused.
+          # Optional: the dev app's test account outside the quorum, whose read of the intent must be refused.
+          # The outsider check is skipped when these are unset.
           PRIVY_TEST_OUTSIDER_EMAIL: ${{ secrets.PRIVY_TEST_OUTSIDER_EMAIL }}
           PRIVY_TEST_OUTSIDER_OTP: ${{ secrets.PRIVY_TEST_OUTSIDER_OTP }}
         run: |
