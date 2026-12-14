@@ -181,7 +181,9 @@ app with only a test account's email and OTP (`PRIVY_TEST_EMAIL`, `PRIVY_TEST_OT
 and no app secret. The app's id is public and comes from `test/live/config.json`; `PRIVY_APP_ID` overrides it. It logs in over Privy's REST API as Privy's browser SDK does, takes the session authorization
 key Privy's embedded-wallet iframe holds, and backs the SDK's callbacks with live calls. It never creates a user or a
 wallet: it logs in with Privy's `no-signup` mode and stops if Privy still reports a new user, and the account must
-already have a linked `canton` wallet. Each run opens one Privy session and one session authorization key, and logs
+already have a linked `canton` wallet. When the live-checks test member has no personal one, the manual workflow
+**Pregenerate test Canton wallet** creates that embedded wallet (idempotent; organization wallets linked to the member
+are not it, and it does not create a user). See [CONTRIBUTING.md](../CONTRIBUTING.md#live-checks). Each run opens one Privy session and one session authorization key, and logs
 the session out at the end. It prints no token, key, OTP or signature. Privy rate-limits: space runs out. Exit codes:
 0 all passed, 1 a failure, 2 missing env (the test email or OTP), 3 a 429 from any Privy call (login, wallet authenticate or `raw_sign`).
 

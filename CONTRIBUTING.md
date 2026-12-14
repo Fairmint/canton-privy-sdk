@@ -77,6 +77,7 @@ app that uses the SDK.
 | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- |
 | Server wallets: raw sign, key-quorum intents, DENY export, delegated override, archive, webhooks                                         | `npx vitest run test/live`                   | `live-privy` (`ci.yml`): every push to `main`, weekly, manual runs                |
 | User wallets, by a test account's email OTP: browser signer, provider, token checks, approvals, access-token subject                     | `npm run live:privy-user`                    | `live-privy-user` (`ci.yml`): manual runs only (Privy's login limits)             |
+| Test member's Canton wallet when that user has none (idempotent; does not create a user)                                                 | `npm run live:pregenerate-wallet`            | `pregenerate` (`pregenerate-test-canton-wallet.yml`): manual runs only            |
 | A member's browser (Chromium, Privy's React SDK): reads its intent from Privy with its own token, signs with `useAuthorizationSignature` | `npm run live:privy-browser`                 | `live-privy-browser` (`ci.yml`): manual runs only, after `live-privy-user`        |
 | Owner checks: live facts 3 to 7 as regressions, and open questions (delegated owner, DENY export, override policy, reject body…)         | `node scripts/live-privy-checks.ts`          | `live-privy-owner` (`ci.yml`): manual runs only                                   |
 | Record-time tolerance on LocalNet: an organization's late approval, inside and outside the tolerance and past a V3/V4 `maxRecordTime`    | `npm --prefix demo run localnet:record-time` | `localnet-record-time` (`ci.yml`): manual runs, pull requests labelled `localnet` |
@@ -102,13 +103,24 @@ It shows at minute scale what the SDK's 24-hour lifetime cap assumes of a networ
 hours); it says nothing about the tolerance a given network runs.
 
 Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
-`scripts/live-privy-browser-checks.mjs`, `demo/scripts/localnet-record-time.ts`) lists what it reads. The public,
+`scripts/live-privy-browser-checks.mjs`, `scripts/pregenerate-test-canton-wallet.mjs`,
+`demo/scripts/localnet-record-time.ts`) lists what it reads. The public,
 non-secret configuration is in code: [`test/live/config.json`](test/live/config.json) (the Privy app id, `null` meaning
 not configured) and, for the playground's app id, `demo/privy.config.json`.
 `PRIVY_APP_ID` overrides the file, so a local run can point at another dev app. The outsider account `live-privy-browser` uses to check that a user outside a quorum is refused comes
 from the secrets `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` only (both together); without them that check
 is skipped. Never put a secret, or any login email or OTP, in the file. Without its secrets
 `test/live` skips; a script exits 2 on a missing secret or a required setting that is still `null`.
+
+`npm run live:pregenerate-wallet` (`scripts/pregenerate-test-canton-wallet.mjs`) gives the live-checks test member a
+`canton` embedded wallet when that account has none. `live-privy-user` requires the wallet and never creates it. The
+manual workflow **Pregenerate test Canton wallet** (Actions, that workflow, "Run workflow") runs the script in the
+`live-checks` environment and never on a push or a pull request. Leave both inputs empty to resolve `PRIVY_TEST_EMAIL`
+through Privy's server API. Set `email` to use another address, or `user_id` to skip the email lookup (the email is
+then ignored). It needs `PRIVY_APP_SECRET` and does not read the OTP. It does not create a user: an unknown email
+fails. An existing personal `canton` wallet is returned, not replaced. Organization `canton` wallets linked to that
+member are ignored. Run it once for that member, then run CI. It prints the app id, the user id, the wallet id and the
+Canton address (the party fingerprint) only.
 
 `scripts/live-privy-checks.ts` (Node 24, after `npm run build`) runs every check but the two `window-*` ones when no
 check is named, as `live-privy-owner` does; the `window-*` pair needs a day between its two runs and stays a local run.

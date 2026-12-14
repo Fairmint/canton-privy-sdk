@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### CI: the test member's Canton wallet
+
+- Manual workflow **Pregenerate test Canton wallet** (`.github/workflows/pregenerate-test-canton-wallet.yml`,
+  `npm run live:pregenerate-wallet`) gives the `live-checks` test member their own Privy `canton` embedded wallet, so
+  `live-privy-user` can log that account in. It never runs on a push or a pull request. It resolves `PRIVY_TEST_EMAIL`
+  (or an optional `email` / `user_id` input), does not create a user, and returns an existing personal `canton` wallet
+  instead of making a second. Organization `canton` wallets linked to the member are ignored (`CONTRIBUTING.md`).
+
 ### Changed: hashing scheme V3 is the server's default
 
 - **The server prepares and signs under `HASHING_SCHEME_VERSION_V3` by default** (was V2). Every prepare now sends
