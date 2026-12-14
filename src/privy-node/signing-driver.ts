@@ -168,8 +168,6 @@ const KEY_NAME = /^[A-Za-z0-9 _.:-]{1,64}$/u;
 const WALLET_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 /** The most signed transactions the driver remembers for `getTransaction`. */
 const MAX_REMEMBERED = 1000;
-/** The most transactions one `getTransactions` returns. */
-const MAX_LISTED_TRANSACTIONS = 100;
 /** How long `subscribeTransactions` waits for a transaction to leave `pending`, and how often it looks. */
 const SUBSCRIBE_TIMEOUT_MS = 30_000;
 const SUBSCRIBE_POLL_MS = 1_000;
@@ -429,6 +427,36 @@ export function privySigningDriverMethods(
     remembered.set(transaction.txId, transaction);
   }
 
+  /**
+   * Every raw-sign intent of one of this user's keys, newest first: every page of Privy's listing, never a partial
+   * one. A cursor Privy already returned is refused (`PRIVY_INVALID_RESPONSE`) rather than followed in a loop.
+   */
+  async function rawSignIntentIds(walletId: string): Promise<string[]> {
+    const page = privy.listIntentPage;
+    if (typeof page !== "function") return [];
+    const ids: string[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    for (;;) {
+      const { intents, next } = await page.call(privy, {
+        resourceId: walletId,
+        intentType: "RAW_SIGN",
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      for (const intent of intents) ids.push(intent.intentId);
+      if (next === undefined) return ids;
+      if (cursors.has(next)) {
+        throw new CantonPrivyError(
+          "PRIVY_INVALID_RESPONSE",
+          "raw-sign",
+          "Privy's intent listing repeated a page cursor.",
+        );
+      }
+      cursors.add(next);
+      cursor = next;
+    }
+  }
+
   /** A transaction's state: one this driver signed, else Privy's intent of one of this user's quorum keys. */
   async function transaction(txId: unknown): Promise<PrivyDriverTransaction> {
     if (typeof txId !== "string" || !txId || txId.length > 256) {
@@ -634,7 +662,7 @@ export function privySigningDriverMethods(
         if (!Array.isArray(txIds) || !Array.isArray(publicKeys)) {
           throw invalid("txIds and publicKeys must be lists.");
         }
-        for (const txId of txIds.slice(0, MAX_LISTED_TRANSACTIONS)) {
+        for (const txId of txIds) {
           found.set(String(txId), await transaction(txId));
         }
         if (publicKeys.length > 0) {
@@ -648,22 +676,16 @@ export function privySigningDriverMethods(
               found.set(known.txId, known);
             }
           }
-          const page = privy.listIntentPage;
           for (const key of await listKeys()) {
-            if (!raws.has(key.raw) || typeof page !== "function") continue;
-            const { intents } = await page.call(privy, {
-              resourceId: key.walletId,
-              intentType: "RAW_SIGN",
-            });
-            for (const intent of intents) {
-              if (found.size >= MAX_LISTED_TRANSACTIONS) break;
-              found.set(intent.intentId, await transaction(intent.intentId));
+            if (!raws.has(key.raw)) continue;
+            for (const intentId of await rawSignIntentIds(key.walletId)) {
+              if (!found.has(intentId)) {
+                found.set(intentId, await transaction(intentId));
+              }
             }
           }
         }
-        return {
-          transactions: [...found.values()].slice(0, MAX_LISTED_TRANSACTIONS),
-        };
+        return { transactions: [...found.values()] };
       }),
     getKeys: () =>
       settle(async () => ({
@@ -719,10 +741,7 @@ export function privySigningDriverMethods(
       const deadline = now() + SUBSCRIBE_TIMEOUT_MS;
       for (;;) {
         let latest: PrivyDriverTransaction | undefined;
-        for (const txId of (txIds as unknown[]).slice(
-          0,
-          MAX_LISTED_TRANSACTIONS,
-        )) {
+        for (const txId of txIds as unknown[]) {
           let state: PrivyDriverTransaction;
           try {
             state = await transaction(txId);
