@@ -1,9 +1,9 @@
 name: Pregenerate test Canton wallet
 
-# One-off setup for the live-checks test member. `live-privy-user` logs that user in and requires a linked Privy
-# `canton` wallet; it never creates one. This workflow resolves the user and calls `pregenerateCantonPrivyUserWallet`
-# (idempotent: an existing canton wallet is returned). Manual only. It is not part of ci.yml, so "Run workflow" on CI
-# does not create a wallet and does not race that login.
+# One-off setup for the live-checks test member. `live-privy-user` logs that user in and requires that member's own
+# linked Privy `canton` wallet; it never creates one. This workflow resolves the user and ensures that embedded wallet
+# (organization wallets linked to the member are ignored). Manual only. It is not part of ci.yml, so "Run workflow"
+# on CI does not create a wallet and does not race that login.
 
 on:
   workflow_dispatch:
@@ -48,10 +48,26 @@ jobs:
       - name: Install dependencies
         run: npm install --package-lock=false
 
+      # A workflow input is not a secret, and a later step's environment would otherwise show it. Register the
+      # override before that step. Read it from the event file so this step's own environment does not carry it.
+      # An empty input leaves the live-checks secret, which GitHub already masks.
+      - name: Mask an email override
+        run: |
+          email=$(jq -r '.inputs.email // empty' "$GITHUB_EVENT_PATH")
+          if [ -n "$email" ]; then
+            case "$email" in
+              *$'\n'* | *$'\r'*)
+                echo "::error::The email input must be a single line."
+                exit 1
+                ;;
+            esac
+            printf '%s\n' "::add-mask::${email}"
+          fi
+
       - name: Pregenerate the test member's Canton wallet
         env:
           PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
-          # An email input overrides the secret. Empty keeps the secret. The value is never echoed.
+          # An email input overrides the secret. Empty keeps the secret. The mask step registered an override.
           PRIVY_TEST_EMAIL: ${{ inputs.email || secrets.PRIVY_TEST_EMAIL }}
           PRIVY_TEST_USER_ID: ${{ inputs.user_id }}
         run: |
