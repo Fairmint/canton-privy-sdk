@@ -1,0 +1,66 @@
+name: Pregenerate test Canton wallet
+
+# One-off setup for the live-checks test member. `live-privy-user` logs that user in and requires a linked Privy
+# `canton` wallet; it never creates one. This workflow resolves the user and calls `pregenerateCantonPrivyUserWallet`
+# (idempotent: an existing canton wallet is returned). Manual only. It is not part of ci.yml, so "Run workflow" on CI
+# does not create a wallet and does not race that login.
+
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        description: "Privy user email. Empty uses the live-checks PRIVY_TEST_EMAIL secret."
+        required: false
+        default: ""
+        type: string
+      user_id:
+        description: "Privy user id. When set, the email is not looked up."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pregenerate-test-canton-wallet
+  cancel-in-progress: false
+
+jobs:
+  pregenerate:
+    if: github.event_name == 'workflow_dispatch'
+    environment: live-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Pregenerate the test member's Canton wallet
+        env:
+          PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
+          # An email input overrides the secret. Empty keeps the secret. The value is never echoed.
+          PRIVY_TEST_EMAIL: ${{ inputs.email || secrets.PRIVY_TEST_EMAIL }}
+          PRIVY_TEST_USER_ID: ${{ inputs.user_id }}
+        run: |
+          if [ -z "$PRIVY_APP_SECRET" ]; then
+            echo "::error::Set the PRIVY_APP_SECRET secret in the live-checks environment."
+            exit 1
+          fi
+          if [ -z "$PRIVY_TEST_USER_ID" ] && [ -z "$PRIVY_TEST_EMAIL" ]; then
+            echo "::error::Set PRIVY_TEST_EMAIL in the live-checks environment, or pass the email or user_id input."
+            exit 1
+          fi
+          npm run live:pregenerate-wallet

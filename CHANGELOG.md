@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### CI: the test member's Canton wallet
+
+- Manual workflow **Pregenerate test Canton wallet** (`.github/workflows/pregenerate-test-canton-wallet.yml`,
+  `npm run live:pregenerate-wallet`) gives the `live-checks` test member a Privy `canton` embedded wallet via
+  `pregenerateCantonPrivyUserWallet`, so `live-privy-user` can log that account in. It never runs on a push or a pull
+  request. It resolves `PRIVY_TEST_EMAIL` (or an optional `email` / `user_id` input), does not create a user, and
+  returns an existing `canton` wallet instead of making a second (`CONTRIBUTING.md`).
+
 ### Documented: checked live on Privy, 10 December 2026
 
 - **The reject JSON body ran live**: `rejectIntent`'s empty JSON body is answered `rejected`; `@privy-io/node`'s

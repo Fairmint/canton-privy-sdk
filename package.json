@@ -70,6 +70,7 @@
     "docs:sizes": "npm run build && node scripts/docs-sizes.mjs",
     "examples:typecheck": "npm run build && npm --prefix examples/react-user-wallet install --package-lock=false --silent && tsc -p examples/react-user-wallet/tsconfig.json && tsc -p examples/organization-approvals/tsconfig.browser.json",
     "fixtures:token-standard": "node scripts/generate-token-standard-fixtures.mjs",
+    "live:pregenerate-wallet": "npm run build && node scripts/pregenerate-test-canton-wallet.mjs",
     "live:privy-browser": "npm run build && node scripts/live-privy-browser-checks.mjs",
     "live:privy-user": "npm run build && node scripts/live-privy-user-checks.mjs",
     "format": "prettier --check .",
