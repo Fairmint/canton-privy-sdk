@@ -63,13 +63,12 @@ The supported ranges are in [supported-versions.md](supported-versions.md).
 - The [changelog](../CHANGELOG.md) lists every user-visible change. Changes published in automatic patches stay under
   `Unreleased` until the release owner gives them a version heading.
 
-## Support window
+## Fixes and upgrades
 
-- Fairmint maintains the package for at least 12 months after the grant's adoption milestone (Milestone 3) is
-  accepted. That covers security fixes, Canton and Splice compatibility, Privy API changes, and integrator questions.
-- Fixes, security fixes included, land on the latest release only. See [SECURITY.md](../SECURITY.md).
-- Getting a fix may mean upgrading, across a major version when the latest release is one. We do not backport to
-  older minors or majors.
+- Fixes, security fixes included, go into the latest release only. Older versions get no fixes and no backports. To
+  get a fix, upgrade, across a major version when the latest release is one. See [SECURITY.md](../SECURITY.md).
+- Fairmint maintains the latest release for at least 12 months after the grant's adoption milestone (Milestone 3) is
+  accepted: security fixes, Canton and Splice compatibility, Privy API changes, and integrator questions.
 
 ## Contact
 

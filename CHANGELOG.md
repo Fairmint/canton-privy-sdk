@@ -47,6 +47,13 @@
 - **Token packages.** `docs/mainnet-checklist.md`: transfer and allocation commands run the token factory contract's own
   code, so vet on your participant only the token packages you trust.
 
+### Documented: latest-release-only fixes, MainNet traffic
+
+- `docs/versioning.md`: older versions get no fixes and no backports; to get a fix, upgrade to the latest release.
+  Fairmint's maintenance covers the latest release only.
+- `docs/mainnet-checklist.md`: confirmation responses cost no traffic (since Splice 0.5.11); Canton's optional per-party
+  traffic accounts can refuse a submission; the traffic values are read from Scan.
+
 ### Documented: checked live on Privy, 10 December 2026
 
 - **The reject JSON body ran live**: `rejectIntent`'s empty JSON body is answered `rejected`; `@privy-io/node`'s

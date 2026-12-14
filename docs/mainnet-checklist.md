@@ -50,17 +50,20 @@ Your participant prepares and executes every transaction your users sign.
   them.
 - **Traffic.** On the Global Synchronizer, traffic is the messages its sequencers must order and deliver. Your
   participant spends it for the parties it hosts: the confirmation request it sends when it `execute`s a user's
-  transaction, its confirmation responses as the participant hosting the external party with confirmation rights, and
-  topology transactions such as a party allocation. `prepare` is answered by your participant and reaches no
-  synchronizer; `execute` is what is sequenced. It also spends some traffic with no user activity (periodic ACS
-  commitments, DAR vetting, built-in workflows such as rewards collection), so budget a baseline above your users'
-  volume. Accounting is per participant: every party it hosts shares one balance.
+  transaction, and topology transactions such as a party allocation. Confirmation responses are free (since Splice
+  0.5.11). `prepare` is answered by your participant and reaches no synchronizer; `execute` is what is sequenced. It
+  also spends some traffic with no user activity (periodic ACS commitments, DAR vetting, built-in workflows such as
+  rewards collection), so budget a baseline above your users' volume. Accounting is per participant: every party it hosts shares one balance.
+- **Per-party limits (optional).** Canton can also charge each submission to an account for its single `actAs` party.
+  It is off by default. With enforcement on, `prepare` and `execute` are refused when that party's account is short,
+  and accounts are funded only through the participant's `TrafficService`, with no automatic top-up.
 - **Paying for it.** A free base rate (`burstAmount` per `burstWindow`) is spent first. Beyond it, the participant buys
   extra traffic by burning Canton Coin, priced in USD per MB (`extraTrafficPrice`) and converted at the open mining
   round's CC price, at least `minTopupAmount` per purchase. The validator app can buy it automatically: it tops up
   `target throughput × minimum top-up interval` bytes (at least `minTopupAmount`) when the extra traffic balance falls
   below that and the interval has passed.
-  The values are set by SV governance and read from Scan; check them there, not here.
+  The values are set by SV governance and kept on the `AmuletRules` contract; read them, and the CC price, from
+  Scan, not from here.
 - **Running out.** With no base-rate or extra traffic left, the sequencers refuse your participant's messages until the
   base rate recovers or a top-up lands. Near a reserved balance the validator app aborts only its own submissions, so
   monitor the balance and pause your app's writes before it runs out.
@@ -71,7 +74,7 @@ Your participant prepares and executes every transaction your users sign.
 
 Canton's [Synchronizer traffic](https://docs.canton.network/global-synchronizer/deployment/synchronizer-traffic) and
 [Local traffic management](https://docs.canton.network/global-synchronizer/production-operations/local-traffic-management)
-(per-party accounting on your participant) have the details and the queries for the current values.
+(optional per-party accounts on your participant) have the details and the queries for the current values.
 
 ## Server
 
