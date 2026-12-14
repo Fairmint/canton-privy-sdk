@@ -38,7 +38,7 @@ These pages are the package's public documentation. They replace the old project
 
 | Page                               | What it covers                                                          |
 | ---------------------------------- | ----------------------------------------------------------------------- |
-| [Versioning](versioning.md)        | Semver rules, the Privy-break rule, the support window, who to contact. |
+| [Versioning](versioning.md)        | Semver rules, the Privy-break rule, fixes and upgrades, who to contact. |
 | [Security policy](../SECURITY.md)  | How to report a vulnerability.                                          |
 | [Contributing](../CONTRIBUTING.md) | Setup, checks and rules for a change.                                   |
 | [Changelog](../CHANGELOG.md)       | What changed in each release.                                           |
