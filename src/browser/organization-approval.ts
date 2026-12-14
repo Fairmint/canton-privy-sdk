@@ -11,11 +11,27 @@ import {
   authorizationRequestHash,
   type CantonPrivyOrganizationTicketCheck,
   readPrivyAuthorizationRequest,
+  sameJson,
 } from "../internal/organization-ticket.js";
 import {
   classifyPrivySignRejection,
   privySignFailureError,
 } from "../internal/privy-decline.js";
+
+/**
+ * The Privy intent's request, as the member read it from Privy (`GET /v1/intents/<id>` with their own token), never as
+ * the app's server relayed it.
+ */
+export interface CantonPrivyOrganizationIntentRequest {
+  /** `request_details.method`: `POST` for a raw-sign intent. */
+  readonly method: string;
+  /** `request_details.url`. */
+  readonly url: string;
+  /** `request_details.body`. */
+  readonly body: unknown;
+  /** `String(expires_at)` when the intent has a custom expiry (`custom_expiry`), absent otherwise. */
+  readonly requestExpiry?: string;
+}
 
 /** What {@link signCantonPrivyOrganizationApproval} takes. */
 export interface SignCantonPrivyOrganizationApprovalOptions {
@@ -26,6 +42,13 @@ export interface SignCantonPrivyOrganizationApprovalOptions {
    * request must be that intent's, over that hash. Show its `description` to the member before they approve.
    */
   readonly verified: CantonPrivyOrganizationTicketCheck;
+  /**
+   * The intent's request as the member read it from Privy, alongside the intent passed to
+   * `verifyCantonPrivyOrganizationTicket`. The relayed request must carry exactly this URL, body and expiry header.
+   */
+  readonly intentRequest: CantonPrivyOrganizationIntentRequest;
+  /** This app's Privy app ID (the one the page signs in with). The relayed request must name it. */
+  readonly appId: string;
   /**
    * Privy's `useAuthorizationSignature().generateAuthorizationSignature` (`@privy-io/react-auth` or `@privy-io/expo`):
    * signs the request with the member's own authorization key, after Privy's own prompt (and MFA, when enrolled).
@@ -57,8 +80,9 @@ export interface CantonPrivyOrganizationApprovalSignature {
  * (pass its result as `verified`), and once the member chose to approve what its `description` says.
  *
  * Refuses before anything is signed: a request that is not a Privy authorization request (`INVALID_SIGNING_REQUEST`);
- * one for another intent, another method or another hash than `verified` (`SIGNER_PARTY_MISMATCH`, so an approval
- * never signs anything the member did not see); a request past its `signBeforeMs` or a proposal past its expiry, or a
+ * one for another intent, another method or another hash than `verified`, or whose URL, body or expiry header differ
+ * from `intentRequest`, or that names another app than `appId` (`SIGNER_PARTY_MISMATCH`, so an approval never signs
+ * anything the member did not see); a request past its `signBeforeMs` or a proposal past its expiry, or a
  * request timestamped more than 5 minutes from this device's clock (`SIGNING_REQUEST_EXPIRED`: ask the server for a
  * fresh request). A member who cancels Privy's prompt or MFA, or a Privy refusal, is the error Privy's failure maps to
  * (`USER_REJECTED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, ...), outcome `not-submitted`.
@@ -72,6 +96,13 @@ export async function signCantonPrivyOrganizationApproval(
   if (
     !isRecord(options as unknown) ||
     typeof options.generateAuthorizationSignature !== "function" ||
+    !isRecord(options.intentRequest as unknown) ||
+    typeof options.intentRequest.method !== "string" ||
+    typeof options.intentRequest.url !== "string" ||
+    (options.intentRequest.requestExpiry !== undefined &&
+      typeof options.intentRequest.requestExpiry !== "string") ||
+    typeof options.appId !== "string" ||
+    options.appId.length === 0 ||
     typeof options.userId !== "string" ||
     options.userId.length === 0 ||
     options.userId.length > 256 ||
@@ -80,13 +111,16 @@ export async function signCantonPrivyOrganizationApproval(
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "signCantonPrivyOrganizationApproval takes { request, verified, userId, generateAuthorizationSignature }.",
+      "signCantonPrivyOrganizationApproval takes { request, verified, intentRequest, appId, userId, generateAuthorizationSignature }.",
     );
   }
-  const { userId } = options;
+  const { userId, intentRequest, appId } = options;
   const request = readPrivyAuthorizationRequest(options.request);
   const verified = readVerified(options.verified);
-  const mismatch = (reason: "intent" | "hash", message: string) =>
+  const mismatch = (
+    reason: "intent" | "hash" | "request" | "app",
+    message: string,
+  ) =>
     new CantonPrivyError("SIGNER_PARTY_MISMATCH", "verify", message, {
       safeContext: { reason },
     });
@@ -104,6 +138,22 @@ export async function signCantonPrivyOrganizationApproval(
       "hash",
       "The approval request does not sign the verified ticket's hash.",
     );
+  }
+  // The whole request, not just its hash: Privy's signature covers the URL, body and headers too.
+  if (
+    intentRequest.method !== "POST" ||
+    request.input.url !== intentRequest.url ||
+    !sameJson(request.input.body, intentRequest.body) ||
+    request.input.headers["privy-request-expiry"] !==
+      intentRequest.requestExpiry
+  ) {
+    throw mismatch(
+      "request",
+      "The approval request is not the request of the intent read from Privy.",
+    );
+  }
+  if (request.input.headers["privy-app-id"] !== appId) {
+    throw mismatch("app", "The approval request is for another Privy app.");
   }
   const now = (options.now ?? Date.now)();
   if (

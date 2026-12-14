@@ -39,10 +39,9 @@ The CIP-56 interfaces are the package-name references
 `#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferFactory` and
 `...:TransferInstruction`. The DA templates are in `#utility-registry-app-v0:Utility.Registry.App.V0.*`.
 
-**V1 and V2.** The reader is canton-protocol's (owner decision D8): it reads the token standard's V1 and V2 commands
+**V1 and V2.** The reader is canton-protocol's: it reads the token standard's V1 and V2 commands
 (`standard: "v1" | "v2"`; V2 with `actors` and account-shaped sender and receiver) and the allocations, V1 and V2. The
-backend default (`tokenStandardPolicy()`) allows V1 and V2 transfers and transfer-instruction answers (owner decision
-D11). A V2 command acts through its `actors`, so the rule requires `actors` to be exactly the caller: a submission the
+backend default (`tokenStandardPolicy()`) allows V1 and V2 transfers and transfer-instruction answers. A V2 command acts through its `actors`, so the rule requires `actors` to be exactly the caller: a submission the
 caller signs alone acts for no one else (a V2 transfer whose sender account names another provider that must act
 too is refused). V2 names no `expectedAdmin`. The organization actions stay V1: the CNTN builders build V1, and a V2
 command is never bound to an organization action. The built-in descriptions show V2 (accounts and actors) and the
@@ -51,7 +50,7 @@ allocations.
 **Disclosed: Registry** means the rule expects the choice-context templates of Canton Coin's registry and of the DA
 Utility Registry (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`, `./server`). **None** means a
 submission of only those actions may disclose nothing. Any other disclosed contract, or one with no `templateId`, is
-refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger (owner decision D6). A contract in package-id form (a
+refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger. A contract in package-id form (a
 package id of exactly 64 lowercase hex characters, as canton-protocol's `parseTemplateId` reads it) matches on
 `Module:Entity` only; a shorter or uppercase id is refused.
 
@@ -104,7 +103,7 @@ explicit rule, as the DevNet reference does ([devnet-funding.md](devnet-funding.
 
 An allocation locks the sender's holdings for a settlement (delivery versus payment) until its executor settles it, it
 is withdrawn, or its deadline passes. A V2 allocation may have no deadline (the standard allows none, and DA's own
-have none): its holdings then stay allocated until it is withdrawn or settled, and the prompt says so. No default allows one (owner decision D10): add `allocationPack`.
+have none): its holdings then stay allocated until it is withdrawn or settled, and the prompt says so. No default allows one: add `allocationPack`.
 
 A V2 allocation may also have no transfer leg sides, when iterated settlement is on (`nextIterationFunding` not null,
 `{}` included, as Splice's `isValidAllocationSpecificationV2` requires): its executors add the legs when they settle it
@@ -180,8 +179,7 @@ tokenStandardPolicy({
 To accept another registry, check its templates yourself next to `defaults.accepts`, or return a list fetched from
 the registry on the server.
 
-The hook replaces the default check rather than running after it, and that is the settled design (owner decision,
-02b question 3). Only a hook that replaces the check can drop a contract from the caller's list or swap it for one
+The hook replaces the default check rather than running after it, and that is the settled design. Only a hook that replaces the check can drop a contract from the caller's list or swap it for one
 fetched on the server; a default that always ran first would refuse those lists before the hook saw them. The hook
 gets the defaults so it can keep the default check in one call (`defaults.accepts`) or extend `defaults.expected`
 instead of rebuilding the lists. Replacing the check costs no safety: disclosure grants no authority (a disclosed
@@ -263,8 +261,7 @@ characters), matched exactly against the command's. The rule list above can be p
 
 A describer applies to any `ExerciseCommand` whose template and choice match exactly (a package-name reference is not
 resolved to a package id, nor the reverse), Splice, Amulet, token-standard and DA Utility Registry choices included:
-the SDK does not reserve any template or choice, and an app may describe a token transfer in its own words (owner
-decision, 02b question 6). An app describer takes precedence: when it returns a valid prompt, that prompt is used.
+the SDK does not reserve any template or choice, and an app may describe a token transfer in its own words. An app describer takes precedence: when it returns a valid prompt, that prompt is used.
 Otherwise (no matching describer, or one that throws or returns anything but a valid prompt) the SDK's own description
 applies (the token standard, the CNTN registry, Amulet, allocations), else the raw JSON. The first matching describer
 that has a `describe` is used, so a rule list with entries that only `allows` still works as describers. Its prompt

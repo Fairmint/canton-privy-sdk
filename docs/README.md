@@ -32,17 +32,16 @@ These pages are the package's public documentation. They replace the old project
 | [Errors](errors.md)                 | Every error code with its outcome, category, wire code and retry rule.               |
 | [Replay stores](replay-stores.md)   | Claim-once storage for several server instances, and its contract test.              |
 | [DevNet funding](devnet-funding.md) | How to get Canton Coin on DevNet for a test party.                                   |
-| [Vectors](vectors/)                 | JSON test vectors generated from the test suite.                                     |
+| [Vectors](vectors/)                 | JSON test vectors generated from the test suite. See its README for licensing.       |
 
 ## Project
 
-| Page                                                    | What it covers                                                          |
-| ------------------------------------------------------- | ----------------------------------------------------------------------- |
-| [Versioning](versioning.md)                             | Semver rules, the Privy-break rule, the support window, who to contact. |
-| [Differences from the grant](differences-from-grant.md) | Where 1.0 differs from the Canton Dev Fund proposal, and why.           |
-| [Security policy](../SECURITY.md)                       | How to report a vulnerability.                                          |
-| [Contributing](../CONTRIBUTING.md)                      | Setup, checks and rules for a change.                                   |
-| [Changelog](../CHANGELOG.md)                            | What changed in each release.                                           |
+| Page                               | What it covers                                                          |
+| ---------------------------------- | ----------------------------------------------------------------------- |
+| [Versioning](versioning.md)        | Semver rules, the Privy-break rule, the support window, who to contact. |
+| [Security policy](../SECURITY.md)  | How to report a vulnerability.                                          |
+| [Contributing](../CONTRIBUTING.md) | Setup, checks and rules for a change.                                   |
+| [Changelog](../CHANGELOG.md)       | What changed in each release.                                           |
 
 ## Examples
 

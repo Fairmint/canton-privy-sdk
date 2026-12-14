@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_published_version:
-        description: "Rare recovery only: exact version already verified as published in private npm whose tag is missing"
+        description: "Rare recovery only: exact version already verified as published in npm whose tag is missing"
         required: false
         type: string
 
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # Every push to main publishes the package, privately (publishConfig.access "restricted"): package.json's version
+    # Every push to main publishes the package (access from package.json's publishConfig): package.json's version
     # when it is new, else the next patch (scripts/prepare-release.mjs).
     if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]'))
     permissions:
@@ -40,7 +40,9 @@ jobs:
           package-manager-cache: false
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
+        run: npm install --global npm@11.21.3
 
       - name: Install dependencies
         run: npm install --package-lock=false

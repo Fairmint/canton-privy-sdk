@@ -27,6 +27,19 @@ type Verified = Parameters<
   typeof signCantonPrivyOrganizationApproval
 >[0]["verified"];
 
+/** The fields `signUnchecked` reads from its made-up request (the SDK checks the whole shape). */
+interface UncheckedRequest {
+  readonly input: {
+    readonly method: string;
+    readonly url: string;
+    readonly body: unknown;
+    readonly headers: {
+      readonly "privy-app-id": string;
+      readonly "privy-request-expiry"?: string;
+    };
+  };
+}
+
 /** How the member's `GET /v1/intents/<id>` went, from the browser. */
 export interface IntentRead {
   /** Privy answered and the intent passed `readPrivyIntent`. */
@@ -170,6 +183,13 @@ function Harness() {
           request,
           // No ledger here, so no ticket to verify: the hash and the intent are Privy's own, as read above.
           verified: { ...ticket, expiresAtMs } as unknown as Verified,
+          intentRequest: {
+            ...privy.request,
+            ...(privy.requestExpiry === undefined
+              ? {}
+              : { requestExpiry: privy.requestExpiry }),
+          },
+          appId: APP_ID,
           userId: user.id,
           generateAuthorizationSignature,
         });
@@ -181,12 +201,23 @@ function Harness() {
       },
       async signUnchecked(approvalRequest, verified) {
         if (!user) throw new Error("Not signed in.");
+        // A made-up intent has nothing to read from Privy: the request is compared with itself.
+        const input = (approvalRequest as UncheckedRequest).input;
         const signed = await signCantonPrivyOrganizationApproval({
           request: approvalRequest,
           verified: {
             kind: "transaction",
             ...verified,
           } as unknown as Verified,
+          intentRequest: {
+            method: input.method,
+            url: input.url,
+            body: input.body,
+            ...(input.headers["privy-request-expiry"] === undefined
+              ? {}
+              : { requestExpiry: input.headers["privy-request-expiry"] }),
+          },
+          appId: input.headers["privy-app-id"],
           userId: user.id,
           generateAuthorizationSignature,
         });

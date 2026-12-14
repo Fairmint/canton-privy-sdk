@@ -131,7 +131,10 @@ describe("DA's LedgerProvider as the transport", () => {
       return json({ code: "UNEXPECTED", cause: path }, 500);
     });
     const ledger = createBuiltInLedgerPort({ ledgerApi, userId: "app-user" });
-    const { backend } = await createTestBackend({ ledger: ledger as never });
+    const { backend } = await createTestBackend({
+      ledger: ledger as never,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
 
     const prepared = await backend.handle(
       envelope("prepare", key, {

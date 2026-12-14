@@ -1,7 +1,7 @@
 /**
- * The framework-free Privy setup session (`createCantonPrivySession`), ported from the apiv2 Canton Wallet
- * playground's `usePrivyCanton` hook: wallet selection, the returning visit, the party step and the provider build,
- * driven with fake Privy hook state (a Privy `canton` wallet and `signRawHash`) over the real backend in memory.
+ * The framework-free Privy setup session (`createCantonPrivySession`): wallet selection, the returning visit, the
+ * party step and the provider build, driven with fake Privy hook state (a Privy `canton` wallet and `signRawHash`)
+ * over the real backend in memory.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -3900,7 +3900,7 @@ describe("dispose", () => {
 /** Overrides the fake hook's list with none, so the session derives it from `user.linkedAccounts`. */
 const LINKED_LIST = undefined as never;
 
-describe("excludedWalletAddresses (ENG-3268: an organization's wallet is never the user's)", () => {
+describe("excludedWalletAddresses (an organization's wallet is never the user's)", () => {
   it("drops an excluded wallet from the default list and selects the user's own", async () => {
     const [org, own] = [
       await createEd25519Key("org"),
@@ -4121,7 +4121,7 @@ describe("excludedWalletAddresses (ENG-3268: an organization's wallet is never t
   });
 });
 
-describe("excludedWalletAddresses: a retained signer after exclusion (ENG-3268 review)", () => {
+describe("excludedWalletAddresses: a retained signer after exclusion", () => {
   it("refuses to sign for an address excluded after the provider was built, and signs again once it is not", async () => {
     const [org, own] = [
       await createEd25519Key("org"),
@@ -4179,7 +4179,7 @@ describe("excludedWalletAddresses: a retained signer after exclusion (ENG-3268 r
   });
 });
 
-describe("excludedWalletAddresses: holds a later exclusion drops (ENG-3268 review)", () => {
+describe("excludedWalletAddresses: holds a later exclusion drops", () => {
   it("supersedes a pending party creation for a wallet excluded while Privy's list is loading", async () => {
     const [org, own] = [
       await createEd25519Key("org"),

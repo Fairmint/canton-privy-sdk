@@ -525,7 +525,7 @@ export function createFakePrivyApi(key: TestKey) {
       ) {
         return json(400, { error: "Invalid key quorum request" });
       }
-      // As Privy does (seen live by apiv2): a create identical to an earlier one answers the earlier quorum.
+      // As Privy does (observed against Privy's API): a create identical to an earlier one answers the earlier quorum.
       const sameMembers = (a: readonly string[], b: readonly string[]) =>
         a.length === b.length && a.every((entry) => b.includes(entry));
       const earlier = [...quorums.values()].find(

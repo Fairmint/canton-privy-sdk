@@ -1,5 +1,5 @@
 /**
- * The disclosed-contracts policy of the command rules (owner decision D6): each rule names the templates a submission of
+ * The disclosed-contracts policy of the command rules: each rule names the templates a submission of
  * its command may disclose, and anything else is refused before the ledger. Pure; not a package entry point.
  *
  * Disclosure grants no authority: the participant authenticates each `createdEventBlob` (its contract id commits to the

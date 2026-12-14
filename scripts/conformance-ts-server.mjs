@@ -38,6 +38,8 @@ export async function createConformanceRpc({ fixtures, now }) {
     secret: SECRET,
     ttlMs: TTL_MS,
     synchronizerId: SYNCHRONIZER_ID,
+    // The fixture transactions are V2, prepared once with no maxRecordTime: the profile runs under V2.
+    hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     now,
     limits: { readsPerMinute: 10_000, writesPerMinute: 10_000 },
     authenticate: async (request) =>

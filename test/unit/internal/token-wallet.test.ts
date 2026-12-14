@@ -74,7 +74,7 @@ const extraArgs = () => ({
 
 // Hand-copied from `@fairmint/canton-node-sdk` 0.0.286's `wallets/commands.js`, kept as the base the refusal tests
 // mutate. The reference is node-sdk 0.0.301's generated output (`test/fixtures/token-standard`); delete this copy with
-// the reader rewrite (D8), deriving the mutations from the generated fixtures.
+// the reader rewrite, deriving the mutations from the generated fixtures.
 const nodeSdk = {
   transfer: (
     overrides: { transfer?: Record<string, unknown> } & Record<
@@ -806,7 +806,7 @@ describe("token-wallet policy", () => {
   });
 
   it("narrows burn requests to a deadline window and UTC instants when the app asks", async () => {
-    // apiv2's rule: node-sdk's 7-day default plus a day of slack, UTC instants only.
+    // An app rule: node-sdk's 7-day default plus a day of slack, UTC instants only.
     const burn = { maxExecuteBeforeMs: 8 * DAY, requireUtcInstant: true };
     const policy = asFn(tokenStandardPolicy({ burn, now: () => NOW }));
     const loose = asFn(tokenStandardPolicy({ now: () => NOW }));
@@ -2953,26 +2953,12 @@ describe("prepared-operation lifetime", () => {
   const resultOf = (response: { body: unknown }) =>
     (response.body as { result: Prepared }).result;
 
-  it("defaults to 5 minutes and, under V3, sends the expiry as the prepare's maxRecordTime", async () => {
+  it("defaults to 5 minutes and V3, sending the expiry as the prepare's maxRecordTime", async () => {
     const key = await createEd25519Key();
-    const { backend, ledger } = await createTestBackend({ now: () => NOW });
-    const op = resultOf(await prepareWith(backend, key));
+    const v3 = await createTestBackend({ now: () => NOW });
+    const op = resultOf(await prepareWith(v3.backend, key));
     expect(op.issuedAt).toBe(iso(0));
     expect(op.expiresAt).toBe(iso(DEFAULT_PREPARED_TTL_MS));
-    // The V2 default asks for V2 and sends no maxRecordTime, which V2's hash does not cover.
-    expect(ledger.prepareSubmission.mock.calls[0]![0]).toMatchObject({
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-    });
-    expect("maxRecordTime" in ledger.prepareSubmission.mock.calls[0]![0]).toBe(
-      false,
-    );
-    const v3 = await createTestBackend({
-      now: () => NOW,
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
-    });
-    expect(resultOf(await prepareWith(v3.backend, key)).expiresAt).toBe(
-      iso(DEFAULT_PREPARED_TTL_MS),
-    );
     expect(v3.ledger.prepareSubmission).toHaveBeenCalledWith(
       expect.objectContaining({
         hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
@@ -3138,17 +3124,24 @@ describe("prepared-operation lifetime", () => {
     }
   });
 
-  it("under V2 (the default), sends no maxRecordTime into the transaction, and refuses a V2 transaction that carries one", async () => {
+  it("under V2 (opt-in), sends no maxRecordTime into the transaction, and refuses a V2 transaction that carries one", async () => {
     const key = await createEd25519Key();
     const errors: CantonPrivyServerErrorEvent[] = [];
     const ledger = createTestLedger({ now: () => NOW });
     const { backend } = await createTestBackend({
       ledger,
       now: () => NOW,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
       onError: (event) => errors.push(event),
     });
-    // The backend sends no maxRecordTime under V2, so the real hash check passes.
+    // The backend asks for V2 and sends no maxRecordTime, which V2's hash does not cover, so the real hash check passes.
     const op = resultOf(await prepareWith(backend, key));
+    expect(ledger.prepareSubmission.mock.calls[0]![0]).toMatchObject({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    expect("maxRecordTime" in ledger.prepareSubmission.mock.calls[0]![0]).toBe(
+      false,
+    );
     expect(op.expiresAt).toBe(iso(DEFAULT_PREPARED_TTL_MS));
     expect((await executeOp(backend, key, op)).status).toBe(200);
     // A participant that wrote it into a V2 transaction anyway: V2's hash does not cover it, so nothing is signed.

@@ -1,4 +1,4 @@
-// ---- H1: ledger ----
+// ---- ledger ----
 export { isCantonPrivyProvider } from "./internal/registry.js";
 export { DEFAULT_PREPARED_TTL_MS } from "./internal/lifetime.js";
 export type { Cip103Provider } from "./provider/core.js";
@@ -68,7 +68,7 @@ export {
   type SuggestCantonPrivyPartyHintOptions,
 } from "./core/party.js";
 
-// ---- H2: protocol ----
+// ---- protocol ----
 export {
   CNTN_TOKEN_ACTIONS,
   DEFAULT_TOKEN_ACTIONS,
@@ -95,7 +95,7 @@ export {
   type DescribeCantonPrivySigningIntentOptions,
 } from "./core/intent.js";
 
-// ---- H3: privy ----
+// ---- privy ----
 export {
   canonicalPrivyUserId,
   privyCantonWalletPublicKeyDer,
@@ -103,5 +103,5 @@ export {
   deriveCantonPrivyStableId,
 } from "./core/privy-keys.js";
 
-// ---- H4: dx ----
+// ---- developer experience ----
 export { CANTON_PRIVY_SDK_VERSION } from "./core/version.js";

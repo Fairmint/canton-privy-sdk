@@ -442,7 +442,7 @@ const envelopeCases = [
   ],
   [
     "envelope.fingerprint-mismatch",
-    "an account whose party namespace is not its key's fingerprint is 401 / 4100 (grant: party fingerprint mismatch)",
+    "an account whose party namespace is not its key's fingerprint is 401 / 4100 (negative test: party fingerprint mismatch)",
     {
       ...prepareBody("conformance-ok-2"),
       account: { partyId: alice.partyId, publicKeyDer: bob.publicKeyDer },
@@ -752,7 +752,7 @@ for (const [commandId, direction] of [
 await check(
   "hash.substitution",
   "fixture",
-  "a participant hash that is not the table hash of its transaction is refused before anything is signed (grant: payload substitution)",
+  "a participant hash that is not the table hash of its transaction is refused before anything is signed (negative test: payload substitution)",
   async () => {
     const before = signatures;
     const error = await rejection(transact("conformance-substitution"));

@@ -486,7 +486,10 @@ describe("prepared hash recomputation", () => {
       partyId: key.partyId,
       commandId: "cmd-1",
     });
-    const { backend, ledger } = await createTestBackend();
+    // A V2 transaction, which carries no maxRecordTime.
+    const { backend, ledger } = await createTestBackend({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
     ledger.prepareSubmission.mockImplementation(async () => ({
       ...built,
       preparedTransactionHashHex:
@@ -585,6 +588,7 @@ describe("prepared hash recomputation", () => {
     });
     const errors: CantonPrivyServerErrorEvent[] = [];
     const { backend, ledger } = await createTestBackend({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
       onError: (event) => errors.push(event),
     });
     // A token minted with the backend's own secret (a leaked secret, or a bug): hash A, transaction B.
@@ -1318,6 +1322,7 @@ describe("binding the prepared transaction's subject and times", () => {
     });
     const errors: CantonPrivyServerErrorEvent[] = [];
     const { backend, ledger } = await createTestBackend({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
       onError: (event) => errors.push(event),
     });
     const forger = await createCantonPrivyOperationIssuer({
@@ -1441,6 +1446,10 @@ describe("binding the prepared transaction's subject and times", () => {
         commandId: input.commandId,
         synchronizerId: input.synchronizerId,
         preparationTimeMs: startedAt - 4 * MINUTE,
+        scheme: input.hashingSchemeVersion,
+        ...(input.hashingSchemeVersion !== "HASHING_SCHEME_VERSION_V2"
+          ? { maxRecordTime: input.maxRecordTime }
+          : {}),
       });
     });
     const { backend } = await createTestBackend({

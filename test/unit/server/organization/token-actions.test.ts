@@ -31,7 +31,7 @@ const FACTORY_CID =
   "00fa00000000000000000000000000000000000000000000000000000000000000";
 
 describe("the deadline constants", () => {
-  it("keep the owner-decided values", () => {
+  it("keep the documented deadline values", () => {
     expect(MIN_PROPOSAL_TTL_MS).toBe(MINUTE);
     expect(OFFER_DEADLINE_MARGIN_MS).toBe(MINUTE);
     expect(DEFAULT_TRANSFER_WINDOW_MS).toBe(DAY);

@@ -3,7 +3,7 @@
  * contracts or parties). Server only in practice; pure. Not a package entry point.
  *
  * The decision is {@link classifyCantonLedgerPortError}, which reads a `CantonLedgerPortError` and nothing else: the
- * one function a shared classifier (canton-protocol's, owner decision D4) replaces, by changing its import here.
+ * one function a shared classifier (canton-protocol's) replaces, by changing its import here.
  * {@link classifyLedgerFailure} is what the backend calls with whatever a port threw: it maps the failure into a port
  * error first (the transport's own mapping), then asks that function.
  */

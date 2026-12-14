@@ -1096,11 +1096,8 @@ describe("createCantonPrivyServer secrets", () => {
 });
 
 describe("createCantonPrivyServer hashingSchemeVersion", () => {
-  it("prepares under V3 with the operation's expiry as maxRecordTime when the server is configured for V3", async () => {
-    const { key, ledger, server } = await setup({
-      writes: () => true,
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
-    });
+  it("prepares under V3 by default, with the operation's expiry as maxRecordTime", async () => {
+    const { key, ledger, server } = await setup({ writes: () => true });
     const response = await server.handle(post(prepareBody(key)));
     expect(response.status).toBe(200);
     const input = ledger.prepareSubmission.mock.calls[0]![0];
@@ -1111,8 +1108,12 @@ describe("createCantonPrivyServer hashingSchemeVersion", () => {
     };
     expect(input.maxRecordTime).toBe(result.expiresAt);
 
-    // The default is V2, with no maxRecordTime.
-    const v2 = await setup({ writes: () => true, keys: [key] });
+    // V2 on request, with no maxRecordTime.
+    const v2 = await setup({
+      writes: () => true,
+      keys: [key],
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
     expect((await v2.server.handle(post(prepareBody(key)))).status).toBe(200);
     const v2Input = v2.ledger.prepareSubmission.mock.calls[0]![0];
     expect(v2Input.hashingSchemeVersion).toBe("HASHING_SCHEME_VERSION_V2");

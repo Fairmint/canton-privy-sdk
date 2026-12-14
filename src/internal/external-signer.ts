@@ -1,5 +1,5 @@
 /**
- * Standalone Canton signers (H3): the checks every one runs before a signature and the signer built on them, shared by
+ * Standalone Canton signers: the checks every one runs before a signature and the signer built on them, shared by
  * `/privy-node`'s `createPrivyCantonSigner` and Wallet Gateway driver, a server wallet's `signer()` and `/browser`'s
  * `createCantonPrivyBrowserSigner`. Not a package entry point. Browser-safe: no server code, no Privy SDK; it loads
  * canton-protocol's `/transaction` entry and the protobuf messages, so only the server, browser and Privy node entries
@@ -117,10 +117,10 @@ export interface CantonWalletSdkPrepareOptions {
   readonly synchronizerId?: string;
   readonly disclosedContracts?: readonly unknown[];
   /**
-   * The hashing scheme the participant must answer under (default `HASHING_SCHEME_VERSION_V2`, the backend's default).
-   * It is not sent: DA's wallet SDK names no scheme in its prepare, so the participant's own choice must match it. An
-   * answer under another scheme is refused before anything is signed, so a participant or wallet SDK in between cannot
-   * downgrade V3 or V4 (with a ledger-enforced `maxRecordTime`) to V2.
+   * The hashing scheme the participant must answer under (default `HASHING_SCHEME_VERSION_V2`, the participant's own
+   * default when a prepare names none). It is not sent: DA's wallet SDK names no scheme in its prepare, so the
+   * participant's own choice must match it. An answer under another scheme is refused before anything is signed, so a
+   * participant or wallet SDK in between cannot downgrade V3 or V4 (with a ledger-enforced `maxRecordTime`) to V2.
    */
   readonly hashingSchemeVersion?: PrivyHashingScheme;
 }

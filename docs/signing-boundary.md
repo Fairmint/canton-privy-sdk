@@ -102,7 +102,7 @@ browser names no synchronizer, the backend uses the disclosed contracts' one.
   does not compare it.
 - Disclosure grants no authority. It lets the participant read a contract; who may act is still decided by the Daml
   model's signatories and controllers, and the transaction acts as the party alone.
-- **Expected templates per rule (D6).** Each command rule declares the template IDs it expects among the disclosed
+- **Expected templates per rule.** Each command rule declares the template IDs it expects among the disclosed
   contracts (`disclosed`). `allowChoices` and `tokenStandardPolicy` refuse a disclosed contract of any other template,
   or one with no `templateId`, before the ledger: `prepare` answers `-32000`, `category: "not-allowed"`,
   `data.backendCode: "DISCLOSED_CONTRACT_REFUSED"`, `data.submitted: false`. At an organization's `execute` the
@@ -238,9 +238,10 @@ and `execute` checks again, under the option in force then, before the replay cl
   backend's clock says. It does not show what a given network runs: on a network with a shorter tolerance, keep
   lifetimes under it. The SDK reports both refusals as `-32002` (outcome unknown), as the participant does not mark
   them definite.
-- **Under V2 the ledger does not bound the operation.** V2 signs no `maxRecordTime`, so the binding token alone
-  bounds it. Configure `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3"` (or `_V4` on protocol version 36 or later)
-  for a ledger-enforced expiry.
+- **The ledger enforces the expiry by default.** The server prepares under V3 unless configured otherwise, so every
+  transaction signs the operation's expiry as its `maxRecordTime` and the synchronizer refuses it after that.
+  `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"` is opt-in, for a synchronizer older than protocol version 35.
+  V2 signs no `maxRecordTime`, so the ledger does not bound the operation: the binding token alone does.
 - **External calls are shown, not interpreted.** Under V4 the prompt shows every external call as the transaction
   states it; the SDK does not know what an extension does. By default it does not limit which extensions a transaction
   may call: the server's `externalCalls` option refuses every call or allows listed extensions only (not functions). A
@@ -248,16 +249,16 @@ and `execute` checks again, under the option in force then, before the replay cl
   app's managed-wallet policy receives them in `intent.prepared.externalCalls`.
 - **Identity is the app's.** `authenticate` and `policy.account` decide who the caller is and which keys they own.
 - **The prompt's words are the app's to choose.** An app describer may describe any exercise command, a token transfer
-  included, and its prompt takes precedence over the SDK's own description (owner decision, 02b question 6): the SDK
+  included, and its prompt takes precedence over the SDK's own description: the SDK
   is open source and enforces no boundary on what an app tells its users: its title, button, labels and values may be
   any text in any language, refused only when empty or holding a hidden or control character. It keeps its own
   output complete: every
   value shown losslessly (a value too large to show in full refuses the approval), and its own lines (the template,
   choice and contract, external calls, the submission, the party and the expiry) added after the app's.
 
-## Grant M1 negative tests
+## Negative tests
 
-The grant's milestone 1 negative tests. The names are stable: renaming one changes this table. Run one with
+The signing boundary's negative tests. The names are stable: renaming one changes this table. Run one with
 `npx vitest run <file> -t "<name>"`.
 
 | Case                                       | File                                     | Test                                                                                                 |

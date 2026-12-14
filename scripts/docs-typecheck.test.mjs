@@ -33,7 +33,7 @@ test("extracts ts and tsx blocks with the line of their first code line", () => 
 test("reads skip and prelude markers above a block, across blank lines", () => {
   const [skipped, preluded, plain] = extractBlocks(
     [
-      "<!-- docs-typecheck: skip H3 API not merged -->",
+      "<!-- docs-typecheck: skip API not merged -->",
       "",
       "```ts",
       "a();",
@@ -51,7 +51,7 @@ test("reads skip and prelude markers above a block, across blank lines", () => {
       "```",
     ].join("\n"),
   );
-  assert.equal(skipped.skip, "H3 API not merged");
+  assert.equal(skipped.skip, "API not merged");
   assert.equal(skipped.prelude, "");
   assert.equal(preluded.skip, null);
   assert.equal(

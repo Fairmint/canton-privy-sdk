@@ -489,7 +489,7 @@ describe("transaction tickets", () => {
       commandId: "org-accept-1",
       synchronizerId: SYNCHRONIZER,
       hashHex: ticket.prepared.payloadHex,
-      hashingScheme: "HASHING_SCHEME_VERSION_V2",
+      hashingScheme: "HASHING_SCHEME_VERSION_V3",
       expiresAtMs: Date.parse(ticket.prepared.expiresAt),
       commands: [
         {
@@ -516,7 +516,8 @@ describe("transaction tickets", () => {
       tokenWalletCommand: { action: "mintOffer.accept", contractId: OFFER_CID },
     });
     if (checked.kind !== "transaction") throw new Error("not a transaction");
-    expect(checked.maxRecordTimeMs).toBeUndefined();
+    // V3 by default: the transaction carries the operation's expiry as its maxRecordTime.
+    expect(checked.maxRecordTimeMs).toBe(Date.parse(ticket.prepared.expiresAt));
     expect(checked.description.title).toBe("Accept mint offer");
     expect(checked.description.description).toContain(
       'Receive 100.0000000000 of instrument "CNTN".',
@@ -846,8 +847,12 @@ describe("transaction tickets", () => {
   });
 
   describe("refusals", () => {
+    // Under V2: the forged transactions below carry no maxRecordTime.
     async function proposed() {
-      const env = await setup({ appKeyMember: false });
+      const env = await setup({
+        appKeyMember: false,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      });
       const ticket = await proposeTransaction(env);
       const check = (
         overrides: Partial<
@@ -877,6 +882,14 @@ describe("transaction tickets", () => {
       expectNothingWritten(env);
       return error;
     }
+
+    it("reads a V2 transaction back with no maxRecordTime", async () => {
+      const { check } = await proposed();
+      const checked = await check();
+      if (checked.kind !== "transaction") throw new Error("not a transaction");
+      expect(checked.hashingScheme).toBe("HASHING_SCHEME_VERSION_V2");
+      expect(checked.maxRecordTimeMs).toBeUndefined();
+    });
 
     it("refuses another wallet (the app's, or the intent's)", async () => {
       const { env, ticket, check } = await proposed();

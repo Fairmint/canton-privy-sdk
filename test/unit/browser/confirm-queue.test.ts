@@ -1,6 +1,5 @@
 /**
- * The app's approval dialog queue (`createCantonPrivyConfirmQueue`), ported from the apiv2 Canton Wallet playground's
- * `useAppConfirm` hook.
+ * The app's approval dialog queue (`createCantonPrivyConfirmQueue`).
  */
 import { describe, expect, it, vi } from "vitest";
 
