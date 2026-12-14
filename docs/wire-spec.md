@@ -1,13 +1,13 @@
 # canton-privy-rpc v1: wire specification
 
-This is the protocol between a browser that holds a Privy `canton` wallet and the app's backend that talks to a
-Canton participant. A backend in any language (Python, Java, Go, Rust) can implement the server side from this page
-and the vectors in [`vectors/`](vectors/). The TypeScript server (`createCantonPrivyServer` in
-`@fairmint/canton-privy-sdk/server`) is one implementation; [`examples/conformance-python/`](../examples/conformance-python/)
-is another.
+The protocol between a browser that holds a Privy `canton` wallet and the app's backend, which talks to a Canton
+participant. Read this to implement the backend in another language, or to check what the TypeScript server does. The
+spec and the vectors in [`vectors/`](vectors/) are enough to build one. The TypeScript server
+(`createCantonPrivyServer` in `@fairmint/canton-privy-sdk/server`) and
+[`examples/conformance-python/`](../examples/conformance-python/) are two implementations.
 
-The protocol name is `canton-privy-rpc` and its version is `1`. Version 1 is frozen for 1.0: fields and codes are only
-added, never renamed or removed. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
+The protocol is `canton-privy-rpc`, version `1`. Version 1 is frozen for 1.0: fields and codes are only added, never
+renamed or removed. MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
 Supported Canton, protocol, hashing-scheme and Privy versions are in [supported-versions.md](supported-versions.md).
 Every SDK error code is in [errors.md](errors.md).
@@ -206,8 +206,7 @@ Prepares one interactive submission as the account's party. Params:
 | `packageIdSelectionPreference` | array of strings | Optional. At most 100 package IDs.                                                                                                                                                                                                                                                                                                                                                                  |
 | `organization`                 | `{ ttlMs? }`     | Optional. An organization (key-quorum) wallet's operation; `ttlMs` from 1 s to the backend's `organization.maxTtlMs` (24 h at most). `-32602` on a backend without organization support.                                                                                                                                                                                                            |
 
-A body with `command` and no `commands` (a client from before 0.2.0) is `-32602`, "prepare takes commands (a list)
-instead of command since 0.2.0: load the page again so its SDK matches the backend's."
+A body with `command` instead of `commands` (a client from before 0.2.0) is `-32602`.
 
 The backend MUST:
 
@@ -574,37 +573,42 @@ Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomp
 
 ## Retry and timeout
 
-- The browser transport has no deadline by default; `timeoutMs` bounds one call from dispatch to the answer. A call
-  that runs out is aborted and is `-32603` with `data.transport: "timeout"`: it was sent, so a write's outcome is
-  unknown.
-- The browser's config `GET` (`connectCantonPrivy`) has the same `timeoutMs`, from the start of the read (`getHeaders`
-  included) to the answer. It runs out as the same `-32603` with `data.transport: "timeout"` and `submitted: false`
-  (a read submits nothing), exactly as a read `POST` of `onboard` does. Concurrent callers share one read; each
-  caller's signal ends only its own wait, as an abort before dispatch.
-- A network failure before the request was sent is `-32603` with `transport: "network"` and `submitted: false`; after
-  it was sent, without `submitted` (unknown).
-- The SDK reads both as `TRANSPORT_FAILED` (category `timeout` for a timeout, `unavailable` for a network failure),
-  retryable only when `submitted` is false: a call never sent, or one that submits nothing. The provider marks its
-  `ledgerApi` reads (`-32603`, `submitted: false`) and reports a failed prepare, and an `execute` that failed before it
-  was sent (its `getHeaders` threw), as `-32000` with `submitted: false`, keeping `data.transport`; onboarding marks `prepareParty`, `listParties` and `findParty`. Any other sent call keeps
-  outcome unknown.
-- A provider's `execute` that times out or loses its answer is `-32002` (outcome unknown, `LEDGER_OUTCOME_UNKNOWN`),
-  as is onboarding's `allocateParty`: never resubmit automatically.
+What to do after a failure:
+
+| Answer                           | Meaning                  | Do                                                                                                                                                                                        |
+| -------------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-submitted`                  | Nothing was submitted.   | Preparing again is safe. A new prepare gives a new token and, for the same payload, the same `operationId`.                                                                               |
+| `-32002`                         | The outcome is unknown.  | Never resubmit automatically. Preparing the same `commandId` again is safe: the payload has the same `operationId`, which stays claimed (`-32002` again), and the ledger deduplicates it. |
+| `-32005` / `429`                 | Rate limited.            | Retry after `retryAfterMs`.                                                                                                                                                               |
+| Privy failure on the server side | Privy refused or failed. | Retry a connection failure, 408, 429 and 5xx. A Privy 415, a 400 on intent creation and a 400 on raw signing are not retryable ([errors.md](errors.md#privy-failures)).                   |
+
+Browser transport failures:
+
+- `timeoutMs` bounds one call from dispatch to the answer; the transport has no deadline by default. A call that runs
+  out is aborted and is `-32603` with `data.transport: "timeout"`. It was sent, so a write's outcome is unknown.
+- The config `GET` (`connectCantonPrivy`) has the same `timeoutMs`, from the start of the read (`getHeaders`
+  included) to the answer. It runs out as the same `-32603` with `data.transport: "timeout"` and `submitted: false`,
+  since a read submits nothing, as does a read `POST` of `onboard`. Concurrent callers share one read; each caller's
+  signal ends only its own wait, as an abort before dispatch.
+- A network failure before the request was sent is `-32603` with `transport: "network"` and `submitted: false`. After
+  it was sent, `submitted` is absent (unknown).
 - An abort before dispatch is not submitted (`4900` when the provider disconnected).
-- `not-submitted`: preparing again is safe; a new prepare gives a new token (and, for the same payload, the same
-  `operationId`).
-- `-32002`: never resubmit automatically. Preparing the same `commandId` again is safe: the same payload has the same
-  `operationId`, which stays claimed (`-32002` again), and the ledger deduplicates the command.
-- `-32005` / `429`: retry after `retryAfterMs`.
-- Privy failures on the server side are retryable for a connection failure, 408, 429 and 5xx; a Privy 415, a 400 on
-  intent creation and a 400 on raw signing are not (see [Verified against Privy](#verified-against-privy)).
+- The SDK reads a timeout and a network failure as `TRANSPORT_FAILED` (category `timeout` for a timeout,
+  `unavailable` for a network failure), retryable only when `submitted` is false: a call never sent, or one that
+  submits nothing.
+- A provider's `execute` that times out or loses its answer is `-32002` (outcome unknown,
+  `LEDGER_OUTCOME_UNKNOWN`), as is onboarding's `allocateParty`: never resubmit automatically.
+- The provider marks `submitted: false` on its `ledgerApi` reads (`-32603`), and reports a failed prepare, or an
+  `execute` that failed before it was sent (its `getHeaders` threw), as `-32000` with `submitted: false`, keeping
+  `data.transport`. Onboarding marks `prepareParty`, `listParties` and `findParty` the same way. Any other sent call
+  keeps outcome unknown.
 
 ## Error codes on the wire
 
-Each code's HTTP status and what the SDK's client reads from it when `data` adds nothing (generated from the built
-package into [`vectors/rpc-codes.json`](vectors/rpc-codes.json)). A server MUST use these HTTP statuses, except the transport refusals listed in [Transport](#transport) (405, 413,
-415, and 503 for an unavailable rate limiter). The SDK codes,
-with their outcome, category, wire code and retry rule, are in [errors.md](errors.md).
+Each code's HTTP status, and what the SDK's client reads from it when `data` adds nothing. A server MUST use these
+HTTP statuses, except the transport refusals in [Transport](#transport) (405, 413, 415, and 503 for an unavailable
+rate limiter). The table is generated from the built package into [`vectors/rpc-codes.json`](vectors/rpc-codes.json).
+The SDK codes, with their outcome, category, wire code and retry rule, are in [errors.md](errors.md).
 
 <!-- generated:rpc-codes (npm run docs:vectors) -->
 
@@ -631,8 +635,8 @@ with their outcome, category, wire code and retry rule, are in [errors.md](error
 
 ## Vectors and conformance
 
-`npm run docs:vectors` writes these (all but the tickets, which are the tests' own files) from real computation (the built server, `@canton-network/core-tx-hashing`,
-`node:crypto`); `npm run docs:vectors:check` fails CI when they drift.
+`npm run docs:vectors` computes these files from the built server, `@canton-network/core-tx-hashing` and `node:crypto`
+(all but the tickets, which are the tests' own files). `npm run docs:vectors:check` fails CI when they drift.
 
 | File                                                                                                       | Holds                                                                                    |
 | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -669,8 +673,8 @@ standard-library server written from this page, and CI runs the runner against b
 
 ## Negative tests
 
-These refusals each have a stable test; the conformance runner checks the
-wire side of two of them against any backend: party fingerprint mismatch and payload substitution.
+Each refusal below has a stable test. The conformance runner checks two of them against any backend on the wire:
+party fingerprint mismatch and payload substitution.
 
 | Refusal                                    | Test file                                | Test name                                                                                                                                    | Conformance check               |
 | ------------------------------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
@@ -684,23 +688,22 @@ wire side of two of them against any backend: party fingerprint mismatch and pay
 
 ## Verified against Privy
 
-Checked live against Privy on 30 November 2026:
+What was checked live against Privy, and what was not. Intent lifetimes (checked live on 30 November 2026: Privy
+honours 72 hours and refuses 7 days) are in [Times](#times-expiry-clock-skew-and-deduplication); policy denial and
+other Privy failures are in [errors.md](errors.md#privy-failures); more checks are in
+[privy-setup.md](privy-setup.md#verified-against-privy).
 
-- A prepared operation expires in 5 minutes by default and in at most 24 hours. An organization transaction lives at
-  most 24 hours. A party or signers proposal (a Privy intent) lives at most 72 hours (`PRIVY_INTENT_MAX_TTL_MS`, with
-  30 seconds of clock skew), because Privy honours 72 hours and refuses 7 days.
-- `PRIVY_POLICY_DENIED`: Privy's policy refused. A synchronous raw sign answered HTTP 400, or an intent ended
-  `failed` with `action_result.status_code` 400. A provider rejects with `-32000`, `data.backendCode:
-"PRIVY_POLICY_DENIED"` and `category: "not-allowed"`. Not retryable.
-- A Privy HTTP 415 and a Privy HTTP 400 on intent creation are `INVALID_SIGNING_REQUEST` (category `schema` for the
-  415), never transient.
-- Checked on 10 December 2026: the reject JSON body (`{}`) is answered `rejected` (without a body Privy answers 415);
-  a member's browser reads its pending intent with its own access token (CORS allows it; a made-up token gets 401, an
-  unknown intent 404); the signature `useAuthorizationSignature` makes over the SDK helper's request is accepted and
-  the intent executes, and a user outside the quorum is refused the pending intent read (404). Details:
-  [privy-setup.md](privy-setup.md#verified-against-privy).
-- Not verified live yet: a delivery from Privy itself.
-  Webhook verification runs live on self-signed deliveries (`test/live/webhook.test.ts`, and with the app's configured
-  `PRIVY_WEBHOOK_SECRET` in `test/live/privy.test.ts`), not on a delivery Privy sent. The record-time tolerance is the
-  ledger's, not Privy's. A LocalNet check shows a late approval executing inside a lowered (180-second) tolerance and
-  refused past it; an approval near the 24-hour default is not verified here ([signing-boundary.md](signing-boundary.md)).
+Checked on 10 December 2026:
+
+- The reject JSON body (`{}`) is answered `rejected`. Without a body Privy answers 415.
+- A member's browser reads its pending intent with its own access token. CORS allows it; a made-up token gets 401 and
+  an unknown intent 404. A user outside the quorum is refused the read (404).
+- The signature `useAuthorizationSignature` makes over the SDK helper's request is accepted, and the intent executes.
+
+Not verified live yet:
+
+- A delivery from Privy itself. Webhook verification runs live on self-signed deliveries
+  (`test/live/webhook.test.ts`, and with the app's configured `PRIVY_WEBHOOK_SECRET` in `test/live/privy.test.ts`),
+  not on a delivery Privy sent. The record-time tolerance is the ledger's, not Privy's. A LocalNet check shows a late
+  approval executing inside a lowered (180-second) tolerance and refused past it; an approval near the 24-hour default
+  is not verified here ([signing-boundary.md](signing-boundary.md)).

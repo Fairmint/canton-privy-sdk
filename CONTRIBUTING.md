@@ -1,7 +1,7 @@
 # Contributing
 
-Thanks for helping. This page covers setup, the checks, and the rules a change has to follow. Report security
-problems privately, as [`SECURITY.md`](SECURITY.md) describes.
+Setup, checks and rules for changing this SDK. Report security problems privately, as [`SECURITY.md`](SECURITY.md)
+describes.
 
 ## Setup
 
@@ -13,23 +13,24 @@ npm install --package-lock=false
 npm run build
 ```
 
-`package.json` refuses npm 10 (`devEngines`): its peer-dependency resolver crashes on this tree. That refusal covers
-every npm command inside the checkout, the npm upgrade itself included, so upgrade from another directory. Do not use
-`--legacy-peer-deps`: it leaves out the Privy SDKs' own peer dependencies, so your tree would not be the one CI tests.
-
-There is no lockfile, on purpose. Do not commit `package-lock.json` (it is in `.gitignore`) and always pass
-`--package-lock=false`. Every dependency is pinned to an exact version in `package.json` instead
-(`.npmrc` sets `save-exact`). CI installs the same way.
-
-`demo/` and `examples/*` are separate packages. Install inside the folder:
-`npm --prefix demo install --package-lock=false`.
+- `package.json` refuses npm 10 (`devEngines`): its peer-dependency resolver crashes on this tree. The refusal covers
+  every npm command inside the checkout, so upgrade npm from another directory.
+- Do not use `--legacy-peer-deps`. It drops the Privy SDKs' own peer dependencies, so your tree would differ from the
+  one CI tests.
+- There is no lockfile, on purpose. Do not commit `package-lock.json` and always pass `--package-lock=false`. Every
+  dependency is pinned to an exact version in `package.json` (`.npmrc` sets `save-exact`), and CI installs the same
+  way.
+- `demo/` and `examples/*` are separate packages. Install inside the folder, for example
+  `npm --prefix demo install --package-lock=false`.
 
 ## Checks
 
-Run `npm run verify` before leaving draft; it runs what required CI runs, read-only (no `--fix` or `--write`). It excludes `test/live/**`, so credentials in your environment never trigger live Privy calls.
+Run `npm run verify` before leaving draft. It runs what required CI runs, read-only (no `--fix` or `--write`), and
+excludes `test/live/**`, so credentials in your environment never trigger live Privy calls.
+
 It leaves out the Python conformance stub, the per-example installs, the replay recipes, the Example DAR (needs
-`dpm`), the LocalNet job, the latest-Privy compatibility run (it rewrites `package.json`) and the live Privy checks (need
-secrets or infra). The table lists each check on its own.
+`dpm`), the LocalNet job, the latest-Privy compatibility run (it rewrites `package.json`) and the live Privy checks
+(they need secrets or infra). The table lists each check on its own.
 
 | Command                        | What it checks                                                                                  |
 | ------------------------------ | ----------------------------------------------------------------------------------------------- |
@@ -62,16 +63,16 @@ secrets or infra). The table lists each check on its own.
 - **Strict TypeScript.** No `any`. Avoid `unknown` unless the value really is unknown at that point.
 - **Tests do not call the network.** Use the fakes in `test/support`. Never put real party IDs, keys, tokens or
   amounts in a test, a fixture or a doc.
-- **No real Canton network in CI or the playground.** The playground simulates Canton, and this repository's checks
-  run Canton on LocalNet; none of them, and no configuration here, reaches DevNet, TestNet or MainNet. DevNet and MainNet appear only as networks an integrator points the SDK, or an example, at with
-  their own validator. End-to-end DevNet runs belong to the apps that use the SDK.
+- **No real Canton network in CI or the playground.** The playground simulates Canton and this repository's checks run
+  on LocalNet. Nothing here reaches DevNet, TestNet or MainNet; those are networks an integrator points the SDK, or an
+  example, at with their own validator. End-to-end DevNet runs belong to the apps that use the SDK.
 - **Dependencies.** Adding a runtime dependency needs a maintainer's agreement. Dev dependencies are exact versions.
 
 ## Live checks
 
-The unit and integration tests never reach the network. The live checks do: they run the SDK against a real Privy app
-and a Canton LocalNet, and they run in this repository's own CI. Testing a change live needs no pull request in an
-app that uses the SDK.
+The unit and integration tests never touch the network. The live checks run the SDK against a real Privy app and a
+Canton LocalNet, in this repository's own CI. You can test a change live without a pull request in an app that uses the
+SDK.
 
 | Check                                                                                                                                    | Command                                      | CI                                                                                |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -82,10 +83,61 @@ app that uses the SDK.
 | Owner checks: live facts 3 to 7 as regressions, and open questions (delegated owner, DENY export, override policy, reject body…)         | `node scripts/live-privy-checks.ts`          | `live-privy-owner` (`ci.yml`): manual runs only                                   |
 | Record-time tolerance on LocalNet: an organization's late approval, inside and outside the tolerance and past a V3/V4 `maxRecordTime`    | `npm --prefix demo run localnet:record-time` | `localnet-record-time` (`ci.yml`): manual runs, pull requests labelled `localnet` |
 
+### Run them locally
+
+Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
+`scripts/live-privy-browser-checks.mjs`, `scripts/pregenerate-test-canton-wallet.mjs`,
+`demo/scripts/localnet-record-time.ts`) lists what it reads.
+
+- Without its secrets, `test/live` skips. A script exits 2 on a missing secret or a required setting that is still
+  `null`.
+- The public, non-secret configuration is in code: [`test/live/config.json`](test/live/config.json) (the Privy app id;
+  `null` means not configured) and `demo/privy.config.json` (the playground's app id). `PRIVY_APP_ID` overrides the
+  file, so a local run can use another dev app.
+- Never put a secret, or any login email or OTP, in those files.
+- To test a branch before it merges, push it to this repository and start the workflow on it (Actions, CI, "Run
+  workflow"), or run the command locally against your own dev app.
+
+### Secrets
+
+They live in the `live-checks` GitHub environment (Settings, Environments), which holds nothing else:
+`PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP` and, optionally,
+`PRIVY_WEBHOOK_SECRET`. They belong to the SDK's own Privy dev app, never to a production app. No `pull_request` job
+uses the environment, and pull requests from forks never get secrets.
+
+`live-privy-browser` also checks that a user outside a quorum is refused. That account comes only from
+`PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` (both together); without them the check is skipped.
+
+### Pregenerate the test Canton wallet
+
+`live-privy-user` requires the test member to have a `canton` embedded wallet and never creates it. Run
+`npm run live:pregenerate-wallet` once to create it, then run CI.
+
+- In CI, run the manual workflow **Pregenerate test Canton wallet** (Actions, "Run workflow"). It uses the
+  `live-checks` environment and never runs on a push or pull request.
+- With both inputs empty, it finds the user by `PRIVY_TEST_EMAIL`. Set `email` for another address, or `user_id` to
+  skip the lookup (the email is then ignored).
+- It needs `PRIVY_APP_SECRET`, not the OTP.
+- It does not create a user: an unknown email fails. An existing personal `canton` wallet is returned, not replaced.
+  Organization `canton` wallets linked to the member are ignored.
+- It prints the app id, user id, wallet id and Canton address (the party fingerprint) only.
+
+### Owner checks
+
+`node scripts/live-privy-checks.ts` (Node 24, after `npm run build`) is the `live-privy-owner` job. With no check
+named it runs all but the two `window-*` checks; that pair needs a day between its two runs, so run it locally.
+
+- Each run creates users, key quorums, policies and `canton` wallets on the dev app that Privy cannot delete. Start it
+  when a change needs it, not routinely.
+- It exits 1 when a check does not complete or a regression check prints `FAILED`.
+- The open questions are reported in the job's output (artifact `live-privy-owner`), never failed.
+
+### LocalNet
+
 The Canton checks run on LocalNet: the reference backend's smoke (`npm run smoke:localnet` in
 [`examples/devnet-reference`](examples/devnet-reference), the opt-in `devnet-reference-localnet` job in `ci.yml`) and
-the record-time check. The record-time check needs LocalNet started with its override, which lowers the tolerance to
-180 seconds, and no Privy app or secret:
+the record-time check. The record-time check needs no Privy app or secret. It needs LocalNet started with an
+override that lowers the record-time tolerance to 180 seconds:
 
 ```sh
 CANTON_LOCALNET_AUTH_MODE=shared-secret \
@@ -99,51 +151,18 @@ npm --prefix demo run localnet:record-time
 npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
 ```
 
-It shows at minute scale what the SDK's 24-hour lifetime cap assumes of a network's tolerance (Splice's default is 24
-hours); it says nothing about the tolerance a given network runs.
+It shows, at minute scale, what the SDK's 24-hour lifetime cap assumes of a network's tolerance (Splice's default is 24
+hours). It says nothing about the tolerance a given network runs.
 
-Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.mjs`,
-`scripts/live-privy-browser-checks.mjs`, `scripts/pregenerate-test-canton-wallet.mjs`,
-`demo/scripts/localnet-record-time.ts`) lists what it reads. The public,
-non-secret configuration is in code: [`test/live/config.json`](test/live/config.json) (the Privy app id, `null` meaning
-not configured) and, for the playground's app id, `demo/privy.config.json`.
-`PRIVY_APP_ID` overrides the file, so a local run can point at another dev app. The outsider account `live-privy-browser` uses to check that a user outside a quorum is refused comes
-from the secrets `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` only (both together); without them that check
-is skipped. Never put a secret, or any login email or OTP, in the file. Without its secrets
-`test/live` skips; a script exits 2 on a missing secret or a required setting that is still `null`.
-
-`npm run live:pregenerate-wallet` (`scripts/pregenerate-test-canton-wallet.mjs`) gives the live-checks test member a
-`canton` embedded wallet when that account has none. `live-privy-user` requires the wallet and never creates it. The
-manual workflow **Pregenerate test Canton wallet** (Actions, that workflow, "Run workflow") runs the script in the
-`live-checks` environment and never on a push or a pull request. Leave both inputs empty to resolve `PRIVY_TEST_EMAIL`
-through Privy's server API. Set `email` to use another address, or `user_id` to skip the email lookup (the email is
-then ignored). It needs `PRIVY_APP_SECRET` and does not read the OTP. It does not create a user: an unknown email
-fails. An existing personal `canton` wallet is returned, not replaced. Organization `canton` wallets linked to that
-member are ignored. Run it once for that member, then run CI. It prints the app id, the user id, the wallet id and the
-Canton address (the party fingerprint) only.
-
-`scripts/live-privy-checks.ts` (Node 24, after `npm run build`) runs every check but the two `window-*` ones when no
-check is named, as `live-privy-owner` does; the `window-*` pair needs a day between its two runs and stays a local run.
-Each run creates users, key quorums, policies and `canton` wallets on the dev app that Privy cannot delete, so start it
-when a change needs it, not routinely. It exits 1 when a check does not complete or a regression check prints `FAILED`;
-the open questions are reported in the job's output (artifact `live-privy-owner`), never failed.
-
-The secrets live in the `live-checks` GitHub environment (Settings, Environments), and it holds nothing else:
-`PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP`
-(optional: `PRIVY_WEBHOOK_SECRET`). They belong to the SDK's own Privy dev app, never to a production app. No `pull_request` job uses the environment, and pull
-requests from forks never get secrets. To test a branch live before it merges, push it to this repository and start
-the workflow on it with "Run workflow" (Actions, CI), or run the command locally against your own dev
-app.
-
-Rules for live checks:
+### Rules for live checks
 
 - Every resource gets a run-id name, and every account an `example.com` email. Privy cannot delete what they create.
   Policies are the exception: Privy caps them per app, so the checks reuse fixed-name policies owned by the app's key
   (`sharedPolicy` and `allowOnlyPolicy` in `test/live/support.ts`).
 - Print statuses, ids and SDK error codes only: never a token, key, OTP, signature or Privy error body. Run a direct
   `PrivyClient` call through `privyCall` (`test/live/support.ts`), which rethrows with the status and code only.
-- A live fact a check relies on (a status Privy answers, a body it needs) gets a test against the fake Privy in
-  `test/support` too, so the default run catches a regression.
+- A live fact a check relies on (a status Privy answers, a body it needs) also gets a test against the fake Privy in
+  `test/support`, so the default run catches a regression.
 
 ## Changelog
 

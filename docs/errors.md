@@ -1,14 +1,13 @@
 # Errors
 
-Every SDK function but a provider's `request` throws only `CantonPrivyError`. A provider's `request` rejects with
-`CantonProviderError`, whose `code` is a CIP-0103 number. Both carry the same typed `outcome` and `category`, so an
-app can branch the same way on either.
+How errors look, how to branch on them, and every code. Every SDK function but a provider's `request` throws only
+`CantonPrivyError`. A provider's `request` rejects with `CantonProviderError`, whose `code` is a CIP-0103 number. Both
+carry the same typed `outcome` and `category`, so an app can branch the same way on either.
 
-The codes, categories and outcomes are frozen for 1.0: each list only grows, a new value goes at the end, and no value
-is renamed or removed. The tables below are generated from the built package (`CANTON_PRIVY_ERROR_CODES`,
-`CIP103_ERROR_CODES`) by `npm run docs:vectors`; `npm run docs:vectors:check` fails when a code is added without a row
-here. The same data is in [`vectors/error-codes.json`](vectors/error-codes.json) and
-[`vectors/rpc-codes.json`](vectors/rpc-codes.json).
+The codes, categories and outcomes are frozen for 1.0: each list only grows, a new value goes at the end, and none is
+renamed or removed. The tables below are generated from the built package (`CANTON_PRIVY_ERROR_CODES`,
+`CIP103_ERROR_CODES`) by `npm run docs:vectors`; `npm run docs:vectors:check` fails when a code has no row. The same
+data is in [`vectors/error-codes.json`](vectors/error-codes.json) and [`vectors/rpc-codes.json`](vectors/rpc-codes.json).
 
 ## Reading an error
 
@@ -86,10 +85,15 @@ answers with that the client reads as this code; "none" means the code never com
 
 ## Wire codes
 
-What a backend answers on the wire, the HTTP status it uses, and how a client reads the code when `data` adds nothing.
-`data.category` replaces the category, `data.submitted: false` makes a `-32603` not submitted, and `data.backendCode`
-names a finer SDK code (`MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, `PRIVY_RATE_LIMITED`). See
-[wire-spec.md](wire-spec.md#responses-and-errors).
+What a backend answers on the wire, its HTTP status, and how a client reads the code when `data` adds nothing. The
+`data` fields refine it:
+
+- `data.category` replaces the category.
+- `data.submitted: false` makes a `-32603` not submitted.
+- `data.backendCode` names a finer SDK code: `MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_MFA_REQUIRED`,
+  `PRIVY_MFA_FAILED` or `PRIVY_RATE_LIMITED`.
+
+All `data` fields are in [wire-spec.md](wire-spec.md#responses-and-errors).
 
 <!-- generated:rpc-codes (npm run docs:vectors) -->
 
@@ -116,12 +120,12 @@ names a finer SDK code (`MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_M
 
 ## Privy failures
 
-Checked live against Privy on 30 November 2026:
+How the SDK reads a Privy failure (checked live against Privy on 30 November 2026):
 
 - `PRIVY_POLICY_DENIED`: Privy's policy refused. A synchronous raw sign answered HTTP 400, or an intent ended `failed`
   with `action_result.status_code` 400. A provider rejects with `-32000`, `data.backendCode: "PRIVY_POLICY_DENIED"`
   and `category: "not-allowed"`. Not retryable.
 - A Privy HTTP 415 and a Privy HTTP 400 on intent creation are `INVALID_SIGNING_REQUEST` (category `schema` for the
   415, outcome `not-submitted`), never transient.
-- Any other Privy failure is `PRIVY_UNAVAILABLE` (outcome `unknown`), retryable for a connection failure, 408, 429 and
-  5xx. `safeContext.privyStatus` holds Privy's HTTP status.
+- Any other Privy failure is `PRIVY_UNAVAILABLE` (outcome `unknown`). It is retryable for a connection failure, 408,
+  429 and 5xx. `safeContext.privyStatus` holds Privy's HTTP status.

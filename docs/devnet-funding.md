@@ -1,9 +1,8 @@
 # DevNet funding
 
-A user's external party needs Canton Coin (CC) to send, and the validator hosting it needs traffic to submit its
-transactions. This page lists the DevNet sources an integrator can use, and marks what it has not verified.
-
-On MainNet none of this applies: there is no tap, and CC comes from a real transfer. Never reuse DevNet keys there.
+How to get Canton Coin (CC) to a user's party on DevNet, and what the hosting validator needs to submit. Sources not
+exercised in this repository are marked unverified. MainNet has no tap: CC comes from a real transfer, and DevNet
+keys are never reused there (see the [MainNet checklist](mainnet-checklist.md)).
 
 ## CC to a user's party
 
@@ -48,9 +47,9 @@ Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet
 4. The tap names the template by package name (`#splice-amulet:...`), not by the package ID Scan answers, because the
    policy matches package-name references only. The participant resolves it to the vetted version.
 
-Status: built and typechecked against wallet-sdk 1.7.0. On LocalNet, `npm run smoke:localnet` (the opt-in `devnet-reference-localnet` CI job) builds this tap and submits it through
-the server's `prepare` and `execute` on both wirings, signed by a local key instead of a Privy wallet. It passed on
-both wirings on LocalNet (CI run 46712740124, 1 December 2026).
+Status: built and typechecked against wallet-sdk 1.7.0. On LocalNet, `npm run smoke:localnet` (the opt-in
+`devnet-reference-localnet` CI job) builds this tap and submits it through the server's `prepare` and `execute` on both
+wirings, signed by a local key instead of a Privy wallet. It passed on both (CI run 46712740124, 1 December 2026).
 
 ### 2. The validator's wallet, then a transfer (unverified here)
 
@@ -70,9 +69,9 @@ party before you rely on it.
 
 ## Traffic for externally signed submissions
 
-Every transaction a user's Privy wallet signs is an externally signed submission that your participant submits to the
-global synchronizer, and a party allocation submits topology transactions too. Synchronizer traffic is charged to the
-submitting participant, so the validator hosting the user's parties needs traffic for them.
+Your participant submits every transaction a user's Privy wallet signs, and party allocations, to the global
+synchronizer. Traffic is charged to the submitting participant, so the validator hosting the user's parties needs
+traffic ([how it is bought and spent](mainnet-checklist.md#traffic)).
 
 From Splice's validator documentation (unverified here; check against your validator's version):
 

@@ -1,11 +1,12 @@
 # Privy setup
 
-What to configure in Privy's dashboard and on your server before the SDK can sign for Canton. Each row says what
-fails, and with which SDK error code, when the setting is missing.
+What to configure in Privy's dashboard and on your server before the SDK can sign for Canton. Start with the
+checklist; the sections below explain each item.
 
-The SDK needs `@privy-io/node` 0.42.0 or later on the server (webhook verification, intent listing,
+Versions: `@privy-io/node` 0.42.0 or later on the server (webhook verification, intent listing,
 `formatRequestForAuthorizationSignature` for approvals by signature) and `@privy-io/react-auth` 3.51.4 or later in the
-browser. The peer ranges in `package.json` are the supported versions.
+browser.
+The peer ranges in `package.json` are the supported versions.
 
 ## Checklist
 
@@ -23,12 +24,12 @@ browser. The peer ranges in `package.json` are the supported versions.
 
 ## Privy policies cannot read Canton transactions
 
-A Privy policy sees a `canton` raw sign as a hash. It can allow or deny the method, a time window, or key export. It
-cannot tell a transfer of 1 CNTN from a transfer of everything. So the SDK's policy hooks are the semantic check:
+Privy sees a `canton` raw sign as a hash. A Privy policy can allow or deny the method, a time window or key export. It
+cannot tell a transfer of 1 CNTN from a transfer of everything. So the SDK's own hooks make the semantic check:
 
-- the server's `policy.commands` (command policy) and `policy.organization.actor`,
-- each wallet's or signer's `policy.authorize(intent)`, asked with the intent the SDK read from the prepared
-  transaction itself before every raw sign.
+- the server's `policy.commands` and `policy.organization.actor`;
+- each wallet's or signer's `policy.authorize(intent)`, asked before every raw sign with the intent the SDK read from
+  the prepared transaction itself.
 
 Configure both. The Privy policy is the second lock: it holds when the app's code is wrong, and it stops key export.
 
@@ -36,8 +37,8 @@ Configure both. The Privy policy is the second lock: it holds when the app's cod
 
 - Keep both on the server, never in the browser or a log. The SDK never puts either in an error.
 - Keep `PrivyClient`'s `logLevel` below `debug`: Privy's debug logs print the authorization-signature header.
-- The app secret alone cannot sign for a wallet a key or a key quorum owns, change its quorum or its policy (checked
-  live: 401, 403 on an owner change). The authorization key is what signs.
+- The app secret alone cannot sign for a wallet that a key or key quorum owns, or change its quorum or policy. The
+  authorization key is what signs.
 
 Generate the authorization key once per environment:
 
@@ -49,8 +50,8 @@ const { privateKey, publicKey } = await generateP256KeyPair();
 // publicKey: base64 DER SPKI. Register it in Privy's dashboard (Authorization keys) if you want it named there.
 ```
 
-Or keep the key in a KMS and pass `{ sign(payload), publicKeyDer }`: the private key never enters the process. The SDK
-checks a KMS key once (it signs a fixed probe that is never a Privy request and verifies it against `publicKeyDer`).
+Or keep the key in a KMS and pass `{ sign(payload), publicKeyDer }`, so the private key never enters the process. The
+SDK checks a KMS key once: it signs a fixed probe (never a Privy request) and verifies it against `publicKeyDer`.
 
 Pass the key once:
 
@@ -71,8 +72,8 @@ const privy = privyServerWallets(client, {
 
 ## Policies
 
-`createPrivyCantonPolicy` creates (or finds, by name and owner) a `canton` policy that allows every method and always
-denies `exportPrivateKey`:
+`createPrivyCantonPolicy` creates a `canton` policy, or finds it by name and owner. The policy allows every method and
+always denies `exportPrivateKey`:
 
 <!-- docs-typecheck: prelude
 import { PrivyClient } from "@privy-io/node";
@@ -88,12 +89,13 @@ const { policyId } = await createPrivyCantonPolicy({
 // the wallet's policy: { id, privyPolicyIds: [policyId], authorize }
 ```
 
-Name limits: a policy name is at most 100 characters, a rule name at most 50. Privy enforces `policy_ids` on `canton`
-raw signing (a refusal is `PRIVY_POLICY_DENIED`, never retried). Let a quorum own an organization's policy, so the
-app's key alone can never loosen it.
-
-Exporting a key (`exportCantonPrivyKey` in the browser, `exportPrivyCantonKey` on the server) needs a policy that allows
-`exportPrivateKey`, attached deliberately; an export is a security event. See [Exporting a key](recovery.md#exporting-a-key).
+- Privy enforces the wallet's `policy_ids` on `canton` raw signing. A refusal is `PRIVY_POLICY_DENIED` and is never
+  retried.
+- Let a quorum own an organization's policy, so the app's key alone can never loosen it.
+- A policy name is at most 100 characters, a rule name at most 50.
+- Exporting a key (`exportCantonPrivyKey` in the browser, `exportPrivyCantonKey` on the server) needs a policy that
+  allows `exportPrivateKey`, attached deliberately. An export is a security event: see
+  [Exporting a key](recovery.md#exporting-a-key).
 
 ## Key quorums
 
@@ -114,111 +116,67 @@ const quorum = await createPrivyKeyQuorum({
 });
 ```
 
-- A quorum whose keys alone meet the threshold lets the app sign without any person. Keep the threshold above the
+- If the quorum's keys alone meet the threshold, the app can sign without any person. Keep the threshold above the
   number of keys unless that is the point.
 - A single member is a disaster-recovery risk: losing that login loses the wallet, its party and what it holds.
-- Privy returns user IDs without `did:privy:` in an intent's approvals and with it in the quorum. The SDK compares
-  them canonically; store either form.
-- A quorum's authorization keys are base64 DER SPKI. Privy returns them byte for byte as sent, and the SDK compares
-  them exactly.
-- A change to a quorum is a `PATCH` intent that the current members approve; a member's browser approval refuses it,
-  so approve a signers change on the server ([Organizations](organizations.md)).
+- Privy returns user IDs without `did:privy:` in an intent's approvals and with it in the quorum. The SDK compares them
+  canonically, so store either form.
+- A quorum's authorization keys are base64 DER SPKI, and the SDK compares them exactly.
+- A change to a quorum is a `PATCH` intent that the current members approve. A member's browser approval refuses it, so
+  approve a signers change on the server ([Organizations](organizations.md)).
 
 ## Webhooks
 
-In the dashboard, add an endpoint (your route) for `intent.authorized`, `intent.executed`, `intent.failed`,
-`intent.rejected`, `wallet.private_key_export` and `wallet.archived`. Copy its signing secret to the server
-(`PRIVY_WEBHOOK_SECRET`) and pass it to `verifyPrivyWebhook`, or give it to `PrivyClient` as `webhookSigningSecret`.
-Privy sends no event when an intent expires: run the sweep too ([Organizations](organizations.md#webhooks-and-the-sweep)).
+1. In the dashboard, add an endpoint (your route) for `intent.authorized`, `intent.executed`, `intent.failed`,
+   `intent.rejected`, `wallet.private_key_export` and `wallet.archived`.
+2. Copy its signing secret to the server (`PRIVY_WEBHOOK_SECRET`). Pass it to `verifyPrivyWebhook`, or give it to
+   `PrivyClient` as `webhookSigningSecret`.
+3. Run the sweep too: Privy sends no event when an intent expires
+   ([Organizations](organizations.md#webhooks-and-the-sweep)).
 
-Rejecting an intent needs a JSON body: without one Privy answers 415, and `@privy-io/node` 0.42's `intents.reject`
-sends none. The SDK's `rejectIntent` sends `{}`; that body has not run against Privy yet.
+Rejecting an intent needs a JSON body, or Privy answers 415. `@privy-io/node` 0.42's `intents.reject` sends none, so use
+the SDK's `rejectIntent`, which sends `{}`.
 
 ## Intent expiry
 
-Privy honours an intent expiry up to 72 hours and refuses 7 days. The SDK never asks for more than 72 hours: party
-and signers proposals at most 72 hours, organization transactions at most 24 hours (Canton's preparation tolerance).
+Privy accepts an intent expiry up to 72 hours and refuses 7 days. The SDK never asks for more than 72 hours: party and
+signers proposals live at most 72 hours, organization transactions at most 24 hours (Canton's preparation tolerance).
 
 ## Delegated wallets
 
-A delegated wallet is a user's own `canton` wallet with the app's key quorum as an additional signer, so the server
-can sign for the user under the app's policy:
+A delegated wallet is a user's own `canton` wallet with the app's key quorum added as a signer. The server can then
+sign for the user under the app's policy.
 
 1. Create a key quorum of the app's key (`createPrivyKeyQuorum` with `includeAppKey`, threshold 1).
-2. In the browser, the user grants it with `grantCantonPrivyServerSigner` (through `confirm`, with a `delegation`
-   intent), naming the Privy policy IDs the signer is held to. Or pregenerate the wallet with the signer
-   (`pregenerateCantonPrivyUserWallet({ delegatedSigner })`).
-3. On the server, `server.serverWallet({ kind: "delegated", userId, address, signer: { keyQuorumId, policyIds },
-policy, auth })`. The SDK checks the wallet exactly before every sign (`SIGNER_NOT_GRANTED`,
-   `WALLET_POLICY_MISMATCH`, `WALLET_OWNERSHIP_MISMATCH`, `NO_CANTON_WALLET`).
+2. Grant it on the user's wallet. Either the user grants it in the browser with `grantCantonPrivyServerSigner`
+   (through `confirm`, with a `delegation` intent), naming the Privy policy IDs the signer is held to, or you
+   pregenerate the wallet with the signer (`pregenerateCantonPrivyUserWallet({ delegatedSigner })`).
+3. On the server, use
+   `server.serverWallet({ kind: "delegated", userId, address, signer: { keyQuorumId, policyIds }, policy, auth })`.
 
-Privy enforces a delegated signer's `override_policy_ids` on `canton` raw signing (checked live, 10 December 2026: a
-deny policy is refused with `PRIVY_POLICY_DENIED`, an allow policy signs); the SDK's own policy is asked either way.
+Before every sign the SDK checks the wallet exactly and refuses with `SIGNER_NOT_GRANTED`, `WALLET_POLICY_MISMATCH`,
+`WALLET_OWNERSHIP_MISMATCH` or `NO_CANTON_WALLET`. Privy enforces the signer's `override_policy_ids` on `canton` raw
+signing, and the SDK's own policy is asked either way.
 
 ## Verified against Privy
 
-Checked live on Privy's dev app on 10 December 2026 (CI jobs `live-privy-owner` and `live-privy-browser`):
+Checked live on Privy's dev app on 10 December 2026 (CI jobs `live-privy-owner` and `live-privy-browser`). The user-wallet
+checks (`npm run live:privy-user`) need no app secret; how to run every live check is in
+[CONTRIBUTING.md](../CONTRIBUTING.md#live-checks), and what each proves is in its script's header.
 
-- A policy that denies export refuses `exportPrivateKey` (HTTP 400); a wallet's policy is enforced on `canton` raw
-  signing (`PRIVY_POLICY_DENIED`, HTTP 400).
-- The app secret alone is refused (HTTP 401). A quorum's DER keys come back byte for byte; a quorum `PATCH` keeps the
-  fields it omits. A member removed from a quorum cannot approve its pending intent, and an approval they gave before
-  removal no longer counts.
-- An intent expiry of 72 hours is accepted, 7 days refused (HTTP 400).
-- A delegated wallet is listed under its user (`owner_id` set, not under another user), its quorum is the user alone
+- **Policies:** a policy that denies export refuses `exportPrivateKey` (HTTP 400). A wallet's policy is enforced on
+  `canton` raw signing (`PRIVY_POLICY_DENIED`, HTTP 400). A delegated signer's `override_policy_ids` is enforced too:
+  a deny policy is refused with `PRIVY_POLICY_DENIED`, an allow policy signs.
+- **Authorization:** the app secret alone is refused (HTTP 401, and 403 on an owner change).
+- **Quorums:** DER keys come back byte for byte, and a `PATCH` keeps the fields it omits. A member removed from a
+  quorum cannot approve its pending intent, and an approval they gave before removal no longer counts.
+- **Intent expiry:** 72 hours is accepted, 7 days refused (HTTP 400).
+- **Delegated wallets:** the wallet is listed under its user (`owner_id` set, not under another user), its quorum is the user alone
   (threshold 1), and the user's linked accounts name it.
-- The adapter's reject (an empty JSON body) is answered `rejected` and reads `rejected`; `@privy-io/node`'s own
+- **Reject:** the SDK's reject (an empty JSON body) is answered `rejected` and reads back `rejected`. `@privy-io/node`'s own
   `intents().reject(id)`, with no body, is refused (HTTP 415).
-- From a browser page: a member reads their pending intent (`GET /v1/intents/<id>`) with their own access token (200,
-  no CORS block); a made-up token gets 401, an unknown intent 404. `useAuthorizationSignature`'s
-  `generateAuthorizationSignature` signs the SDK helper's request; Privy accepts it, executes the intent and counts the
-  member as approver. A user outside the quorum reading the member's pending intent is refused (404).
-
-## Live checks without the app secret
-
-`npm run live:privy-user` (`scripts/live-privy-user-checks.mjs`) runs this package's built code against Privy's dev
-app with only a test account's email and OTP (`PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP`; optional `PRIVY_TEST_WALLET_ID`)
-and no app secret. The app's id is public and comes from `test/live/config.json`; `PRIVY_APP_ID` overrides it. It logs in over Privy's REST API as Privy's browser SDK does, takes the session authorization
-key Privy's embedded-wallet iframe holds, and backs the SDK's callbacks with live calls. It never creates a user or a
-wallet: it logs in with Privy's `no-signup` mode and stops if Privy still reports a new user, and the account must
-already have a linked `canton` wallet. When the live-checks test member has no personal one, the manual workflow
-**Pregenerate test Canton wallet** creates that embedded wallet (idempotent; organization wallets linked to the member
-are not it, and it does not create a user). See [CONTRIBUTING.md](../CONTRIBUTING.md#live-checks). Each run opens one Privy session and one session authorization key, and logs
-the session out at the end. It prints no token, key, OTP or signature. Privy rate-limits: space runs out. Exit codes:
-0 all passed, 1 a failure, 2 missing env (the test email or OTP), 3 a 429 from any Privy call (login, wallet authenticate or `raw_sign`).
-
-Privy's side is a headless imitation of Privy's browser SDK and embedded-wallet iframe, not Privy's own browser code.
-The script signs each `raw_sign` request with the session key itself and sends the headers Privy's SDK sends (`Origin:
-https://auth.privy.io`, `privy-client`), since Privy's wallet routes refuse other origins. The SDK code under test is
-the real `dist/`; what Privy's `useSignRawHash` and `useAuthorizationSignature` do in a browser is not exercised.
-
-What it proves:
-
-- `createCantonPrivyBrowserSigner` over Privy's live `raw_sign`: `signTopology` of a party-onboarding topology built
-  for the wallet's key (on a made-up participant; nothing reaches a ledger) and `signMessage`, each verified by the SDK
-  against the wallet's key. A tampered multi-hash (`HASH_MISMATCH`), another key's party (`SIGNER_PARTY_MISMATCH`),
-  another participant (`HASH_MISMATCH`) and a declined `confirm` (`USER_REJECTED`) are refused with outcome
-  `not-submitted` before Privy is called.
-- The browser user wallet: the linked-account helpers over Privy's live user, and a provider's `signMessage` (the one
-  provider request that needs no ledger) through the same live `raw_sign`; a short message is refused (`-32602`,
-  outcome `not-submitted`) before Privy.
-- `verifyUserJwt` (the adapter's) and `verifyPrivyRequest` with a `PrivyClient` holding a dummy app secret and no
-  `jwtVerificationKey`: a result checks that Privy's JWKS verifies the access token without the secret (no fallback),
-  then both bind the real access and identity tokens to the user and the identity token's `canton` wallets. Privy's
-  own token (another audience; a failure if the login does not return it), the identity token as an access token, a
-  tampered token and an expired token signed by another key are refused.
-- `signCantonPrivyOrganizationApproval` over the approval request the SDK's adapter builds for a made-up raw-sign
-  intent. No Privy endpoint is called: `generateAuthorizationSignature` is the script's own P-256 signer with the
-  session authorization key. It proves the SDK hands `generateAuthorizationSignature` an input whose canonical form
-  equals `request.payloadBase64`, and that the result verifies over that payload; not that Privy's
-  `useAuthorizationSignature` produces the same signature. A request for another hash is refused before anything is
-  signed.
-
-What still needs the app secret (`scripts/live-privy-checks.ts`, `scripts/live-check-signers.mjs` and `test/live`):
-Privy's server reads (`wallets().list`, so `verifyPrivyRequest`'s fallback for an identity token without `canton`
-wallets; `users().get`; `intents().get`), key-quorum intents and Privy counting an approval, policies, webhook delivery,
-key export, server and delegated wallets, and anything on a ledger (`prepareExecute`, onboarding, party listing).
-
-With `PRIVY_APP_SECRET` also set, it adds a part e: a key quorum of the logged-in user, an intent the user authorizes
-with their access token, and the access token's subject. CI's `live-privy-user` job runs it on manual runs only, in the
-`live-checks` environment ([CONTRIBUTING.md](../CONTRIBUTING.md#live-checks)).
+- **From a member's browser page:**
+  - The member reads their pending intent (`GET /v1/intents/<id>`) with their own access token (200, no CORS block).
+    A made-up token gets 401, an unknown intent 404, and a user outside the quorum 404.
+  - `useAuthorizationSignature`'s `generateAuthorizationSignature` signs the SDK helper's request. Privy accepts it,
+    executes the intent and counts the member as approver.

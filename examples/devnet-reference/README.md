@@ -1,8 +1,10 @@
 # DevNet reference backend
 
-One backend for `@fairmint/canton-privy-sdk`, runnable against DevNet or LocalNet, and the page that drives it. The
-server's `/api/canton` route is `server.handle(request)` from `createCantonPrivyServer`, talking to the participant's
-Ledger JSON API through either of two clients. The two wirings differ in one line, the `ledgerApi` option
+A complete backend for `@fairmint/canton-privy-sdk`, runnable against DevNet or LocalNet, and the page that drives it.
+Read it as the worked example for [`docs/integration-guide.md`](../../docs/integration-guide.md).
+
+The server's `/api/canton` route is `server.handle(request)` from `createCantonPrivyServer`, talking to the
+participant's Ledger JSON API through one of two clients. The wirings differ in one line, the `ledgerApi` option
 (`scripts/check-wirings.mjs` fails CI otherwise):
 
 ```ts
@@ -14,35 +16,37 @@ ledgerApi: nodeSdkLedgerApi(client),
 ```
 
 Everything else in `server.ts` is the same for both: user ID, audience, network, binding secret, Privy authentication
-and the policy. `nodeSdkLedgerApi` (`node-sdk-transport.ts`) is a 20-line adapter over node-sdk's published client,
-kept in this example and never in the SDK; it goes away once canton-node-sdk publishes `LedgerJsonApiClient.request`
-(then `ledgerApi: client`).
+and the policy. `nodeSdkLedgerApi` (`node-sdk-transport.ts`) is a 20-line adapter kept in this example, never in the
+SDK. It goes away once canton-node-sdk publishes `LedgerJsonApiClient.request` (then `ledgerApi: client`).
 
-What the page does, each step signed in the browser by the user's own Privy `canton` wallet after the user approved
-it in the page's dialog:
+## What the page does
 
-1. **Connect with Privy**: log in, create the Privy `canton` wallet once.
-2. **Onboarding**: allocate the user's external party (`onboardCantonPrivyParty`), and a second party of the same key
+Each step is signed in the browser by the user's own Privy `canton` wallet, after the user approves it in the page's
+dialog.
+
+1. **Connect with Privy:** log in, create the Privy `canton` wallet once.
+2. **Onboarding:** allocate the user's external party (`onboardCantonPrivyParty`), and a second party of the same key
    to receive CC.
-3. **Receive CC**: a DevNet tap (`AmuletRules_DevNet_Tap`, built by wallet-sdk's `sdk.amulet.tap`) to the user's party.
-   The default policy refuses the tap, so `policy.ts` adds an explicit rule for it: only to the caller's own party, at
+3. **Receive CC:** a DevNet tap (`AmuletRules_DevNet_Tap`, built by wallet-sdk's `sdk.amulet.tap`) to the user's
+   party. The default policy refuses the tap, so `policy.ts` adds an explicit rule: only to the caller's own party, at
    most `MAX_TAP_AMOUNT`.
-4. **Send CC**: token standard `TransferFactory_Transfer` (wallet-sdk's `sdk.token.v1.transfer.create`) to the second
+4. **Send CC:** token standard `TransferFactory_Transfer` (wallet-sdk's `sdk.token.v1.transfer.create`) to the second
    party, then `TransferInstruction_Accept` signed as the second party.
-5. **Non-CC choice**: the [`examples/daml`](../daml) `Note` package. The page creates a `Note` owned by the user's
+5. **Non-CC choice:** the [`examples/daml`](../daml) `Note` package. The page creates a `Note` owned by the user's
    party, then exercises `Note_Edit` on it. `policy.ts` allows exactly these with that package's `NOTE_RULES` (the
-   owner must be the caller's own party, the text 1 to 280 code points, no disclosed contract), and the approval dialog
-   shows `noteEditRule`'s prompt ("Edit note") for the edit. The package's DAR must be on the participant first
+   owner must be the caller's own party, the text 1 to 280 code points, no disclosed contract), and the approval
+   dialog shows `noteEditRule`'s prompt ("Edit note"). The package's DAR must be on the participant first
    ([Non-CC example](#non-cc-example)).
 
-The CC commands are built on the server by wallet-sdk (`/api/build/*`, reads and registry calls only, for the caller's
-own parties) in both wirings, and submitted by the page through its CIP-0103 provider: the `LEDGER_CLIENT` flag changes
-only the transport the Privy server prepares and executes through. The page builds the Note commands itself
+In both wirings the server builds the CC commands with wallet-sdk (`/api/build/*`: reads and registry calls only, for
+the caller's own parties) and the page submits them through its CIP-0103 provider. `LEDGER_CLIENT` changes only the
+transport the Privy server prepares and executes through. The page builds the Note commands itself
 (`src/note-commands.ts`); `/api/build/notes` reads the party's active notes, so the edit names a live contract.
 
 ## Environment
 
-The server reads these variables (`env.ts`); none is ever logged.
+The server reads these variables (`env.ts`) and never logs them. Which ledger credential you set depends on the
+network: the OIDC trio for DevNet, the shared secret for LocalNet, or a static token.
 
 | Variable                                                             | Required | What                                                                                                                                                                                                     |
 | -------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -64,16 +68,14 @@ The server reads these variables (`env.ts`); none is ever logged.
 | `MAX_TAP_AMOUNT`                                                     | no       | The largest tap the policy allows, in CC; default 1000.                                                                                                                                                  |
 | `PORT`                                                               | no       | Default 8787.                                                                                                                                                                                            |
 
-canton-node-sdk loads a `.env` file from the working directory when it is imported; keep secrets out of a committed
+canton-node-sdk loads a `.env` file from the working directory when it is imported. Keep secrets out of a committed
 one.
 
 ## Non-CC example
 
 The page and the smoke name the `Note` template by package name (`#canton-privy-note:Note:Note`), so the participant
-must have the `canton-privy-note` package. Upload its DAR once per participant, as the participant user the server uses.
-That user needs `ParticipantAdmin`: an identity-provider admin cannot upload or vet packages. `note:upload` reads only
-`LEDGER_API_URL` and the user's auth variables (the OIDC trio, `LEDGER_SHARED_SECRET` with
-`LEDGER_USER_ID`, or `LEDGER_TOKEN`):
+needs the `canton-privy-note` package. Upload its DAR once per participant, as the participant user the server uses.
+That user needs `ParticipantAdmin`: an identity-provider admin cannot upload or vet packages.
 
 ```bash
 examples/daml/build.sh   # or take canton-privy-note-0.1.0.dar from a GitHub release
@@ -81,15 +83,19 @@ cd examples/devnet-reference
 npm run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
 ```
 
-`note:upload` runs [`examples/daml/upload.mjs`](../daml/upload.mjs) with that user's token. The script checks the
-DAR's package ID against `examples/daml/package-id`, uploads and vets it, and checks that the participant lists it.
-Without the package, the Note steps fail on the ledger. The smoke's package check proves presence only: the commands
-name the package by name, so the participant runs its highest vetted `canton-privy-note` version.
+- `note:upload` runs [`examples/daml/upload.mjs`](../daml/upload.mjs) with that user's token. It reads only
+  `LEDGER_API_URL` and the user's auth variables (the OIDC trio, `LEDGER_SHARED_SECRET` with `LEDGER_USER_ID`, or
+  `LEDGER_TOKEN`).
+- The script checks the DAR's package ID against `examples/daml/package-id`, uploads and vets it, and checks that the
+  participant lists it.
+- Without the package, the Note steps fail on the ledger. The smoke's package check proves presence only: the commands
+  name the package by name, so the participant runs its highest vetted `canton-privy-note` version.
 
 `/api/build/notes` reads one page of at most 100 of the party's active notes (`POST /v2/state/active-contracts-page`)
 and answers `truncated: true` when there are more, which the page shows. Canton 3.5 does not serve the paged endpoint,
 so there it reads the unpaged list: no cap, and a party with more notes than the participant's
-`http-list-max-elements-limit` (200 by default) gets a clear error, because the participant refuses (413) rather than cuts.
+`http-list-max-elements-limit` (200 by default) gets a clear error, because the participant refuses (413) rather than
+cuts.
 
 ## DevNet access list
 
@@ -138,47 +144,51 @@ npm run smoke:localnet                                  # both wirings, against 
 npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
 ```
 
-`npm run smoke:localnet` runs the backend against the participant on both wirings, with a fresh local Ed25519 key per
-wiring standing in for the user's Privy wallet: the server is built as `server.ts` builds it and driven in process
-(`server.call`, the policy applies) as a caller whose verified identity links that key. Per wiring it
+`npm run smoke:localnet` builds the server as `server.ts` builds it and drives it in process (`server.call`, so the
+policy applies) on both wirings. A fresh
+local Ed25519 key per wiring stands in for the user's Privy wallet, and the caller's verified identity links that key.
+Per wiring it:
 
-0. checks that the route refuses a GET and a write without a Privy identity (401);
-1. onboards an external party of a fresh hint (`prepareParty`, the topology multi-hash signed RAW, `allocateParty`:
-   `created`), then sends the same signed allocation again and expects `already-existed`: Canton's source answers a
-   repeated external allocation with a 400 `INVALID_ARGUMENT` (its `EXTERNAL_PARTY_ALREADY_EXISTS` rewritten), which the
-   party port confirms by the party lookup. Seen on LocalNet (CI run 46712740124);
-2. finds the topology update that hosted the party (`scripts/topology-update.ts`, from the ledger end read before the
-   allocation) and reads it back by ID;
-3. reads the party's connected synchronizers;
-4. taps CC to the party (the page's "Receive CC" command, built by wallet-sdk): `prepare`, the transaction hash signed
-   RAW, `execute`, and reads the update back as the party;
-5. sends the same signed execute to a second server instance (its own replay store): the ledger's command
-   deduplication refuses it; then taps again through a transport that loses the execute's answer and retries, so the
+0. Checks that the route refuses a GET and a write without a Privy identity (401).
+1. Onboards an external party of a fresh hint (`prepareParty`, the topology multi-hash signed RAW, `allocateParty`:
+   `created`), then sends the same signed allocation again and expects
+   `already-existed`. Canton answers a repeated external allocation with a 400 `INVALID_ARGUMENT`
+   (`EXTERNAL_PARTY_ALREADY_EXISTS` rewritten); the party port confirms it by the party lookup.
+2. Finds the topology update that hosted the party (`scripts/topology-update.ts`, from the ledger end read before the
+   allocation) and reads it back by ID.
+3. Reads the party's connected synchronizers.
+4. Taps CC to the party (the page's "Receive CC" command, built by wallet-sdk): `prepare`, sign the transaction hash RAW, `execute`, read the update back as the party.
+5. Sends the same signed execute to a second server instance (its own replay store): the ledger's command
+   deduplication refuses it. Then taps again through a transport that loses the execute's answer and retries: the
    participant answers `DUPLICATE_COMMAND` and the server answers the first copy's update from
-   `/v2/commands/completions`;
-6. the non-CC example: the policy refuses a `Note` owned by another party before the ledger, then the party creates a
-   `Note` and exercises `Note_Edit` on it, and its active notes show the edited text only. It needs the DAR uploaded
-   first ([Non-CC example](#non-cc-example)); CI's job builds and uploads it. Green on LocalNet on both wirings (CI,
-   10 Dec 2026), the upload included; the shared-secret `ledger-api-user` may upload packages there.
+   `/v2/commands/completions`.
+6. Runs the non-CC example: the policy refuses a `Note` owned by another party before the ledger, then the party
+   creates a `Note` and exercises `Note_Edit`, and its active notes show the edited text only. It needs the DAR
+   uploaded first ([Non-CC example](#non-cc-example)); CI builds and uploads it. The shared-secret `ledger-api-user`
+   may upload packages on LocalNet.
 
 It prints each step's party, update IDs and offsets (never a token or a key) and exits non-zero on any failure. CI runs
 it in the opt-in `devnet-reference-localnet` job (manual dispatch, or a push to a pull request labelled `localnet`) and
-keeps its output as the `devnet-reference-localnet-smoke` artifact. The page's own signing (Privy login, the approval
-dialog, the Privy wallet's signature) needs a Privy user and runs in the page.
+keeps its output as the `devnet-reference-localnet-smoke` artifact. The page's own signing (Privy login, approval
+dialog, the wallet's signature) needs a Privy user and runs in the page.
 
 ### DevNet
 
-Set the DevNet variables above, upload the Note DAR ([Non-CC example](#non-cc-example)), start the backend and the
-page, and run the five steps in the page, by hand or with browser automation (`agent-browser` and your Privy app's test
-accounts; the buttons carry `data-testid`s: `login`, `create-wallet`, `onboard`, `onboard-receiver`, `receive`, `send`,
-`accept`, `note-create`, `note-refresh`, `note-select`, `note-edit`, and `approve` / `decline` in the approval dialog).
-Then do it again with `LEDGER_CLIENT=node-sdk`.
+1. Set the DevNet variables above and upload the Note DAR ([Non-CC example](#non-cc-example)).
+2. Start the backend and the page.
+3. Run the five steps in the page, by hand or with browser automation (`agent-browser` and your Privy app's test
+   accounts).
+4. Do it again with `LEDGER_CLIENT=node-sdk`.
+
+The buttons carry `data-testid`s: `login`, `create-wallet`, `onboard`, `onboard-receiver`, `receive`, `send`,
+`accept`, `note-create`, `note-refresh`, `note-select`, `note-edit`, and `approve` / `decline` in the approval dialog.
 
 ## Evidence
 
-Record a run against your own participant (DevNet or LocalNet). Each step that reaches the ledger appends an `EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`,
-the wiring, the party and the update ID. A party step logs none (the participant answers an allocation with the party,
-not an update): the recorder finds it. Save the log ("Download the log"), once per wiring, then:
+Record a run against your own participant (DevNet or LocalNet). Each step that reaches the ledger appends an
+`EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`, the wiring, the party and the update ID. A
+party step logs none (the participant answers an allocation with the party, not an update); the recorder finds it.
+Download the log once per wiring, then:
 
 ```bash
 npm run evidence -- --log page-log-wallet-sdk.txt --log page-log-node-sdk.txt --out evidence.json
@@ -186,19 +196,19 @@ npm run evidence -- --log page-log-wallet-sdk.txt --log page-log-node-sdk.txt --
 npm run evidence -- --row step=cc-send,walletKind=user,wiring=wallet-sdk,partyId=<party>,updateId=<update id>
 ```
 
-`scripts/record-evidence.ts` never signs or submits: it looks each update up on the ledger through the row's own wiring
-(`/v2/updates/update-by-id`, as the row's party), each party on the participant (`/v2/parties/{party}`) together with
-the topology update that hosted it, and the CC updates on Scan (`/v2/updates/{id}`), and writes `evidence.json` with one
-row per step:
-`{ step, walletKind, updateId, wiring, partyId, ledger, scan }`. It reports, per wiring, which of the user-approved
-steps grant M1 needs (party allocation, CC receive, CC send, non-CC choice: the `Note_Edit`) are confirmed, and exits
-non-zero until all are. The Note's create (`non-cc-create`) is recorded too, but not required. A server-wallet run may
-be recorded as extra rows (`walletKind: "server"`) but never fills a user-approved step.
+`scripts/record-evidence.ts` never signs or submits. It looks each update up on the ledger through the row's own wiring
+(`/v2/updates/update-by-id`, as the row's party), each party on the participant (`/v2/parties/{party}`) with the
+topology update that hosted it, and the CC updates on Scan (`/v2/updates/{id}`). It writes `evidence.json` with one row
+per step: `{ step, walletKind, updateId, wiring, partyId, ledger, scan }`.
+
+- Per wiring, it reports which of the user-approved steps grant M1 needs are confirmed (party allocation, CC receive,
+  CC send, non-CC choice: the `Note_Edit`), and exits non-zero until all are. The Note's create (`non-cc-create`) is
+  recorded too, but not required.
+- A server-wallet run may be recorded as extra rows (`walletKind: "server"`) but never fills a user-approved step.
 
 A party's update ID is the topology transaction in which the participant began hosting the party
-(`ParticipantAuthorizationAdded`, or `Changed`): `scripts/topology-update.ts` reads `POST /v2/updates` with only that
-party's participant-authorization topology events (the participant filters them; no transaction is read), page by page
-up to the ledger end, at most 50 pages of 100. It starts at the row's `allocatedAfter` (the ledger end before the
-allocation, when known; for example `--row step=party-allocation,...,allocatedAfter=<offset>`), else at the
-participant's pruning offset. A party row is confirmed only with that update, and a party-allocation row counts only
-with outcome `created`.
+(`ParticipantAuthorizationAdded`, or `Changed`). `scripts/topology-update.ts` reads `POST /v2/updates` with only that
+party's participant-authorization topology events (the participant filters them; no transaction is read), page by page up to the ledger end (at most 50 pages of 100). It
+starts at the row's `allocatedAfter` (the ledger end before the allocation, when known; for example
+`--row step=party-allocation,...,allocatedAfter=<offset>`), else at the participant's pruning offset. A party row is
+confirmed only with that update, and a party-allocation row counts only with outcome `created`.
