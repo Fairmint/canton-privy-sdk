@@ -2,8 +2,11 @@
 /**
  * One-off: give the live-checks test member a Privy `canton` embedded wallet, so `live-privy-user` can log that
  * account in. That check never creates a user or a wallet. This script does not create a user either: the email must
- * already be a Privy user. It is idempotent (`pregenerateCantonPrivyUserWallet` returns the existing `canton` wallet
- * and never makes a second). Run it against the SDK's Privy dev app only:
+ * already be a Privy user. It is idempotent: the member's own embedded `canton` wallet is returned, and a second is
+ * never made. Organization `canton` wallets linked to the member (what `live-privy-user` and `live-privy-browser`
+ * create) are not that wallet: they are ignored, so a later run still finds or creates the personal one. The create
+ * uses the same owner and idempotency key as `pregenerateCantonPrivyUserWallet` with no delegated signer. Run it
+ * against the SDK's Privy dev app only:
  *
  *   npm run build
  *   PRIVY_APP_SECRET=... PRIVY_TEST_EMAIL=... node scripts/pregenerate-test-canton-wallet.mjs
@@ -21,9 +24,21 @@ import fs from "node:fs";
 import { PrivyClient } from "@privy-io/node";
 
 import {
-  pregenerateCantonPrivyUserWallet,
+  canonicalPrivyUserId,
+  deriveCantonPrivyStableId,
+  privyCantonWalletPublicKeyDer,
+} from "../dist/index.js";
+import {
+  classifyPrivyCantonWallet,
+  listPrivyCantonWallets,
   resolvePrivyUserIds,
 } from "../dist/privy-node.js";
+
+/** The most pages of one wallet listing read, matching `pregenerateCantonPrivyUserWallet`. */
+const MAX_LISTED_PAGES = 10;
+
+/** The most canton wallets read before the script stops, matching that helper. */
+const MAX_USER_WALLETS = 100;
 
 function required(name) {
   const value = process.env[name]?.trim();
@@ -107,12 +122,169 @@ function appId() {
   return id.trim();
 }
 
-/** Privy user ids compare equal with or without the `did:privy:` prefix. */
-function sameUser(left, right) {
-  if (typeof left !== "string" || typeof right !== "string") return false;
-  const bare = (value) =>
-    value.startsWith("did:privy:") ? value.slice("did:privy:".length) : value;
-  return bare(left) === bare(right);
+function stop(detail) {
+  console.error(`Failed (${detail}).`);
+  process.exit(1);
+}
+
+/**
+ * Canton wallets linked to the user or listed for them. A linked organization wallet is included here and dropped
+ * later by {@link classifyPrivyCantonWallet}: `pregenerateCantonPrivyUserWallet` would treat it as the user's own.
+ */
+async function cantonCandidates(client, userId) {
+  const byAddress = new Map();
+  const add = (address, walletId) => {
+    if (typeof address !== "string" || !address) return;
+    if (!byAddress.has(address) && byAddress.size >= MAX_USER_WALLETS) {
+      stop("PRIVY_INVALID_RESPONSE");
+    }
+    const current = byAddress.get(address);
+    if (current === undefined) {
+      byAddress.set(address, walletId);
+      return;
+    }
+    if (walletId && current && current !== walletId)
+      stop("PRIVY_INVALID_RESPONSE");
+    if (!current && walletId) byAddress.set(address, walletId);
+  };
+
+  const user = await client
+    .users()
+    ._get(`did:privy:${canonicalPrivyUserId(userId)}`);
+  const accounts = Array.isArray(user?.linked_accounts)
+    ? user.linked_accounts
+    : [];
+  for (const account of accounts) {
+    if (
+      !account ||
+      account.type !== "wallet" ||
+      account.chain_type !== "canton" ||
+      account.wallet_client_type !== "privy" ||
+      typeof account.address !== "string" ||
+      !account.address
+    ) {
+      continue;
+    }
+    add(
+      account.address,
+      typeof account.id === "string" && account.id ? account.id : undefined,
+    );
+  }
+
+  let cursor;
+  for (let page = 0; page < MAX_LISTED_PAGES; page += 1) {
+    const listed = await listPrivyCantonWallets({
+      client,
+      owner: { userId },
+      includeArchived: true,
+      ...(cursor !== undefined ? { cursor } : {}),
+    });
+    for (const wallet of listed.wallets) add(wallet.address, wallet.walletId);
+    if (listed.next === undefined) return byAddress;
+    if (listed.next === cursor) stop("PRIVY_INVALID_RESPONSE");
+    cursor = listed.next;
+  }
+  stop("PRIVY_INVALID_RESPONSE");
+}
+
+/**
+ * The member's own embedded wallet, if one exists. Organization wallets (a policy, an external id, or another owner)
+ * are ignored. An archived wallet with neither a policy nor an external id is the personal one, and is never replaced.
+ */
+async function findPersonalWallet(client, userId) {
+  const candidates = await cantonCandidates(client, userId);
+  const personal = [];
+  let archivedPersonal;
+  let ignored = 0;
+  for (const [address, walletId] of candidates) {
+    const classification = await classifyPrivyCantonWallet({
+      client,
+      userId,
+      wallet: walletId === undefined ? { address } : { address, walletId },
+    });
+    if (classification.personal) {
+      personal.push(classification.walletId);
+      continue;
+    }
+    ignored += 1;
+    if (classification.reason !== "privy-archived" || walletId === undefined) {
+      continue;
+    }
+    const record = await client.wallets().get(walletId);
+    const policies = record?.policy_ids;
+    const externalId = record?.external_id;
+    const hasPolicy = Array.isArray(policies) && policies.length > 0;
+    const hasExternalId = typeof externalId === "string" && externalId !== "";
+    if (!hasPolicy && !hasExternalId) archivedPersonal = walletId;
+  }
+  if (personal.length > 1) stop("STATE_CONFLICT");
+  if (personal.length === 1) {
+    const walletId = personal[0];
+    if (!walletId) stop("PRIVY_INVALID_RESPONSE");
+    return { walletId, created: false, ignored };
+  }
+  if (archivedPersonal !== undefined) {
+    stop(
+      printableId(archivedPersonal)
+        ? `WALLET_OWNERSHIP_MISMATCH, wallet ${archivedPersonal}`
+        : "WALLET_OWNERSHIP_MISMATCH",
+    );
+  }
+  return { walletId: undefined, created: true, ignored };
+}
+
+/** A new personal embedded wallet: the same request `pregenerateCantonPrivyUserWallet` sends with no delegated signer. */
+async function createPersonalWallet(client, userId) {
+  const canonical = canonicalPrivyUserId(userId);
+  const created = await client.wallets().create({
+    chain_type: "canton",
+    owner: { user_id: `did:privy:${canonical}` },
+    idempotency_key: deriveCantonPrivyStableId("privy_user_wallet", [
+      canonical,
+      "",
+    ]),
+  });
+  if (
+    !created ||
+    created.chain_type !== "canton" ||
+    created.archived_at != null ||
+    typeof created.id !== "string" ||
+    !created.id ||
+    typeof created.address !== "string" ||
+    !created.address
+  ) {
+    stop("PRIVY_INVALID_RESPONSE");
+  }
+  return created.id;
+}
+
+/** The wallet Privy stored, checked to be this user's own and to match its key. */
+async function readPersonalWallet(client, userId, walletId) {
+  const wallet = await client.wallets().get(walletId);
+  if (
+    !wallet ||
+    wallet.id !== walletId ||
+    wallet.chain_type !== "canton" ||
+    wallet.archived_at != null ||
+    typeof wallet.address !== "string" ||
+    !wallet.address
+  ) {
+    stop("PRIVY_INVALID_RESPONSE");
+  }
+  const classification = await classifyPrivyCantonWallet({
+    client,
+    userId,
+    wallet: { address: wallet.address, walletId },
+  });
+  if (!classification.personal || classification.walletId !== walletId) {
+    stop("WALLET_OWNERSHIP_MISMATCH");
+  }
+  privyCantonWalletPublicKeyDer({
+    address: wallet.address,
+    publicKey:
+      typeof wallet.public_key === "string" ? wallet.public_key : undefined,
+  });
+  return wallet;
 }
 
 function logId(label, value) {
@@ -154,22 +326,23 @@ async function main() {
     }
   }
 
-  // No delegated signer: `live-privy-user` needs the user's own linked embedded wallet.
-  const wallet = await pregenerateCantonPrivyUserWallet({
-    client,
-    user: { userId },
-  });
-  if (!sameUser(wallet.userId, userId)) {
-    console.error("Privy returned a canton wallet for another user.");
-    process.exit(1);
-  }
+  const found = await findPersonalWallet(client, userId);
+  const walletId =
+    found.walletId ?? (await createPersonalWallet(client, userId));
+  const wallet = await readPersonalWallet(client, userId, walletId);
 
   if (printableId(id)) {
     console.log(`app ${id}`);
   }
-  logId("user", wallet.userId);
-  logId("canton wallet", wallet.walletId);
+  logId("user", canonicalPrivyUserId(userId));
+  logId(
+    found.walletId === undefined ? "created canton wallet" : "canton wallet",
+    wallet.id,
+  );
   logId("address", wallet.address);
+  if (found.ignored > 0) {
+    console.log(`ignored ${String(found.ignored)} other canton wallet(s)`);
+  }
   console.log("The address is the Canton party fingerprint.");
 }
 

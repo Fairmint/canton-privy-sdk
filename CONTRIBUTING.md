@@ -115,8 +115,9 @@ manual workflow **Pregenerate test Canton wallet** (Actions, that workflow, "Run
 `live-checks` environment and never on a push or a pull request. Leave both inputs empty to resolve `PRIVY_TEST_EMAIL`
 through Privy's server API. Set `email` to use another address, or `user_id` to skip the email lookup (the email is
 then ignored). It needs `PRIVY_APP_SECRET` and does not read the OTP. It does not create a user: an unknown email
-fails. An existing `canton` wallet is returned, not replaced. Run it once for that member, then run CI. It prints the
-app id, the user id, the wallet id and the Canton address (the party fingerprint) only.
+fails. An existing personal `canton` wallet is returned, not replaced. Organization `canton` wallets linked to that
+member are ignored. Run it once for that member, then run CI. It prints the app id, the user id, the wallet id and the
+Canton address (the party fingerprint) only.
 
 `scripts/live-privy-checks.ts` (Node 24, after `npm run build`) runs every check but the two `window-*` ones when no
 check is named, as `live-privy-owner` does; the `window-*` pair needs a day between its two runs and stays a local run.
