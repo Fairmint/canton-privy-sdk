@@ -490,6 +490,15 @@ export function privySigningDriverMethods(
         "No such transaction.",
       );
     }
+    return intentState(signer, txId);
+  }
+
+  /** The state of a quorum key's intent `txId`; the signer checks the intent is on that key's wallet. */
+  async function intentState(
+    signer: CantonPrivyQuorumSigner,
+    txId: string,
+  ): Promise<PrivyDriverTransaction> {
+    const publicKey = signer.publicKey.raw;
     const state = await signer.signature({ intentId: txId });
     switch (state.status) {
       case "pending":
@@ -678,9 +687,18 @@ export function privySigningDriverMethods(
           }
           for (const key of await listKeys()) {
             if (!raws.has(key.raw)) continue;
-            for (const intentId of await rawSignIntentIds(key.walletId)) {
+            const intentIds = await rawSignIntentIds(key.walletId);
+            if (intentIds.length === 0) continue;
+            // The key's wallet and signer once, not per intent: a long history costs one Privy read per intent.
+            const signer = await signerFor(await userWallet(key.walletId));
+            if (signer.kind !== "quorum") continue;
+            for (const intentId of intentIds) {
               if (!found.has(intentId)) {
-                found.set(intentId, await transaction(intentId));
+                found.set(
+                  intentId,
+                  remembered.get(intentId) ??
+                    (await intentState(signer, intentId)),
+                );
               }
             }
           }

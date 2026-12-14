@@ -633,9 +633,14 @@ describe("privySigningDriverMethods", () => {
     }
     s.api.state.pageSize = 10;
     const listings = () => s.api.calls("GET", /^\/v1\/intents$/u).length;
+    const walletReads = () =>
+      s.api.calls("GET", /^\/v1\/wallets\/[^/]+$/u).length;
     const before = listings();
+    const readsBefore = walletReads();
     const listed = await s.alice.getTransactions({ publicKeys: [publicKey] });
     expect(listings() - before).toBe(15);
+    // The key's wallet is read once, not once per intent.
+    expect(walletReads() - readsBefore).toBeLessThanOrEqual(2);
     expect(listed).toHaveProperty("transactions");
     const { transactions } = listed as {
       transactions: PrivyDriverTransaction[];
