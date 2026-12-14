@@ -26,7 +26,7 @@
 - `validateCantonPrivyPartyHint` (function)
 - `verifyCantonPrivyOrganizationTicket` (function)
 
-## Type exports (80)
+## Type exports (81)
 
 - `CantonEd25519PayloadRequest`
 - `CantonExternalSigner`
@@ -46,6 +46,7 @@
 - `CantonPrivyOnboardOptions`
 - `CantonPrivyOrganizationApprovalSignature`
 - `CantonPrivyOrganizationIntent`
+- `CantonPrivyOrganizationIntentRequest`
 - `CantonPrivyOrganizationTicketCheck`
 - `CantonPrivyOrganizationTicketRefusal`
 - `CantonPrivyPartyChoice`

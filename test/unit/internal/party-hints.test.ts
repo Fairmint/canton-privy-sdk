@@ -1,5 +1,5 @@
 /**
- * Fairmint's naming policy for new party hints (src/internal/party-hints.ts), which this package owns:
+ * The naming policy for new party hints (src/internal/party-hints.ts), which this package owns:
  * `@fairmint/canton-protocol` checks only Canton's rules. The expected answers were recorded from
  * @fairmint/canton-node-sdk 0.0.298 (`validateExternalPartyHint`, `suggestExternalPartyHint`), the code this policy was
  * ported from, so they stay fixed.

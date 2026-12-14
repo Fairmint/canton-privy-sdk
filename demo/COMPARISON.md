@@ -17,19 +17,19 @@ are listed apart ([Simulation-only costs](#simulation-only-costs)).
 
 ## Summary
 
-| Dimension                   | node-sdk                                                           | wallet-sdk                                                                            | Cleaner            |
-| --------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- | ------------------ |
-| Code lines, whole path      | 99 (228 with the static build's stand-in)                          | 504                                                                                   | node-sdk           |
-| Hand-written ledger details | none                                                               | template id, choice name, choice context, ExtraArgs, memo key, trust check            | node-sdk           |
-| Casts in path code          | 0 (2 in the static build's stand-in)                               | 3, all at untyped JSON: raw ACS `createArgument`, the registry's choice context, HTTP | node-sdk           |
-| Runs in the page            | yes                                                                | no: `SDK.create` reads `/v2/authenticated-user`, which a dApp provider does not serve | node-sdk           |
-| App server routes           | 2, the SDK's own handlers (`handleChallenge`, `handleVerify`)      | 4, written by hand with their body checks, and a client for them                      | node-sdk           |
-| Command transparency        | commands are hidden in the SDK                                     | every command is a typed value the app can inspect                                    | wallet-sdk         |
-| Typed ledger reads          | typed state, per token (`walletTokens`)                            | typed `pending` and `utxos`; untyped raw ACS                                          | node-sdk           |
-| Errors                      | `WalletSubmitError` with `outcome`                                 | plain errors; provider errors raw                                                     | node-sdk           |
-| Test seams                  | `registry.fetch`, the ownership client's `fetch`                   | `ledgerProvider` for the ledger; registry calls use the global `fetch`                | node-sdk, narrowly |
-| Browser-safe verifier       | n/a for a real app: verification belongs on the server             | n/a for a real app                                                                    | even               |
-| Maturity signal             | `0.0.x`; used across Fairmint's own services, no outside consumers | `1.x`, published by DA                                                                | wallet-sdk         |
+| Dimension                   | node-sdk                                                      | wallet-sdk                                                                            | Cleaner            |
+| --------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------ |
+| Code lines, whole path      | 99 (228 with the static build's stand-in)                     | 504                                                                                   | node-sdk           |
+| Hand-written ledger details | none                                                          | template id, choice name, choice context, ExtraArgs, memo key, trust check            | node-sdk           |
+| Casts in path code          | 0 (2 in the static build's stand-in)                          | 3, all at untyped JSON: raw ACS `createArgument`, the registry's choice context, HTTP | node-sdk           |
+| Runs in the page            | yes                                                           | no: `SDK.create` reads `/v2/authenticated-user`, which a dApp provider does not serve | node-sdk           |
+| App server routes           | 2, the SDK's own handlers (`handleChallenge`, `handleVerify`) | 4, written by hand with their body checks, and a client for them                      | node-sdk           |
+| Command transparency        | commands are hidden in the SDK                                | every command is a typed value the app can inspect                                    | wallet-sdk         |
+| Typed ledger reads          | typed state, per token (`walletTokens`)                       | typed `pending` and `utxos`; untyped raw ACS                                          | node-sdk           |
+| Errors                      | `WalletSubmitError` with `outcome`                            | plain errors; provider errors raw                                                     | node-sdk           |
+| Test seams                  | `registry.fetch`, the ownership client's `fetch`              | `ledgerProvider` for the ledger; registry calls use the global `fetch`                | node-sdk, narrowly |
+| Browser-safe verifier       | n/a for a real app: verification belongs on the server        | n/a for a real app                                                                    | even               |
+| Maturity signal             | `0.0.x`; no stable release                                    | `1.x`, published by DA                                                                | wallet-sdk         |
 
 **Overall: node-sdk lets this consumer write cleaner code.** The path is a fifth of the size, has no
 casts, hides every template id and choice context, runs where the user is, and ships both halves of

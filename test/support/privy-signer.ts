@@ -1,5 +1,5 @@
 /**
- * Fixtures for the standalone signers (H3): prepared transactions the signer must refuse, and a structural stand-in
+ * Fixtures for the standalone signers: prepared transactions the signer must refuse, and a structural stand-in
  * for DA's wallet SDK.
  */
 import {

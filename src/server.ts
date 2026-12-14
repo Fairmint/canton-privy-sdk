@@ -4,7 +4,7 @@
  * identity checks for `user` callers.
  */
 
-// ---- H1: ledger ----
+// ---- ledger ----
 export type { Cip103Provider } from "./provider/core.js";
 export {
   type CantonPrivyReplayStore,
@@ -67,7 +67,7 @@ export {
   CantonPrivyPartyRefusedError,
 } from "./server/backend/errors.js";
 
-// ---- H2: protocol ----
+// ---- protocol ----
 export {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
@@ -93,7 +93,7 @@ export {
   type CantonTemplateReference,
 } from "./internal/disclosed-contracts.js";
 
-// ---- H3: privy ----
+// ---- privy ----
 export {
   type PrivyLinkedCantonWallet,
   findPrivyIdentityLinkedCantonKey,
@@ -202,4 +202,4 @@ export {
 } from "./server/organization/token-actions.js";
 export type { CantonTokenActionRequest } from "./core/token-actions.js";
 
-// ---- H4: dx ----
+// ---- developer experience ----

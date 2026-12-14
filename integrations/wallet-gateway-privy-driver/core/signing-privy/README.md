@@ -143,4 +143,5 @@ Wallet Gateway does not register the provider and reports a warning at startup.
 
 ## License
 
-Apache-2.0
+This folder is licensed under the Apache License 2.0 (see [`LICENSE`](LICENSE)), unlike the rest of this
+repository, which is MIT. It is derived from Digital Asset's Wallet Gateway code and keeps its Apache-2.0 headers.

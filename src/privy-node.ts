@@ -18,11 +18,11 @@
  * a member's access token or the authorization key: only `safeContext.privyStatus`.
  */
 
-// ---- H1: ledger ----
+// ---- ledger ----
 
-// ---- H2: protocol ----
+// ---- protocol ----
 
-// ---- H3: privy ----
+// ---- privy ----
 export type {
   PrivyNodeAuth,
   PrivyNodeClient,
@@ -142,4 +142,4 @@ export type {
   WalletSdkLike,
 } from "./internal/external-signer.js";
 
-// ---- H4: dx ----
+// ---- developer experience ----

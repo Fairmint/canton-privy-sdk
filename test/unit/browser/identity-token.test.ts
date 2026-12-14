@@ -1,4 +1,4 @@
-/** Privy's identity token reader (`createPrivyIdentityTokenReader`), ported from apiv2's `requireAuth`. */
+/** Privy's identity token reader (`createPrivyIdentityTokenReader`). */
 import { describe, expect, it, vi } from "vitest";
 
 import { createPrivyIdentityTokenReader } from "../../../src/browser.js";

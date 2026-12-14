@@ -360,7 +360,7 @@ const TOKEN_STANDARD_V2_ACTIONS: Readonly<
   ),
 });
 
-/** The allocation actions: opt-in through {@link allocationPack} only (owner decision D10), never a default. */
+/** The allocation actions: opt-in through {@link allocationPack} only, never a default. */
 type AllocationAction =
   "allocation.allocate" | "allocation.withdraw" | "allocation.execute";
 
@@ -585,7 +585,7 @@ export const cntnRegistryPack: CantonRulePack = rulePack("cntnRegistry", [
 export const amuletPack: CantonRulePack = rulePack("amulet", ["lock.release"]);
 
 /**
- * CIP-56 allocations, opt-in (owner decision D10: never in a default, as an allocation locks the sender's holdings for a
+ * CIP-56 allocations, opt-in (never in a default, as an allocation locks the sender's holdings for a
  * settlement): `allocation.allocate` (V1 and V2: the caller's own holdings, deadlines not past),
  * `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1, by the executor). Allocation cancels, allocation
  * instruction withdrawals and allocation requests' answers stay refused.

@@ -30,7 +30,7 @@ Every SDK error code is in [errors.md](errors.md).
 - [Retry and timeout](#retry-and-timeout)
 - [Error codes on the wire](#error-codes-on-the-wire)
 - [Vectors and conformance](#vectors-and-conformance)
-- [Grant negative tests](#grant-negative-tests)
+- [Negative tests](#negative-tests)
 - [Verified against Privy](#verified-against-privy)
 
 ## Roles
@@ -659,15 +659,17 @@ random account) or `fixture` (the ledger's answer or the Canton hash comes from 
   `Authorization: Bearer conformance-caller` as its only credential;
 - answers the ledger from `vectors/ledger-fixtures/conformance.json` (by command ID) and the Canton hash and
   metadata from `vectors/prepared-transactions.json` (by the transaction's base64), or computes them;
+- prepares under hashing scheme V2 (`hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"`): the fixture transactions
+  were prepared once and carry no `maxRecordTime`;
 - runs its clock from the fixture epoch (`2026-01-01T00:00:00.000Z`) at the moment it starts, so the fixture
   transactions' `preparationTime` stays inside the 5-minute skew window for 5 minutes.
 
 `npm run conformance:ts` runs it against the TypeScript server. `examples/conformance-python/` is a Python
 standard-library server written from this page, and CI runs the runner against both.
 
-## Grant negative tests
+## Negative tests
 
-The grant (M1) asks for these refusals to be tested. Each has a stable test today; the conformance runner checks the
+These refusals each have a stable test; the conformance runner checks the
 wire side of two of them against any backend: party fingerprint mismatch and payload substitution.
 
 | Refusal                                    | Test file                                | Test name                                                                                                                                    | Conformance check               |

@@ -112,10 +112,10 @@ export async function createCantonPrivyServer<TCaller>(
   if (options.privy !== undefined && !isRecord(options.privy)) {
     throw invalidOption("privy must be a CantonPrivyServerWalletAdapter.");
   }
-  // Only an absent option takes the default: null (or any other non-scheme) is refused, never read as V2.
+  // Only an absent option takes the default: null (or any other non-scheme) is refused, never read as the default.
   const hashingSchemeVersion: CantonHashingScheme =
     options.hashingSchemeVersion === undefined
-      ? "HASHING_SCHEME_VERSION_V2"
+      ? "HASHING_SCHEME_VERSION_V3"
       : options.hashingSchemeVersion;
   if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
     throw invalidOption(

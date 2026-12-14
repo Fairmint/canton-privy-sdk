@@ -10,6 +10,7 @@
  */
 import {
   verifyCantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationIntentRequest,
   type CantonPrivyOrganizationTicketCheck,
 } from "@fairmint/canton-privy-sdk/browser";
 
@@ -34,6 +35,8 @@ export interface ProposalView {
 export interface VerifiedProposal {
   readonly check: CantonPrivyOrganizationTicketCheck;
   readonly approvalRequest: ApprovalRequest;
+  /** The intent's request as Privy returned it to the member: `signCantonPrivyOrganizationApproval` checks it again. */
+  readonly intentRequest: CantonPrivyOrganizationIntentRequest;
 }
 
 /**
@@ -123,5 +126,14 @@ export async function verifyProposal(
     appId: options.appId,
     ...(options.now ? { now: options.now } : {}),
   });
-  return { check, approvalRequest };
+  return {
+    check,
+    approvalRequest,
+    intentRequest: {
+      ...fromPrivy.request,
+      ...(fromPrivy.requestExpiry === undefined
+        ? {}
+        : { requestExpiry: fromPrivy.requestExpiry }),
+    },
+  };
 }

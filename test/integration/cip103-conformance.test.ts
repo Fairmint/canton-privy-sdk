@@ -33,6 +33,7 @@ import {
   fromHex,
   privyCantonWallet,
   signRawHashWith,
+  type TestHashingScheme,
 } from "../support/index.js";
 
 /** What dapp-sdk connects to: DA's `Provider<RpcTypes>`. */
@@ -75,11 +76,15 @@ function participant() {
       switch (params.resource) {
         case "/v2/interactive-submission/prepare": {
           prepares += 1;
+          // Under the requested scheme, with the requested maxRecordTime when one is sent (V3 and V4).
+          const maxRecordTime = body?.["maxRecordTime"];
           const built = await buildPreparedTransaction({
             partyId: (body?.["actAs"] as string[])[0] ?? "",
             commandId: body?.["commandId"] as string,
             synchronizerId: body?.["synchronizerId"] as string,
             note: String(prepares),
+            scheme: body?.["hashingSchemeVersion"] as TestHashingScheme,
+            ...(typeof maxRecordTime === "string" ? { maxRecordTime } : {}),
           });
           return {
             preparedTransaction: built.preparedTransaction,

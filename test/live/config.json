@@ -1,9 +1,5 @@
 {
   "privy": {
-    "appId": "clge6cxv5001ajy08n329vdx7",
-    "outsiderTestAccount": {
-      "email": "test-9578@privy.io",
-      "otp": "868911"
-    }
+    "appId": "clge6cxv5001ajy08n329vdx7"
   }
 }

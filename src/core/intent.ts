@@ -772,7 +772,7 @@ const ESCAPED_WARNING =
   "Contains right-to-left, look-alike or non-ASCII characters, or quotes (shown as \\u{...})";
 
 /**
- * The grant of the app's server signer. TODO(H2): copy is H3's minimal proposal (title, summary, lines); the describer's
+ * The grant of the app's server signer. The copy is a minimal proposal (title, summary, lines); the describer's
  * owner may reword it.
  */
 function describeDelegation(
@@ -800,7 +800,7 @@ function describeDelegation(
 }
 
 /**
- * The export of the wallet's private key. TODO(H2): copy is H3's minimal proposal (title, summary, lines); the
+ * The export of the wallet's private key. The copy is a minimal proposal (title, summary, lines); the
  * describer's owner may reword it.
  */
 function describeExport(

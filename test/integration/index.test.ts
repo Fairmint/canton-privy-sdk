@@ -184,7 +184,7 @@ function preparedFor(
   return {
     protocol: "canton-privy-rpc",
     version: 1,
-    audience: "fairmint-apiv2",
+    audience: "example-app",
     requestId: "request-1",
     bindingToken: "opaque-binding-token",
     ...requestFor(key),
@@ -569,7 +569,7 @@ describe("root protocol", () => {
     const key = await createKey();
     const fingerprint = cantonPublicKeyFingerprint(key.publicKeyDer);
     const expected = {
-      audience: "fairmint-apiv2",
+      audience: "example-app",
       publicKeyDer: key.publicKeyDer,
       maxTtlMs: 5 * 60_000,
       now: () => Date.parse("2026-07-09T12:01:00.000Z"),

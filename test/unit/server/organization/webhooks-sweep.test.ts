@@ -1,5 +1,5 @@
 /**
- * `server.organization(spec)` beyond one ticket (ENG-2969): an intent executed outside the app completes from a verified
+ * `server.organization(spec)` beyond one ticket: an intent executed outside the app completes from a verified
  * webhook delivery or from a sweep (`listIntents` + `resumeByIntent`), once, whatever runs concurrently; intents opened
  * under old signers are flagged and closed; and members approve by signature (`approvalRequest`) or with an MFA token.
  * Privy is the in-memory fake of the organization tests (members kept as they were when an intent was opened, as live).
@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   signCantonPrivyOrganizationApproval,
+  type CantonPrivyOrganizationIntentRequest,
   type CantonPrivyOrganizationTicketCheck,
 } from "../../../../src/browser.js";
 import { CantonPrivyError } from "../../../../src/index.js";
@@ -37,6 +38,8 @@ import {
 import { WEBHOOK_SECRET, signWebhook } from "../../../support/privy-tokens.js";
 
 const DAVE = "did:privy:dave";
+/** The Privy app ID the fake adapter puts in every approval request. */
+const PAGE_APP_ID = "test-app";
 
 /** The app's ticket store: one row per intent, as the app keeps it (JSON). */
 function ticketStore() {
@@ -701,11 +704,27 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
       hashHex: ticket.prepared.payloadHex,
       expiresAtMs: Date.parse(ticket.prepared.expiresAt),
     } as unknown as CantonPrivyOrganizationTicketCheck;
-    return { env, org, ticket, request, verified };
+    // The intent's request as the member reads it from (fake) Privy, not as the server relayed it.
+    const stored = env.privy.intents.get(ticket.intentId);
+    if (!stored) throw new Error("no intent");
+    const intentRequest = {
+      method: "POST",
+      url: `https://privy.test/v1/wallets/${stored.walletId}/raw_sign`,
+      body: { params: { hash: stored.hashHex } },
+      requestExpiry: String(stored.expiresAtMs),
+    };
+    return { env, org, ticket, request, verified, intentRequest };
   }
 
+  /** What a page passes besides the request: the verified ticket, the intent as read from Privy and its own app ID. */
+  const checked = (
+    verified: CantonPrivyOrganizationTicketCheck,
+    intentRequest: CantonPrivyOrganizationIntentRequest,
+  ) => ({ verified, intentRequest, appId: PAGE_APP_ID });
+
   it("verify, sign, relay only the signature: the server approves with it", async () => {
-    const { env, org, ticket, request, verified } = await prepared();
+    const { env, org, ticket, request, verified, intentRequest } =
+      await prepared();
     const generateAuthorizationSignature = vi.fn(
       async (input: {
         readonly intent_id: string;
@@ -721,7 +740,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
     const approval = await signCantonPrivyOrganizationApproval({
       userId: ALICE,
       request: JSON.parse(JSON.stringify(request)),
-      verified,
+      ...checked(verified, intentRequest),
       generateAuthorizationSignature,
       now: env.now,
     });
@@ -738,7 +757,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
   });
 
   it("refuses a signature approval without a userId before signing", async () => {
-    const { env, request, verified } = await prepared();
+    const { env, request, verified, intentRequest } = await prepared();
     const generateAuthorizationSignature = vi.fn(async () => ({
       signature: "c2ln",
     }));
@@ -747,7 +766,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
         signCantonPrivyOrganizationApproval({
           ...(userId !== undefined ? { userId } : {}),
           request,
-          verified,
+          ...checked(verified, intentRequest),
           generateAuthorizationSignature,
           now: env.now,
         } as never),
@@ -757,7 +776,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
   });
 
   it("reports a member cancelling Privy's prompt or MFA as USER_REJECTED, and a Privy failure as its code", async () => {
-    const { env, request, verified } = await prepared();
+    const { env, request, verified, intentRequest } = await prepared();
     const cases: readonly [unknown, Record<string, unknown>][] = [
       [
         Object.assign(new Error("x"), { code: "mfa_canceled" }),
@@ -784,7 +803,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
       const error: unknown = await signCantonPrivyOrganizationApproval({
         userId: ALICE,
         request,
-        verified,
+        ...checked(verified, intentRequest),
         generateAuthorizationSignature: vi.fn(async () => {
           throw thrown;
         }),
@@ -795,7 +814,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
   });
 
   it("signs nothing for another intent, another hash, or an expired request", async () => {
-    const { env, request, verified } = await prepared();
+    const { env, request, verified, intentRequest } = await prepared();
     const generateAuthorizationSignature = vi.fn(async () => ({
       signature: "c2ln",
     }));
@@ -807,7 +826,10 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
       signCantonPrivyOrganizationApproval({
         userId: ALICE,
         request: requestValue,
-        verified: verifiedValue as CantonPrivyOrganizationTicketCheck,
+        ...checked(
+          verifiedValue as CantonPrivyOrganizationTicketCheck,
+          intentRequest,
+        ),
         generateAuthorizationSignature,
         now,
       });
@@ -841,12 +863,72 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
     expect(generateAuthorizationSignature).not.toHaveBeenCalled();
   });
 
+  it("signs nothing when the relayed request's URL, body or app ID differs from the intent read from Privy", async () => {
+    const { env, request, verified, intentRequest } = await prepared();
+    const generateAuthorizationSignature = vi.fn(async () => ({
+      signature: "c2ln",
+    }));
+    const attempt = (requestValue: unknown) =>
+      signCantonPrivyOrganizationApproval({
+        userId: ALICE,
+        request: requestValue,
+        ...checked(verified, intentRequest),
+        generateAuthorizationSignature,
+        now: env.now,
+      });
+    const tampered = (input: Record<string, unknown>) => ({
+      ...request,
+      input: { ...request.input, ...input },
+    });
+    await expect(
+      attempt(
+        tampered({
+          url: "https://privy.test/v1/wallets/other-wallet/raw_sign",
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+      safeContext: { reason: "request" },
+    });
+    // Same hash, one more field: the hash check alone would let it through.
+    await expect(
+      attempt(
+        tampered({
+          body: {
+            params: { hash: intentRequest.body.params.hash },
+            extra: true,
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+      safeContext: { reason: "request" },
+    });
+    await expect(
+      attempt(
+        tampered({
+          headers: { ...request.input.headers, "privy-app-id": "other-app" },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+      safeContext: { reason: "app" },
+    });
+    expect(generateAuthorizationSignature).not.toHaveBeenCalled();
+    await expect(attempt(request)).resolves.toMatchObject({
+      userId: ALICE,
+      signature: "c2ln",
+      timestamp: request.input.timestamp,
+    });
+    expect(generateAuthorizationSignature).toHaveBeenCalledOnce();
+  });
+
   it("maps a member cancelling Privy's prompt to a not-submitted refusal", async () => {
-    const { env, request, verified } = await prepared();
+    const { env, request, verified, intentRequest } = await prepared();
     const error = await signCantonPrivyOrganizationApproval({
       userId: ALICE,
       request,
-      verified,
+      ...checked(verified, intentRequest),
       generateAuthorizationSignature: async () => {
         throw new Error("User exited the modal");
       },

@@ -37,7 +37,7 @@ There are no deprecated aliases. When a name changes in a major version, the old
 
 ## Privy changes
 
-Privy ships often, and some changes break signing. The rule, from the grant:
+Privy ships often, and some changes break signing. The rule:
 
 > Breaking Privy signing changes are handled in a minor or patch on the 1.x line, or documented as a 2.0 with a
 > migration note, not as a silent break.
@@ -59,7 +59,7 @@ The supported ranges are in [supported-versions.md](supported-versions.md).
 - A stable version is published with the npm tag `latest`. A prerelease (`1.1.0-rc.0`) is published with `next`.
 - Every merge to `main` is published from CI: `package.json`'s version when it is new, else the next patch (or, after
   a release candidate, the next candidate: a candidate becomes stable only when a person sets the stable version).
-- The package is private on npm (`publishConfig.access` is `restricted`) until the owner decides to make it public.
+- npm access is set by `publishConfig.access` in `package.json`.
 - The [changelog](../CHANGELOG.md) lists every user-visible change. Changes published in automatic patches stay under
   `Unreleased` until the release owner gives them a version heading.
 

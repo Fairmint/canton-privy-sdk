@@ -3,7 +3,7 @@
  * the participant's parties, over a {@link CantonLedgerApi}. Server only.
  *
  * The directory (the paged `GET /v2/parties` scan, its cache and the allocations recorded here) is ported from
- * Fairmint's Canton node SDK, `src/external-parties/directory.ts` (MIT; see LICENSE). The backend's `listParties`
+ * the Canton node SDK, `src/external-parties/directory.ts` (MIT; see LICENSE). The backend's `listParties`
  * runs it through `@fairmint/canton-protocol`'s `discoverExternalParties`, which adds the exact hint lookups.
  */
 import {

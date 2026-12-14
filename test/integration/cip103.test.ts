@@ -150,6 +150,11 @@ function createLedger(
         synchronizerId: input.synchronizerId,
         note: String(hashes),
         preparationTimeMs: now(),
+        // A participant prepares under the requested scheme and, under V3 or V4, signs the requested maxRecordTime.
+        scheme: input.hashingSchemeVersion,
+        ...(input.hashingSchemeVersion !== "HASHING_SCHEME_VERSION_V2"
+          ? { maxRecordTime: input.maxRecordTime }
+          : {}),
       });
     },
   );
@@ -187,6 +192,7 @@ async function createBackend(
     readonly partyLedger?: ReturnType<typeof createPartyLedger> | null;
     readonly authorizeParty?: () => boolean | Promise<boolean>;
     readonly ttlMs?: number;
+    readonly hashingSchemeVersion?: "HASHING_SCHEME_VERSION_V2";
   } = {},
 ) {
   const ledger = options.ledger ?? createLedger();
@@ -201,6 +207,9 @@ async function createBackend(
     replayStore: options.replayStore ?? createInMemoryCantonPrivyReplayStore(),
     ...(options.now ? { now: options.now } : {}),
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+    ...(options.hashingSchemeVersion !== undefined
+      ? { hashingSchemeVersion: options.hashingSchemeVersion }
+      : {}),
     ledger,
     synchronizerId: SYNCHRONIZER,
     ...(partyLedger ? { parties: partyLedger } : {}),
@@ -509,13 +518,14 @@ describe("CIP-0103 provider", () => {
       commands: [mintOfferCommand()],
       disclosedContracts: [],
       synchronizerId: SYNCHRONIZER,
-      // The backend's scheme (V2 by default), with no maxRecordTime, which V2's hash does not cover.
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      // The backend's scheme (V3 by default), with the operation's expiry as the maxRecordTime its hash covers.
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+      maxRecordTime: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/u),
     });
     expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledWith(
       expect.objectContaining({
         partyId: key.partyId,
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
         publicKeyFingerprint: fingerprintEd25519PublicKey(key.publicKeyDer),
       }),
     );
@@ -2339,6 +2349,42 @@ describe("CIP-0103 backend", () => {
     });
   });
 
+  it("prepares under V2, with no maxRecordTime, when the backend names V2", async () => {
+    const { account: alice } = await account();
+    const ledger = createLedger();
+    const { backend } = await createBackend({
+      ledger,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    const response = await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd-1",
+        commands: [mintOfferCommand()],
+      }),
+      SESSION,
+    );
+    expect(response).toMatchObject({
+      status: 200,
+      body: {
+        result: {
+          context: {
+            commandId: "cmd-1",
+            hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+          },
+        },
+      },
+    });
+    // V2's hash does not cover a maxRecordTime, so none is sent.
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith({
+      partyId: alice.partyId,
+      commandId: "cmd-1",
+      commands: [mintOfferCommand()],
+      disclosedContracts: [],
+      synchronizerId: SYNCHRONIZER,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+  });
+
   it("prepares as the caller's party under the command policy", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
@@ -2360,7 +2406,7 @@ describe("CIP-0103 backend", () => {
           synchronizerId: SYNCHRONIZER,
           context: {
             commandId: "cmd-1",
-            hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+            hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
           },
         },
       },
@@ -3436,6 +3482,7 @@ describe("server provider", () => {
         key: Awaited<ReturnType<typeof createEd25519Key>>,
       ) => string;
       readonly authorizeCommand?: (input: DecideInput<TestAuth>) => boolean;
+      readonly hashingSchemeVersion?: "HASHING_SCHEME_VERSION_V2";
     } = {},
   ) {
     const key = await createEd25519Key("treasury");
@@ -3464,6 +3511,9 @@ describe("server provider", () => {
       ...(options.ledger ? { ledger: options.ledger } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+      ...(options.hashingSchemeVersion !== undefined
+        ? { hashingSchemeVersion: options.hashingSchemeVersion }
+        : {}),
       policy: { account: resolveAccount, commands: decide(authorizeCommand) },
     });
     const wallet = managedWallet(authorizationKey, adapter, { policy });
@@ -4005,7 +4055,12 @@ describe("server provider", () => {
   it("changes the raw-sign idempotency key when the expiry changes", async () => {
     let clock = Date.now();
     const ledger = createTestLedger();
-    const setup = await managedSetup({ ledger, now: () => clock });
+    // Under V2, so the same prepared transaction (and hash) serves both: V3 signs the expiry into the transaction.
+    const setup = await managedSetup({
+      ledger,
+      now: () => clock,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
     // The same prepared transaction (and hash) every time: only the expiry differs between the two signatures.
     const same = await buildPreparedTransaction({
       partyId: setup.key.partyId,

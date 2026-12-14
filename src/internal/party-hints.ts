@@ -1,5 +1,5 @@
 /**
- * Fairmint's naming policy for new party hints: a short, readable suggestion, and the check of a hint a user typed.
+ * The naming policy for new party hints: a short, readable suggestion, and the check of a hint a user typed.
  * Pure and browser-safe. Canton's own rules for a hint (Daml-LF Party characters, at most 185, no `::`) are
  * `@fairmint/canton-protocol`'s `isPartyHint`; this policy is deliberately narrower (40 characters, URL-safe), and is
  * this package's, not Canton's. A party ID already carries its key's fingerprint, so a hint only has to be unique among

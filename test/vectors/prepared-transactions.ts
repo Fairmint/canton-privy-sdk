@@ -4,7 +4,8 @@
  *
  * Source: https://github.com/canton-network/wallet/tree/5b76a9e77565465bd637419924e3145fb4b83bbc/core/tx-hashing/vectors
  * (`v2/v2-exercise-consuming.json`, `v3/v3-exercise-consuming.json`, `v2/v2-create-and-exercise.json`). Apache-2.0, Copyright Digital Asset (Switzerland)
- * GmbH and/or its affiliates.
+ * GmbH and/or its affiliates. The vector data stays under Apache-2.0
+ * (`LICENSE-APACHE-2.0` in this folder), not the repository's MIT license.
  */
 export interface CapturedPreparedTransaction {
   readonly id: string;
@@ -83,7 +84,8 @@ export const CAPTURED_MULTI_ROOT_PREPARED_TRANSACTION: CapturedPreparedTransacti
  *
  * Source: https://github.com/canton-network/wallet/tree/92b7c9922783645329214b3ed6f2a93c3456fc80/core/tx-hashing/vectors
  * (`v4/<id>.json`, unchanged; core-tx-hashing 2.0.0, the copy canton-protocol tests against in
- * `test/fixtures/da-tx-hashing/v4`). Apache-2.0, Copyright Digital Asset (Switzerland) GmbH and/or its affiliates. They
+ * `test/fixtures/da-tx-hashing/v4`). Apache-2.0, Copyright Digital Asset (Switzerland) GmbH and/or its affiliates; the vector data stays under Apache-2.0
+ * (`LICENSE-APACHE-2.0` in this folder). They
  * act as the vectors' own parties, whose keys the tests do not hold.
  */
 export const CAPTURED_V4_PREPARED_TRANSACTIONS: readonly CapturedPreparedTransaction[] =

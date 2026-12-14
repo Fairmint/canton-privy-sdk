@@ -29,9 +29,12 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22.14"
+          package-manager-cache: false
 
       - name: Install pinned npm release client
-        run: npm install --global npm@11.12.1
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
+        run: npm install --global npm@11.21.3
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

@@ -4,7 +4,7 @@
  * (`@fairmint/canton-privy-sdk/server`); this entry refuses it.
  */
 
-// ---- H1: ledger ----
+// ---- ledger ----
 export type { Cip103Provider } from "./provider/core.js";
 export {
   createCantonPrivyProviderAdapter,
@@ -15,9 +15,9 @@ export {
   type Cip103ProviderAdapterInfo,
 } from "./browser/provider-adapter.js";
 
-// ---- H2: protocol ----
+// ---- protocol ----
 
-// ---- H3: privy ----
+// ---- privy ----
 export {
   verifyCantonPrivyOrganizationTicket,
   type VerifyCantonPrivyOrganizationTicketOptions,
@@ -29,6 +29,7 @@ export {
   signCantonPrivyOrganizationApproval,
   type SignCantonPrivyOrganizationApprovalOptions,
   type CantonPrivyOrganizationApprovalSignature,
+  type CantonPrivyOrganizationIntentRequest,
 } from "./browser/organization-approval.js";
 export type {
   PrivyAuthorizationRequest,
@@ -65,7 +66,7 @@ export type {
   WalletSdkLike,
 } from "./internal/external-signer.js";
 
-// ---- H4: dx ----
+// ---- developer experience ----
 export {
   connectCantonPrivy,
   type ConnectCantonPrivyOptions,
