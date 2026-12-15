@@ -10,6 +10,7 @@ import {
   type CantonPrivyCommandCheckInput,
   type CantonPrivyCommandDecision,
   type CantonPrivyCommandPolicy,
+  type CantonPrivyReplayStore,
   type CantonPrivyServerErrorEvent,
 } from "../../../../src/server.js";
 import { bytesToBase64 } from "../../../../src/core/encoding.js";
@@ -99,10 +100,12 @@ async function preparedAndSigned(
   options: {
     readonly params?: Record<string, unknown>;
     readonly hashingSchemeVersion?: typeof V2 | typeof V3;
+    readonly replayStore?: CantonPrivyReplayStore;
   } = {},
 ) {
   const key = await createEd25519Key();
-  const replayStore = createInMemoryCantonPrivyReplayStore();
+  const replayStore =
+    options.replayStore ?? createInMemoryCantonPrivyReplayStore();
   const claim = vi.spyOn(replayStore, "claim");
   const errors: CantonPrivyServerErrorEvent[] = [];
   const { backend, ledger } = await createTestBackend({
@@ -279,6 +282,87 @@ describe("execute asks the command policy again", () => {
       "prepare",
       "execute",
     ]);
+    expect(setup.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves to the claim a retry whose policy denies while a concurrent execute claims the operation", async () => {
+    let calls = 0;
+    let secondAsked!: () => void;
+    const secondAskedPromise = new Promise<void>((resolve) => {
+      secondAsked = resolve;
+    });
+    let firstDone!: Promise<unknown>;
+    const setup = await preparedAndSigned({
+      check: async () => {
+        calls += 1;
+        if (calls === 1) return { allow: true }; // prepare
+        if (calls === 2) {
+          // The first execute is allowed once the second is already asking (it found the operation unclaimed).
+          await secondAskedPromise;
+          return { allow: true };
+        }
+        // The second execute: the pause lands, and it answers after the first has claimed and submitted.
+        secondAsked();
+        await firstDone;
+        return { allow: false };
+      },
+    });
+    firstDone = setup.execute();
+    const second = setup.execute();
+    await expect(firstDone).resolves.toMatchObject({ status: 200 });
+    const retried = await second;
+    expect(retried).toMatchObject({ body: { error: { code: -32002 } } });
+    expect(JSON.stringify(retried.body)).not.toContain('"submitted":false');
+    expect(setup.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["has no isClaimed", {}],
+    [
+      "fails to answer isClaimed",
+      {
+        isClaimed: async () => {
+          throw new Error("store down");
+        },
+      },
+    ],
+  ] as const)(
+    "lets the claim decide a refusal when the store %s: a first claim answers not submitted, and uses the operation up",
+    async (_label, extra) => {
+      const memory = createInMemoryCantonPrivyReplayStore();
+      const replayStore: CantonPrivyReplayStore = {
+        claim: (input) => memory.claim(input),
+        ...extra,
+      };
+      const policy = pausablePolicy();
+      const setup = await preparedAndSigned(policy, { replayStore });
+      policy.open = false;
+      await expect(setup.execute()).resolves.toMatchObject({
+        status: 400,
+        body: { error: NO_LONGER_ALLOWED },
+      });
+      expect(setup.claim).toHaveBeenCalledTimes(1);
+      expect(setup.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+      // Spent: once allowed again, the same submission is a replay (prepare it again).
+      policy.open = true;
+      await expect(setup.execute()).resolves.toMatchObject({
+        body: { error: { code: -32002 } },
+      });
+      expect(setup.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    },
+  );
+
+  it("answers -32002, never not submitted, for a refused retry of an executed operation when the store has no isClaimed", async () => {
+    const memory = createInMemoryCantonPrivyReplayStore();
+    const policy = pausablePolicy();
+    const setup = await preparedAndSigned(policy, {
+      replayStore: { claim: (input) => memory.claim(input) },
+    });
+    await expect(setup.execute()).resolves.toMatchObject({ status: 200 });
+    policy.open = false;
+    const retried = await setup.execute();
+    expect(retried).toMatchObject({ body: { error: { code: -32002 } } });
+    expect(JSON.stringify(retried.body)).not.toContain('"submitted":false');
     expect(setup.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 

@@ -31,7 +31,6 @@ import {
 } from "./errors.js";
 import { CLOCK_SKEW_MS } from "./options.js";
 import {
-  alreadyClaimed,
   assertActor,
   organizationTarget,
   signersChanged,
@@ -44,6 +43,20 @@ import {
   type CommandCheck,
 } from "./prepare.js";
 import { tracedStep } from "./decisions.js";
+import { isClaimedStrict } from "./attribution.js";
+
+/** Whether the replay store holds the claim: `unknown` when it has no `isClaimed` or fails to answer. */
+async function claimStatus<TAuth>(
+  ctx: BackendContext<TAuth>,
+  claimKey: string,
+): Promise<"claimed" | "unclaimed" | "unknown"> {
+  if (typeof ctx.replayStore.isClaimed !== "function") return "unknown";
+  try {
+    return (await isClaimedStrict(ctx, claimKey)) ? "claimed" : "unclaimed";
+  } catch {
+    return "unknown";
+  }
+}
 
 /**
  * Execute's check of the transaction's times against the operation (a forged or buggy token), the first field that
@@ -277,6 +290,8 @@ export async function execute<TAuth>(
   const submission = readSubmission(ctx, submitted);
   let verified: VerifiedCantonPrivySubmission<Cip103SubmissionState>;
   let actorRefusal: CantonProviderError | undefined;
+  /** A personal operation's policy refusal the store could not tell was unclaimed: answered once the claim is first. */
+  let refusalAfterClaim: CantonProviderError | undefined;
   /** Set when the organization's signers changed since prepare: the operation is closed instead. */
   let superseded: CantonProviderError | undefined;
   try {
@@ -303,13 +318,17 @@ export async function execute<TAuth>(
               throw actorRefusal;
             }
             // The command policy in force now decides too, not only the one at prepare: a pause switched on (or a rule
-            // that now denies) after the user signed refuses it here, before the claim, so the token stays unspent.
+            // that now denies) after the user signed refuses it here, before the claim, so the token stays unspent
+            // (unless the store cannot tell it is unclaimed, below).
             // Nothing between this check and the ledger looks again: a change that lands after it does not stop the
             // submission.
-            // A retry of an operation already claimed (it may be on the ledger) is left to the claim, which answers
-            // -32002 rather than a policy refusal. Only a store with `isClaimed` can tell; without one, a retry during
-            // a pause is refused here like this request's other checks before the claim.
-            if (await alreadyClaimed(ctx, issuer.claimKeyOf(operation))) return;
+            // `submitted: false` must be sure. An operation already claimed (it may be on the ledger) is left to the
+            // claim, which answers -32002, and so is one claimed by a concurrent execute while the policy was asked.
+            // A store that cannot tell (no `isClaimed`, or it fails) lets the claim decide: a first claim proves no
+            // execute was accepted, and the refusal is answered after it, which uses the operation up.
+            const claimKey = issuer.claimKeyOf(operation);
+            if ((await claimStatus(ctx, claimKey)) === "claimed") return;
+            let refusal: CantonProviderError;
             try {
               await assertCommandAllowed(
                 ctx,
@@ -327,14 +346,21 @@ export async function execute<TAuth>(
                     },
                   ),
               );
+              return;
             } catch (error) {
-              actorRefusal =
+              refusal =
                 error instanceof CantonProviderError
                   ? error
                   : unauthorized(undefined, error);
-              throw actorRefusal;
             }
-            return;
+            const status = await claimStatus(ctx, claimKey);
+            if (status === "claimed") return;
+            if (status === "unknown") {
+              refusalAfterClaim = refusal;
+              return;
+            }
+            actorRefusal = refusal;
+            throw actorRefusal;
           }
           if (!organization) {
             actorRefusal = unauthorized(
@@ -425,6 +451,7 @@ export async function execute<TAuth>(
     }
     throw verificationFailure(ctx, error);
   }
+  if (refusalAfterClaim !== undefined) throw refusalAfterClaim;
   const { operation, state, signatureBase64 } = verified;
   // `transactionMismatch` accepted it before the claim.
   const { preparedTransaction, hashingSchemeVersion: scheme } =

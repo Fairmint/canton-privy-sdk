@@ -427,7 +427,10 @@ carries `submitted: false`):
    operation (party, command, synchronizer, times). Else `-32603`, `category: "integrity"`.
 9. At `execute`, the command policy in force now, on the commands the token kept (`operation: "execute"`, or
    `"organization.execute"`). A denial is `-32000` "The command is no longer allowed." with `category: "not-allowed"`
-   (an organization's `4100`); a token that kept no commands is refused the same way; a throw is `-32603`.
+   (an organization's `4100`); a token that kept no commands is refused the same way; a throw is `-32603`. A
+   personal refusal is answered here only when the store's `isClaimed` says the operation is unclaimed, before and
+   after the check; claimed, the claim answers (`-32002`); a store that cannot tell has the claim decide, and the
+   refusal is answered after a first claim.
 10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
     `-32002`.
 

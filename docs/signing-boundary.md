@@ -40,12 +40,14 @@ not the request's also carries `category: "integrity"`.
 
 Everything in the `prepare` column is checked before an operation is issued, so before any approval or signature
 (`src/server/backend/prepare.ts`). At `execute` (`src/server/backend/execute.ts`) the binding token is checked again
-before the replay claim, so a refused submission never uses the operation up. The command policy in force at `execute`
+before the replay claim, so a refused submission does not use the operation up. The command policy in force at `execute`
 is asked again too (`operation: "execute"`), on the commands the token kept: a rule that now denies, such as a pause
-switched on after the user signed, refuses the submission with `-32000` (`category: "not-allowed"`,
-`submitted: false`). Nothing looks again after that check, so a change that lands while the submission is being
-handed to the ledger does not stop it. A token that carries no commands (issued by an SDK release before this one) is
-refused the same way: prepare it again.
+switched on after the user signed, refuses the submission with `-32000` (`category: "not-allowed"`, `submitted: false`).
+That answer needs the replay store to say the operation is unclaimed (`isClaimed`, before and after the check): one
+already claimed goes to the claim (`-32002`), and with a store that cannot tell, the refusal claims the operation first
+(using it up) and is answered only when that claim is the first. Nothing looks again after that check, so a change that
+lands while the submission is being handed to the ledger does not stop it. A token that carries no commands (issued by
+an SDK release before this one) is refused the same way: prepare it again.
 
 | Check                 | At `prepare`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | At `execute`                                                                                                                                                                             |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
