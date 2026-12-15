@@ -1,49 +1,50 @@
 # Supported versions
 
-This page lists the Canton, Splice, Privy and runtime versions the package works with, and how each range is proven.
-"Tested" means the test suite runs against that exact version. A range wider than the tested versions is stated as such.
+The Canton, Splice, Privy and runtime versions this package works with. Read it before you pick versions or
+size a bundle. "Tested" means the test suite runs against that exact version; a range wider than the tested versions
+is stated as such.
 
-The [Privy compatibility workflow](../.github/workflows/privy-compat.yml) installs the latest `@privy-io/node`,
-`@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing` every Monday and on every pull request,
-and runs the whole suite. A peer range widens only after that job passes on the new version. The newer Privy versions
-in the "Tested" column below are the ones that job passed on. React 18.3.1 passed the workflow's `react-18` job
-(10 December 2026).
+The [Privy compatibility workflow](../.github/workflows/privy-compat.yml) runs the whole suite against the latest
+`@privy-io/node`, `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing` every Monday and on
+every pull request. A peer range widens only after it passes; the newer versions in the "Tested" column passed it
+(React 18.3.1 passed the `react-18` job on 10 December 2026). How we handle a Privy release that breaks signing:
+[versioning.md](versioning.md#privy-changes).
 
 ## Canton
 
-| Item                  | Supported                                    | Notes                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| --------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Participant (Canton)  | 3.5 and later (protocol version 35 or later) | The default hashing scheme, V3, needs protocol version 35. Canton MainNet runs a later one (see [Protocol version](#protocol-version)). The backend reads an external party's topology as one `PartyToParticipant` transaction, as Canton 3.4 and later generate it; Canton 3.3 and earlier generate three, and the backend refuses that shape before anything is signed.                                                 |
-| Ledger API            | JSON Ledger API v2                           | Interactive submission (`/v2/interactive-submission/prepare` and `/executeAndWait`, with `/v2/commands/completions` after a duplicate), external parties (`/v2/parties/external/generate-topology` and `/allocate`), party reads (`/v2/parties`), and the reads the provider relays (`/v2/state/*`, `/v2/updates`).                                                                                                       |
-| Captured vectors      | Canton 3.5.10, 3.6.4 and 3.7.2               | Prepared transactions from a 3.5.10 participant (protocol version 35) under V2 and V3, and from a 3.6.4 participant (protocol version 36) under V4 (the external-call ones with dev-version support). Party topology from a 3.7.2 participant (protocol version 37 synchronizer), both proto versions.                                                                                                                    |
-| Topology proto        | v30 and v31                                  | v31 is the default on protocol version 37; v30 comes from protocol version 36. Decoded strictly by `@fairmint/canton-protocol/topology`; anything else is refused.                                                                                                                                                                                                                                                        |
-| Hashing scheme        | `HASHING_SCHEME_VERSION_V2`, `_V3`, `_V4`    | V3 is the server default. V3 and V4 sign `maxRecordTime`, so the synchronizer refuses the transaction after its expiry. V2 is opt-in, for a synchronizer older than protocol version 35: under V2 the ledger does not bound the operation. V4 needs protocol version 36 or later; its external calls currently need a dev-protocol synchronizer, and are all shown (see [V4 and external calls](#v4-and-external-calls)). |
-| Preparation tolerance | Canton's default, 24 hours                   | A prepared operation lives at most 24 hours (`MAX_PREPARED_TTL_MS`), inside CIP-0107's window for end-user CC transactions. See [wire-spec.md](wire-spec.md#times-expiry-clock-skew-and-deduplication).                                                                                                                                                                                                                   |
-| Command deduplication | Participant maximum above `ttl` + 5 minutes  | Canton's default maximum is 7 days. Each execute asks for `ttl` or the operation's lifetime, whichever is longer, plus 5 minutes.                                                                                                                                                                                                                                                                                         |
+| Item                  | Supported                                    | Notes                                                                                                                                                                                                                                                                                                                                                                     |
+| --------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Participant (Canton)  | 3.5 and later (protocol version 35 or later) | The default hashing scheme, V3, needs protocol version 35. Canton MainNet runs a later one (see [Protocol version](#protocol-version)). The backend reads an external party's topology as one `PartyToParticipant` transaction, as Canton 3.4 and later generate it; Canton 3.3 and earlier generate three, and the backend refuses that shape before anything is signed. |
+| Ledger API            | JSON Ledger API v2                           | Interactive submission (`/v2/interactive-submission/prepare` and `/executeAndWait`, with `/v2/commands/completions` after a duplicate), external parties (`/v2/parties/external/generate-topology` and `/allocate`), party reads (`/v2/parties`), and the reads the provider relays (`/v2/state/*`, `/v2/updates`).                                                       |
+| Captured vectors      | Canton 3.5.10, 3.6.4 and 3.7.2               | Prepared transactions from a 3.5.10 participant (protocol version 35) under V2 and V3, and from a 3.6.4 participant (protocol version 36) under V4 (the external-call ones with dev-version support). Party topology from a 3.7.2 participant (protocol version 37 synchronizer), both proto versions.                                                                    |
+| Topology proto        | v30 and v31                                  | v31 is the default on protocol version 37; v30 comes from protocol version 36. Decoded strictly by `@fairmint/canton-protocol/topology`; anything else is refused.                                                                                                                                                                                                        |
+| Hashing scheme        | `HASHING_SCHEME_VERSION_V2`, `_V3`, `_V4`    | V3 is the server default. V3 and V4 sign `maxRecordTime`, so the synchronizer refuses the transaction after its expiry. V2 is opt-in, for a synchronizer older than protocol version 35: under V2 the ledger does not bound the operation. V4: see [V4 and external calls](#v4-and-external-calls).                                                                       |
+| Preparation tolerance | Canton's default, 24 hours                   | A prepared operation lives at most 24 hours (`MAX_PREPARED_TTL_MS`), inside CIP-0107's window for end-user CC transactions. See [wire-spec.md](wire-spec.md#times-expiry-clock-skew-and-deduplication).                                                                                                                                                                   |
+| Command deduplication | Participant maximum above `ttl` + 5 minutes  | Canton's default maximum is 7 days. Each execute asks for `ttl` or the operation's lifetime, whichever is longer, plus 5 minutes.                                                                                                                                                                                                                                         |
 
 ### Protocol version
 
-- **The SDK supports what Canton MainNet runs.** MainNet's Global Synchronizer runs protocol version 36 (its
-  physical synchronizer id ends in `::36-7`) and moves to protocol version 37 at a scheduled upgrade. DevNet runs 37.
-- **V3 is the default.** V3 needs protocol version 35 or later, so every current Canton Network synchronizer supports
-  it. Each operation's expiry is signed as the transaction's `maxRecordTime`, and the ledger enforces it.
-- **V2 stays accepted.** An app on an older synchronizer (Canton 3.4, protocol version 34) can pass
+- **The SDK supports what MainNet runs.** MainNet's Global Synchronizer runs protocol version 36 (its physical
+  synchronizer id ends in `::36-7`) and moves to 37 at a scheduled upgrade. DevNet runs 37.
+- **V3 is the default.** It needs protocol version 35 or later, so every current Canton Network synchronizer supports
+  it. The operation's expiry is signed as `maxRecordTime`, and the ledger enforces it.
+- **V2 stays accepted** for an older synchronizer (Canton 3.4, protocol version 34): pass
   `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"`. Canton 3.4 is not a tested target.
-- **DA's wallet SDK still gets V2.** Its prepare names no scheme, and a participant then answers under V2, Canton's
-  default. A standalone signer's `submit` therefore expects V2 unless its `hashingSchemeVersion` names another.
+- **DA's wallet SDK gets V2.** Its prepare names no scheme, so a participant answers under V2, Canton's default. A
+  standalone signer's `submit` therefore expects V2 unless its `hashingSchemeVersion` names another.
 
 ### V4 and external calls
 
-- **V4 needs protocol version 36 or later.** Digital Asset's V4 vector without external calls comes from a Canton 3.6.4
+- **V4 needs protocol version 36 or later.** DA's V4 vector without external calls comes from a Canton 3.6.4
   participant on protocol version 36.
-- **External calls currently need a dev-protocol synchronizer.** `@canton-network/core-ledger-proto` 1.19.0 calls V4 a
-  "development-protocol-only hashing scheme", and Digital Asset's external-call vectors were captured with dev-version
-  support. Production networks do not offer external calls yet; the package supports them ahead of that.
-- **The SDK shows them when present.** Under V4 the backend reads every external call from the transaction it hashed
-  and the approval shows each in full before anything is signed. The server's `externalCalls` option refuses all of
-  them, or allows only listed extensions (see [wire-spec.md](wire-spec.md#external-calls)).
-- **V4 is opt-in everywhere.** The server prepares under V3 unless `hashingSchemeVersion` names another scheme, and the
-  Wallet Gateway driver tries V3 then V2 when the gateway names no scheme: it signs under V4 only when
+- **External calls need a dev-protocol synchronizer for now.** `@canton-network/core-ledger-proto` 1.19.0 calls V4 a
+  "development-protocol-only hashing scheme", and DA's external-call vectors were captured with dev-version support.
+  Production networks do not offer external calls yet; the package supports them ahead of that.
+- **The approval shows every external call.** Under V4 the backend reads each one from the transaction it hashed, and
+  the approval shows it in full before anything is signed. The server's `externalCalls` option refuses all of them, or
+  allows only listed extensions ([wire-spec.md](wire-spec.md#external-calls)).
+- **V4 is opt-in everywhere.** The server prepares under V3 unless `hashingSchemeVersion` names another scheme. The
+  Wallet Gateway driver tries V3, then V2, when the gateway names no scheme, and signs under V4 only when
   `extraParams.hashingSchemeVersion` names it.
 
 ## Splice
@@ -66,11 +67,9 @@ All Privy packages are optional peer dependencies. Install only the ones your en
 | `@privy-io/expo`       | `>=0.80.0 <0.82.0` | 0.80.0, 0.81.1             | `/expo`           | Same extended-chains hooks as react-auth: `useCreateWallet`, `useSignRawHash`.                                                                                                                                                                                                                                                                |
 | `react`                | `>=18.0.0 <20`     | 19.3.1, and 18.3.1         | `/react`, `/expo` | The hooks need `useSyncExternalStore` (React 18). The compatibility workflow's `react-18` job typechecks and runs the React, Expo and browser session tests on React 18 (the hooks are not rendered in a test, on either version). `/expo` needs React 19 in practice: current `react-native` requires it.                                    |
 
-The wallets must be Privy `canton` embedded wallets (chain type `canton`). The SDK refuses a wallet of another chain
-type or wallet client. Privy's limits the SDK stays inside are in [wire-spec.md](wire-spec.md#verified-against-privy)
-and [privy-setup.md](privy-setup.md): intent expiry at most 72 hours, a policy rule name at most 50 characters.
-
-The SDK does not use the legacy `@privy-io/server-auth` package.
+Wallets must be Privy `canton` embedded wallets; the SDK refuses any other chain type or wallet client. It does not use
+the legacy `@privy-io/server-auth` package. Privy's limits (intent expiry at most 72 hours, policy rule name at most 50
+characters) are in [wire-spec.md](wire-spec.md#verified-against-privy) and [privy-setup.md](privy-setup.md).
 
 ## Ledger clients
 
@@ -118,11 +117,14 @@ descriptions):
 | `/react`      | 76.1 kB  | none                                    |
 | `/expo`       | 76.4 kB  | none                                    |
 
-The prepared-transaction stack (core-tx-hashing and core-ledger-proto) loads on the **server** entry, to recompute
-every hash, on the **browser** entry, for the organization member's ticket check (the member reads back the
-transaction they approve), and on the **`/privy-node`** entry, whose signers and signing driver recompute the hash of
-every prepared transaction before Privy signs it. The root, `/react` and `/expo` entries do not load it.
+The prepared-transaction stack (core-tx-hashing and core-ledger-proto) loads on three entries:
 
-`zod` accounts for about 20 to 25 kB of every entry, and canton-protocol 0.8's Ed25519 verify without WebCrypto
-(`@noble/curves`) for about 11 kB of every entry but the root, which verifies nothing. The "of which" column is the
-entry's size minus its size with core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction` left out.
+- `/server`, to recompute every hash.
+- `/browser`, for the organization member's ticket check (the member reads back the transaction they approve).
+- `/privy-node`, whose signers and signing driver recompute the hash of every prepared transaction before Privy signs it.
+
+The root, `/react` and `/expo` entries do not load it.
+
+`zod` is about 20 to 25 kB of every entry. canton-protocol 0.8's Ed25519 verify without WebCrypto (`@noble/curves`) is
+about 11 kB of every entry but the root, which verifies nothing. The "of which" column is the entry's size minus its size
+without core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction`.

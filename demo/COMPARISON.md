@@ -130,52 +130,38 @@ and a client. The node-sdk path's server has the ownership check only, and the S
 | Types  | none of its own                                                                            | [the action, the proof and the API](integrations/wallet-sdk/server.ts#L26-L65)                                                 |
 | Lines  | 15                                                                                         | 102 + 37 + 31                                                                                                                  |
 
-## By dimension
+## Beyond the tables
 
-**Lines.** node-sdk 99, wallet-sdk 504. node-sdk's 228 counts the static build's stand-in, which a
-real app does not write (see below). Of wallet-sdk's lines, about 180 are mint offers and the
-ownership proof (two features wallet-sdk does not have) and about 170 are the HTTP layer and its
-types, which exist because `SDK.create` does not start on a dApp provider.
+**Lines.** node-sdk 99, wallet-sdk 504. node-sdk's 228 counts the static build's stand-in, which a real app does not
+write. Of wallet-sdk's lines, about 180 are mint offers and the ownership proof (two features it does not have) and
+about 170 are the HTTP layer and its types, which exist because `SDK.create` does not start on a dApp provider.
 
-**Imports and packages.** node-sdk: one package for a real app, `@fairmint/canton-node-sdk` (the
-`wallets` entry in the page, the root on the server); the stand-in adds
-`@fairmint/canton-protocol`. wallet-sdk: three packages, `@canton-network/wallet-sdk`,
-`@canton-network/core-signing-lib` and `decimal.js`, plus DA's CIP-0103 types
-(`@canton-network/core-provider-dapp`, `core-splice-provider`, `core-wallet-dapp-rpc-client`), which
-wallet-sdk already depends on but does not re-export.
+**Packages.** node-sdk: `@fairmint/canton-node-sdk` only (its `wallets` entry in the page, the root on the server;
+the stand-in adds `@fairmint/canton-protocol`). wallet-sdk:
+`@canton-network/wallet-sdk`, `@canton-network/core-signing-lib` and `decimal.js`, plus DA's CIP-0103 types
+(`@canton-network/core-provider-dapp`, `core-splice-provider`, `core-wallet-dapp-rpc-client`), which wallet-sdk depends
+on but does not re-export.
 
-**Concepts the consumer must learn.** node-sdk: a wallet, its state and tokens, a transfer plan, an
-ownership challenger. wallet-sdk: a participant user and its token, the synchronizer id, the token
-namespace (`v1.utxos`, `v1.transfer`, `find`), the ACS reader and its cached and raw forms, template
-ids, choice contexts, disclosed contracts, `ExtraArgs`, the CIP-56 reason key, Canton key
+**Concepts to learn.** node-sdk: a wallet, its state and tokens, a transfer plan, an ownership challenger. wallet-sdk:
+a participant user and its token, the synchronizer id, the token namespace (`v1.utxos`, `v1.transfer`, `find`), the
+ACS reader and its cached and raw forms, template ids, choice contexts, disclosed contracts, `ExtraArgs`, the CIP-56 reason key, Canton key
 fingerprints and DER keys. node-sdk asks for far less.
 
-**Hand-written ledger details.** node-sdk: none. wallet-sdk: the `MintOffer` template id, the
-`MintOffer_Accept` choice and its `ExtraArgs`, the Utilities API choice-context URL, the reason key,
-the registrar trust check and the ownership message format.
+**Types.** The node-sdk path has no casts; its server's handlers validate the `unknown` proof and token. The wallet-sdk path has three, each at untyped JSON: `createArgument` (raw
+ACS), the choice-context answer, and the HTTP client's answer. Everything DA types is used as typed, and the routes
+check every body instead of casting it.
 
-**Type safety.** node-sdk path: no casts; the server's handlers validate the `unknown` proof and
-token. wallet-sdk path: three casts, each where data arrives as untyped JSON: `createArgument` (raw
-ACS is untyped), the choice-context answer, and the HTTP client's answer. Everything DA types is used
-as typed: `pending` returns `PrettyContract<TransferInstructionView>`, the built command is DA's
-`PrepareExecuteParams`, and the provider is DA's `Provider<DappLedgerRpc>`, so its results need no
-cast. The routes check every body instead of casting it.
+**Errors.** node-sdk throws `WalletSubmitError` with an `outcome` that says whether a retry is safe, and registry
+errors name the registry. The wallet-sdk path throws plain `Error`s
+([L29](integrations/wallet-sdk/wallet.ts#L29), [L311-L315](integrations/wallet-sdk/server.ts#L311-L315)) and passes the
+provider's raw CIP-0103 error. Neither panel branches on errors today, so this is capability, not used code.
 
-**Error handling.** node-sdk throws `WalletSubmitError` with an `outcome` that says whether a retry
-is safe, and registry errors name the registry. The wallet-sdk path throws plain `Error`s it writes
-itself ([L29](integrations/wallet-sdk/wallet.ts#L29), [L311-L315](integrations/wallet-sdk/server.ts#L311-L315))
-and passes the provider's raw CIP-0103 error. Neither path's panel branches on errors today, so this
-is capability, not used code.
+**Preapproval create.** node-sdk has `createTransferPreapproval` (tested only); wallet-sdk has no
+call for it.
 
-**Async and IO shape.** node-sdk: page to provider, page to registry; one hop per action. wallet-sdk:
-page to app server to participant and registry, then page to provider; two hops per write, a
-server holding a participant credential, and a build endpoint that must authorize every action it
-builds.
-
-**Workarounds forced by the SDK.** node-sdk: none in a real app (the static build's stand-in is a
-simulation cost). wallet-sdk: the app server and its HTTP layer (`SDK.create` reads the participant
-user), `ledgerClientUrl` instead of a typed `LedgerProvider`, the hand-written mint offer and
-ownership proof.
+**IO shape.** node-sdk: one hop per action (page to provider, page to registry). wallet-sdk: page to app server to
+participant and registry, then page to provider; two hops per write, a server holding a participant credential, and a
+build endpoint that must authorize every action it builds.
 
 ### Simulation-only costs
 

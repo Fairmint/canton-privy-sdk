@@ -1,31 +1,40 @@
 # Organizations
 
-An organization is a Privy `canton` wallet owned by a key quorum: its members (Privy users, optionally P-256 keys)
-and a threshold. Its Canton party's key is the wallet's key, so every transaction needs the threshold of members'
-approvals at Privy. `server.organization(spec)` binds one to the server; every method throws only `CantonPrivyError`
-and returns terminal states (`rejected`, `expired`, `failed`) instead of throwing them.
+An organization is a Privy `canton` wallet owned by a key quorum: a set of members (Privy users, optionally P-256 keys)
+and a threshold. The party's key is the wallet's key, so every transaction needs the threshold of members to approve
+at Privy. Read this page to run one. For the dashboard side (key quorums, policies, webhooks), see
+[Privy setup](privy-setup.md).
 
-Privy lists an organization's wallet among each member's linked `canton` wallets, like the member's own embedded
-wallet: keep it out of the member's personal flows (`excludedWalletAddresses`, `classifyPrivyCantonWallet`; see the
-README's warning under "Browser quick start").
+`server.organization(spec)` binds an organization to your server. Every method throws only `CantonPrivyError`.
+Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown.
+
+Privy lists an organization's wallet among each member's linked `canton` wallets. Keep it out of the member's
+personal flows with `excludedWalletAddresses` and `classifyPrivyCantonWallet` (see the warning under
+[Browser quick start](../README.md#browser-quick-start)).
 
 ## Lifecycle
 
-1. **Members and policy.** Create the key quorum (`createPrivyKeyQuorum`, or `createPrivyNodeOrganizationQuorum`,
-   which also creates a `canton` policy the quorum owns). See [Privy setup](privy-setup.md).
-2. **Wallet.** `server.organization({ wallet }).createWallet()` finds or creates the wallet owned by the quorum. Store
-   its `walletId` and `publicKeyDer`. The party ID is `${partyHint}::${publicKeyFingerprint}`, known before it exists.
-3. **Party.** `propose({ kind: "party", partyHint })`; the members approve; `status` allocates the party once the
+1. **Members and policy.** Create the key quorum with `createPrivyKeyQuorum`, or with
+   `createPrivyNodeOrganizationQuorum`, which also creates a `canton` policy the quorum owns.
+2. **Wallet.** `server.organization({ wallet }).createWallet()` finds or creates the wallet the quorum owns. Store its
+   `walletId` and `publicKeyDer`. The party ID is `${partyHint}::${publicKeyFingerprint}`, known before the party
+   exists.
+3. **Party.** `propose({ kind: "party", partyHint })`. The members approve, and `status` allocates the party once the
    threshold is met.
-4. **Transactions.** `propose({ kind: "transaction", action, submission })` (below); the members approve.
-5. **Signers changes.** `propose({ kind: "signers", to: { userIds, publicKeysDer?, threshold } })`; the current
-   members approve. Store `status(...).keyQuorum` as the wallet's `keyQuorum` only once it is `executed`.
-6. **Other changes.** `propose({ kind: "change", change })` for the wallet's owner, its additional signers, or its
-   policies and their rules ([below](#wallet-and-policy-changes)); the current members approve.
+4. **Transactions.** `propose({ kind: "transaction", action, submission })`
+   ([token actions](#token-actions-over-client-built-submissions)). The members approve.
+5. **Signers changes.** `propose({ kind: "signers", to })`. The current members approve
+   ([signers changes](#signers-changes)).
+6. **Other changes.** `propose({ kind: "change", change })` for the wallet's owner, additional signers, or policies
+   ([wallet and policy changes](#wallet-and-policy-changes)). The current members approve.
+7. **Messages.** `propose({ kind: "message", message })` to sign text as the party ([messages](#messages)).
 
-The server needs the `organization` option (`keyQuorum`: your current record of the signers), `policy.organization.actor`
-(deny by default: who may propose, approve, reject, close, execute or resume, for every kind of proposal, signers and
-changes included) and a durable `replayStore` shared by every instance. `examples/organization-approvals/server.ts` wires all of it.
+The server needs three things. `examples/organization-approvals/server.ts` wires all of them.
+
+- The `organization` option, with `keyQuorum`: your record of the current signers.
+- `policy.organization.actor`: who may propose, approve, reject, close, execute or resume, for every kind of proposal.
+  It denies by default ([policies the app decides](#policies-the-app-decides)).
+- A durable `replayStore` shared by every instance.
 
 <!-- docs-typecheck: prelude
 import type { CantonPrivyServer, CantonPrivyOrganizationWalletSpec } from "@fairmint/canton-privy-sdk/server";
@@ -45,30 +54,217 @@ const ticket = await org.propose({ kind: "party", partyHint: "acme" });
 await db.proposals.insert({ id, ticket: JSON.stringify(ticket) }); // plain JSON, no secret
 ```
 
-A ticket has one `kind` and `version: 1`. Store it next to the proposal and pass it back to `status`, `approve`,
-`reject`, `approvalRequest` and `resumeByIntent`'s `loadTicket`, from any instance.
+A ticket has one `kind` and `version: 1`. It is plain JSON with no secret. Store it next to the proposal, and pass it
+back from any instance to `status`, `approve`, `reject`, `approvalRequest` and `resumeByIntent`'s `loadTicket`.
+
+## Approvals
+
+`approve(ticket, approval)` takes one member's approval. Each form binds the approval to the member the actor hook
+judges, but at a different moment:
+
+| Approval                                         | Who signs                                              | What crosses the network     | Bound to the named member                                                                                                                                                                         |
+| ------------------------------------------------ | ------------------------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ userId, signature, timestamp }` (recommended) | a member, in their browser                             | a signature over one request | after relay: Privy's intent must show exactly that member newly signed, else the proposal is refused. Not taken as the final approval of a signers or wallet/policy change (refused before relay) |
+| `{ userId, jwt, mfaToken? }`                     | Privy, with the member's key exchanged for their token | the member's access token    | before relay: the token is verified locally to name `userId`, and is never relayed otherwise                                                                                                      |
+| `{ authorizationKey: true }`                     | the app's key, when it is a quorum member              | nothing                      | the app's own key                                                                                                                                                                                 |
+
+**Prefer signatures.** A member's access token alone lets whoever holds it raw-sign with every Canton wallet that member
+owns (Privy's only other gate on that exchange is an `Origin` header, which a server can set). Relaying tokens hands
+the app's server the members' signing power. A signature signs one request for one intent, within 5 minutes.
+
+**The server sets `userId`, not the browser.** Take it from the member's verified session (`verifyPrivyRequest`'s
+`subject`), never from the request body. The browser sends only `{ signature, timestamp }`. The actor hook judges that
+user ID before Privy counts the signature.
+
+### Approving by signature
+
+The server hands the browser `org.approvalRequest(ticket)`. The browser checks the ticket against the intent it reads
+from Privy, shows what it does, signs, and relays only the member's user ID, the signature and its timestamp:
+
+<!-- docs-typecheck: prelude
+import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivyOrganizationIntent, CantonPrivyOrganizationIntentRequest, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
+declare const ticket: CantonPrivyOrganizationTicket, intent: CantonPrivyOrganizationIntent, walletId: string, partyId: string;
+declare const intentRequest: CantonPrivyOrganizationIntentRequest, appId: string;
+declare const request: PrivyAuthorizationRequest;
+declare const user: { readonly id: string };
+declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"]; -->
+
+```ts
+import {
+  signCantonPrivyOrganizationApproval,
+  verifyCantonPrivyOrganizationTicket,
+} from "@fairmint/canton-privy-sdk/browser";
+import { useAuthorizationSignature, usePrivy } from "@privy-io/react-auth";
+
+const verified = await verifyCantonPrivyOrganizationTicket({
+  ticket,
+  intent,
+  walletId,
+  partyId,
+});
+// show verified.description; the member chooses to approve
+const approval = await signCantonPrivyOrganizationApproval({
+  request, // from the server's org.approvalRequest(ticket)
+  verified,
+  intentRequest, // the intent's method, URL, body and expiry, read from Privy with the intent
+  appId, // your Privy app ID
+  userId: user.id, // usePrivy().user, the signed-in member
+  generateAuthorizationSignature,
+});
+// POST approval ({ userId, signature, timestamp }) to the server, which calls org.approve(ticket, approval)
+```
+
+- Privy refuses a signature more than 5 minutes from its clock. Sign and relay before `request.signBeforeMs`.
+- The ticket check of a transaction ticket needs WebCrypto's `crypto.subtle.digest` (a secure context). It loads
+  canton-protocol's `/transaction` entry and the protobuf messages, about 46 kB gzipped on `/browser`
+  ([bundle sizes](supported-versions.md#bundle-size)).
+- `signCantonPrivyOrganizationApproval` has no helper for signers or wallet/policy changes: it refuses their request.
+  Approve those with `{ userId, jwt, mfaToken? }`, `{ authorizationKey: true }`, or a signature made with Privy's own
+  `generateAuthorizationSignature` over `approvalRequest(ticket)` on the server. The final approval must still be a
+  token or the app's key ([attribution](#how-approvals-are-attributed)).
+
+### What the actor hook sees
+
+On `approve`, `policy.organization.actor` receives `approver`, for every kind of proposal:
+
+- `{ kind: "user", userId, credential: "token" }` for an access token.
+- `{ kind: "user", userId, credential: "signature" }` for a signature.
+- `{ kind: "authorization-key" }`: decide who may use the app's key.
+
+For a user approval, check that the member is the caller. A member approves once: naming a member who already signed
+is `STATE_CONFLICT` before Privy is asked.
+
+### How approvals are attributed
+
+The actor hook judges the named member, so the SDK checks that Privy counted that member and nobody else. The check
+differs by credential.
+
+**Token.** Privy counts whoever the token belongs to and is never told `userId`. So before the hook or Privy is asked,
+the SDK verifies the token locally (the adapter's `verifyUserJwt`; `utils().auth().verifyAccessToken` in
+`privyServerWallets`) and requires it to name `userId`, with or without `did:privy:`.
+
+- A token that does not verify, or names another user, is `INVALID_SIGNING_REQUEST` (outcome `not-submitted`) and is
+  never relayed.
+- An adapter without `verifyUserJwt` refuses every token approval.
+- Privy's answer must still show that the member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`).
+
+**Signature.** The signature comes from a short-lived session key Privy holds for the member and never exposes, so
+nothing can tell whose it is before Privy counts it. After Privy counts it, the SDK compares the intent read just
+before with Privy's answer. The users whose `signed_at` appeared must be exactly `userId` (with or without
+`did:privy:`). Otherwise the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH` (category `not-allowed`). Its `safeContext` holds the intent, the
+operation, the intent's status, and whether it was `rejected` and `closed`. It never holds a credential or a user ID.
+
+<details>
+<summary>Signature approvals in detail</summary>
+
+**A transaction or party proposal.**
+
+- Before relaying, the SDK holds the operation in the backend's replay store (`organizationAction` `hold`, a one-shot
+  claim per member and attempt). `execute` and `allocateParty` refuse an operation while any hold is undecided
+  (`STATE_CONFLICT`, retryable, outcome `not-submitted`, from `status`, `resumeByIntent` and the sweep), on every
+  instance. After a recorded mismatch they refuse for good.
+- Once Privy answers (or, when its answer was lost or the caller aborted, once the request settled and the intent was
+  read again; see below), the SDK releases the hold (exactly the named member, or nobody, was newly counted). On a
+  mismatch it rejects a still-pending intent at Privy (a failing reject is tolerated), and the backend records the
+  mismatch and closes the operation (`close` with `reason: "attribution-mismatch"`; it needs the hold, asks no actor
+  hook and does not depend on the caller's signal).
+- So a misattributed approval never executes or allocates through the SDK, even when it met the threshold: Privy's
+  signature comes back to the SDK, which never submits it. The outcome is `not-submitted`, also when the close failed
+  (`closed: false`: the undecided hold keeps the operation from executing until it expires). It is `unknown` only when
+  the operation was already closed or submitted before the hold.
+- A hold the SDK could not decide (Privy's answer lost and the intent unreadable) blocks execution until it expires.
+  Propose the operation again.
+- Signature approvals of a transaction or party need the replay store's `isClaimed` (the in-memory store has it).
+  Without it they are refused before relay (`not-submitted`), and token approvals still work.
+- A member may relay 4 signature approvals per operation.
+
+**A signers change or a wallet/policy change.** Privy applies these itself when the threshold is met, with nothing
+coming back to the SDK first. An attribution after relay could only report a misattributed final approval, never stop
+it. So:
+
+- Before relaying a signature, the SDK counts the current members' approvals in the intent it just read (canonically,
+  every quorum Privy lists, nested ones included, each member once, never a non-member) against the current
+  threshold. It refuses the approval before Privy is asked (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`) when
+  this approval would reach the threshold, when one more approval would meet any threshold Privy itself reports, or
+  when the count cannot be determined.
+- The final approval must therefore be a token or `{ authorizationKey: true }`, which the SDK binds to its member
+  before relay. The same member may approve again with a token.
+- Earlier signatures are still relayed and attributed after relay. A misattributed one is caught while the change is
+  pending, so the intent is rejected and the change is never applied. A still-pending intent is rejected detached from
+  the caller's signal. While that reject has not succeeded, the server process refuses every later approval of the
+  intent (trying the reject again first), so no correct approval is counted on top of the misattributed one. Another
+  process does not know, so reject the intent yourself when the error says it is still pending.
+- Counting and relaying run inside the per-process [serialization](#serialization), so the count sees every approval
+  through this process. An approval counted meanwhile through another instance or at Privy directly can still make a
+  relayed signature the final one. The SDK then reports it (`intentStatus: "executed"`, outcome `unknown`). Route one
+  organization's approvals to a single instance to close that race.
+
+**When Privy's answer is lost** (a failure or an unparsable answer), the SDK reads the intent again, detached from the
+caller's signal, and attributes the approval the same way. Nobody, or exactly the named member, newly counted: the lost
+answer is thrown (outcome `unknown`). Anyone else: a still-pending intent is rejected (`APPROVAL_ATTRIBUTION_MISMATCH`).
+
+**When the caller aborts** while the request is still at Privy, the abort is thrown at once (outcome `unknown`). The
+signature approval's request is not given the caller's signal. The read and attribution run in the background once the
+request settled, never before: a read showing nobody new while Privy may still count the signature proves nothing.
+Until then the approval is remembered as unattributed, and no other approval of the intent through this process starts.
+
+**When that read fails too**, a transaction or party keeps its undecided hold (above). For a signers or wallet/policy
+change, the approval is refused (outcome `unknown`) and the process remembers the intent as read before it. The next
+approval through the process compares against that. If any other member newly signed, it rejects
+the intent and refuses. This includes a member who approved through another instance or at Privy meanwhile, which
+cannot be told apart: fail safe.
+
+The SDK keeps no durable record of who approved a signers or change intent, and members may approve at Privy directly.
+So after an `unknown` outcome the SDK could not attribute, reject the change when in doubt and propose it again.
+
+</details>
+
+### Serialization
+
+Approvals of one intent are serialized in each server process, so the before-and-after comparison sees only this
+approval. If a caller aborted while the request was still at Privy, the serialization stays held until the request
+settled and the approval was attributed. Another member's approval is never counted in between, so a correct late
+signature is not closed as misattributed and a misattributed one is never applied unreported. The wait is bounded:
+Privy refuses a signature more than 5 minutes from its `timestamp`, so a request that never settles holds the intent's
+approvals until `timestamp` plus 6 minutes (a minute for clock skew), and the attribution for at most one more minute.
+Then it is attributed from a fresh read and the next approval runs.
+
+Serialization is **not** shared across processes or instances. Two approvals of one intent racing on different
+instances (by mistake, or by members approving at the same moment on purpose) can show two new members. A signature
+approval that sees two is refused as a mismatch (fail safe), and the proposal is rejected at Privy or, once the
+threshold was met, closed for good. A transaction both members approved correctly then never executes and must be
+proposed again. Route one organization's approvals to a single instance, or queue them, when that matters.
 
 ## Token actions over client-built submissions
 
 The app says what it means (a `CantonTokenActionRequest`, no template ID) and passes the one command its own builder
 made. The SDK reads the command with `parseCantonTokenCommand` and refuses it before anything reaches Privy:
 
-- `SUBMISSION_MISMATCH` unless it is exactly that action, for the organization's party (receiver, amount, instrument,
-  contract);
+- `SUBMISSION_MISMATCH` unless the command is exactly that action, for the organization's party (receiver, amount,
+  instrument, contract).
 - `POLICY_DENIED` when the action is not in the organization's `actions`. The list is checked again at execute, so
   removing an action fails the proposals still pending.
 
-A raw `{ kind: "transaction", submission }` (no `action`, 1 to 8 commands, one transaction: all of them execute or
-none) is for the app's own templates. It is judged by the server's command policy only, about every command, at prepare
-and again at execute; nine or more are `INVALID_SIGNING_REQUEST`. A CNTN command among them is refused: propose it as
-its action, on its own (an action proposal is always exactly one command). So is any command that names a token
-template, interface or choice the reader knows, in a form it does not read (its template by package ID, or an argument
-of another shape): `SUBMISSION_MISMATCH`, and a ticket carrying one is refused at `status` and `approve` too. That
-covers CIP-56 V1 and V2 transfers and instructions, V1 and V2 allocations, the DA Utility Registry templates and
-Splice's `LockedAmulet` (an allocation the reader reads is `POLICY_DENIED`, being no organization action, and so is
-any action the organization did not declare; a V2 transfer or transfer-instruction answer is never bound to an
-action, which is V1). The member's browser check
-(`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
+The member's browser check (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in
+order, as `commands`.
+
+### Raw transactions
+
+A raw `{ kind: "transaction", submission }` (no `action`) is for the app's own templates.
+
+- It has 1 to 8 commands in one transaction: all execute or none. Nine or more is `INVALID_SIGNING_REQUEST`.
+- Only the server's command policy judges it, for every command, at prepare and again at execute.
+- A CNTN command among them is refused. Propose it as its action, on its own (an action proposal is always exactly one
+  command).
+- So is any command that names a token template, interface or choice the reader knows, in a form it does not read (its
+  template by package ID, or an argument of another shape): `SUBMISSION_MISMATCH`. A ticket carrying one is refused at
+  `status` and `approve` too. This covers CIP-56 V1 and V2 transfers and instructions, V1 and V2 allocations, the DA
+  Utility Registry templates and Splice's `LockedAmulet`.
+- An allocation the reader reads is `POLICY_DENIED` (it is no organization action), and so is any action the
+  organization did not declare. A V2 transfer or transfer-instruction answer is never bound to an action, which is V1.
+
+### Building the command
 
 Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.308 and later). The playground runs this and
 every other organization token action, the read-only provider included
@@ -87,9 +283,9 @@ const ticket = await org.propose({
 });
 ```
 
-With DA's wallet SDK, which has no Utility Registry builder, use `buildCntnRegistryCommand` (root entry,
-browser-safe; every CNTN action, the same JSON as node-sdk 0.0.301). It does no I/O: the app passes the registry's
-choice-context answer, which carries the disclosed contracts:
+DA's wallet SDK has no Utility Registry builder. Use `buildCntnRegistryCommand` (root entry, browser-safe; every CNTN
+action, the same JSON as node-sdk 0.0.301). It does no I/O: the app passes the registry's choice-context answer, which
+carries the disclosed contracts.
 
 <!-- docs-typecheck: prelude
 import { buildCntnRegistryCommand } from "@fairmint/canton-privy-sdk";
@@ -114,13 +310,14 @@ const ticket = await org.propose({
 });
 ```
 
-Burns, preapprovals and rejects take their own options (`partyId`, the organization's party, where the command names
-it); a transfer and a burn request also take `requestedAt`, the app's own time (required: the builder reads no clock;
-Splice refuses a transfer whose `requestedAt` is over 24 hours old, so stamp it when you build, just before you
-propose). A command the SDK's reader would refuse is `INVALID_SIGNING_REQUEST` at build time.
-
-Transfers from DA's wallet SDK pass `sdk.token.transfer.create(...)`'s `[command, disclosedContracts]` as
-`{ commands: [command], disclosedContracts }`.
+- Burns, preapprovals and rejects take their own options (`partyId`, the organization's party, where the command names
+  it).
+- A transfer and a burn request also take `requestedAt`, the app's own time. It is required: the builder reads no
+  clock. Splice refuses a transfer whose `requestedAt` is over 24 hours old, so stamp it when you build, just before
+  you propose.
+- A command the SDK's reader would refuse is `INVALID_SIGNING_REQUEST` at build time.
+- Transfers from DA's wallet SDK pass `sdk.token.transfer.create(...)`'s `[command, disclosedContracts]` as
+  `{ commands: [command], disclosedContracts }`.
 
 ### Deadlines
 
@@ -145,25 +342,26 @@ await org.propose({
 ```
 
 - Transfers and burn requests keep 60 minutes after the approval window, else `INVALID_SIGNING_REQUEST`.
-- Accepts and rejects of an offer end 1 minute before the offer's own deadline, which the SDK reads from the ledger:
+- Accepts and rejects of an offer end 1 minute before the offer's own deadline, which the SDK reads from the ledger.
   `STATE_CONFLICT` when the offer is gone, `SIGNING_REQUEST_EXPIRED` when too little time is left.
-- A transaction proposal lives at most 24 hours (Canton's preparation tolerance); party and signers proposals at most
-  72 hours (Privy's intent expiry cap).
+- A transaction proposal lives at most 24 hours (Canton's preparation tolerance). Party and signers proposals live at
+  most 72 hours (Privy's intent expiry cap).
 
 ### Releasing an expired Canton Coin lock
 
 `lock.release` (Splice's `LockedAmulet_OwnerExpireLockV2`, what node-sdk's `reclaimLockedTokens` submits for a lock no
-offer names) is an organization action like the others: it is in the default `ORGANIZATION_TOKEN_ACTIONS`, and an app
-that declares its own list names it there and in `cantonPrivyOrganizationTokenActions`.
-Propose it as `{ type: "lock.release", contractId }`, the locked holding: the command must be exactly that release.
-The ledger lets only the owner run it, and only once the lock expired, so it returns the organization's own coin and
-moves nothing to anyone else. It has no deadline of its own: the window is `ttlMs` (default the longest).
+offer names) is an organization action like the others. It is in the default `ORGANIZATION_TOKEN_ACTIONS`. An app that
+declares its own list names it there and in `cantonPrivyOrganizationTokenActions`.
+
+Propose it as `{ type: "lock.release", contractId }`, the locked holding. The command must be exactly that release. The
+ledger lets only the owner run it, and only once the lock expired, so it returns the organization's own coin and moves
+nothing to anyone else. It has no deadline of its own: the window is `ttlMs` (default the longest).
 
 ## Webhooks and the sweep
 
-A proposal executes when the call that sees its intent signed runs it: `status`, `approve`, or `resumeByIntent`. Members
-may approve anywhere (Privy's dashboard, another device), so wire both of these, or a proposal only completes when
-someone opens the page.
+A proposal executes when the call that sees its intent signed runs it: `status`, `approve` or `resumeByIntent`. Members
+may approve anywhere (Privy's dashboard, another device). Wire both a webhook route and a sweep, or a proposal only
+completes when someone opens the page.
 
 ### A webhook route
 
@@ -204,8 +402,9 @@ export async function POST(request: Request) {
 }
 ```
 
-`resumeByIntent` never trusts the delivery: it reads the intent from Privy, counts the current signers' approvals
-before it executes, and reports Privy's policy refusal (`intent.failed` with 400) as `failed` / `PRIVY_POLICY_DENIED`.
+`resumeByIntent` never trusts the delivery. It reads the intent from Privy, counts the current signers' approvals before
+it executes, and reports Privy's policy refusal (`intent.failed` with 400) as `failed` / `PRIVY_POLICY_DENIED`.
+
 It is idempotent: concurrent deliveries, `status` and `approve` execute a proposal once (the backend's replay claim),
 and the others answer `{ state: "claimed" }`. Store the first terminal answer you get.
 
@@ -232,33 +431,42 @@ do {
 } while (cursor);
 ```
 
-It closes expired proposals (72-hour horizon: older ones were closed already) and proposals opened under the
-organization's old signers. Privy keeps such an intent pending after a signers change; it can never execute through
-the SDK (the backend refuses an operation prepared under other signers, and the sweep closes it in the replay store),
-and the sweep then rejects it at Privy as cleanup. `listIntents` omits those intents by default and never lists them
-for `pendingMemberId`, which is counted against the current signers (a member's to-do list).
+The sweep closes:
+
+- expired proposals (72-hour horizon: older ones were closed already);
+- proposals opened under the organization's old signers. Privy keeps such an intent pending after a signers change. It
+  can never execute through the SDK: the backend refuses an operation prepared under other signers, and the sweep
+  closes it in the replay store and then rejects it at Privy as cleanup.
+
+`listIntents` omits those superseded intents by default. It never lists them for `pendingMemberId`, which is counted
+against the current signers (a member's to-do list).
 
 ## Signers changes
 
 `propose({ kind: "signers", to })` opens a Privy key-quorum update approved by the **current** signers. `to` is the
-whole end state: users, keys and threshold. Once it executes:
+whole end state: `{ userIds, publicKeysDer?, threshold }`. Once it executes, and not before:
 
-- store the returned `keyQuorum` as the wallet's `keyQuorum` and as the backend's `organization.keyQuorum`;
-- every transaction or party proposal prepared under the old signers can never execute: the backend refuses it
-  (`STATE_CONFLICT`), the sweep closes it, and the SDK rejects its Privy intent as cleanup (Privy keeps it pending
-  until it expires). `supersededIntentIds` lists them: propose them again.
+- Store the returned `keyQuorum` as the wallet's `keyQuorum` and as the backend's `organization.keyQuorum`.
+- Every transaction or party proposal prepared under the old signers can never execute. The backend refuses it
+  (`STATE_CONFLICT`), the sweep closes it, and the SDK rejects its Privy intent as cleanup (Privy keeps it pending until
+  it expires). `supersededIntentIds` lists them: propose them again.
 
 `recoverSigners()` finds signers changes the app holds no ticket for (an intent created but never stored).
 
 ## Wallet and policy changes
 
-`propose({ kind: "change", change })` changes the rest of what Privy holds for the organization, through the one Privy
-intent each change is, approved by the **current** signers (the wallet's owning key quorum), with the same lifecycle as
-every other proposal: a `version: 1` ticket of kind `change`, `status`, `approve` (a member's token or signature, or
-the app's key), `reject` (sent through the adapter with a JSON body), `approvalRequest`, `resumeByIntent`, and a
-window of at most 72 hours (default 72). Every call but `approvalRequest` asks the server's `policy.organization.actor`
-first (deny by default) with `{ kind: "change", caller, account?, action, walletId, from, change, intentId?, approver?,
-recovered? }`: `kind` keeps a signers or transaction answer from allowing a change by accident.
+`propose({ kind: "change", change })` changes the rest of what Privy holds for the organization. Each change is one
+Privy intent, approved by the **current** signers (the wallet's owning key quorum). The lifecycle is the same as every
+other proposal:
+
+- a `version: 1` ticket of kind `change`;
+- `status`, `approve` (a member's token or signature, or the app's key), `reject` (sent through the adapter with a JSON
+  body), `approvalRequest` and `resumeByIntent`;
+- a window of at most 72 hours (default 72).
+
+Every call but `approvalRequest` asks the server's `policy.organization.actor` first (deny by default) with
+`{ kind: "change", caller, account?, action, walletId, from, change, intentId?, approver?, recovered? }`. The `kind`
+keeps a signers or transaction answer from allowing a change by accident.
 
 | `change`                                                    | Privy intent                                       | Once `executed`, store                               |
 | ----------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------- |
@@ -292,93 +500,83 @@ const ticket = await org.propose({
 });
 ```
 
-What the SDK checks:
+### What the SDK checks
 
-- **Refused before Privy is asked, when the organization could no longer sign** (`INVALID_SIGNING_REQUEST`): an owner
-  change without `confirmOwnerChange: true` (the current signers lose the wallet, its party and everything it holds),
-  an owner change to the owning quorum itself (use `kind: "signers"`) or to a quorum of one key at threshold 1, a
-  `policyOwner` change without `confirmOwnerChange: true` or to the owning quorum, a
-  policy update with an empty rule set (Privy denies every request), and a key quorum delete in any form (deleting the
-  owning quorum leaves nobody who can sign; any other quorum is not the organization's to approve).
-- **The target is Privy's, not only your declaration.** For `owner` and `policyOwner`, `to` is read from Privy
-  (adapter `getKeyQuorum`), and for `additionalSigners` so is every one of `signers` (an additional signer signs for the
-  wallet without the owner's threshold). Each must be exactly that key quorum (same threshold and members, user IDs compared
-  canonically, no nested quorum) before the actor hook is asked or the intent opened, and again before each
-  approval is counted (`STATE_CONFLICT` then). Members approving at Privy see only `{ owner_id }`, so neither your hook
-  nor your approvers ever judge a membership Privy does not hold.
+- **It refuses, before Privy is asked, a change after which the organization could no longer sign**
+  (`INVALID_SIGNING_REQUEST`):
+  - an owner change without `confirmOwnerChange: true` (the current signers lose the wallet, its party and everything
+    it holds);
+  - an owner change to the owning quorum itself (use `kind: "signers"`), or to a quorum of one key at threshold 1;
+  - a `policyOwner` change without `confirmOwnerChange: true`, or to the owning quorum;
+  - a policy update with an empty rule set (Privy denies every request);
+  - a key quorum delete in any form (deleting the owning quorum leaves nobody who can sign; any other quorum is not the
+    organization's to approve).
+- **The target is Privy's, not only your declaration.** For `owner` and `policyOwner`, `to` is read from Privy (adapter
+  `getKeyQuorum`). So is every one of `signers` for `additionalSigners` (an additional signer signs for the wallet
+  without the owner's threshold). Each must be exactly that key quorum (same threshold and members, user IDs compared
+  canonically, no nested quorum). This is checked before the actor hook is asked or the intent opened, and again before
+  each approval is counted (`STATE_CONFLICT` then). Members approving at Privy see only `{ owner_id }`, so neither your
+  hook nor your approvers ever judge a membership Privy does not hold.
 - **Policies follow their owner, not the wallet.** Privy asks a policy's owner to approve every change of that policy.
-  Every `policy`, `policyOwner` and `rule.*` change is refused unless Privy reports the policy owned by the
-  organization's key quorum (adapter `getPolicy`); otherwise its intent could never execute with these signers. An
-  `owner` change moves only the wallet, so it is refused while any of the wallet's policies is not already owned by
-  `to`: move each first with `policyOwner` (approved by the current signers), then the wallet. Otherwise the old
-  signers would keep every policy that governs the new owner's wallet (they could deny everything or loosen the rules)
-  and the new owner could never change them. Between the two steps `to` governs the policies of a wallet the current
-  signers still own.
-- `policyId` must be one of the wallet's policies (`policy.privyPolicyIds`). Each rule is `{ name, method, action,
-conditions }`: a name of at most 50 characters, `ALLOW` or `DENY`, and 1 to 32 conditions sent to Privy as plain
-  JSON (16 KiB at most). Privy decides what a condition means.
-- The intent Privy opened is read back and must ask for exactly the ticket's change (method, path and body;
-  `SIGNER_PARTY_MISMATCH` otherwise, and one opened wrong is rejected at once). Approvals are counted against `from`,
-  the signers the change was proposed under, canonically.
-- **Supersede rules.** A pending change whose `from` is no longer your declared `keyQuorum` (a signers change was
-  adopted since) is closed: its intent is rejected at Privy and `status` answers `failed` with `STATE_CONFLICT`;
-  propose it again. Adopting an owner change rejects every pending intent on the wallet, the old quorum and the
-  policies opened before it (`supersededIntentIds`), as a signers change does. Once executed, an owner change is read
-  back (the wallet must be owned by exactly `to`; still the old owner is a retryable `PRIVY_INVALID_RESPONSE`, anything
-  else `WALLET_OWNERSHIP_MISMATCH`), and so are additional signers.
-- **No replay claim.** Privy itself runs the request once its threshold is met, exactly once; `status` and
+  - Every `policy`, `policyOwner` and `rule.*` change is refused unless Privy reports the policy owned by the
+    organization's key quorum (adapter `getPolicy`). Otherwise its intent could never execute with these signers.
+  - An `owner` change moves only the wallet. It is refused while any of the wallet's policies is not already owned by
+    `to`. Move each policy first with `policyOwner` (approved by the current signers), then the wallet. Otherwise the
+    old signers would keep every policy that governs the new owner's wallet (they could deny everything or loosen the
+    rules) and the new owner could never change them.
+  - Between the two steps, `to` governs the policies of a wallet the current signers still own.
+- **Rules.** `policyId` must be one of the wallet's policies (`policy.privyPolicyIds`). Each rule is
+  `{ name, method, action, conditions }`: a name of at most 50 characters, `ALLOW` or `DENY`, and 1 to 32 conditions
+  sent to Privy as plain JSON (16 KiB at most). Privy decides what a condition means.
+- **The intent is read back.** The intent Privy opened must ask for exactly the ticket's change (method, path and
+  body). Otherwise `SIGNER_PARTY_MISMATCH`, and an intent opened wrong is rejected at once. Approvals are counted
+  against `from`, the signers the change was proposed under, canonically.
+- **Superseded changes close.** A pending change whose `from` is no longer your declared `keyQuorum` (a signers change
+  was adopted since) is closed: its intent is rejected at Privy and `status` answers `failed` with `STATE_CONFLICT`.
+  Propose it again. Adopting an owner change rejects every pending intent opened before it on the wallet, the old
+  quorum and the policies (`supersededIntentIds`), as a signers change does.
+- **Executed changes are read back.** After an owner change, the wallet must be owned by exactly `to`. Still the old
+  owner is a retryable `PRIVY_INVALID_RESPONSE`, anything else `WALLET_OWNERSHIP_MISMATCH`. Additional signers are read
+  back the same way.
+- **No replay claim.** Privy itself runs the request once its threshold is met, exactly once. `status` and
   `resumeByIntent` only read (and adopt) it, so a change is never `claimed` and needs no replay store entry.
 
-- **Listing, sweep and recovery.** `listIntents` lists pending changes as `kind: "change"` (the wallet's wallet intents,
-  then each policy's intents), counted against the current signers like every other proposal, so `pendingMemberId`
-  finds them and the sweep resumes them (closing the superseded and expired ones through `resumeByIntent`).
-  `recoverChanges()` returns tickets for the pending changes opened under the current signers that the app may hold
-  no ticket for (a propose call that failed after Privy created the intent): store, resume, approve or reject them.
-  Each is marked `recovered: true`, and the actor hook sees `recovered: true` for it. Nothing shows the app proposed
-  a recovered intent (anyone holding the app secret can open one), so a recovered `owner` or `policyOwner` change
-  carries no confirmation of yours: `approve` and `approvalRequest` refuse it (`INVALID_SIGNING_REQUEST`) until you
-  confirm the move through your own process and pass the ticket without `recovered`. Rejecting it needs no
-  confirmation.
+### Listing, sweep and recovery
 
-Rule intents belong to their policy. Privy answers a rule intent with a `policy` object and a request URL
-`/v1/policies/{policy}/rules[/{rule}]`, names the rule as a rule update's or delete's `resource_id` and nothing as a
-rule create's, and lists a policy's rule intents among its own (seen live on DevNet, 10 December 2026,
-`scripts/live-privy-checks.ts change-intents`). The SDK reads a rule intent as its policy's: the `policy` object and the
-URL must name the same policy, a rule update's or delete's `resource_id` must be the URL's rule, and only a rule create
-may have none (an executed rule create may also name the rule it made, if the intent's `policy` object lists it; not
-yet seen live, `rule-create-executed` reports it); anything else is `PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule
-changes under their policy, and a listing that names another policy is still refused.
+`listIntents` lists pending changes as `kind: "change"` (the wallet's intents, then each policy's), counted against the
+current signers like every other proposal. So `pendingMemberId` finds them, and the sweep resumes them, closing the
+superseded and expired ones through `resumeByIntent`.
 
-Limits: a rule's new ID is not returned; read the policy. Like signers changes, there is no browser
-helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approve with `{ userId, jwt }`,
-`{ authorizationKey: true }`, or a signature over `approvalRequest(ticket)` made with Privy's own
-`generateAuthorizationSignature`.
+`recoverChanges()` returns tickets for the pending changes opened under the current signers that the app may hold no
+ticket for (a propose call that failed after Privy created the intent). Store, resume, approve or reject them.
+
+- Each is marked `recovered: true`, and the actor hook sees `recovered: true` for it.
+- Nothing shows the app proposed a recovered intent (anyone holding the app secret can open one). So a recovered
+  `owner` or `policyOwner` change carries no confirmation of yours: `approve` and `approvalRequest` refuse it
+  (`INVALID_SIGNING_REQUEST`) until you confirm the move through your own process and pass the ticket without
+  `recovered`. Rejecting it needs no confirmation.
+
+### How Privy reports rule intents
+
+Privy answers a rule intent with a `policy` object and a request URL `/v1/policies/{policy}/rules[/{rule}]`. It names
+the rule as a rule update's or delete's `resource_id` and nothing as a rule create's. It lists a policy's rule intents
+among the policy's own (seen live on DevNet, 10 December 2026, `scripts/live-privy-checks.ts change-intents`).
+
+The SDK reads a rule intent as its policy's. The `policy` object and the URL must name the same policy. A rule update's
+or delete's `resource_id` must be the URL's rule, and only a rule create may have none. An executed rule create may also
+name the rule it made, if the intent's `policy` object lists it (not yet seen live; `rule-create-executed` reports it).
+Anything else is `PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule changes under their
+policy, and a listing that names another policy is still refused.
+
+A rule's new ID is not returned: read the policy.
 
 ## Messages
 
-`propose({ kind: "message", message, ttlMs? })` asks the signers to sign text as the organization's party: an
-ownership proof, for example. Once they approve, `status` (and `approve`, `resumeByIntent`) returns
-`{ state: "executed", kind: "message", partyId, message, signature }`: Ed25519 over the text's UTF-8 bytes, base64,
-the same signature a personal wallet's `signMessage` returns, so node-sdk's ownership verification accepts it unchanged.
-Nothing reaches the ledger.
-
-- **Text only, 64 to 8,192 bytes**, well-formed, no control characters but tab and newline, the provider's
-  `signMessage` rule. The same key signs 32-byte transaction hashes and 34-byte topology hashes; the minimum is what
-  keeps a "message" from being one of them. Anything else is `INVALID_SIGNING_REQUEST`, before anyone is asked.
-- **Who acts is yours; what is signed is the organization's.** `policy.organization.actor` is asked with
-  `kind: "message"` and the text for `propose`, `approve`, `reject` and `resume` (every `status`, before the signature
-  is returned): check the caller is a member. The wallet's policy sees `intent.kind === "message"`;
-  `cantonPrivyOrganizationTokenActions(...).walletPolicy` allows any message for the organization's party.
-- **Members approve with their access token or your key**, never a relayed signature (`approvalRequest` refuses a
-  message ticket): a message has no backend operation to hold while a signature approval is attributed.
-- The signature is returned only once it verifies against the wallet's key and the **current** signers approved it
-  (otherwise `failed` with `STATE_CONFLICT`). The ticket (`version: 1`, kind `message`) holds the text; every call
-  checks it against Privy's intent, which must be over exactly its bytes. Privy's dashboard shows only hex, so show
-  members the text from the ticket.
-- `ttlMs` defaults to and is at most 72 hours. Rejecting a message that is already signed is `STATE_CONFLICT`.
-- **`expired` is final.** Once the window passes, `status` rejects the still pending intent at Privy before it answers
-  `expired` (so `status` and `approve` need the adapter's `rejectIntent`); if Privy signed first, the signature is
-  returned. While Privy is `processing` (signing), the message is still `pending`.
+`propose({ kind: "message", message, ttlMs? })` asks the signers to sign text as the organization's party, for an
+ownership proof for example. Once they approve, `status` (and `approve`, `resumeByIntent`) returns
+`{ state: "executed", kind: "message", partyId, message, signature }`. The signature is Ed25519 over the text's UTF-8
+bytes, base64: the same signature a personal wallet's `signMessage` returns, so node-sdk's ownership verification
+accepts it unchanged. Nothing reaches the ledger.
 
 <!-- docs-typecheck: prelude
 import type { CantonPrivyOrganization } from "@fairmint/canton-privy-sdk/server";
@@ -393,29 +591,57 @@ if (status.state === "executed" && status.kind === "message") {
 }
 ```
 
+- **Text only, 64 to 8,192 bytes**, well-formed, no control characters but tab and newline (the provider's
+  `signMessage` rule). The same key signs 32-byte transaction hashes and 34-byte topology hashes, and the minimum keeps
+  a "message" from being one of them. Anything else is `INVALID_SIGNING_REQUEST`, before anyone is asked.
+- **You decide who acts; what is signed is the organization's.** `policy.organization.actor` is asked with
+  `kind: "message"` and the text for `propose`, `approve`, `reject` and `resume` (and for every `status`, before the
+  signature is returned). Check that the caller is a member. The wallet's policy sees `intent.kind === "message"`, and
+  `cantonPrivyOrganizationTokenActions(...).walletPolicy` allows any message for the organization's party.
+- **Members approve with their access token or your key**, never a relayed signature (`approvalRequest` refuses a
+  message ticket). A message has no backend operation to hold while a signature approval is attributed.
+- **The signature is returned only once it verifies** against the wallet's key and the **current** signers approved it
+  (otherwise `failed` with `STATE_CONFLICT`).
+- **The ticket holds the text** (`version: 1`, kind `message`). Every call checks it against Privy's intent, which must
+  be over exactly its bytes. Privy's dashboard shows only hex, so show members the text from the ticket.
+- `ttlMs` defaults to and is at most 72 hours. Rejecting a message that is already signed is `STATE_CONFLICT`.
+- **`expired` is final.** Once the window passes, `status` rejects the still pending intent at Privy before it answers
+  `expired` (so `status` and `approve` need the adapter's `rejectIntent`). If Privy signed first, the signature is
+  returned. While Privy is `processing` (signing), the message is still `pending`.
+
 ## Policies the app decides
 
-The SDK enforces none of these; put them in the server's `policy.organization.actor`, deny by default. It is asked for
-every kind of proposal: `transaction` and `party` (with the account and operation), `signers` (with `from` and `to`, each
-`{ userIds, publicKeysDer, threshold }`), `change` (with `from` and the change) and `message` (with the text), and on `approve` with `approver`
-(whose approval it is). Every user ID the hook receives, in `from`, `to` and `approver.userId`, is a Privy user ID
-without `did:privy:`, whichever form you declare. Compare the caller's user ID in the same form with
-`canonicalPrivyUserId` (root entry), which removes only the exact, case-sensitive `did:privy:` prefix.
+The SDK enforces none of these. Put them in the server's `policy.organization.actor`, deny by default.
 
-**Upgrading:** signers and change proposals no longer have their own opt-in (`authorizeSigners`, `authorizeChange`).
-The same hook now judges them, so a hook that does not branch on `kind` (for example `({ caller }) => isMember(caller)`)
-now also lets every member propose and approve signer changes and wallet owner or policy changes, a single-signer `to`
-included. Return false for `signers` and `change` unless you mean it.
+**One hook judges every kind of proposal**, so branch on `kind`. A hook that does not branch (for example
+`({ caller }) => isMember(caller)`) also lets every member propose and approve signers changes and wallet owner or
+policy changes, a single-signer `to` included. Return false for `signers` and `change` unless you mean it.
+
+The hook is asked about:
+
+| `kind`                 | Input                                                                      |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `transaction`, `party` | the account and the operation                                              |
+| `signers`              | `from` and `to`, each `{ userIds, publicKeysDer, threshold }`              |
+| `change`               | `from` and the change                                                      |
+| `message`              | the text                                                                   |
+| any, on `approve`      | also `approver`: whose approval it is ([above](#what-the-actor-hook-sees)) |
+
+Every user ID the hook receives (in `from`, `to` and `approver.userId`) is a Privy user ID without `did:privy:`,
+whichever form you declare. Compare the caller's user ID in the same form with `canonicalPrivyUserId` (root entry),
+which removes only the exact, case-sensitive `did:privy:` prefix.
+
+Decisions that belong here:
 
 - who may propose, approve, reject or change the signers, and whether a member may veto their own removal;
 - a minimum threshold, a required backup signer, a cap on pending proposals;
-- reject semantics: one member's `reject` ends a proposal for everyone. Allow `reject` only to those who should have
-  that power.
+- who may `reject`. One member's `reject` ends a proposal for everyone, so allow it only to those who should have that
+  power.
 
 **A single signer is discouraged: it is a disaster-recovery risk.** The party's key is the wallet's and can never be
 rotated. If the only member loses their Privy login, the organization loses its wallet, its party and everything the
-party holds. Keep at least two members, or a backup member that is a key in your custody, and refuse a `signers` `to`
-that leaves fewer in your actor hook (the SDK allows it). See [Recovery](recovery.md).
+party holds. Keep at least two members, or a backup member that is a key in your custody. Refuse in your actor hook a
+`signers` `to` that leaves fewer (the SDK allows it). See [Recovery](recovery.md).
 
 <!-- docs-typecheck: prelude
 import { canonicalPrivyUserId } from "@fairmint/canton-privy-sdk";
@@ -449,171 +675,18 @@ or the SDK can no longer sign with it. Treat both as security incidents: page so
 [Recovery](recovery.md). `createPrivyCantonPolicy` denies `exportPrivateKey`, so an export happens only after someone
 attached a policy that allows it (`exportPrivyCantonKey`, [Exporting a key](recovery.md#exporting-a-key)).
 
-## Approvals
-
-`approve(ticket, approval)` takes one member's approval. Each binds the approval to the member the actor hook judges,
-but not at the same moment:
-
-| Approval                                         | Who signs                                              | What crosses the network     | Bound to the named member                                                                                                                                                                         |
-| ------------------------------------------------ | ------------------------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{ userId, signature, timestamp }` (recommended) | a member, in their browser                             | a signature over one request | after relay: Privy's intent must show exactly that member newly signed, else the proposal is refused. Not taken as the final approval of a signers or wallet/policy change (refused before relay) |
-| `{ userId, jwt, mfaToken? }`                     | Privy, with the member's key exchanged for their token | the member's access token    | before relay: the token is verified locally to name `userId`, and is never relayed otherwise                                                                                                      |
-| `{ authorizationKey: true }`                     | the app's key, when it is a quorum member              | nothing                      | the app's own key                                                                                                                                                                                 |
-
-Prefer signatures. A member's Privy access token alone lets whoever holds it raw-sign with every Canton wallet that
-member owns (Privy's only other gate on that exchange is an `Origin` header, which a server can set), so relaying
-tokens hands the app's server the members' signing power. A signature signs one request for one intent, within 5
-minutes. The browser sends only `{ signature, timestamp }`; the server sets `userId` from the member's verified session
-(`verifyPrivyRequest`'s `subject`), never from the request body, since the actor hook judges that user ID before Privy
-counts the signature.
-
-By signature: the server hands the browser `org.approvalRequest(ticket)`; the browser checks the ticket against the
-intent it reads from Privy, shows what it does, signs, and relays only the member's user ID, the signature and its
-timestamp:
-
-<!-- docs-typecheck: prelude
-import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
-import type { CantonPrivyOrganizationIntent, CantonPrivyOrganizationIntentRequest, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
-declare const ticket: CantonPrivyOrganizationTicket, intent: CantonPrivyOrganizationIntent, walletId: string, partyId: string;
-declare const intentRequest: CantonPrivyOrganizationIntentRequest, appId: string;
-declare const request: PrivyAuthorizationRequest;
-declare const user: { readonly id: string };
-declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"]; -->
-
-```ts
-import {
-  signCantonPrivyOrganizationApproval,
-  verifyCantonPrivyOrganizationTicket,
-} from "@fairmint/canton-privy-sdk/browser";
-import { useAuthorizationSignature, usePrivy } from "@privy-io/react-auth";
-
-const verified = await verifyCantonPrivyOrganizationTicket({
-  ticket,
-  intent,
-  walletId,
-  partyId,
-});
-// show verified.description; the member chooses to approve
-const approval = await signCantonPrivyOrganizationApproval({
-  request, // from the server's org.approvalRequest(ticket)
-  verified,
-  intentRequest, // the intent's method, URL, body and expiry, read from Privy with the intent
-  appId, // your Privy app ID
-  userId: user.id, // usePrivy().user, the signed-in member
-  generateAuthorizationSignature,
-});
-// POST approval ({ userId, signature, timestamp }) to the server, which calls org.approve(ticket, approval)
-```
-
-Privy refuses a signature more than 5 minutes from its clock: sign and relay before `request.signBeforeMs`.
-
-The ticket check needs WebCrypto's `crypto.subtle.digest` (a secure context) for a transaction ticket. It loads
-canton-protocol's `/transaction` entry and the protobuf messages, about 46 kB gzipped on `/browser`
-([supported versions](supported-versions.md#bundle-size) has every entry's figure).
-
-`policy.organization.actor` receives `approver` on `approve`, for every kind of proposal:
-
-- `{ kind: "user", userId, credential: "token" }` for an access token. Privy counts whoever the token belongs to and is
-  never told `userId`, so before the hook or Privy is asked the SDK verifies the token locally (the adapter's
-  `verifyUserJwt`, `utils().auth().verifyAccessToken` in `privyServerWallets`) and requires it to name `userId`, with
-  or without `did:privy:`. A token that does not verify, or names another user, is `INVALID_SIGNING_REQUEST` (outcome
-  `not-submitted`) and is never relayed; an adapter without `verifyUserJwt` refuses every token approval. Privy's
-  answer must still show the member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`).
-- `{ kind: "user", userId, credential: "signature" }` for a signature. The signature is made with a key Privy holds for
-  the member and never exposes (a short-lived session key), so nothing can tell whose it is before Privy counts it.
-  After Privy counted it, the SDK compares the intent read just before the approval with Privy's answer: the users
-  whose `signed_at` appeared must be exactly `userId` (with or without `did:privy:`). Otherwise the approval is
-  refused with `APPROVAL_ATTRIBUTION_MISMATCH` (category `not-allowed`; `safeContext` holds the intent, the
-  operation, the intent's status and whether it was `rejected` and `closed`, never a credential or a user ID):
-  - a transaction or party: before relaying the signature, the SDK holds the operation in the backend's replay store
-    (`organizationAction` `hold`, a one-shot claim per member and attempt). `execute` and `allocateParty` refuse an
-    operation while any of its holds is undecided (`STATE_CONFLICT`, retryable, outcome `not-submitted`, from
-    `status`, `resumeByIntent` and the sweep), on every instance, and for good once a mismatch was recorded. After
-    Privy answered (or, when its answer was lost or the caller aborted, after reading the intent again, detached from
-    the caller's signal, once the request itself settled: the held approval's request is not given the caller's
-    signal, and an abort while it is still at Privy is thrown at once and decided in the background afterwards), the
-    SDK releases the hold (exactly the named member, or nobody, was newly counted) or, on a
-    mismatch, rejects a still-pending intent at Privy (a failing reject is tolerated) and has the backend record the
-    mismatch and close the operation (`close` with `reason: "attribution-mismatch"`; it needs the hold, asks no actor
-    hook and does not depend on the caller's signal). So it never executes or allocates through the SDK, even when
-    that approval met the threshold: Privy's signature comes back to the SDK, which never submits it. Outcome
-    `not-submitted`, also when the close failed (`closed: false`: the undecided hold keeps the operation from
-    executing until it expires); `unknown` only when the operation had already been closed or submitted before the
-    hold. Until an aborted approval's request settled and its hold was decided, no other approval of the intent
-    through that server process starts (see the serialization below). A hold the SDK could not decide (Privy's
-    answer lost and the intent unreadable) keeps the operation from
-    executing until it expires: propose it again. Signature approvals of a transaction or party need the replay
-    store's `isClaimed` (the in-memory store has it); without it they are refused before relay, outcome
-    `not-submitted`, and token approvals still work. A member may relay 4 signature approvals per operation;
-  - a signers change or a wallet or policy change: a still-pending intent is rejected at Privy, detached from the
-    caller's signal. While that reject has not succeeded, the server process remembers the intent and refuses every
-    later approval of it (trying the reject again first), so no correct approval is counted on top of the
-    misattributed one; another process does not know, so reject the intent yourself when the error says it is still
-    pending. Privy applies these changes itself when the threshold is met, with nothing coming back to the SDK first,
-    so an attribution after relay could only report a misattributed final approval, never stop it. The SDK therefore
-    never relays a signature that could be the final approval: before relaying one, it counts the current members'
-    approvals in the intent it just read (canonically, every quorum Privy lists, nested ones included, each member
-    once, never a non-member) against the current quorum's threshold. When this approval would reach it, when one
-    more approval would meet any threshold Privy itself reports, or when the count cannot be determined, the approval
-    is refused before Privy is asked (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`): the final approval of a
-    signers or wallet/policy change must be a token or `{ authorizationKey: true }`, which the SDK binds to its member
-    before relay. The same member may approve again with a token. Earlier signatures are still relayed and attributed
-    after relay as above, and a misattributed one is caught while the change is pending, so it is rejected and never
-    applied. Transactions and parties are unaffected: Privy's signature comes back to the SDK, which holds the
-    operation. Counting and relaying run inside the per-process serialization below, so the count sees every approval
-    through this process; an approval counted meanwhile through another instance or at Privy directly can still make a
-    relayed signature the final one, which the SDK then reports (`intentStatus: "executed"`, outcome `unknown`).
-    Route the approvals of one organization to a single instance, as below, to close that race too.
-    When Privy's answer is lost (a failure or an unparsable answer), the SDK reads the intent again, detached from
-    the caller's signal, and attributes the approval the same way: nobody or exactly the named member newly counted
-    throws the lost answer (outcome `unknown`), anyone else rejects a still-pending intent
-    (`APPROVAL_ATTRIBUTION_MISMATCH`). A signature approval's request is not given the caller's signal: when the
-    caller aborts while it is still at Privy, the abort is thrown at once (outcome `unknown`), and the read and
-    attribution run in the background only once the request settled, never before (a read showing nobody new while
-    Privy may still count the signature proves nothing). Until then the approval is remembered as unattributed, and
-    no other approval of the intent through that server process starts. When that read fails too, the approval is
-    refused with outcome `unknown`, and the server process remembers the intent as read before it: the next approval
-    of the intent through that process first compares it with the intent as read then, and on any other member newly
-    signed (including one who approved through another instance or at Privy meanwhile, which cannot be told apart:
-    fail safe) rejects the intent and refuses. The SDK keeps no durable record of who approved a signers or change
-    intent, and members may approve at Privy directly, so it cannot require every signed member to be one it relayed;
-    another process does not know of an unattributed approval, so after an `unknown` outcome that the SDK could not
-    attribute, reject the change when in doubt and propose it again.
-- `{ kind: "authorization-key" }`: decide who may use the app's key.
-
-For a user approval, check the member is the caller. A member approves once: naming a member who already signed is
-`STATE_CONFLICT` before Privy is asked. Approvals of one intent are serialized in each server process, so the
-before-and-after comparison sees only this approval. A signature approval whose caller aborted while its request was
-still at Privy keeps that serialization held (the caller still gets its abort at once) until the request settled and
-the approval was attributed (the hold decided, or the mismatch handled), so another member's approval is never counted
-in between: a correct late signature is not closed as misattributed, and a misattributed one is never applied
-unreported. The wait is bounded by the signature's validity: Privy refuses a signature more than 5 minutes from its
-`timestamp`, so a request that never settles holds the intent's approvals only until `timestamp` plus 6 minutes (a
-minute for clock skew), and the attribution after it for at most one more minute; then it is attributed from a fresh
-read and the next approval runs. They are not serialized across processes or instances: two
-approvals of one intent racing on different instances (whether by mistake or by a member approving at the same moment
-on purpose) can show two new members, and a signature approval that sees two is refused as a mismatch (fail safe). The
-proposal is then rejected at Privy, or, once the threshold was met, closed for good: a transaction both members
-correctly approved never executes, and must be proposed again. Route the approvals of one organization to a single
-instance, or queue them, when that matters.
-
-A signers change has no browser helper yet: `signCantonPrivyOrganizationApproval` takes a transaction or party
-proposal's `verifyCantonPrivyOrganizationTicket` result and refuses a signers change's `PATCH` request. Approve a
-signers change with `{ userId, jwt, mfaToken? }`, `{ authorizationKey: true }` or a signature made with Privy's own
-`generateAuthorizationSignature` over `approvalRequest(ticket)` on the server (not for its final approval, above).
-
 ## An organization backend over HTTP
 
 `server.organization(spec)` calls the backend in process. A backend mounted on a route (the server's `handle`) is
-supported too; these are the places where HTTP is a real concern:
+supported too. These are the places where HTTP is a real concern:
 
 - **Mark the organization's account.** Have `policy.account` return the organization's party with
-  `organization: true`. The backend then refuses its writes sent without the organization flag, so a client cannot
-  skip `policy.organization.actor`. Without the marker it could prepare the party's transaction as a plain one (it
+  `organization: true`. The backend then refuses its writes sent without the organization flag, so a client cannot skip
+  `policy.organization.actor`. Without the marker a client could prepare the party's transaction as a plain one (it
   still could not sign it: that takes the quorum at Privy).
 - **The caller comes from the route's authentication** (`verifyPrivyRequest`), never from the body.
-- **`close` takes the caller's word** that Privy's intent ended unsigned. Allow it only to callers who may `reject`;
-  an expired operation closes without asking.
+- **`close` takes the caller's word** that Privy's intent ended unsigned. Allow it only to callers who may `reject`. An
+  expired operation closes without asking.
 - **Relay signatures, not tokens.** An approval by signature binds one intent and cannot be replayed for another. A
   relayed access token can sign anything the member can until it expires: keep token approvals in process.
 - **The signers digest still holds.** The backend asks `organization.keyQuorum` again at execute, so a signature the

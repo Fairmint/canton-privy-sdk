@@ -1,6 +1,6 @@
 # dapp-sdk with the Privy wallet
 
-A Vite page that uses DA's [`@canton-network/dapp-sdk`](https://www.npmjs.com/package/@canton-network/dapp-sdk)
+A Vite page that connects DA's [`@canton-network/dapp-sdk`](https://www.npmjs.com/package/@canton-network/dapp-sdk)
 1.10.0 with the user's Privy `canton` embedded wallet as a dapp-sdk wallet:
 
 ```ts
@@ -10,11 +10,13 @@ await sdk.connect(); // dapp-sdk's picker lists "Privy"
 await sdk.prepareExecuteAndWait({ commands: [command], disclosedContracts });
 ```
 
-The user logs in with Privy (`@privy-io/react-auth`), dapp-sdk connects through the adapter, and every signature is
-approved in the page's own dialog (`createCantonPrivyConfirmQueue`): Privy shows no approval for a raw-hash
-signature. The backend is [`examples/devnet-reference`](../devnet-reference): Vite's dev server proxies `/api` to it,
-so the page posts to `/api/canton` same-origin with the Privy identity token in the `privy-id-token` header, and reads
-the binding audience and network from its `GET /api/config`.
+The user logs in with Privy (`@privy-io/react-auth`) and dapp-sdk connects through the adapter. Every signature is
+approved in the page's own dialog (`createCantonPrivyConfirmQueue`), because Privy shows no approval for a raw-hash
+signature.
+
+The backend is [`examples/devnet-reference`](../devnet-reference). Vite's dev server proxies `/api` to it, so the page
+posts to `/api/canton` same-origin with the Privy identity token in the `privy-id-token` header, and reads the binding
+audience and network from `GET /api/config`.
 
 ## Run
 
@@ -32,10 +34,12 @@ the binding audience and network from its `GET /api/config`.
 4. Log in, press **Connect with dapp-sdk**, pick **Privy**, then submit the commands in the text box. The log shows the
    transaction's `updateId`.
 
-The page imports the SDK from this repository's `src/` (a `paths` alias in `tsconfig.json` and a Vite alias), so the
-repository root needs its own `npm install`. `npm --prefix examples/dapp-sdk-browser run typecheck` checks the page.
+## Notes
 
-The adapter takes the `createCantonPrivySession` session as it is: its `connect()` runs the login, wallet and party
-steps and its `restore()` recovers a returning visit's party silently. The sample command creates a
-[`examples/daml`](../daml) `Note`: put your party ID as `owner` (the backend's policy allows only your own), and upload
-the Note DAR to the participant first (the reference backend's README, "Non-CC example").
+- The page imports the SDK from this repository's `src/` (a `paths` alias in `tsconfig.json` and a Vite alias), so the
+  repository root needs its own `npm install`. `npm --prefix examples/dapp-sdk-browser run typecheck` checks the page.
+- The adapter takes the `createCantonPrivySession` session as it is: its `connect()` runs the login, wallet and party
+  steps, and its `restore()` recovers a returning visit's party silently.
+- The sample command creates a [`examples/daml`](../daml) `Note`. Put your party ID as `owner` (the backend's policy
+  allows only your own), and
+  [upload the Note DAR](../devnet-reference/README.md#non-cc-example) to the participant first.

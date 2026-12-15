@@ -1,7 +1,7 @@
 # canton-privy-sdk documentation
 
-These pages are the package's public documentation. They replace the old project wiki. Start with the
-[repository README](../README.md) for the quick starts, then pick the page for your task.
+The package's public documentation. Start with the [README](../README.md) for the quick starts, then pick the page
+for your task.
 
 ## Start here
 
@@ -21,8 +21,8 @@ These pages are the package's public documentation. They replace the old project
 | [Token standard](token-standard.md)     | Token actions, rule packs, and how to allow your own Daml choices.                                               |
 | [Organizations](organizations.md)       | Organization wallets owned by a Privy key quorum: setup, approvals, signer changes.                              |
 | [Recovery](recovery.md)                 | What survives when a user or signer loses access, and what does not.                                             |
-| [CIP-0103](cip-0103.md)                 | The SDK's provider next to CIP-0103 wallets and the Wallet Gateway. When to use which.                           |
-| [Wallet Gateway](wallet-gateway.md)     | The Privy signing driver for the Wallet Gateway: setup, what it signs, limits. Not in a Gateway release yet.     |
+| [CIP-0103](cip-0103.md)                 | This SDK next to CIP-0103 wallets and the Wallet Gateway: when to use which.                                     |
+| [Wallet Gateway](wallet-gateway.md)     | The Privy signing driver for the Wallet Gateway. Not in a Gateway release yet.                                   |
 
 ## Server side
 
@@ -45,8 +45,9 @@ These pages are the package's public documentation. They replace the old project
 
 ## Examples
 
-Each TypeScript example is a private package in [`examples/`](../examples/), and `npm run examples:typecheck` checks it
-against the built package. `conformance-python` is a Python server: the CI conformance job runs it.
+Each TypeScript example is a private package in [`examples/`](../examples/), checked against the built package by
+`npm run examples:typecheck`. `conformance-python` is a Python server
+that CI runs against the conformance runner.
 
 | Example                                                             | What it shows                                                              |
 | ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
@@ -57,7 +58,5 @@ against the built package. `conformance-python` is a Python server: the CI confo
 | [`dapp-sdk-browser`](../examples/dapp-sdk-browser/)                 | The SDK's provider behind `@canton-network/dapp-sdk`.                      |
 | [`conformance-python`](../examples/conformance-python/)             | A Python server written from the wire spec alone, which passes the runner. |
 
-The [playground](../demo/) is a simulation. It runs the SDK's real backend over an in-memory participant and a stand-in
-Privy wallet. It is not evidence of a live integration: the reference backend's LocalNet smoke
-([`devnet-reference`](../examples/devnet-reference/)) runs against a real participant, and the
-[live checks](../CONTRIBUTING.md#live-checks) run against Privy.
+The [playground](../demo/) is a simulation over an in-memory participant, not evidence of a live integration. The
+[live checks](../CONTRIBUTING.md#live-checks) run against Privy and a LocalNet participant.

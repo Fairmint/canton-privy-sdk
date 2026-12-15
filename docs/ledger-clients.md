@@ -1,9 +1,8 @@
 # Ledger clients
 
-`@fairmint/canton-privy-sdk` depends on no Canton client library. The server reaches the participant's Ledger JSON API
-through the client the application passes as `ledgerApi`: one object with a `request` method. The application keeps its
-own client for everything else (reads, registry calls, building commands), so any Ledger API client can be swapped for
-another.
+How the SDK server reaches your participant's Ledger JSON API, and what a custom client must do. Read it when you pick
+or write a client. The SDK depends on no Canton client library: you pass any client as `ledgerApi`, an object with one
+`request` method. Your app keeps its own client for everything else (reads, registry calls, building commands).
 
 <!-- docs-typecheck: prelude
 import type { CantonLedgerApi, CantonPrivyPolicy } from "@fairmint/canton-privy-sdk/server";
@@ -28,15 +27,14 @@ const server = await createCantonPrivyServer({
 
 ## The clients
 
-The options take one of two shapes, and the compiler refuses any other (the server checks the same at runtime):
+There is no default transport: you always give the URL and token. The options take one of two shapes. The compiler
+refuses any other, and the server checks the same at runtime.
 
-- **`ledgerApi` and `userId`** (`identityProviderId` optional, default `""`): the server builds its ledger and party
+- **`ledgerApi` and `userId`** (`identityProviderId` is optional, default `""`). The server builds its ledger and party
   ports over the transport. You may replace one of them, `ledger` or `parties` (`parties: false` turns onboarding off),
-  but not both: then `ledgerApi` would serve nothing.
-- **`ledger`, your own `CantonLedgerPort`, with no `ledgerApi`, `userId` or `identityProviderId`**. Onboarding is
+  but not both, or `ledgerApi` would serve nothing.
+- **Your own `ledger` (a `CantonLedgerPort`)**, with no `ledgerApi`, `userId` or `identityProviderId`. Onboarding is
   offered only with a party port in `parties`.
-
-There is no default transport: a URL and a token are always the application's to give.
 
 | Client                                             | How you pass it                                                                                               | Notes                                                                                                                                                                                          |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -60,17 +58,17 @@ There is no default transport: a URL and a token are always the application's to
 
 ### Retries
 
-A transport may retry reads and prepares freely. It may also retry an execute:
+A transport may retry reads and prepares freely. It may also retry an execute, because a second copy is refused:
 
 1. The core always sends a deduplication period that covers the prepared operation's whole lifetime plus clock skew.
    The participant refuses a second copy of the same submission with `DUPLICATE_COMMAND`, on any instance.
 2. Before the execute, the built-in port reads the ledger end (`/v2/state/ledger-end`).
-3. On a duplicate, it looks the earlier attempt up in `/v2/commands/completions` by its `submissionId`, for the same user
-   and party, from that offset (bounded pages).
+3. On a duplicate, it looks the earlier attempt up in `/v2/commands/completions` by its `submissionId`, for the same
+   user and party, from that offset (bounded pages).
 4. If the earlier attempt succeeded, the execute answers `executed` with its `updateId`. If it is not found, failed, or
    the lookup fails, the answer is outcome unknown (`LEDGER_OUTCOME_UNKNOWN`, -32002).
 
-The execute is never sent again by the SDK. A port of your own should do the same lookup or throw the duplicate.
+The SDK itself never sends an execute again. A port of your own should do the same lookup or throw the duplicate.
 
 ### Errors
 
@@ -81,12 +79,13 @@ On failure a transport throws (or rejects with) one of:
 - a Canton error body (`JsCantonError`, what DA's client rejects with);
 - any error with a numeric `status`.
 
-The built-in ports map each into a `CantonLedgerPortError`. The classifier reads only that shape. It prefers Canton's
-numeric `errorCategory` and `definiteAnswer` over error IDs and HTTP status, so an error with no status is classified
-correctly. A transport that cannot tell whether a mutation reached the participant throws `outcomeUnknown: true`; the
-SDK then answers -32002 and never resubmits.
+The built-in ports map each into a `CantonLedgerPortError`, and the classifier reads only that shape. It prefers
+Canton's numeric `errorCategory` and `definiteAnswer` over error IDs and HTTP status, so an error with no status is
+still classified correctly.
 
-A port error never carries a token, a request or response body, or the participant's message.
+- A transport that cannot tell whether a mutation reached the participant throws `outcomeUnknown: true`. The SDK then
+  answers -32002 and never resubmits.
+- A port error never carries a token, a request or response body, or the participant's message.
 
 ## What the core always sends
 
@@ -97,23 +96,27 @@ Whichever client carries it, the server builds every prepare and execute itself:
   synchronizer, the command ID and the backend's `hashingSchemeVersion` (V3 by default).
 - Under `HASHING_SCHEME_VERSION_V3` or `HASHING_SCHEME_VERSION_V4`, the operation's expiry as `maxRecordTime`, which the
   prepared transaction must carry. V2's hash cannot cover it, so none is sent. V4 needs a synchronizer on protocol
-  version 36 or later; the participant refuses it on an older one. External calls currently need a dev-protocol
-  synchronizer.
+  version 36 or later (the participant refuses it on an older one), and external calls currently need a dev-protocol synchronizer
+  ([supported-versions.md](supported-versions.md#v4-and-external-calls)).
 - On execute, the deduplication period above and the party's Ed25519 signature (`SIGNATURE_FORMAT_RAW`).
 - The prepared-transaction hash is recomputed from the transaction with `@fairmint/canton-protocol/transaction`, never
   taken from the participant's answer.
 
-Do not route the execute through wallet-sdk's `sdk.ledger.execute`. In wallet-sdk 1.7.0 it always sends hashing scheme
-V2 and an empty deduplication period (`{ Empty: {} }`), which drops the replay guard above. Pass the `LedgerProvider` as
-`ledgerApi` instead, and the SDK sends the execute.
+Do not route the execute through wallet-sdk's `sdk.ledger.execute`: in wallet-sdk 1.7.0 it always sends hashing scheme
+V2 and an empty deduplication period (`{ Empty: {} }`), which drops the replay guard above. Pass the `LedgerProvider`
+as `ledgerApi` instead, and let the SDK send the execute.
 
 ## Building an organization action
 
-An organization wallet's transaction is built by the application with any client, then proposed to the organization's
-members with `org.propose({ kind: "transaction", action?, submission: { commands, disclosedContracts } })`, acting as
-the organization's party. A token action (`action`, a `CantonTokenActionRequest`) is exactly one command, bound to that
-action; a raw submission (no `action`) carries 1 to 8 commands of the app's own templates. The command policy judges
-every command, as it judges any write, at prepare and again at execute.
+Your app builds an organization wallet's transaction with any client, then proposes it to the members with
+`org.propose({ kind: "transaction", action?, submission: { commands, disclosedContracts } })`, acting as the
+organization's party.
+
+- A token action (`action`, a `CantonTokenActionRequest`) is exactly one command, bound to that action.
+- A raw submission (no `action`) carries 1 to 8 commands of the app's own templates.
+- The command policy judges every command at prepare and again at execute, as it does any write.
+
+How to build the command:
 
 - **wallet-sdk:** the token namespace builds without submitting and returns `[command, disclosedContracts]`:
 
@@ -143,12 +146,12 @@ every command, as it judges any write, at prepare and again at execute.
   `sdk.token.v1.transfer.create(...)` and `.reject(...)` return the same pair (`examples/devnet-reference/commands.ts`
   uses them).
 
-- **canton-node-sdk:** pending. A `wallet.prepare(action, options)` that returns the submission without sending it is
-  proposed upstream. Until it is published, build the command with node-sdk's command builders.
+- **canton-node-sdk:** build the command with node-sdk's command builders. A `wallet.prepare(action, options)` that
+  returns the submission without sending it is proposed upstream, not published.
 - **DA Utility Registry actions** (mint offers, burns, preapprovals) that wallet-sdk does not build:
   `buildCntnRegistryCommand({ type, contractId, choiceContext })` (root entry, browser-safe, no I/O) builds the
   command and its disclosed contracts from the registry's choice-context answer. See
   [Organizations](organizations.md#token-actions-over-client-built-submissions).
 
 A transfer's or burn request's `executeBefore` must leave at least 60 minutes after the members' approval window. The
-proposal's window is shortened (down to 1 minute) to keep it; a deadline that leaves less is refused.
+SDK shortens the proposal's window (down to 1 minute) to keep that gap, and refuses a deadline that leaves less.

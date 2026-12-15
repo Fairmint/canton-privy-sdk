@@ -1,17 +1,18 @@
 # Organization approvals: the backend
 
-One organization (a Privy `canton` wallet owned by a key quorum of its members) whose members propose CNTN token
-actions, approve them by signature in their own browser, and see them execute. Members can also sign an ownership
-proof as the organization's party. `server.ts` is the backend; the member's page is in [`browser/`](browser/README.md).
+A backend for one organization: a Privy `canton` wallet owned by a key quorum of its members. Members propose CNTN token
+actions, approve them by signature in their own browser, and see them execute. They can also sign an ownership proof
+as the organization's party. `server.ts` is the backend; the member's page is in [`browser/`](browser/README.md).
+Concepts (proposals, approvals, the sweep): [`docs/organizations.md`](../../docs/organizations.md).
 
 Every store here is in memory for brevity. A real app keeps tickets and the replay store in its database, shared by
 every instance.
 
 ## Routes
 
-The member routes are served under `/api/organization` and need the member's Privy access token
-(`authorization: Bearer <token>`) and identity token (`privy-id-token`); `verifyPrivyRequest` reads both, and the
-approver is always that verified member, never a user ID from the request body.
+The member routes are served under `/api/organization`. They need the member's Privy access token
+(`authorization: Bearer <token>`) and identity token (`privy-id-token`), which `verifyPrivyRequest` reads. The approver
+is always that verified member, never a user ID from the request body.
 
 | Route                                                  | What it does                                                                                                |
 | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
@@ -25,8 +26,9 @@ approver is always that verified member, never a user ID from the request body.
 | `GET /api/organization/intents/mine`                   | the proposals waiting for this member                                                                       |
 | `POST /privy/webhook`                                  | Privy's `intent.*` and `wallet.*` deliveries (no token)                                                     |
 
-A timer runs `sweep()` every five minutes, as a cron would. The member's page runs on another origin, so the server
-answers the browser's CORS preflight for `PAGE_ORIGIN` only, before authentication.
+- A timer runs `sweep()` every five minutes, as a cron would.
+- The member's page runs on another origin, so the server answers the browser's CORS preflight for `PAGE_ORIGIN` only,
+  before authentication.
 
 ## Run it
 
@@ -60,10 +62,10 @@ answers the browser's CORS preflight for `PAGE_ORIGIN` only, before authenticati
 
 4. Open the member page with that id: see [`browser/README.md`](browser/README.md).
 
-5. Sign an ownership proof as the organization: build the text with node-sdk's `buildWalletOwnershipMessage` (domain
-   `PAGE_ORIGIN`'s host, this organization's party, a nonce and a window as long as the approval takes), propose it, and have members approve it with their own access token. `GET`
-   the proposal returns `{ state: "executed", kind: "message", signature }` once the threshold is met; verify it with
-   node-sdk's `verifyWalletOwnership`
+5. Sign an ownership proof as the organization. Build the text with node-sdk's `buildWalletOwnershipMessage` (domain:
+   `PAGE_ORIGIN`'s host; this organization's party; a nonce; a window as long as the approval takes), propose it, and
+   have members approve it with their own access token. Once the threshold is met, `GET` on the proposal returns
+   `{ state: "executed", kind: "message", signature }`. Verify it with node-sdk's `verifyWalletOwnership`
    ([organizations](../../docs/organizations.md#messages)):
 
    ```sh

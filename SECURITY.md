@@ -22,8 +22,9 @@ Please give us a reasonable time to fix a problem before you disclose it.
 
 ## Supported versions
 
-We fix security problems in the latest release. See [`docs/supported-versions.md`](docs/supported-versions.md) for the
-Canton, Privy and Node versions the package is tested with.
+We fix security problems in the latest release only, with no backports. To get a fix, upgrade
+([versioning](docs/versioning.md#fixes-and-upgrades)). The Canton, Privy and Node versions the package is tested with
+are in [`docs/supported-versions.md`](docs/supported-versions.md).
 
 ## Scope
 
