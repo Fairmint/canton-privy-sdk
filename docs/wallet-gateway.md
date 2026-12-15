@@ -1,36 +1,36 @@
 # Wallet Gateway
 
 The Privy signing driver lets a Canton Wallet Gateway (`@canton-network/wallet-gateway-remote`, from
-[canton-network/wallet](https://github.com/canton-network/wallet)) keep its users' keys in Privy. It is a signing
-provider named `privy`, built on this SDK's `privySigningDriverMethods` (`/privy-node`).
+[canton-network/wallet](https://github.com/canton-network/wallet)) keep its users' keys in Privy. Read this page if you
+run a Gateway and want Privy to hold its keys. If you run your own backend instead, use the
+[integration guide](integration-guide.md).
 
 **Status:** the driver is prepared in this repository
 ([`integrations/wallet-gateway-privy-driver`](../integrations/wallet-gateway-privy-driver)) as the package
-`@canton-network/core-signing-privy` for canton-network/wallet. It is not in a released Wallet Gateway, and no
-upstream pull request is open yet. The Gateway loads only the providers it ships, so no Gateway can use the driver
-until the driver is merged and released upstream.
+`@canton-network/core-signing-privy` for canton-network/wallet. It is not in a released Wallet Gateway, and no upstream
+pull request is open yet. The Gateway loads only the providers it ships, so no Gateway can use the driver until it is
+merged and released upstream.
 
 ## How it works
 
-- Each Gateway user's key is a Privy `canton` wallet, owned by the Gateway's Privy authorization key and carrying the
-  configured Privy policies. The driver finds it by an external ID derived from the user and the key's name, so a user
-  reaches only their own keys. The user is the SHA-256 of the exact JWT `sub`: the `sub` comes from any identity
-  provider, and the SDK reads a Privy user ID as the same user with or without `did:privy:`, so the raw `sub` would
-  give `alice` and `did:privy:alice` one set of keys.
-- The parties are external parties (`PartyMode.EXTERNAL`): the Gateway builds the party's topology from the key, the
-  driver signs it, and the Gateway allocates the party on its participant (upstream
-  `wallet-gateway/remote/src/ledger/wallet-allocation/signing-providers/external-wallet-allocator.ts` at
-  `c93edb32`).
-- The user approves each transaction in the Gateway. The driver then signs only what it can check: it recomputes the
-  hash from the transaction under one hashing scheme (`hashingSchemeVersion`, V3 unless configured) or from the
-  topology transactions, binds a transaction to the
-  key's own party and a topology to the configured participant alone, signs, and verifies the signature. A hash it
-  cannot recompute is refused, never signed blind.
-- Privy enforces the keys' Privy policies on every signature: the policy below allows signing (optionally within a
-  time window) and always denies key export.
+The driver is a signing provider named `privy`, built on this SDK's `privySigningDriverMethods` (`/privy-node`).
 
-These are not a Privy user's own embedded wallets: the Gateway's keys are server wallets that only the Gateway's
-authorization key controls.
+- **Keys.** Each Gateway user's key is a Privy `canton` wallet, owned by the Gateway's Privy authorization key and
+  carrying the configured Privy policies. These are server wallets that only that key controls, not a Privy user's own
+  embedded wallets.
+- **Who owns which key.** The driver finds a key by an external ID derived from the user and the key's name, so a user
+  reaches only their own keys. The user is the SHA-256 of the exact JWT `sub`, not the SDK's reading of it: the `sub`
+  comes from any identity provider, and the SDK reads a Privy user ID as the same user with or without `did:privy:`.
+  So `alice` and `did:privy:alice` are two users with separate keys.
+- **Parties.** They are external parties (`PartyMode.EXTERNAL`). The Gateway builds the party's topology from the key,
+  the driver signs it, and the Gateway allocates the party on its participant (upstream
+  `wallet-gateway/remote/src/ledger/wallet-allocation/signing-providers/external-wallet-allocator.ts` at `c93edb32`).
+- **Signing.** The user approves each transaction in the Gateway. The driver then signs only what it can check. It
+  recomputes the hash from the transaction under one hashing scheme (`hashingSchemeVersion`, V3 unless configured) or
+  from the topology transactions. It binds a transaction to the key's own party and a topology to the configured
+  participant alone, signs, and verifies the signature. A hash it cannot recompute is refused, never signed blind.
+- **Privy policy.** Privy enforces the keys' policies on every signature. The policy below allows signing (optionally
+  within a time window) and always denies key export.
 
 ## What it supports
 
@@ -89,8 +89,9 @@ const { policyId } = await createPrivyCantonPolicy({
 }
 ```
 
-4. Put the secrets in the Gateway's environment: `PRIVY_APP_SECRET` and `PRIVY_AUTHORIZATION_KEY` (base64 PKCS#8, as
-   the dashboard gives it). `appSecretEnv` and `authorizationKeyEnv` rename them. They never go in the config file.
+4. Put the secrets in the Gateway's environment, never in the config file: `PRIVY_APP_SECRET` and
+   `PRIVY_AUTHORIZATION_KEY` (base64 PKCS#8, as the dashboard gives it). `appSecretEnv` and `authorizationKeyEnv`
+   rename them.
 5. Start the Gateway: `npx @canton-network/wallet-gateway-remote -c ./config.json`. A missing value, or one the driver
    refuses (a malformed participant ID or authorization key), leaves the provider unregistered, with a warning at
    startup.
@@ -99,28 +100,26 @@ const { policyId } = await createPrivyCantonPolicy({
 
 - **One participant.** A driver signs topologies for one participant. A Gateway network on another participant cannot
   create parties with it.
-- **Listing keys reads every key.** Every user's key is owned by the one authorization key, and Privy lists wallets
-  by owner, not by user. Listing a user's keys (`getKeys`, `getTransactions` by public key) reads every page of the
-  authorization key's wallets, so it takes longer as the total number of keys grows. Signing by public key looks the
-  key up directly, with Privy's listing filtered to that key's address. `getTransactions` by public key also reads
-  every page of each key-quorum key's Privy intents and reads each intent's state, so it takes longer as a key's
-  history grows.
-- **Memory only.** Signed transactions are kept in the Gateway process: up to 1,000 per user, for the 1,000 most
-  recently active users. After a restart, on another replica, or once a user's history is evicted, the Gateway cannot
-  read a transaction signed before; the user signs again. Run a single Gateway replica.
+- **Single replica, memory only.** Signed transactions are kept in the Gateway process: up to 1,000 per user, for the
+  1,000 most recently active users. After a restart, on another replica, or once a user's history is evicted, the
+  Gateway cannot read a transaction signed before, and the user signs again. Run a single Gateway replica.
 - **No messages.** `signMessage` is refused, and `privy` is not in the Gateway's message-signing providers.
 - **One hashing scheme.** As of upstream `c93edb32`, the Gateway's `hashingScheme.version` is V2 or V3, default V3
   (`wallet-gateway/remote/src/config/Config.ts`, `src/init.ts`). The driver signs under its `hashingSchemeVersion`
   alone, V3 unless configured, so it signs no V2 transaction (no ledger-enforced expiry) unless set to.
-- **No content policy.** The driver's own policy allows every transaction it could check: the Gateway user's approval
+- **No content policy.** The driver's own policy allows every transaction it could check. The Gateway user's approval
   is the decision, so a compromised Gateway can sign anything with its users' keys. This is the chosen default and an
   accepted risk. Privy's policy limits methods and time, not content (see
   [Privy policies cannot read Canton transactions](privy-setup.md#privy-policies-cannot-read-canton-transactions)).
-- **Released versions.** It needs a Gateway release that includes the driver (see Status).
+- **Listing keys reads every key.** Every user's key is owned by the one authorization key, and Privy lists wallets by
+  owner, not by user. Listing a user's keys (`getKeys`, `getTransactions` by public key) reads every page of the
+  authorization key's wallets, so it slows as the total number of keys grows. Signing by public key looks the key up
+  directly, with Privy's listing filtered to that key's address. `getTransactions` by public key also reads every page
+  of each key-quorum key's Privy intents and each intent's state, so it slows as a key's history grows.
 
 ## CIP-0103 composition
 
-The Gateway is a CIP-0103 wallet: a dApp reaches it through `@canton-network/dapp-sdk`, and the Gateway, not your
+The Gateway is a CIP-0103 wallet. A dApp reaches it through `@canton-network/dapp-sdk`, and the Gateway, not your
 backend, prepares, signs (through the driver) and executes. That is the second path in
 [CIP-0103 composition](cip-0103.md). Its keys are the Gateway's own Privy wallets, so a party there is never also
 signed by your app-side provider. Keep each action on one path, from prepare to execute.

@@ -1,7 +1,8 @@
 # Replay stores
 
 A replay store records which prepared operations were already submitted, so a signed operation executes at most once.
-`createCantonPrivyServer` takes one as `replayStore`.
+Pass one to `createCantonPrivyServer` as `replayStore`. Read this to choose a store for your deployment or to write
+one.
 
 ```ts
 interface CantonPrivyReplayStore {
@@ -10,23 +11,27 @@ interface CantonPrivyReplayStore {
 }
 ```
 
+Rules for a store:
+
 - `claim` answers exactly `true` the first time an operation ID is claimed, and exactly `false` every time after.
 - When the store cannot answer, `claim` rejects. It never answers a `true` or `false` it did not record. The backend
   then answers -32002 (outcome unknown), since the claim may have been recorded before the failure.
-- `isClaimed` is read-only. The organization functions use it to report an already-claimed operation at once instead
-  of `pending`. It is optional for everything else, but required for members' signature approvals of an organization's
-  transaction or party: without it those approvals are refused before anything is relayed (approve with an access
-  token instead).
-- `isClaimed` answers exactly `true` or `false`. Any other answer, or a rejection, is never read as unclaimed: the
-  approval is refused before relay, and `execute` and `allocateParty` of the operation are refused (-32603, nothing
-  submitted).
-- Besides operation IDs, the backend claims keys it derives from an organization operation's claim key: the hold and
-  the decision of each signature approval (`<claim key>:attribution:hold:<attempt>:<user>` and
-  `…:attribution:done:<attempt>:<user>`) and a recorded misattribution (`<claim key>:attribution:mismatch`). Treat
-  them as opaque claims. A durable store keeps them at least until the operation expires: a lost hold or mismatch
-  could let a misattributed approval execute.
 - Keep claims for good, or at least as long as the ledger could still accept the payload. The signature covers only the
   payload, and a token issued later for the same payload has the same operation ID.
+
+`isClaimed`:
+
+- It is read-only, and answers exactly `true` or `false`. Any other answer, or a rejection, is never read as
+  unclaimed: the approval is refused before relay, and `execute` and `allocateParty` of the operation are refused
+  (-32603, nothing submitted).
+- The organization functions use it to report an already-claimed operation at once instead of `pending`.
+- It is optional, except for members' signature approvals of an organization's transaction or party. Without it those
+  approvals are refused before anything is relayed (approve with an access token instead).
+
+Organization operations also claim keys the backend derives from the operation's claim key: the hold and the decision
+of each signature approval (`<claim key>:attribution:hold:<attempt>:<user>` and `…:attribution:done:<attempt>:<user>`)
+and a recorded misattribution (`<claim key>:attribution:mismatch`). Treat them as opaque claims. A durable store keeps
+them at least until the operation expires: a lost hold or mismatch could let a misattributed approval execute.
 
 ## When you need a shared store
 

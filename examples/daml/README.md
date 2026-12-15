@@ -2,7 +2,7 @@
 
 A tiny public Daml package and the backend rules that let a Privy wallet sign its commands. It shows how an app
 allows its own choices (deny by default) and writes the approval prompt for them in its own words. Nothing here moves
-tokens.
+tokens. Concepts: [`docs/token-standard.md`](../../docs/token-standard.md#describing-app-choices).
 
 | File             | What it is                                                                                                                                |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -45,8 +45,8 @@ describeCantonPrivySigningIntent(intent, { describers: [noteEditRule] });
 ## Build
 
 The DAR is not committed. CI builds it on every pull request and push (job "Example DAR", artifact
-`canton-privy-note-dar`), and each release attaches it to the GitHub release as `canton-privy-note-0.1.0.dar`. To build
-it yourself, install `dpm` (Daml Package Manager) with SDK 3.4.11:
+`canton-privy-note-dar`), and each release attaches it to the GitHub release as `canton-privy-note-0.1.0.dar`. To build it yourself, install
+`dpm` (Daml Package Manager) with SDK 3.4.11:
 
 ```bash
 curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
@@ -54,9 +54,9 @@ examples/daml/build.sh   # writes examples/daml/.daml/dist/canton-privy-note-0.1
 ```
 
 The build is reproducible: the same source gives the same package id, and `build.sh` (in CI too) fails when it differs
-from `package-id`. Changing `daml/Note.daml` (comments included) changes the package id: update `package-id` in the
-same change. This follows DA's package-management guidance: build DARs in CI, keep them in artifact storage, and give
-counterparties the source so they can rebuild one and compare its package id.
+from `package-id`. Changing `daml/Note.daml` (comments included) changes the package id, so update `package-id` in the
+same change. As DA's package-management guidance advises, CI builds the DAR and keeps it as an artifact, and
+counterparties can rebuild it from source and compare its package id.
 
 ## Upload
 
@@ -75,7 +75,10 @@ node examples/daml/upload.mjs path/to/canton-privy-note-0.1.0.dar
 - DevNet: the validator operator's Ledger JSON API URL (`https://`) and a token from its identity provider with
   participant-admin rights.
 
-Pass the release asset or `build.sh`'s output. The script first checks that the DAR's main package is the id in
-`package-id` (it refuses any other file), then `POST /v2/packages` uploads and vets it, and the script checks that
-`GET /v2/packages` lists that id.
+Pass the release asset or `build.sh`'s output. The script:
+
+1. Checks that the DAR's main package is the id in `package-id`, and refuses any other file.
+2. Uploads and vets it with `POST /v2/packages`.
+3. Checks that `GET /v2/packages` lists that id.
+
 It sends the token only over `https://` or to `localhost`.
