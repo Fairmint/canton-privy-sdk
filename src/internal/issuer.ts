@@ -13,6 +13,10 @@ import type {
   CantonSigningPurpose,
 } from "../core/wire.js";
 import { MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
+
+/** The issuer's message when the operation and its state do not fit one binding token. */
+export const BINDING_TOKEN_TOO_LARGE =
+  "The prepared operation state is too large for a binding token.";
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
@@ -405,7 +409,7 @@ export async function createCantonPrivyOperationIssuer(options: {
         throw new CantonPrivyError(
           "INVALID_SIGNING_REQUEST",
           "input",
-          "The prepared operation state is too large for a binding token.",
+          BINDING_TOKEN_TOO_LARGE,
         );
       }
       return parseCantonPrivyPreparedOperation({ ...unsigned, bindingToken });

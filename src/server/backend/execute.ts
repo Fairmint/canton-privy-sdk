@@ -183,16 +183,17 @@ export async function transactionMismatch<TAuth>(
 }
 
 /**
- * What an organization operation's execute asks the command policy again: every command (1 to 8, in order), the
- * disclosed contracts and the caller's synchronizer and package preference, as its prepare kept them in the binding
- * token's state. A state without readable commands is refused (4100, `submitted: false`): nothing is executed
- * unchecked.
+ * What execute asks the command policy again: every command (1 to 8, in order), the disclosed contracts and the
+ * caller's synchronizer and package preference, as its prepare kept them in the binding token's state. A state without
+ * readable commands (a token issued before execute asked again) is refused (4100, `submitted: false`): nothing is
+ * executed unchecked; prepare it again.
  */
-export function organizationCommandInput<TAuth>(
+export function executeCommandInput<TAuth>(
   ctx: BackendContext<TAuth>,
   auth: TAuth,
   account: Cip103Account,
   state: Cip103SubmissionState,
+  organization: boolean,
 ): CommandCheck<TAuth> {
   const { fail } = ctx;
   const commands = parseCip103Commands(state["commands"]);
@@ -210,15 +211,15 @@ export function organizationCommandInput<TAuth>(
   ) {
     throw fail(
       CODES.unauthorized,
-      "The organization operation carries no commands to check again.",
+      "The prepared operation carries no commands to check again; prepare it again.",
       { submitted: false },
     );
   }
   return {
-    operation: "organization.execute",
+    operation: organization ? "organization.execute" : "execute",
     caller: auth,
     account,
-    organization: true,
+    organization,
     commands,
     disclosedContracts,
     ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
@@ -263,13 +264,16 @@ export async function execute<TAuth>(
     submitted = rest;
   }
   const submission = readSubmission(ctx, submitted);
-  let verified: VerifiedCantonPrivySubmission<Cip103SubmissionState>;
+  let verified: VerifiedCantonPrivySubmission<Cip103SubmissionState> & {
+    readonly claim: () => Promise<void>;
+  };
   let actorRefusal: CantonProviderError | undefined;
   /** Set when the organization's signers changed since prepare: the operation is closed instead. */
   let superseded: CantonProviderError | undefined;
   try {
     // The caller's own operations only, checked before the replay claim: a refused submission leaves it unclaimed.
-    verified = await issuer.verifySubmission<Cip103SubmissionState>(
+    // The claim is made below, once the command policy decided again (an operation's own account only).
+    verified = await issuer.verifyDeferringClaim<Cip103SubmissionState>(
       submission,
       {
         purpose: "interactive-submission",
@@ -284,11 +288,13 @@ export async function execute<TAuth>(
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           if (state.organization !== true) {
-            if (!requireOrganization) return;
-            actorRefusal = badParams(
-              "The prepared operation is not an organization's.",
-            );
-            throw actorRefusal;
+            if (requireOrganization) {
+              actorRefusal = badParams(
+                "The prepared operation is not an organization's.",
+              );
+              throw actorRefusal;
+            }
+            return;
           }
           if (!organization) {
             actorRefusal = unauthorized(
@@ -343,7 +349,7 @@ export async function execute<TAuth>(
             // rule that now denies) fails proposals still pending, before the claim.
             await assertCommandAllowed(
               ctx,
-              organizationCommandInput(ctx, auth, account, state),
+              executeCommandInput(ctx, auth, account, state, true),
               (backend) =>
                 fail(
                   CODES.unauthorized,
@@ -373,7 +379,58 @@ export async function execute<TAuth>(
     }
     throw verificationFailure(ctx, error);
   }
-  const { operation, state, signatureBase64 } = verified;
+  const { operation, state, signatureBase64, claim } = verified;
+  if (state.organization !== true) {
+    // The command policy in force now decides too, not only the one at prepare: a rule that now denies (a switch
+    // turned off, a caller no longer allowed) refuses a signed operation, so nothing reaches the ledger.
+    let refusal: CantonProviderError | undefined;
+    try {
+      await assertCommandAllowed(
+        ctx,
+        executeCommandInput(ctx, auth, account, state, false),
+      );
+    } catch (error) {
+      refusal =
+        error instanceof CantonProviderError
+          ? error
+          : unauthorized(undefined, error);
+    }
+    if (refusal !== undefined) {
+      // Claimed before refusing: a retry of an operation already accepted (its answer lost) is told its outcome is
+      // unknown (-32002), never `submitted: false`; a first claim closes it, so the refusal is final and preparing
+      // again is safe.
+      try {
+        await claim();
+      } catch (error) {
+        throw verificationFailure(ctx, error);
+      }
+      if (ctx.replayStore.shared !== true) {
+        // A store that does not say it is shared and durable (the in-memory default among them) may hold this process's
+        // claims only: an operation another instance (or this one before a restart) executed is claimed afresh here,
+        // so the refusal cannot say nothing was submitted. A
+        // policy's denial keeps its message and reason, as outcome unknown; any other refusal (a token without commands,
+        // a policy that threw) gets the plain outcome-unknown message, never "prepare it again". The cause is kept for
+        // `onError`.
+        const { submitted: _submitted, ...data } = refusal.data ?? {};
+        throw outcomeUnknown(
+          ctx,
+          state.commandId as string,
+          // `data.category`, not `.category`, which every 4100 reads as "not-allowed".
+          refusal.data?.["category"] === "not-allowed"
+            ? refusal.message
+            : undefined,
+          data,
+          ctx.causes.get(refusal),
+        );
+      }
+      throw refusal;
+    }
+  }
+  try {
+    await claim();
+  } catch (error) {
+    throw verificationFailure(ctx, error);
+  }
   // `transactionMismatch` accepted it before the claim.
   const { preparedTransaction, hashingSchemeVersion: scheme } =
     state as Cip103SubmissionState & {

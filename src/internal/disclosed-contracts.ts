@@ -131,7 +131,8 @@ export interface CantonDisclosedContractsDefaults {
 /**
  * The app's disclosure hook (`tokenStandardPolicy({ disclosedContracts })`). It replaces the rule-level template check:
  * the list it returns is what the ledger gets, so returning `contracts` unchanged forwards the caller's list unchecked.
- * Call `defaults.accepts` to keep the default check.
+ * Call `defaults.accepts` to keep the default check. Asked at `prepare` only: at `execute` the prepared transaction
+ * already holds the contracts it chose, so the policy decides the commands again without it.
  */
 export type CantonDisclosedContractsHook = (
   contracts: readonly Cip103DisclosedContract[],

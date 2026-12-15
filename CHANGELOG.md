@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Changed: the command policy decides again at `execute`
+
+- **`execute` asks the command policy again for every operation**, not only an organization's, with
+  `operation: "execute"`. `prepare` now keeps the commands, the caller's disclosed contracts,
+  synchronizer and package preference in the binding token's state, and `execute` asks the policy in force then about
+  them. A rule that changed since `prepare` (a switch turned off, a caller no longer allowed) refuses an operation that
+  was already signed: `-32000`, `category: "not-allowed"`, `submitted: false`, with the policy's `code` and `reason`.
+  Nothing reaches the ledger. The refusal first claims the operation: a retry of one already accepted (its answer
+  lost) answers `-32002`, never `submitted: false`, and a first claim closes it, so the refusal is final and the dApp
+  prepares again once the rule allows (an organization operation's refusal still leaves it unclaimed for an allowed
+  actor). That `submitted: false` needs a `replayStore` that declares `shared: true` (new, optional: set it only on a
+  store every instance shares, that survives restarts and that holds every claim whose payload the ledger could still
+  accept: moving to it from another store, copy those claims or leave `shared` unset; likewise
+  across an `audience` change, which changes every operation ID). With any other store, the in-memory default included, the
+  refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
+  or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
+  it does at `prepare`. At
+  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already, and
+  `tokenStandardPolicy`'s `disclosedContracts` hook is not called there (only the commands are decided again).
+  This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
+  policy's own reads plus the submission. It does not reach a transaction already on the ledger.
+  **Upgrading:** a policy whose checks are slow or only make sense before signing (a price quote, for example) can
+  branch on `input.operation`. Keep execute checks fast: the policy runs before the expiry is checked again, so a slow
+  one can carry an operation near its end past expiry (`-32002`). A policy that throws or cannot read the ledger at
+  `execute` refuses an operation already signed, as it would at `prepare`. A token issued by an earlier version
+  carries no commands and is refused at `execute`, not as a permission refusal: with a `shared: true` store, on a
+  first claim, `4100`, `submitted: false`, message "prepare it again", so prepare it again; otherwise (the in-memory
+  default, or the operation already claimed) `-32002`, outcome unknown, so reconcile it on the ledger (its command
+  ID's completion) before preparing again. Binding tokens are larger by the commands and disclosed
+  contracts: a submission whose prepared transaction, commands and disclosed contracts do not fit one token (1 MiB) is
+  refused with `-32602`, `submitted: false` (before the participant when the commands and contracts alone cannot fit),
+  where an oversized token was a generic `-32603` before.
+  **Rolling deployments:** until every instance runs this version, an older instance keeps issuing tokens without
+  commands, which upgraded instances refuse (as above: `4100` "prepare it again", or `-32002` to reconcile first), and an `execute` routed to an older instance
+  skips the new check, so an operation a rule now denies can still reach the ledger there. Expect those refusals for
+  the rollout plus one prepared lifetime, and rely on the new check only once older instances are drained; route by
+  version or pause write traffic for the rollout where either matters.
+
 ### CI: the test member's Canton wallet
 
 - Manual workflow **Pregenerate test Canton wallet** (`.github/workflows/pregenerate-test-canton-wallet.yml`,

@@ -14,6 +14,7 @@ import {
   cantonPrivyOrganizationTokenActions,
   tokenStandardPolicy,
   type CantonDisclosedContractsHook,
+  type CantonPrivyCommandCheckInput,
   type CantonPrivyCommandDecision,
   type CantonPrivyCommandPolicy,
   type CantonRule,
@@ -98,9 +99,10 @@ function check(
   policy: CantonPrivyCommandPolicy,
   commands: readonly Cip103Command[],
   disclosedContracts: readonly Cip103DisclosedContract[],
+  operation: CantonPrivyCommandCheckInput["operation"] = "prepare",
 ): Promise<CantonPrivyCommandDecision> {
   return policy.check({
-    operation: "prepare",
+    operation,
     caller: undefined,
     account: ACCOUNT,
     commands,
@@ -270,6 +272,23 @@ describe("disclosed contracts, allowChoices", () => {
 });
 
 describe("disclosed contracts, tokenStandardPolicy hook", () => {
+  it("is asked at prepare only: at execute the commands still decide, and the hook is not called", async () => {
+    const hook = vi.fn(async () => {
+      throw new Error("registry unreachable");
+    });
+    const policy = tokenStandardPolicy({ disclosedContracts: hook });
+    const caller = [disclosed(`${PACKAGE_ID}:Other.Registry:Rules`)];
+    for (const operation of ["execute", "organization.execute"] as const) {
+      await expect(
+        check(policy, [mintAccept()], caller, operation),
+      ).resolves.toEqual({ allow: true });
+      await expect(
+        check(policy, [noteArchive()], caller, operation),
+      ).resolves.toEqual({ allow: false });
+    }
+    expect(hook).not.toHaveBeenCalled();
+  });
+
   it("replaces the caller's list with the hook's, in place of the rules' templates", async () => {
     const replacement = [disclosed(NOTE, "00r1")];
     const hook = vi.fn(async () => replacement);

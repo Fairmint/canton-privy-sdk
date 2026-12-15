@@ -103,8 +103,10 @@ export function beforeSubmitError<TContext>(
 /**
  * A failure after the signature was handed to the backend. A ledger rejection is -32003. A failure the backend found
  * before asking the ledger to execute (`submitted: false`: a bad signature or token, another account's operation) is
- * -32000, keeping the local transport's `data.transport` when the execute was never sent. Anything else is -32002, including an abort or disconnect while the backend executes, and an expired or
- * already claimed operation: the outcome is unknown and the dApp must not resubmit.
+ * -32000, keeping the local transport's `data.transport` when the execute was never sent, and a command policy's denial
+ * keeps its `backendCode` and `reason`. Anything else is -32002, including an abort or disconnect while the backend executes, and an expired or
+ * already claimed operation: the outcome is unknown and the dApp must not resubmit. A command policy's refusal that the
+ * backend answered as outcome unknown (`category: "not-allowed"`) keeps its message, `backendCode` and `reason`.
  */
 export function afterSubmitError<TContext>(
   ctx: ProviderContext<TContext>,
@@ -127,21 +129,42 @@ export function afterSubmitError<TContext>(
       // Only the local transport sets `transport` (a backend reply's is dropped when decoded): an execute that was
       // never sent keeps it, so the SDK reads it as TRANSPORT_FAILED, not submitted and retryable.
       const transport = error.data["transport"];
+      // A command policy's denial (-32000) keeps its own code and reason, as it does when refused at prepare.
+      const policyCode = error.data["backendCode"];
       return fail(CODES.invalidInput, error.message, {
         commandId,
         submitted: false,
-        backendCode: error.code,
+        backendCode:
+          error.code === CODES.invalidInput &&
+          (policyCode === "POLICY_DENIED" ||
+            policyCode === "DISCLOSED_CONTRACT_REFUSED")
+            ? policyCode
+            : error.code,
         ...facts,
+        ...(error.reason !== undefined && { reason: error.reason }),
         ...(transport !== undefined && { transport }),
       });
     }
+    // A command policy's refusal the backend could not call unsubmitted (its replay store covers one process only)
+    // keeps its code and reason, so the app can still say why.
+    const refused = facts.category === "not-allowed";
+    const policyCode = error.data?.["backendCode"];
     return fail(
       CODES.resourceUnavailable,
       // The backend's own explanation of a duplicate ("submitted before; do not resubmit") is the useful one.
-      facts.category === "duplicate"
+      facts.category === "duplicate" || refused
         ? error.message
         : "Transaction outcome is unknown; do not automatically resubmit.",
-      { commandId, ...facts },
+      {
+        commandId,
+        ...facts,
+        ...(refused &&
+          (policyCode === "POLICY_DENIED" ||
+            policyCode === "DISCLOSED_CONTRACT_REFUSED") && {
+            backendCode: policyCode,
+          }),
+        ...(refused && error.reason !== undefined && { reason: error.reason }),
+      },
     );
   }
   return fail(

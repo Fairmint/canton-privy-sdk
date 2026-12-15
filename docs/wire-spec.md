@@ -423,8 +423,21 @@ carries `submitted: false`):
    account.".
 8. Defense in depth: the token's transaction (or topology) still hashes to `payloadHex` and still matches the
    operation (party, command, synchronizer, times). Else `-32603`, `category: "integrity"`.
-9. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
-   `-32002`.
+9. At `execute`, the app's command policy is asked again (`operation: "execute"`, or `"organization.execute"` after
+   the organization's checks) with the commands, disclosed contracts, synchronizer and package preference the token
+   kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an
+   organization operation). A token that kept no commands (issued by an earlier version) is refused the same way (`4100`, "prepare it again", where that refusal is final).
+   For an operation that is not an organization's, either refusal claims the operation first (step 10): already
+   claimed answers `-32002` instead, and a first claim closes it, so the refusal is final. A backend whose replay
+   store does not declare `shared: true` (the in-memory default among them) cannot tell another instance's or an
+   earlier process's execute from none, so it answers that refusal `-32002` too, keeping its `category`, `backendCode`
+   and `reason`; only with a store that declares it is the refusal `submitted: false`. A store declares it only once it
+   holds every claim whose payload the ledger could still accept: moving from another store, copy those claims or
+   leave `shared` unset (waiting does not help: the same payload can be prepared again under the same operation ID).
+   The operation ID includes the audience, so after an audience change leave `shared` unset too, for as long as the
+   ledger could accept a payload signed under the old one.
+10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
+    `-32002`.
 
 Every tamper case in [`vectors/binding-token.json`](vectors/binding-token.json) is answered before the claim, so the
 genuine submission still executes afterwards.
@@ -469,7 +482,8 @@ genuine submission still executes afterwards.
   recorded).
 - Claims MUST NOT lapse when a token expires: a token issued later for the same payload would accept the old
   signature again. Keep claims permanently, or at least while the ledger could still accept the payload.
-- A refusal before the claim (any step 1-8 above) leaves the operation unclaimed, so a correct submission still works.
+- A refusal before the claim (any step 1-8 above, and step 9 for an organization operation) leaves the operation
+  unclaimed, so a correct submission still works.
 - On several instances, use one shared store (a unique database row, Redis `SET NX` without expiry), or rely on the
   ledger's deduplication (below).
 - `allocateParty` without `organization` is not claimed (allocation is idempotent). An organization's party proposal
