@@ -23,6 +23,7 @@ import {
 } from "../../../../src/index.js";
 import {
   createInMemoryCantonPrivyReplayStore,
+  tokenStandardPolicy,
   type CantonPrivyAccount,
   type CantonPrivyCommandCheckInput,
   type CantonPrivyCommandPolicy,
@@ -2682,6 +2683,53 @@ describe("organization accounts that resolveAccount marks (an organization backe
     expect(await call("execute", submission)).toMatchObject({
       result: { commandId: "cmd-plain" },
     });
+  });
+
+  it("passes the default policy's failed coverage read at an organization execute to onError as the cause, answering 4100", async () => {
+    const events: Array<{ readonly code: number; readonly cause?: unknown }> =
+      [];
+    const { env, call, signed } = await markedSetup(undefined, {
+      commands: tokenStandardPolicy<Auth>({ now: () => NOW }),
+      onError: (event: { readonly code: number; readonly cause?: unknown }) => {
+        events.push(event);
+      },
+    });
+    const noPreapproval = async (input: { readonly resource: string }) =>
+      input.resource === "/v2/state/ledger-end" ? { offset: 9 } : [];
+    env.ledger.read.mockImplementation(noPreapproval);
+    const preapproval = {
+      CreateCommand: {
+        templateId:
+          "#utility-registry-app-v0:Utility.Registry.App.V0.Model.TransferPreapproval:TransferPreapproval",
+        createArguments: {
+          operator: `operator::1220${"2".repeat(64)}`,
+          receiver: env.partyId,
+          instrumentAdmin: `registrar::1220${"1".repeat(64)}`,
+          instrumentAllowances: [{ id: "CNTN" }],
+        },
+      },
+    };
+    const prepared = await call("prepare", {
+      commandId: "cmd-preapproval",
+      commands: [preapproval],
+      organization: {},
+    });
+    expect(prepared.result).toBeDefined();
+    const submission = await signed(prepared.result!);
+
+    const down = { status: 503 };
+    env.ledger.read.mockRejectedValue(down);
+    expect(
+      await call("execute", { ...submission, organization: true }),
+    ).toMatchObject({
+      error: {
+        code: 4100,
+        message: "The command is no longer allowed for this organization.",
+      },
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect(events.filter((event) => event.code === 4100)).toHaveLength(1);
+    expect(events.find((event) => event.code === 4100)?.cause).toBe(down);
   });
 
   it("tells the command policy an organization operation from another account's command", async () => {

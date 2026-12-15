@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed: execute ignores a replacement list, and keeps a coverage read's cause
+
+- At `execute`, a `replaceDisclosedContracts` an allowing command policy returns is ignored and no longer checked, so an
+  invalid one no longer refuses a signed submission with `-32603`. `prepare` still checks it.
+- An organization's `execute` refused because the default policy's preapproval coverage read failed now passes that
+  failure to `onError` as the refusal's cause, as `prepare` and a personal `execute` already did.
+
 ### Changed: the command policy decides again at `execute`
 
 - **`execute` asks the command policy again for every operation**, not only an organization's, with

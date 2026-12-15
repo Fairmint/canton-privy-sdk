@@ -2839,6 +2839,48 @@ describe("CIP-0103 backend", () => {
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
+  it("ignores a disclosed-contract replacement the policy returns at execute, and executes", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: sharedReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: {
+          check: async (input: CantonPrivyCommandCheckInput<string>) =>
+            input.operation === "prepare"
+              ? { allow: true as const }
+              : ({
+                  allow: true as const,
+                  replaceDisclosedContracts: [7],
+                } as never),
+        },
+      },
+    });
+    const prepared = (await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd",
+        commands: [mintOfferCommand()],
+        synchronizerId: SYNCHRONIZER,
+      }),
+      SESSION,
+    )) as { body: { result: Parameters<typeof signedSubmission>[1] } };
+    const submission = await signedSubmission(key, prepared.body.result);
+    await expect(
+      backend.handle(envelope("execute", alice, submission), SESSION),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { result: { updateId: "update-1" } },
+    });
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the policy's code and reason when the provider is refused at execute", async () => {
     const key = await createKey();
     const ledger = createLedger();
