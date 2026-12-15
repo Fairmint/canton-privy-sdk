@@ -591,6 +591,99 @@ describe("privySigningDriverMethods", () => {
     ).resolves.toMatchObject({ error: "NO_CANTON_WALLET" });
   });
 
+  it("lists every transaction of a key-quorum key by public key, across every page of intents, with no cap", async () => {
+    const s = await setup();
+    await s.alice.getKeys();
+    const gatewayKey = s.api
+      .calls("GET", /^\/v1\/wallets$/u)
+      .at(-1)
+      ?.search.get("authorization_key");
+    if (!gatewayKey) throw new Error("no gateway key");
+    const member = await s.api.addUser("carol");
+    const quorum = await s.client.keyQuorums().create({
+      user_ids: [member.userId],
+      public_keys: [gatewayKey],
+      authorization_threshold: 1,
+      display_name: "org",
+    });
+    const wallet = await s.client.wallets().create({
+      chain_type: "canton",
+      external_id: driverWalletExternalId("alice", "org"),
+      display_name: "org",
+      owner_id: quorum.id,
+      policy_ids: ["policy-1"],
+      idempotency_key: "org-1",
+    });
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+    });
+    const pending = await s.alice.signTransaction({
+      tx: tx.preparedTransaction,
+      txHash: tx.preparedTransactionHashHex,
+      keyIdentifier: { id: wallet.id },
+    });
+    expect(pending).toMatchObject({ status: "pending" });
+    const { txId, publicKey } = pending as PrivyDriverTransaction;
+    const opened = s.api.intents.get(txId);
+    if (!opened || publicKey === undefined) throw new Error("no intent");
+    // 150 intents, 10 to a page: past the old cap of 100 transactions. Every page is read.
+    for (let i = 1; i < 150; i += 1) {
+      s.api.intents.set(`more-${i}`, { ...opened, id: `more-${i}` });
+    }
+    s.api.state.pageSize = 10;
+    const listings = () => s.api.calls("GET", /^\/v1\/intents$/u).length;
+    const walletReads = () =>
+      s.api.calls("GET", /^\/v1\/wallets\/[^/]+$/u).length;
+    const before = listings();
+    const readsBefore = walletReads();
+    const listed = await s.alice.getTransactions({ publicKeys: [publicKey] });
+    expect(listings() - before).toBe(15);
+    // The key's wallet is read once, not once per intent.
+    expect(walletReads() - readsBefore).toBeLessThanOrEqual(2);
+    expect(listed).toHaveProperty("transactions");
+    const { transactions } = listed as {
+      transactions: PrivyDriverTransaction[];
+    };
+    expect(new Set(transactions.map((t) => t.txId))).toEqual(
+      new Set([
+        txId,
+        ...Array.from({ length: 149 }, (_, i) => `more-${i + 1}`),
+      ]),
+    );
+    expect(transactions.every((t) => t.status === "pending")).toBe(true);
+    // Every named transaction is read too, past 100.
+    const named = await s.alice.getTransactions({
+      txIds: transactions.map((t) => t.txId),
+    });
+    expect((named as { transactions: unknown[] }).transactions).toHaveLength(
+      150,
+    );
+    // subscribeTransactions watches every txId: the 150th, past the old cap of 100, settles first.
+    const last = s.api.intents.get("more-149");
+    if (!last) throw new Error("no intent");
+    last.status = "rejected";
+    await expect(
+      s.alice.subscribeTransactions({
+        txIds: [
+          txId,
+          ...Array.from({ length: 149 }, (_, i) => `more-${i + 1}`),
+        ],
+      }),
+    ).resolves.toMatchObject({ txId: "more-149", status: "rejected" });
+    // A listing whose cursor repeats is refused, not followed in a loop.
+    s.api.state.replaceResponse = (request) =>
+      request.method === "GET" && request.path === "/v1/intents"
+        ? new Response(JSON.stringify({ data: [], next_cursor: "again" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        : undefined;
+    await expect(
+      s.alice.getTransactions({ publicKeys: [publicKey] }),
+    ).resolves.toMatchObject({ error: "PRIVY_INVALID_RESPONSE" });
+  });
+
   it("reports a configuration without secrets, and takes none at run time", async () => {
     const s = await setup();
     const config = await s.alice.getConfiguration();

@@ -98,6 +98,13 @@
   Privy's listing is filtered to the key's fingerprint, and the address, owner, external ID and public key are still
   checked here.
 
+### Changed: the Wallet Gateway driver has no transaction limit
+
+- **`privySigningDriverMethods`' `getTransactions` returns every transaction** it is asked for, not at most 100: every
+  named `txId`, and for `publicKeys` every page of Privy's raw-sign intents of each matching key (it read only the first
+  page). The Gateway's interface has no cursor, so the driver pages through Privy itself. A listing whose cursor repeats
+  answers `PRIVY_INVALID_RESPONSE`. `subscribeTransactions` likewise watches every `txId` it is given.
+
 ### Changed: wider Privy peer ranges
 
 - **`@privy-io/node` is `>=0.42.0 <0.44.0`** (was `<0.43.0`) and **`@privy-io/expo` is `>=0.80.0 <0.82.0`** (was

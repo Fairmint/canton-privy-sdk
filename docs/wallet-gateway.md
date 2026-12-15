@@ -34,14 +34,14 @@ The driver is a signing provider named `privy`, built on this SDK's `privySignin
 
 ## What it supports
 
-| Driver method                                                | Privy driver                                                                                                |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `createKey`                                                  | Creates the user's key, or returns it when it exists (a name is 1 to 64 letters, digits, spaces or `_.:-`). |
-| `getKeys`                                                    | The user's keys.                                                                                            |
-| `signTransaction`                                            | Prepared transactions and party topologies, as above. Signed on return.                                     |
-| `getTransaction`, `getTransactions`, `subscribeTransactions` | Transactions this Gateway process signed, from memory.                                                      |
-| `signMessage`                                                | Refused, before Privy is called.                                                                            |
-| `getConfiguration`, `setConfiguration`                       | The provider, party mode, participant and policy ID. Never a secret; nothing changes at runtime.            |
+| Driver method                                                | Privy driver                                                                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `createKey`                                                  | Creates the user's key, or returns it when it exists (a name is 1 to 64 letters, digits, spaces or `_.:-`).  |
+| `getKeys`                                                    | The user's keys.                                                                                             |
+| `signTransaction`                                            | Prepared transactions and party topologies, as above. Signed on return.                                      |
+| `getTransaction`, `getTransactions`, `subscribeTransactions` | Transactions this Gateway process signed, from memory, and a key-quorum key's Privy intents. No count limit. |
+| `signMessage`                                                | Refused, before Privy is called.                                                                             |
+| `getConfiguration`, `setConfiguration`                       | The provider, party mode, participant and policy ID. Never a secret; nothing changes at runtime.             |
 
 Errors are the SDK's codes (see [Errors](errors.md)) with their safe message, never Privy's response body or a secret.
 
@@ -114,7 +114,8 @@ const { policyId } = await createPrivyCantonPolicy({
 - **Listing keys reads every key.** Every user's key is owned by the one authorization key, and Privy lists wallets by
   owner, not by user. Listing a user's keys (`getKeys`, `getTransactions` by public key) reads every page of the
   authorization key's wallets, so it slows as the total number of keys grows. Signing by public key looks the key up
-  directly, with Privy's listing filtered to that key's address.
+  directly, with Privy's listing filtered to that key's address. `getTransactions` by public key also reads every page
+  of each key-quorum key's Privy intents and each intent's state, so it slows as a key's history grows.
 
 ## CIP-0103 composition
 
