@@ -116,15 +116,21 @@ export async function prepare<TAuth>(
   if (requested !== undefined && !isBoundedIdentifier(requested)) {
     throw badParams("synchronizerId is invalid.");
   }
-  const preference = params["packageIdSelectionPreference"];
+  const requestedPreference = params["packageIdSelectionPreference"];
   if (
-    preference !== undefined &&
-    (!Array.isArray(preference) ||
-      preference.length > 100 ||
-      !preference.every(isBoundedIdentifier))
+    requestedPreference !== undefined &&
+    (!Array.isArray(requestedPreference) ||
+      requestedPreference.length > 100 ||
+      !requestedPreference.every(isBoundedIdentifier))
   ) {
     throw badParams("packageIdSelectionPreference is invalid.");
   }
+  // One copy, taken once checked: the policy, the participant and the token see the same list, whatever an in-process
+  // caller does to its array meanwhile.
+  const preference: readonly string[] | undefined =
+    requestedPreference === undefined
+      ? undefined
+      : Object.freeze([...(requestedPreference as string[])]);
   const organizationParam = params["organization"];
   let requestedTtlMs: number | undefined;
   let signers: string | undefined;
@@ -171,9 +177,7 @@ export async function prepare<TAuth>(
     ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
     ...(preference !== undefined
       ? {
-          packageIdSelectionPreference: Object.freeze([
-            ...(preference as string[]),
-          ]),
+          packageIdSelectionPreference: preference,
         }
       : {}),
   };
@@ -279,7 +283,7 @@ export async function prepare<TAuth>(
       disclosedContracts: forwardedContracts,
       synchronizerId,
       ...(preference !== undefined
-        ? { packageIdSelectionPreference: preference as string[] }
+        ? { packageIdSelectionPreference: [...preference] }
         : {}),
     };
     // maxRecordTime exactly under V3 and V4, whose hash covers it.
@@ -441,7 +445,7 @@ export async function prepare<TAuth>(
           ? { requestedSynchronizerId: requested as string }
           : {}),
         ...(preference !== undefined
-          ? { packageIdSelectionPreference: [...(preference as string[])] }
+          ? { packageIdSelectionPreference: [...preference] }
           : {}),
         ...(organizationParam !== undefined && signers !== undefined
           ? { organization: true, signers }

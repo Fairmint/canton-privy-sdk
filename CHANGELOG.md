@@ -27,8 +27,9 @@
   where an oversized token was a generic `-32603` before.
   **Rolling deployments:** until every instance runs this version, an older instance keeps issuing tokens without
   commands, which upgraded instances refuse (`4100`, "prepare it again"), and an `execute` routed to an older instance
-  skips the new check. Expect those refusals for the rollout plus one prepared lifetime, and rely on the new check only
-  once older instances are drained; route by version or pause write traffic for the rollout where either matters.
+  skips the new check, so an operation a rule now denies can still reach the ledger there. Expect those refusals for
+  the rollout plus one prepared lifetime, and rely on the new check only once older instances are drained; route by
+  version or pause write traffic for the rollout where either matters.
 
 ### CI: the test member's Canton wallet
 

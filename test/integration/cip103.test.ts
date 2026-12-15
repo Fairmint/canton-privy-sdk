@@ -2883,6 +2883,56 @@ describe("CIP-0103 backend", () => {
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
+  it("prepares, checks and keeps the package preference as it was when checked, whatever the caller changes meanwhile", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const preference = ["pkg-safe"];
+    const check = vi.fn(async (input: CantonPrivyCommandCheckInput<string>) => {
+      if (input.operation === "prepare") preference[0] = "pkg-unsafe";
+      return JSON.stringify(input.packageIdSelectionPreference) ===
+        '["pkg-safe"]'
+        ? { allow: true as const }
+        : { allow: false as const };
+    });
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: { check },
+      },
+    });
+    const prepared = (await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd",
+        commands: [mintOfferCommand()],
+        packageIdSelectionPreference: preference,
+      }),
+      SESSION,
+    )) as { body: { result: Parameters<typeof signedSubmission>[1] } };
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ packageIdSelectionPreference: ["pkg-safe"] }),
+    );
+    await expect(
+      backend.handle(
+        envelope(
+          "execute",
+          alice,
+          await signedSubmission(key, prepared.body.result),
+        ),
+        SESSION,
+      ),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(check.mock.calls[1]?.[0].packageIdSelectionPreference).toEqual([
+      "pkg-safe",
+    ]);
+  });
+
   it("answers a retry of an executed operation as outcome unknown, not submitted: false, when the policy now denies it", async () => {
     const { key, account: alice } = await account();
     const ledger = createLedger();
