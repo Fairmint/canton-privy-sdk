@@ -3002,6 +3002,42 @@ describe("CIP-0103 backend", () => {
     },
   );
 
+  it("with the default replay store, answers a policy that throws at execute as outcome unknown, its cause kept for onError", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const failure = new Error("flag store unreachable");
+    const onError = vi.fn();
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      onError,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: {
+          check: async (input) => {
+            if (input.operation === "execute") throw failure;
+            return { allow: true as const };
+          },
+        },
+      },
+    });
+    const op = await prepareOp(backend, alice);
+    const answer = (await backend.handle(
+      envelope("execute", alice, await signedSubmission(key, op)),
+      SESSION,
+    )) as { body: { error: { code: number; message: string } } };
+    expect(answer.body.error.code).toBe(-32002);
+    expect(answer.body.error.message).not.toMatch(/prepare it again/u);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ code: -32002, cause: failure }),
+    );
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
   it("answers a retry of an executed operation as outcome unknown, not submitted: false, when the policy now denies it", async () => {
     const { key, account: alice } = await account();
     const ledger = createLedger();
