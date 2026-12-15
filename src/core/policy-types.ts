@@ -255,7 +255,7 @@ export type CantonPrivyCommandDecision =
  * `category: "not-allowed"`, 4100 at an organization operation's execute; a throw is -32603), with `submitted: false`.
  * At execute, unless the server's replay store declares `shared: true`, an account's refusal is -32002 (outcome unknown)
  * with the same `category`, `backendCode` and `reason`: another instance may have executed it. At execute a
- * `replaceDisclosedContracts` is checked but not used: the transaction was prepared already.
+ * `replaceDisclosedContracts` is ignored, not checked: the transaction was prepared already.
  */
 export interface CantonPrivyCommandPolicy<TCaller = unknown> {
   check(

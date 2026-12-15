@@ -26,7 +26,7 @@
   refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
   or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
   it does at `prepare`. At
-  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already, and
+  `execute` a `replaceDisclosedContracts` is ignored, not checked: the transaction was prepared already, and
   `tokenStandardPolicy`'s `disclosedContracts` hook is not called there (only the commands are decided again).
   This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
   policy's own reads plus the submission. It does not reach a transaction already on the ledger.
