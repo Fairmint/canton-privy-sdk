@@ -1,7 +1,7 @@
 /**
  * An organization's token actions: one declared list of the token-wallet actions an organization (key-quorum)
  * wallet may take, with an optional rule per action. The same list feeds the wallet's policy (the SDK-side content
- * check before a Privy intent) and the backend's command policy (checked at `prepare` and again at an organization's
+ * check before a Privy intent) and the backend's command policy (checked at `prepare` and again at every
  * `execute`), so the two can never disagree. Server only; re-exported by `../server.ts`.
  */
 import { parseNumeric } from "@fairmint/canton-protocol/daml";
@@ -85,8 +85,8 @@ export interface CantonPrivyOrganizationTokenActions<
   /**
    * The server's `policy.commands`: for an organization operation (`account.organization: true` in the policy's
    * input), {@link tokenStandardPolicy} narrowed to the declared actions, with each action's rule. The server asks it
-   * at `prepare` and again at an organization's `execute`, so removing an action from the list (or a rule that now
-   * denies) fails proposals still pending. Every other account's command (a personal wallet's, on a server that serves
+   * at `prepare` and again at every `execute`, so removing an action from the list (or a rule that now denies) fails
+   * proposals still pending. Every other account's command (a personal wallet's, on a server that serves
    * both) goes to `personal`, and is denied without it:
    *
    * ```ts

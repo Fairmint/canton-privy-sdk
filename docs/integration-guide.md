@@ -115,9 +115,11 @@ What each option does:
 - `policy.writes` decides who may write at all. It is deny by default: anything but `true` refuses.
 - `policy.account` proves the caller owns the key they claim: it must be a `canton` wallet linked to their verified
   Privy identity. Add your own check that the party is theirs.
-- `policy.commands` decides what may be prepared. `tokenStandardPolicy()` allows the token-standard and CNTN registry
-  actions with their argument checks. Add your own Daml choices with `allowChoices`
-  ([token-standard.md](token-standard.md)).
+- `policy.commands` decides what may be prepared, and is asked again when the signed submission is executed
+  (`operation: "execute"`), so a pause you switch on refuses operations already signed. At `execute`, re-check what
+  can change (a pause flag, an eligibility) and skip what was judged against the moment of prepare (a fresh price
+  quote). `tokenStandardPolicy()` allows the token-standard and CNTN registry actions with their argument checks. Add
+  your own Daml choices with `allowChoices` ([token-standard.md](token-standard.md)).
   - Omitted, the default allows the actions in `DEFAULT_TOKEN_ACTIONS` (the CNTN actions and `lock.release`). Any
     other command needs an explicit rule.
   - Name a rule's template by package name, `#package-name:Module:Entity`, never by package id: a package id changes

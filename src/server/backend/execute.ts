@@ -31,6 +31,7 @@ import {
 } from "./errors.js";
 import { CLOCK_SKEW_MS } from "./options.js";
 import {
+  alreadyClaimed,
   assertActor,
   organizationTarget,
   signersChanged,
@@ -183,16 +184,17 @@ export async function transactionMismatch<TAuth>(
 }
 
 /**
- * What an organization operation's execute asks the command policy again: every command (1 to 8, in order), the
- * disclosed contracts and the caller's synchronizer and package preference, as its prepare kept them in the binding
- * token's state. A state without readable commands is refused (4100, `submitted: false`): nothing is executed
- * unchecked.
+ * What execute asks the command policy again: every command (1 to 8, in order), the disclosed contracts and the
+ * caller's synchronizer and package preference, as prepare kept them in the binding token's state. A state without
+ * readable commands (a token an older SDK instance issued, which kept none for a personal operation) is refused with
+ * `submitted: false` (an organization's 4100, a personal one's -32000 not-allowed): nothing is executed unchecked.
  */
-export function organizationCommandInput<TAuth>(
+export function commandInputFromState<TAuth>(
   ctx: BackendContext<TAuth>,
   auth: TAuth,
   account: Cip103Account,
   state: Cip103SubmissionState,
+  operation: "execute" | "organization.execute",
 ): CommandCheck<TAuth> {
   const { fail } = ctx;
   const commands = parseCip103Commands(state["commands"]);
@@ -208,17 +210,27 @@ export function organizationCommandInput<TAuth>(
     (preference !== undefined &&
       (!Array.isArray(preference) || !preference.every(isBoundedIdentifier)))
   ) {
-    throw fail(
-      CODES.unauthorized,
-      "The organization operation carries no commands to check again.",
-      { submitted: false },
-    );
+    throw operation === "organization.execute"
+      ? fail(
+          CODES.unauthorized,
+          "The organization operation carries no commands to check again.",
+          { submitted: false },
+        )
+      : fail(
+          CODES.invalidInput,
+          "The prepared operation carries no commands to check again; prepare it again.",
+          {
+            commandId: state.commandId as string,
+            category: "not-allowed",
+            submitted: false,
+          },
+        );
   }
   return {
-    operation: "organization.execute",
+    operation,
     caller: auth,
     account,
-    organization: true,
+    organization: operation === "organization.execute",
     commands,
     disclosedContracts,
     ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
@@ -284,11 +296,45 @@ export async function execute<TAuth>(
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           if (state.organization !== true) {
-            if (!requireOrganization) return;
-            actorRefusal = badParams(
-              "The prepared operation is not an organization's.",
-            );
-            throw actorRefusal;
+            if (requireOrganization) {
+              actorRefusal = badParams(
+                "The prepared operation is not an organization's.",
+              );
+              throw actorRefusal;
+            }
+            // The command policy in force now decides too, not only the one at prepare: a pause switched on (or a rule
+            // that now denies) after the user signed refuses it here, before the claim, so the token stays unspent.
+            // Nothing between this check and the ledger looks again: a change that lands after it does not stop the
+            // submission.
+            // A retry of an operation already claimed (it may be on the ledger) is left to the claim, which answers
+            // -32002 rather than a policy refusal. Only a store with `isClaimed` can tell; without one, a retry during
+            // a pause is refused here like this request's other checks before the claim.
+            if (await alreadyClaimed(ctx, issuer.claimKeyOf(operation))) return;
+            try {
+              await assertCommandAllowed(
+                ctx,
+                commandInputFromState(ctx, auth, account, state, "execute"),
+                (backend, reason) =>
+                  fail(
+                    CODES.invalidInput,
+                    "The command is no longer allowed.",
+                    {
+                      commandId: state.commandId as string,
+                      category: "not-allowed",
+                      submitted: false,
+                      ...backend,
+                      ...(reason !== undefined ? { reason } : {}),
+                    },
+                  ),
+              );
+            } catch (error) {
+              actorRefusal =
+                error instanceof CantonProviderError
+                  ? error
+                  : unauthorized(undefined, error);
+              throw actorRefusal;
+            }
+            return;
           }
           if (!organization) {
             actorRefusal = unauthorized(
@@ -343,7 +389,13 @@ export async function execute<TAuth>(
             // rule that now denies) fails proposals still pending, before the claim.
             await assertCommandAllowed(
               ctx,
-              organizationCommandInput(ctx, auth, account, state),
+              commandInputFromState(
+                ctx,
+                auth,
+                account,
+                state,
+                "organization.execute",
+              ),
               (backend) =>
                 fail(
                   CODES.unauthorized,

@@ -240,7 +240,8 @@ Submits a signed prepared operation. Params, exactly:
 | `organization`    | `true` | Optional. Required for an organization operation's token.          |
 
 A missing, empty or extra field is `-32602`. The backend verifies the token
-([Binding token](#binding-token), verification order), then claims the operation once
+([Binding token](#binding-token), verification order), asks its command policy again about the commands the token
+kept (a denial is `-32000`, `category: "not-allowed"`, `submitted: false`), then claims the operation once
 ([Replay rejection](#replay-rejection)), then asks the participant to execute with the prepared transaction from the
 token's state, the signature, the key's fingerprint, `submissionId` = `operationId` and the deduplication period from
 [Times](#times-expiry-clock-skew-and-deduplication). The participant's answer is awaited. Result:
@@ -398,7 +399,8 @@ mac          = base64url( HMAC-SHA256( secret, ASCII( "cpb1" "." body ) ) )
   to a verifier, which MACs the received text.
 - `operation` is the prepared operation without `bindingToken`: exactly the other fields of the table above.
 - `state` is the backend's own data to finish the operation (the TypeScript server keeps
-  `{ preparedTransaction, hashingSchemeVersion, commandId }` for a transaction and
+  `{ preparedTransaction, hashingSchemeVersion, commandId, commands, disclosedContracts, requestedSynchronizerId?,
+packageIdSelectionPreference? }` for a transaction, which execute asks the command policy about again, and
   `{ topologyTransactions, partyHint }` for a party, plus organization fields). It is signed but **not encrypted**:
   the browser can read it, so it never holds a secret.
 
@@ -423,8 +425,11 @@ carries `submitted: false`):
    account.".
 8. Defense in depth: the token's transaction (or topology) still hashes to `payloadHex` and still matches the
    operation (party, command, synchronizer, times). Else `-32603`, `category: "integrity"`.
-9. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
-   `-32002`.
+9. At `execute`, the command policy in force now, on the commands the token kept (`operation: "execute"`, or
+   `"organization.execute"`). A denial is `-32000` "The command is no longer allowed." with `category: "not-allowed"`
+   (an organization's `4100`); a token that kept no commands is refused the same way; a throw is `-32603`.
+10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
+    `-32002`.
 
 Every tamper case in [`vectors/binding-token.json`](vectors/binding-token.json) is answered before the claim, so the
 genuine submission still executes afterwards.

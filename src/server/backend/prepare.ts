@@ -184,7 +184,7 @@ export async function prepare<TAuth>(
     ...synchronizerAndPreference,
   });
   // What the ledger is handed: the policy's replacement when it gave one. The binding token keeps the caller's list,
-  // which an organization's execute asks the policy about again.
+  // which execute asks the policy about again.
   const forwardedContracts = replaced ?? disclosedContracts;
 
   const synchronizerId = await resolveSynchronizer(
@@ -413,24 +413,21 @@ export async function prepare<TAuth>(
         preparedTransaction: prepared.preparedTransaction,
         hashingSchemeVersion,
         commandId,
-        // An organization operation keeps what its execute checks again: the command policy in force then decides.
+        // What execute asks the command policy about again, for every operation: the policy in force then decides
+        // too (a pause switched on after the user signed refuses it). Every command, in order (1 to 8), and the
+        // caller's disclosed contracts, synchronizer and package preference, as the policy saw them here.
+        commands: commands as unknown as CantonPrivyJsonValue,
+        disclosedContracts:
+          disclosedContracts as unknown as CantonPrivyJsonValue,
+        ...(requested !== undefined
+          ? { requestedSynchronizerId: requested as string }
+          : {}),
+        ...(preference !== undefined
+          ? { packageIdSelectionPreference: [...(preference as string[])] }
+          : {}),
+        // An organization operation also keeps the signers it is prepared under: its execute is refused once they change.
         ...(organizationParam !== undefined && signers !== undefined
-          ? {
-              organization: true,
-              signers,
-              // Every command, in order (1 to 8): execute asks the command policy about all of them again.
-              commands: commands as unknown as CantonPrivyJsonValue,
-              disclosedContracts:
-                disclosedContracts as unknown as CantonPrivyJsonValue,
-              ...(requested !== undefined
-                ? { requestedSynchronizerId: requested as string }
-                : {}),
-              ...(preference !== undefined
-                ? {
-                    packageIdSelectionPreference: [...(preference as string[])],
-                  }
-                : {}),
-            }
+          ? { organization: true, signers }
           : {}),
       },
       ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
@@ -520,16 +517,17 @@ type CommandDenialCode = "DISCLOSED_CONTRACT_REFUSED" | "POLICY_DENIED";
 /**
  * The command policy (`policy.commands`, else the default): only `{ allow: true }` allows. A denial is -32000
  * (`category: "not-allowed"`, with the policy's `code` as `backendCode` and its `reason`), a throw -32603, each with
- * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100), and gets the
- * `backendCode` the denial carries, if any. Returns the disclosed contracts the policy put in place of the caller's,
+ * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100, a personal
+ * execute "no longer allowed"), and gets the `backendCode` and `reason` the denial carries, if any. Returns the disclosed contracts the policy put in place of the caller's,
  * checked, when it replaced them.
  */
 export async function assertCommandAllowed<TAuth>(
   ctx: BackendContext<TAuth>,
   check: CommandCheck<TAuth>,
-  refusal?: (backend: {
-    readonly backendCode?: CommandDenialCode;
-  }) => CantonProviderError,
+  refusal?: (
+    backend: { readonly backendCode?: CommandDenialCode },
+    reason: string | undefined,
+  ) => CantonProviderError,
 ): Promise<readonly Cip103DisclosedContract[] | undefined> {
   const { commandPolicy, ledger, fail } = ctx;
   const input: CantonPrivyCommandCheckInput<TAuth> = Object.freeze({
@@ -580,7 +578,7 @@ export async function assertCommandAllowed<TAuth>(
       code: backend.backendCode ?? "DENIED",
       reason,
     });
-    if (refusal) throw refusal(backend);
+    if (refusal) throw refusal(backend, reason);
     throw fail(
       CODES.invalidInput,
       "Command not allowed.",

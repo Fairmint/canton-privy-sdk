@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 0.5.0
+
+### Changed: every execute asks the command policy again
+
+- **`policy.commands` is asked again at every `execute`, not only an organization operation's.** The binding token now
+  keeps the commands, disclosed contracts, synchronizer and package preference of every operation, and `execute` asks
+  the policy in force then with `operation: "execute"` (no longer reserved), before the replay claim. A denial is
+  `-32000` "The command is no longer allowed." (`category: "not-allowed"`, `submitted: false`, with the policy's
+  `backendCode` and `reason`), and leaves the operation unspent, so another instance, or this one once the policy
+  allows it again, can still execute it. A throw is `-32603`. A `replaceDisclosedContracts` returned at `execute` is
+  ignored: the transaction is already prepared and signed. This lets an app's pause switch refuse an operation the
+  user prepared and signed before the pause.
+- **Limits.** The check runs once, before the claim: a policy change that lands while the submission is being handed to
+  the ledger does not stop it, and a policy's own caches (a feature-flag snapshot) still delay a pause. Nothing here
+  touches what is already on the ledger (an open order stays open). A retry of an operation already claimed goes to
+  the claim (`-32002`) without asking the policy, when the replay store has `isClaimed`. The policy's reads now run
+  at execute too, so a read that fails there (the default policy's preapproval coverage read included) refuses a
+  signed submission. A personal binding token now also carries the disclosed contracts, which count against the
+  token's 1 MiB limit (`MAX_BINDING_TOKEN_LENGTH`), as an organization operation's already did.
+- **Upgrading.** A policy that judges the moment of prepare (a fresh price quote, a slippage bound) should skip that at
+  `operation === "execute"`, or it may refuse submissions whose market moved after signing. A binding token issued by
+  an earlier release carries no commands for a personal operation and is refused at `execute` with `-32000`
+  `not-allowed`: during a rolling upgrade, operations prepared on an older instance within their lifetime (`ttlMs`,
+  5 minutes by default) are prepared again.
+
 ### CI: the test member's Canton wallet
 
 - Manual workflow **Pregenerate test Canton wallet** (`.github/workflows/pregenerate-test-canton-wallet.yml`,
