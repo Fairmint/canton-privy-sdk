@@ -89,7 +89,7 @@ alone: anyone can sign in to it from the hosted page, and its users' `canton` wa
 - The status button (top right) opens the activity: recent results, the signer, the simulated
   ledger's contents, and Reset.
 
-The page is built with [Mantine](https://mantine.dev) components and their defaults, with no custom CSS: the
+The page is built with [Mantine](https://mantine.dev) components with Fairmint's colors ([`src/theme.ts`](src/theme.ts)) and no custom CSS: the
 presentation is in [`src/components/`](src/components), the logic in the `src/*.ts` files and `integrations/`.
 
 ## Two SDK paths
