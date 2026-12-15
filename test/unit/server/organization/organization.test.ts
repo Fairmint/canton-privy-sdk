@@ -2719,14 +2719,16 @@ describe("organization accounts that resolveAccount marks (an organization backe
 
     const down = { status: 503 };
     env.ledger.read.mockRejectedValue(down);
-    expect(
-      await call("execute", { ...submission, organization: true }),
-    ).toMatchObject({
+    const answer = await call("execute", { ...submission, organization: true });
+    expect(answer).toMatchObject({
       error: {
         code: 4100,
         message: "The command is no longer allowed for this organization.",
       },
     });
+    // The read failure is the server's own: it never reaches the response.
+    expect(JSON.stringify(answer)).not.toContain("503");
+    expect(JSON.stringify(answer)).not.toContain("cause");
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
     expect(events.filter((event) => event.code === 4100)).toHaveLength(1);
     expect(events.find((event) => event.code === 4100)?.cause).toBe(down);
