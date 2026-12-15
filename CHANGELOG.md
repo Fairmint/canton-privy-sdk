@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed: execute ignores a replacement list, and keeps a coverage read's cause
+
+- At `execute`, a `replaceDisclosedContracts` an allowing command policy returns is ignored and no longer checked, so an
+  invalid one no longer refuses a signed submission with `-32603`. `prepare` still checks it.
+- An organization's `execute` refused because the default policy's preapproval coverage read failed now passes that
+  failure to `onError` as the refusal's cause, as `prepare` and a personal `execute` already did.
+
 ### Changed: the command policy decides again at `execute`
 
 - **`execute` asks the command policy again for every operation**, not only an organization's, with
@@ -19,7 +26,7 @@
   refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
   or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
   it does at `prepare`. At
-  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already, and
+  `execute` a `replaceDisclosedContracts` is ignored, not checked: the transaction was prepared already, and
   `tokenStandardPolicy`'s `disclosedContracts` hook is not called there (only the commands are decided again).
   This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
   policy's own reads plus the submission. It does not reach a transaction already on the ledger.

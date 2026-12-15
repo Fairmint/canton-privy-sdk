@@ -21,6 +21,7 @@ import {
   type CantonPrivyPartyAllocateInput,
   type CantonPrivyPolicy,
   type CantonPrivyReplayStore,
+  type CantonPrivyServerOptions,
   type PrivyIntentRecord,
   type PrivyKeyQuorumOwner,
   type PrivyResourceChange,
@@ -680,6 +681,8 @@ export async function setup(
     readonly maxPartyTtlMs?: number;
     /** The server's `policy.account`; defaults to admitting the claimed account, unmarked. */
     readonly resolveAccount?: CantonPrivyPolicy<Auth>["account"];
+    /** The server's `onError` observer. */
+    readonly onError?: CantonPrivyServerOptions<Auth>["onError"];
     /** The server's `policy.party.allocate` hook (the app's critical section around the allocation). */
     readonly onboardingAllocate?: (
       input: CantonPrivyPartyAllocateInput<Auth>,
@@ -745,6 +748,7 @@ export async function setup(
         organization: { actor: authorizeActor },
       },
       synchronizerId: SYNCHRONIZER,
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
       organization: {
         keyQuorum,
         ...(options.maxPartyTtlMs !== undefined
