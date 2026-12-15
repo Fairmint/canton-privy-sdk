@@ -115,13 +115,8 @@ What each option does:
 - `policy.writes` decides who may write at all. It is deny by default: anything but `true` refuses.
 - `policy.account` proves the caller owns the key they claim: it must be a `canton` wallet linked to their verified
   Privy identity. Add your own check that the party is theirs.
-- `policy.commands` decides what may be prepared, and is asked again when the signed submission is executed
-  (`operation: "execute"`), so a pause you switch on refuses operations already signed. At `execute`, re-check what
-  can change (a pause flag, an eligibility) and skip what was judged against the moment of prepare (a fresh price
-  quote). An `allowChoices` rule does not see the operation, so branch in your own `check`:
-  `check: (input) => (input.operation === "prepare" ? strict : relaxed).check(input)`, where `strict` and `relaxed`
-  are `allowChoices` policies with and without the prepare-moment rule. `tokenStandardPolicy()` allows the
-  token-standard and CNTN registry actions with their argument checks. Add your own Daml choices with `allowChoices`
+- `policy.commands` decides what may be prepared. `tokenStandardPolicy()` allows the token-standard and CNTN registry
+  actions with their argument checks. Add your own Daml choices with `allowChoices`
   ([token-standard.md](token-standard.md)).
   - Omitted, the default allows the actions in `DEFAULT_TOKEN_ACTIONS` (the CNTN actions and `lock.release`). Any
     other command needs an explicit rule.
@@ -463,8 +458,9 @@ Every wallet kind runs the same two calls against the backend.
 
 1. The server checks the binding token's MAC, its audience, party, key and expiry.
 2. It verifies the signature over the hash the token carries.
-3. It checks the transaction again (its external calls under the `externalCalls` option in force now included), then
-   claims the operation once. A second execute of the same operation is refused as a replay.
+3. It checks the transaction again (its external calls under the `externalCalls` option in force now included) and
+   asks the command policy again with the commands prepare kept, so a rule that changed since prepare decides. Then
+   it claims the operation once. A second execute of the same operation is refused as a replay.
 4. It asks the participant to execute those exact bytes, deduplicated for the backend's `ttlMs` or the operation's
    lifetime, whichever is longer, plus 5 minutes (see the
    [wire spec's Times table](wire-spec.md#times-expiry-clock-skew-and-deduplication)).

@@ -208,11 +208,9 @@ export interface CantonPrivyPartyAllocatedEvent<TCaller> {
 /** What a command policy judges: one submission's commands, for one account. */
 export interface CantonPrivyCommandCheckInput<TCaller = unknown> {
   /**
-   * `prepare` for every prepared transaction; then `execute` when its signed submission is executed, or
-   * `organization.execute` for an organization operation's. The policy in force at execute decides too, so a pause
-   * switched on after the user signed refuses the submission. At execute the transaction is already prepared and
-   * signed: re-check what can change (a pause, an eligibility), not what was judged against the moment of prepare
-   * (a fresh price quote), and a `replaceDisclosedContracts` it returns is ignored.
+   * `prepare` for every prepared transaction; `execute` when its execute asks again, and `organization.execute` for an
+   * organization operation's execute (the policy in force then decides too). At execute the commands, disclosed
+   * contracts, synchronizer and package preference are the ones prepare was asked about, kept in the binding token.
    */
   readonly operation: "prepare" | "execute" | "organization.execute";
   /** The account the commands act as; `organization: true` for an organization operation. */
@@ -251,8 +249,13 @@ export type CantonPrivyCommandDecision =
     };
 
 /**
- * The server's write policy for commands: asked once per submission with every command. Deny wins: a throw or anything
- * but `{ allow: true }` denies (-32000 `category: "not-allowed"`; a throw is -32603), with `submitted: false`.
+ * The server's write policy for commands: asked with every command of a submission at `prepare`, and again at `execute`
+ * (an organization operation's before the replay claim; any other's refusal claims, and so closes, the operation first,
+ * or answers -32002 when it was already claimed). Deny wins: a throw or anything but `{ allow: true }` denies (-32000
+ * `category: "not-allowed"`, 4100 at an organization operation's execute; a throw is -32603), with `submitted: false`.
+ * At execute, unless the server's replay store declares `shared: true`, an account's refusal is -32002 (outcome unknown)
+ * with the same `category`, `backendCode` and `reason`: another instance may have executed it. At execute a
+ * `replaceDisclosedContracts` is checked but not used: the transaction was prepared already.
  */
 export interface CantonPrivyCommandPolicy<TCaller = unknown> {
   check(
@@ -271,11 +274,12 @@ export interface CantonPrivyCommandPolicy<TCaller = unknown> {
  * 3. The party and organization hooks: `organization.actor` first when the operation is an organization's (`propose`
  *    at `prepare` and `prepareParty`, `execute` at `execute` and `allocateParty`), then `party.allow` (`prepareParty`)
  *    or `party.allocate` (`allocateParty`).
- * 4. `commands.check`: at `prepare`, and again at every `execute` (`operation: "execute"`, or
- *    `"organization.execute"` for an organization's), before the replay claim.
+ * 4. `commands.check`: at `prepare`, and again at `execute` (an organization operation's before the replay claim).
  *
  * The first step that refuses ends the request: no later step is asked, nothing is claimed and nothing reaches the
- * ledger (`submitted: false`). Deny wins and deny is the default: only exactly `true` (`{ allow: true }` for
+ * ledger (`submitted: false`). The one exception is `commands.check` refusing at `execute` an operation that is not an
+ * organization's: the operation is claimed first, so a retry of one already accepted answers -32002 instead (and, unless
+ * the replay store declares `shared: true`, any such refusal). Deny wins and deny is the default: only exactly `true` (`{ allow: true }` for
  * `commands`, a returned account for `account`) allows. Anything else refuses, and so does a throw or a rejection (a
  * throw is never read as an allow; `writes`, `commands` and the party hooks answer it -32603, `account` and
  * `organization.actor` 4100).
@@ -314,7 +318,8 @@ export interface CantonPrivyPolicy<TCaller> {
   ): Promise<CantonPrivyAccount | null>;
   /**
    * The command policy. Defaults to `tokenStandardPolicy()`: the token-wallet actions with their argument checks and
-   * the preapproval coverage read. Asked at `prepare` and again at every `execute`.
+   * the preapproval coverage read. Asked at `prepare` and again at `execute`, so a rule that now denies refuses an
+   * operation signed before it changed.
    */
   readonly commands?: CantonPrivyCommandPolicy<TCaller>;
   /** Party onboarding (with the server's `parties` port). */

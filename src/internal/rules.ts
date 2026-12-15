@@ -1044,6 +1044,10 @@ export function tokenStandardPolicy<TCaller = unknown>(
         expectDisclosures(expected, matched);
       }
       if (disclosedContractsHook !== undefined) {
+        // The hook decides at prepare only: at execute the prepared transaction already holds (and its hash binds) the
+        // contracts it chose, and a replacement would not be used, so a fetch it makes would only risk refusing a
+        // signed operation.
+        if (input.operation !== "prepare") return ALLOW;
         const decided = await replacedDisclosedContracts(
           disclosedContractsHook,
           input.disclosedContracts,

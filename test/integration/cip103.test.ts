@@ -29,6 +29,7 @@ import {
   cantonPrivyRpcHttpStatus,
   createInMemoryCantonPrivyReplayStore,
   type CantonLedgerPort,
+  type CantonPrivyCommandCheckInput,
   type CantonPrivyOperation,
   type CantonLedgerRead,
   type CantonPartyPort,
@@ -66,6 +67,7 @@ import {
   NETWORK_ID,
 } from "../support/index.js";
 import { MAX_PREPARED_TTL_MS } from "../../src/internal/lifetime.js";
+import { MAX_BINDING_TOKEN_LENGTH } from "../../src/internal/schemas.js";
 import { base64ToBytes, bytesToBase64 } from "../../src/core/encoding.js";
 
 const packageJson = JSON.parse(
@@ -342,6 +344,12 @@ async function setup(
       : {}),
   });
   return { key, backend, ledger, privy, provider };
+}
+
+/** Stands in for a replay store shared by every instance and durable, as a production backend declares one. */
+function sharedReplayStore(): CantonPrivyReplayStore {
+  const store = createInMemoryCantonPrivyReplayStore();
+  return { claim: (input) => store.claim(input), shared: true };
 }
 
 /** The token-wallet rules, except that one exact package preference is allowed too. */
@@ -2752,6 +2760,441 @@ describe("CIP-0103 backend", () => {
     await expect(
       backend.handle(envelope("execute", alice, submission), SESSION),
     ).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("asks the command policy again at execute with the commands prepare kept; a rule that now denies refuses before the ledger and closes the operation", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    let open = true;
+    const check = vi.fn(async (input: CantonPrivyCommandCheckInput<string>) =>
+      open
+        ? { allow: true as const }
+        : {
+            allow: false as const,
+            code: "POLICY_DENIED" as const,
+            reason: `closed at ${input.operation}`,
+          },
+    );
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: sharedReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: { check },
+      },
+    });
+    const commands = [mintOfferCommand()];
+    const prepared = (await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd",
+        commands,
+        synchronizerId: SYNCHRONIZER,
+        packageIdSelectionPreference: ["pkg-1"],
+      }),
+      SESSION,
+    )) as { body: { result: Parameters<typeof signedSubmission>[1] } };
+    const op = prepared.body.result;
+    const submission = await signedSubmission(key, op);
+
+    // Signed while allowed, refused once the rule denies: nothing reaches the ledger.
+    open = false;
+    await expect(
+      backend.handle(envelope("execute", alice, submission), SESSION),
+    ).resolves.toMatchObject({
+      body: {
+        error: {
+          code: -32000,
+          data: {
+            submitted: false,
+            category: "not-allowed",
+            backendCode: "POLICY_DENIED",
+            reason: "closed at execute",
+          },
+        },
+      },
+    });
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect(check.mock.calls.map(([input]) => input.operation)).toEqual([
+      "prepare",
+      "execute",
+    ]);
+    expect(check.mock.calls[1]?.[0]).toMatchObject({
+      commands,
+      disclosedContracts: [],
+      synchronizerId: SYNCHRONIZER,
+      packageIdSelectionPreference: ["pkg-1"],
+      account: { partyId: alice.partyId, organization: false },
+    });
+
+    // The refusal closed it: allowed again, the same submission is not executed; the dApp prepares again.
+    open = true;
+    await expect(
+      backend.handle(envelope("execute", alice, submission), SESSION),
+    ).resolves.toMatchObject({ body: { error: { code: -32002 } } });
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("keeps the policy's code and reason when the provider is refused at execute", async () => {
+    const key = await createKey();
+    const ledger = createLedger();
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: sharedReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: {
+          check: async (input) =>
+            input.operation === "execute"
+              ? {
+                  allow: false as const,
+                  code: "POLICY_DENIED" as const,
+                  reason: "Trading is paused.",
+                }
+              : { allow: true as const },
+        },
+      },
+    });
+    const provider = await createCantonPrivyProvider({
+      audience: AUDIENCE,
+      wallet: userWallet(privyWallet(key)),
+      partyId: key.partyId,
+      networkId: "canton:devnet",
+      transport: createCantonPrivyFetchTransport({
+        url: "/api/canton",
+        fetch: backendFetch(backend),
+      }),
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-paused" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      reason: "Trading is paused.",
+      data: {
+        commandId: "cmd-paused",
+        submitted: false,
+        category: "not-allowed",
+        backendCode: "POLICY_DENIED",
+      },
+    });
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("prepares, checks and keeps the package preference as it was when checked, whatever the caller changes meanwhile", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const preference = ["pkg-safe"];
+    const check = vi.fn(async (input: CantonPrivyCommandCheckInput<string>) => {
+      if (input.operation === "prepare") preference[0] = "pkg-unsafe";
+      return JSON.stringify(input.packageIdSelectionPreference) ===
+        '["pkg-safe"]'
+        ? { allow: true as const }
+        : { allow: false as const };
+    });
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: { check },
+      },
+    });
+    const prepared = (await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd",
+        commands: [mintOfferCommand()],
+        packageIdSelectionPreference: preference,
+      }),
+      SESSION,
+    )) as { body: { result: Parameters<typeof signedSubmission>[1] } };
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ packageIdSelectionPreference: ["pkg-safe"] }),
+    );
+    await expect(
+      backend.handle(
+        envelope(
+          "execute",
+          alice,
+          await signedSubmission(key, prepared.body.result),
+        ),
+        SESSION,
+      ),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(check.mock.calls[1]?.[0].packageIdSelectionPreference).toEqual([
+      "pkg-safe",
+    ]);
+  });
+
+  it.each([
+    ["the default replay store", undefined],
+    [
+      "an in-memory replay store passed in",
+      createInMemoryCantonPrivyReplayStore,
+    ],
+    [
+      "a store that does not say it is shared",
+      (): CantonPrivyReplayStore => {
+        const inner = createInMemoryCantonPrivyReplayStore();
+        return { claim: (input) => inner.claim(input) };
+      },
+    ],
+  ] as const)(
+    "answers a refusal at execute as outcome unknown, with the policy's reason, with %s",
+    async (_name, store) => {
+      const key = await createKey();
+      const ledger = createLedger();
+      // A process-local store holds this instance's claims only, so another instance (or process) may have executed it.
+      const backend = await backendFor<string>({
+        networkId: NETWORK_ID,
+        audience: AUDIENCE,
+        secret: SECRET,
+        ...(store ? { replayStore: store() } : {}),
+        ledger,
+        synchronizerId: SYNCHRONIZER,
+        policy: {
+          writes: () => true,
+          account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+          commands: {
+            check: async (input) =>
+              input.operation === "execute"
+                ? {
+                    allow: false as const,
+                    code: "POLICY_DENIED" as const,
+                    reason: "Trading is paused.",
+                  }
+                : { allow: true as const },
+          },
+        },
+      });
+      const provider = await createCantonPrivyProvider({
+        audience: AUDIENCE,
+        wallet: userWallet(privyWallet(key)),
+        partyId: key.partyId,
+        networkId: "canton:devnet",
+        transport: createCantonPrivyFetchTransport({
+          url: "/api/canton",
+          fetch: backendFetch(backend),
+        }),
+      });
+      const failure = await provider
+        .request(prepareExecute({ commandId: "cmd-paused" }))
+        .catch((error: unknown) => error as CantonProviderError);
+      expect(failure).toMatchObject({
+        code: -32002,
+        reason: "Trading is paused.",
+        data: {
+          commandId: "cmd-paused",
+          category: "not-allowed",
+          backendCode: "POLICY_DENIED",
+        },
+      });
+      expect(
+        (failure as CantonProviderError).data?.["submitted"],
+      ).toBeUndefined();
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    },
+  );
+
+  it("with the default replay store, answers a policy that throws at execute as outcome unknown, its cause kept for onError", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const failure = new Error("flag store unreachable");
+    const onError = vi.fn();
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      onError,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: {
+          check: async (input) => {
+            if (input.operation === "execute") throw failure;
+            return { allow: true as const };
+          },
+        },
+      },
+    });
+    const op = await prepareOp(backend, alice);
+    const answer = (await backend.handle(
+      envelope("execute", alice, await signedSubmission(key, op)),
+      SESSION,
+    )) as { body: { error: { code: number; message: string } } };
+    expect(answer.body.error.code).toBe(-32002);
+    expect(answer.body.error.message).not.toMatch(/prepare it again/u);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ code: -32002, cause: failure }),
+    );
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("answers a retry of an executed operation as outcome unknown, not submitted: false, when the policy now denies it", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    let open = true;
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: sharedReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: {
+          check: async () =>
+            open
+              ? { allow: true as const }
+              : { allow: false as const, code: "POLICY_DENIED" as const },
+        },
+      },
+    });
+    const op = await prepareOp(backend, alice);
+    const submission = await signedSubmission(key, op);
+    await expect(
+      backend.handle(envelope("execute", alice, submission), SESSION),
+    ).resolves.toMatchObject({ status: 200 });
+
+    // Its answer lost, the dApp retries once the rule denies: it must not read the refusal as "never submitted".
+    open = false;
+    const retry = (await backend.handle(
+      envelope("execute", alice, submission),
+      SESSION,
+    )) as { body: { error: { code: number; data?: Record<string, unknown> } } };
+    expect(retry.body.error.code).toBe(-32002);
+    expect(retry.body.error.data?.["submitted"]).not.toBe(false);
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses at execute a token that carries no commands to check again (issued before execute asked), before the ledger", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const { backend } = await createBackend({
+      ledger,
+      replayStore: sharedReplayStore(),
+    });
+    const op = await prepareOp(backend, alice);
+    const body = JSON.parse(
+      Buffer.from(op.bindingToken.split(".")[1]!, "base64url").toString("utf8"),
+    ) as {
+      operation: { context: Record<string, string> };
+      state: Record<string, unknown>;
+    };
+    const {
+      commands: _commands,
+      disclosedContracts: _disclosed,
+      ...legacyState
+    } = body.state;
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+    });
+    const legacy = await issuer.issue({
+      requestId: op.requestId,
+      purpose: "interactive-submission",
+      partyId: alice.partyId,
+      publicKeyDer: alice.publicKeyDer,
+      synchronizerId: SYNCHRONIZER,
+      payloadHex: op.payloadHex,
+      context: body.operation.context,
+      state: legacyState as never,
+    });
+    await expect(
+      backend.handle(
+        envelope("execute", alice, await signedSubmission(key, legacy)),
+        SESSION,
+      ),
+    ).resolves.toMatchObject({
+      status: 401,
+      body: { error: { code: 4100, data: { submitted: false } } },
+    });
+    // With a process-local store it may have run elsewhere: outcome unknown, never "prepare it again".
+    const { backend: local } = await createBackend({ ledger });
+    const answer = (await local.handle(
+      envelope("execute", alice, await signedSubmission(key, legacy)),
+      SESSION,
+    )) as { body: { error: { code: number; message: string } } };
+    expect(answer.body.error.code).toBe(-32002);
+    expect(answer.body.error.message).not.toMatch(/prepare it again/u);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses a submission whose binding token could not hold its commands and disclosed contracts, nothing submitted", async () => {
+    const { account: alice } = await account();
+    const ledger = createLedger();
+    const check = vi.fn(async () => ({ allow: true as const }));
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: { check },
+      },
+    });
+    const commands = [mintOfferCommand()];
+    const disclosed = (blobs: readonly number[]) =>
+      blobs.map((length, index) => ({
+        contractId: `00d${String(index)}`,
+        createdEventBlob: "A".repeat(length),
+      }));
+    const prepare = (disclosedContracts: unknown, commandId: string) =>
+      backend.handle(
+        envelope("prepare", alice, { commandId, commands, disclosedContracts }),
+        SESSION,
+      );
+    const tooLarge = {
+      body: {
+        error: {
+          code: -32602,
+          message: expect.stringContaining(
+            "must fit one binding token",
+          ) as unknown,
+          data: { submitted: false },
+        },
+      },
+    };
+
+    // The kept lists alone cannot fit: refused before the policy and the participant.
+    await expect(
+      prepare(disclosed([450_000, 450_000]), "cmd-big"),
+    ).resolves.toMatchObject(tooLarge);
+    expect(check).not.toHaveBeenCalled();
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+
+    // They fit alone, but not beside the prepared transaction: refused when the token is issued.
+    const base = JSON.stringify({
+      commands,
+      disclosedContracts: disclosed([0]),
+    }).length;
+    const fits = Math.floor((MAX_BINDING_TOKEN_LENGTH * 3) / 4) - base - 8;
+    await expect(prepare(disclosed([fits]), "cmd-edge")).resolves.toMatchObject(
+      tooLarge,
+    );
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
   });
 
   it("refuses tampered, mis-signed and expired submissions without using them up", async () => {

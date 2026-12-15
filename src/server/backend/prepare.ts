@@ -24,7 +24,11 @@ import {
   parseCip103Commands,
   parseCip103DisclosedContracts,
 } from "../../internal/cip103.js";
-import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
+import {
+  BINDING_TOKEN_TOO_LARGE,
+  type CantonPrivyJsonValue,
+} from "../../internal/issuer.js";
+import { MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
 import { readCip103Reason } from "../../internal/reason.js";
 import { cantonPrivyPolicyRefusalCause } from "../../internal/rules.js";
 import {
@@ -50,6 +54,13 @@ import type { CantonLedgerPort } from "./ports.js";
 
 /** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
 const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
+
+/**
+ * The refusal of a submission whose binding token would be too large: the prepared transaction, its commands and the
+ * caller's disclosed contracts must fit one token (`MAX_BINDING_TOKEN_LENGTH`).
+ */
+const TOO_LARGE_TO_PREPARE =
+  "The submission is too large: its prepared transaction, commands and disclosed contracts must fit one binding token (1 MiB).";
 
 /** How long a backend keeps the ledger's connected synchronizer. */
 const SYNCHRONIZER_CACHE_MS = 60_000;
@@ -105,15 +116,21 @@ export async function prepare<TAuth>(
   if (requested !== undefined && !isBoundedIdentifier(requested)) {
     throw badParams("synchronizerId is invalid.");
   }
-  const preference = params["packageIdSelectionPreference"];
+  const requestedPreference = params["packageIdSelectionPreference"];
   if (
-    preference !== undefined &&
-    (!Array.isArray(preference) ||
-      preference.length > 100 ||
-      !preference.every(isBoundedIdentifier))
+    requestedPreference !== undefined &&
+    (!Array.isArray(requestedPreference) ||
+      requestedPreference.length > 100 ||
+      !requestedPreference.every(isBoundedIdentifier))
   ) {
     throw badParams("packageIdSelectionPreference is invalid.");
   }
+  // One copy, taken once checked: the policy, the participant and the token see the same list, whatever an in-process
+  // caller does to its array meanwhile.
+  const preference: readonly string[] | undefined =
+    requestedPreference === undefined
+      ? undefined
+      : Object.freeze([...(requestedPreference as string[])]);
   const organizationParam = params["organization"];
   let requestedTtlMs: number | undefined;
   let signers: string | undefined;
@@ -160,9 +177,7 @@ export async function prepare<TAuth>(
     ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
     ...(preference !== undefined
       ? {
-          packageIdSelectionPreference: Object.freeze([
-            ...(preference as string[]),
-          ]),
+          packageIdSelectionPreference: preference,
         }
       : {}),
   };
@@ -174,6 +189,14 @@ export async function prepare<TAuth>(
       return null;
     }
   });
+  // The binding token keeps the commands and the caller's disclosed contracts for execute's check, beside the prepared
+  // transaction. Refused before the policy and the participant when they alone cannot fit one token.
+  const keptBytes = new TextEncoder().encode(
+    JSON.stringify({ commands, disclosedContracts }),
+  ).length;
+  if (Math.ceil((keptBytes * 4) / 3) > MAX_BINDING_TOKEN_LENGTH) {
+    throw fail(CODES.invalidParams, TOO_LARGE_TO_PREPARE, { submitted: false });
+  }
   const replaced = await assertCommandAllowed(ctx, {
     operation: "prepare",
     caller: auth,
@@ -260,7 +283,7 @@ export async function prepare<TAuth>(
       disclosedContracts: forwardedContracts,
       synchronizerId,
       ...(preference !== undefined
-        ? { packageIdSelectionPreference: preference as string[] }
+        ? { packageIdSelectionPreference: [...preference] }
         : {}),
     };
     // maxRecordTime exactly under V3 and V4, whose hash covers it.
@@ -413,9 +436,8 @@ export async function prepare<TAuth>(
         preparedTransaction: prepared.preparedTransaction,
         hashingSchemeVersion,
         commandId,
-        // What execute asks the command policy about again, for every operation: the policy in force then decides
-        // too (a pause switched on after the user signed refuses it). Every command, in order (1 to 8), and the
-        // caller's disclosed contracts, synchronizer and package preference, as the policy saw them here.
+        // What execute asks the command policy about again, so the policy in force then decides too: every command,
+        // in order (1 to 8), the caller's disclosed contracts, synchronizer and package preference.
         commands: commands as unknown as CantonPrivyJsonValue,
         disclosedContracts:
           disclosedContracts as unknown as CantonPrivyJsonValue,
@@ -423,9 +445,8 @@ export async function prepare<TAuth>(
           ? { requestedSynchronizerId: requested as string }
           : {}),
         ...(preference !== undefined
-          ? { packageIdSelectionPreference: [...(preference as string[])] }
+          ? { packageIdSelectionPreference: [...preference] }
           : {}),
-        // An organization operation also keeps the signers it is prepared under: its execute is refused once they change.
         ...(organizationParam !== undefined && signers !== undefined
           ? { organization: true, signers }
           : {}),
@@ -457,6 +478,14 @@ export async function prepare<TAuth>(
               "Preparing the transaction used up its lifetime; nothing was signed.",
               { submitted: false },
             );
+    }
+    if (
+      error instanceof CantonPrivyError &&
+      error.message === BINDING_TOKEN_TOO_LARGE
+    ) {
+      throw fail(CODES.invalidParams, TOO_LARGE_TO_PREPARE, {
+        submitted: false,
+      });
     }
     throw fail(
       CODES.internalError,
@@ -517,18 +546,16 @@ type CommandDenialCode = "DISCLOSED_CONTRACT_REFUSED" | "POLICY_DENIED";
 /**
  * The command policy (`policy.commands`, else the default): only `{ allow: true }` allows. A denial is -32000
  * (`category: "not-allowed"`, with the policy's `code` as `backendCode` and its `reason`), a throw -32603, each with
- * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100, a personal
- * execute "no longer allowed"), and gets the `backendCode` and `reason` the denial carries, if any. Returns the
- * disclosed contracts the policy put in place of the caller's, checked, when it replaced them at `prepare`; at
- * `execute` a replacement is ignored.
+ * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100), and gets the
+ * `backendCode` the denial carries, if any. Returns the disclosed contracts the policy put in place of the caller's,
+ * checked, when it replaced them.
  */
 export async function assertCommandAllowed<TAuth>(
   ctx: BackendContext<TAuth>,
   check: CommandCheck<TAuth>,
-  refusal?: (
-    backend: { readonly backendCode?: CommandDenialCode },
-    reason: string | undefined,
-  ) => CantonProviderError,
+  refusal?: (backend: {
+    readonly backendCode?: CommandDenialCode;
+  }) => CantonProviderError,
 ): Promise<readonly Cip103DisclosedContract[] | undefined> {
   const { commandPolicy, ledger, fail } = ctx;
   const input: CantonPrivyCommandCheckInput<TAuth> = Object.freeze({
@@ -579,15 +606,7 @@ export async function assertCommandAllowed<TAuth>(
       code: backend.backendCode ?? "DENIED",
       reason,
     });
-    if (refusal) {
-      const refused = refusal(backend, reason);
-      // The default policy's failed coverage read stays the refusal's cause, for `onError`.
-      const cause = cantonPrivyPolicyRefusalCause(input);
-      if (cause !== undefined && !ctx.causes.has(refused)) {
-        ctx.causes.set(refused, cause);
-      }
-      throw refused;
-    }
+    if (refusal) throw refusal(backend);
     throw fail(
       CODES.invalidInput,
       "Command not allowed.",
@@ -600,11 +619,6 @@ export async function assertCommandAllowed<TAuth>(
       // The default policy's reason when it refused for lack of an answer (a failed coverage read).
       cantonPrivyPolicyRefusalCause(input),
     );
-  }
-  // At execute the transaction is already prepared and signed: a replacement is ignored, not checked.
-  if (check.operation !== "prepare") {
-    recordDecision(ctx, "commands");
-    return undefined;
   }
   const replaced = decision["replaceDisclosedContracts"];
   const parsed =

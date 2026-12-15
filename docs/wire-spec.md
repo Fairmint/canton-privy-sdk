@@ -240,8 +240,7 @@ Submits a signed prepared operation. Params, exactly:
 | `organization`    | `true` | Optional. Required for an organization operation's token.          |
 
 A missing, empty or extra field is `-32602`. The backend verifies the token
-([Binding token](#binding-token), verification order), asks its command policy again about the commands the token
-kept (a denial is `-32000`, `category: "not-allowed"`, `submitted: false`), then claims the operation once
+([Binding token](#binding-token), verification order), then claims the operation once
 ([Replay rejection](#replay-rejection)), then asks the participant to execute with the prepared transaction from the
 token's state, the signature, the key's fingerprint, `submissionId` = `operationId` and the deduplication period from
 [Times](#times-expiry-clock-skew-and-deduplication). The participant's answer is awaited. Result:
@@ -399,8 +398,7 @@ mac          = base64url( HMAC-SHA256( secret, ASCII( "cpb1" "." body ) ) )
   to a verifier, which MACs the received text.
 - `operation` is the prepared operation without `bindingToken`: exactly the other fields of the table above.
 - `state` is the backend's own data to finish the operation (the TypeScript server keeps
-  `{ preparedTransaction, hashingSchemeVersion, commandId, commands, disclosedContracts, requestedSynchronizerId?,
-packageIdSelectionPreference? }` for a transaction, which execute asks the command policy about again, and
+  `{ preparedTransaction, hashingSchemeVersion, commandId }` for a transaction and
   `{ topologyTransactions, partyHint }` for a party, plus organization fields). It is signed but **not encrypted**:
   the browser can read it, so it never holds a secret.
 
@@ -425,12 +423,19 @@ carries `submitted: false`):
    account.".
 8. Defense in depth: the token's transaction (or topology) still hashes to `payloadHex` and still matches the
    operation (party, command, synchronizer, times). Else `-32603`, `category: "integrity"`.
-9. At `execute`, the command policy in force now, on the commands the token kept (`operation: "execute"`, or
-   `"organization.execute"`). A denial is `-32000` "The command is no longer allowed." with `category: "not-allowed"`
-   (an organization's `4100`); a token that kept no commands is refused the same way; a throw is `-32603`. A
-   personal refusal is answered here only when the store's `isClaimed` says the operation is unclaimed, before and
-   after the check; claimed, the claim answers (`-32002`); a store that cannot tell has the claim decide, and the
-   refusal is answered after a first claim.
+9. At `execute`, the app's command policy is asked again (`operation: "execute"`, or `"organization.execute"` after
+   the organization's checks) with the commands, disclosed contracts, synchronizer and package preference the token
+   kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an
+   organization operation). A token that kept no commands (issued by an earlier version) is refused the same way (`4100`, "prepare it again", where that refusal is final).
+   For an operation that is not an organization's, either refusal claims the operation first (step 10): already
+   claimed answers `-32002` instead, and a first claim closes it, so the refusal is final. A backend whose replay
+   store does not declare `shared: true` (the in-memory default among them) cannot tell another instance's or an
+   earlier process's execute from none, so it answers that refusal `-32002` too, keeping its `category`, `backendCode`
+   and `reason`; only with a store that declares it is the refusal `submitted: false`. A store declares it only once it
+   holds every claim whose payload the ledger could still accept: moving from another store, copy those claims or
+   leave `shared` unset (waiting does not help: the same payload can be prepared again under the same operation ID).
+   The operation ID includes the audience, so after an audience change leave `shared` unset too, for as long as the
+   ledger could accept a payload signed under the old one.
 10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
     `-32002`.
 
@@ -477,7 +482,8 @@ genuine submission still executes afterwards.
   recorded).
 - Claims MUST NOT lapse when a token expires: a token issued later for the same payload would accept the old
   signature again. Keep claims permanently, or at least while the ledger could still accept the payload.
-- A refusal before the claim (any step 1-8 above) leaves the operation unclaimed, so a correct submission still works.
+- A refusal before the claim (any step 1-8 above, and step 9 for an organization operation) leaves the operation
+  unclaimed, so a correct submission still works.
 - On several instances, use one shared store (a unique database row, Redis `SET NX` without expiry), or rely on the
   ledger's deduplication (below).
 - `allocateParty` without `organization` is not claimed (allocation is idempotent). An organization's party proposal

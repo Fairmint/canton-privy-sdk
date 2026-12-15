@@ -91,7 +91,8 @@ export async function createCantonPrivyServer<TCaller>(
     !isRecord(replayStore) ||
     typeof replayStore.claim !== "function" ||
     (replayStore.isClaimed !== undefined &&
-      typeof replayStore.isClaimed !== "function")
+      typeof replayStore.isClaimed !== "function") ||
+    (replayStore.shared !== undefined && replayStore.shared !== true)
   ) {
     throw invalidOption("replayStore must be a CantonPrivyReplayStore.");
   }

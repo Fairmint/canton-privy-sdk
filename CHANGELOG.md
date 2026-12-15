@@ -2,41 +2,43 @@
 
 ## Unreleased
 
-## 0.5.0
+### Changed: the command policy decides again at `execute`
 
-### Changed: every execute asks the command policy again
-
-- **`policy.commands` is asked again at every `execute`, not only an organization operation's.** The binding token now
-  keeps the commands, disclosed contracts, synchronizer and package preference of every operation, and `execute` asks
-  the policy in force then with `operation: "execute"` (no longer reserved), before the replay claim. A denial is
-  `-32000` "The command is no longer allowed." (`category: "not-allowed"`, `submitted: false`, with the policy's
-  `backendCode` and `reason` on the wire; `provider.request` reports it as it does every refusal after submit, with
-  `backendCode: -32000` and no `reason`), and leaves the operation unspent, so another instance, or this one once the
-  policy allows it again, can still execute it. A throw is `-32603`. Either refusal says `submitted: false` only when
-  the replay store's `isClaimed` says the operation is unclaimed, before and after the check: one claimed before or
-  during it (a retry, a concurrent execute) goes to the claim (`-32002`), and with a store that cannot tell (no
-  `isClaimed`, or one that fails) the refusal claims the operation first and is answered only when that claim is the
-  first. A `replaceDisclosedContracts` returned at `execute` is ignored: the transaction is already prepared and signed.
-  This lets an app's pause switch refuse an operation the user prepared and signed before the pause.
-- **Limits.** The check runs once, before the claim: a policy change that lands while the submission is being handed to
-  the ledger does not stop it, and a policy's own caches (a feature-flag snapshot) still delay a pause. Nothing here
-  touches what is already on the ledger (an open order stays open). Without a working `isClaimed`, a refused operation
-  is used up and must be prepared and signed again once allowed. A refusal's `submitted: false` is only certain with a
-  replay store every instance shares: with per-process stores, a retry that reaches another instance can be refused
-  `submitted: false` after the first instance submitted it. A concurrent execute of the same operation that the policy
-  allowed a moment earlier and that claims it just after this check can still reach the ledger while this request
-  answers `submitted: false`; the ledger's deduplication keeps it to one submission. The policy's reads now run at
-  execute too, so a read that fails there (the default policy's preapproval coverage read included) refuses a signed
-  submission. A personal binding token now also carries the disclosed contracts, which count against the token's 1 MiB
-  limit (`MAX_BINDING_TOKEN_LENGTH`), as an organization operation's already did.
-- **Upgrading.** A policy that judges the moment of prepare (a fresh price quote, a slippage bound) should skip that at
-  `operation === "execute"`, or it may refuse submissions whose market moved after signing. A binding token issued by an
-  earlier release carries no commands for a personal operation and is refused at `execute` with `-32000` `not-allowed`:
-  during a rolling upgrade, operations prepared on an older instance within their lifetime (`ttlMs`, 5 minutes by
-  default) are prepared again. The other way round, an instance still on 0.4.x executes a 0.5.0 token without asking the
-  policy again: do not rely on a pause to refuse signed operations until every instance that serves `execute` runs
-  0.5.0. An `allowChoices` rule does not see the operation: to skip a check at `execute`, give `policy.commands` a
-  `check` that calls one `allowChoices` policy at `prepare` and another at `execute`.
+- **`execute` asks the command policy again for every operation**, not only an organization's, with
+  `operation: "execute"`. `prepare` now keeps the commands, the caller's disclosed contracts,
+  synchronizer and package preference in the binding token's state, and `execute` asks the policy in force then about
+  them. A rule that changed since `prepare` (a switch turned off, a caller no longer allowed) refuses an operation that
+  was already signed: `-32000`, `category: "not-allowed"`, `submitted: false`, with the policy's `code` and `reason`.
+  Nothing reaches the ledger. The refusal first claims the operation: a retry of one already accepted (its answer
+  lost) answers `-32002`, never `submitted: false`, and a first claim closes it, so the refusal is final and the dApp
+  prepares again once the rule allows (an organization operation's refusal still leaves it unclaimed for an allowed
+  actor). That `submitted: false` needs a `replayStore` that declares `shared: true` (new, optional: set it only on a
+  store every instance shares, that survives restarts and that holds every claim whose payload the ledger could still
+  accept: moving to it from another store, copy those claims or leave `shared` unset; likewise
+  across an `audience` change, which changes every operation ID). With any other store, the in-memory default included, the
+  refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
+  or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
+  it does at `prepare`. At
+  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already, and
+  `tokenStandardPolicy`'s `disclosedContracts` hook is not called there (only the commands are decided again).
+  This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
+  policy's own reads plus the submission. It does not reach a transaction already on the ledger.
+  **Upgrading:** a policy whose checks are slow or only make sense before signing (a price quote, for example) can
+  branch on `input.operation`. Keep execute checks fast: the policy runs before the expiry is checked again, so a slow
+  one can carry an operation near its end past expiry (`-32002`). A policy that throws or cannot read the ledger at
+  `execute` refuses an operation already signed, as it would at `prepare`. A token issued by an earlier version
+  carries no commands and is refused at `execute`, not as a permission refusal: with a `shared: true` store, on a
+  first claim, `4100`, `submitted: false`, message "prepare it again", so prepare it again; otherwise (the in-memory
+  default, or the operation already claimed) `-32002`, outcome unknown, so reconcile it on the ledger (its command
+  ID's completion) before preparing again. Binding tokens are larger by the commands and disclosed
+  contracts: a submission whose prepared transaction, commands and disclosed contracts do not fit one token (1 MiB) is
+  refused with `-32602`, `submitted: false` (before the participant when the commands and contracts alone cannot fit),
+  where an oversized token was a generic `-32603` before.
+  **Rolling deployments:** until every instance runs this version, an older instance keeps issuing tokens without
+  commands, which upgraded instances refuse (as above: `4100` "prepare it again", or `-32002` to reconcile first), and an `execute` routed to an older instance
+  skips the new check, so an operation a rule now denies can still reach the ledger there. Expect those refusals for
+  the rollout plus one prepared lifetime, and rely on the new check only once older instances are drained; route by
+  version or pause write traffic for the rollout where either matters.
 
 ### CI: the test member's Canton wallet
 

@@ -1116,65 +1116,6 @@ describe("backend defaults", () => {
     expect(events[2]).not.toHaveProperty("cause");
   });
 
-  it("keeps a coverage read that fails at execute as the refusal's cause", async () => {
-    const key = await createEd25519Key();
-    const events: Parameters<
-      NonNullable<Parameters<typeof createTestBackend>[0]>["onError"] & object
-    >[0][] = [];
-    const { backend, ledger } = await createTestBackend({
-      defaultPolicy: true,
-      onError: (event) => {
-        events.push(event);
-      },
-    });
-    // At prepare the party holds no preapproval yet.
-    ledger.read.mockImplementation(async (input) =>
-      input.resource === "/v2/state/ledger-end" ? { offset: 9 } : [],
-    );
-    const prepared = await backend.handle(
-      envelope("prepare", key, {
-        commandId: "cmd-1",
-        commands: [nodeSdk.createPreapproval({ receiver: key.partyId })],
-      }),
-      { type: "session" },
-    );
-    expect(prepared).toMatchObject({ status: 200 });
-    const op = (
-      prepared.body as {
-        result: {
-          operationId: string;
-          requestId: string;
-          bindingToken: string;
-          payloadHex: string;
-        };
-      }
-    ).result;
-    const down = { status: 503 };
-    ledger.read.mockRejectedValue(down);
-    await expect(
-      backend.handle(
-        envelope("execute", key, {
-          operationId: op.operationId,
-          requestId: op.requestId,
-          bindingToken: op.bindingToken,
-          publicKeyDer: key.publicKeyDer,
-          signatureBase64: bytesToBase64(
-            await key.sign(fromHex(op.payloadHex)),
-          ),
-        }),
-        { type: "session" },
-      ),
-    ).resolves.toMatchObject({
-      status: 400,
-      body: {
-        error: { code: -32000, message: "The command is no longer allowed." },
-      },
-    });
-    expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
-    expect(events).toHaveLength(1);
-    expect(events[0]?.cause).toBe(down);
-  });
-
   it("uses the token-wallet policy when authorizeCommand is left out", async () => {
     const key = await createEd25519Key();
     const { backend, ledger } = await createTestBackend({
