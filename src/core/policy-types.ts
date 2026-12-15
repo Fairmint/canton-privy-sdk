@@ -253,8 +253,8 @@ export type CantonPrivyCommandDecision =
  * (an organization operation's before the replay claim; any other's refusal claims, and so closes, the operation first,
  * or answers -32002 when it was already claimed). Deny wins: a throw or anything but `{ allow: true }` denies (-32000
  * `category: "not-allowed"`, 4100 at an organization operation's execute; a throw is -32603), with `submitted: false`.
- * At execute, without a shared `replayStore` in the server's options, an account's refusal is -32002 (outcome unknown)
- * with the same `category`, `backendCode` and `reason`: the default store covers one instance only. At execute a
+ * At execute, with the in-memory replay store (the default), an account's refusal is -32002 (outcome unknown) with the
+ * same `category`, `backendCode` and `reason`: that store covers one process only. At execute a
  * `replaceDisclosedContracts` is checked but not used: the transaction was prepared already.
  */
 export interface CantonPrivyCommandPolicy<TCaller = unknown> {

@@ -346,6 +346,12 @@ async function setup(
   return { key, backend, ledger, privy, provider };
 }
 
+/** Stands in for a replay store shared by every instance (not process-local), as a production backend passes one. */
+function sharedReplayStore(): CantonPrivyReplayStore {
+  const store = createInMemoryCantonPrivyReplayStore();
+  return { claim: (input) => store.claim(input) };
+}
+
 /** The token-wallet rules, except that one exact package preference is allowed too. */
 function acceptPreference(expected: readonly string[]) {
   const rules = ruleCheck(Object.values(TOKEN_WALLET_ACTIONS));
@@ -2773,7 +2779,7 @@ describe("CIP-0103 backend", () => {
       networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
-      replayStore: createInMemoryCantonPrivyReplayStore(),
+      replayStore: sharedReplayStore(),
       ledger,
       synchronizerId: SYNCHRONIZER,
       policy: {
@@ -2840,7 +2846,7 @@ describe("CIP-0103 backend", () => {
       networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
-      replayStore: createInMemoryCantonPrivyReplayStore(),
+      replayStore: sharedReplayStore(),
       ledger,
       synchronizerId: SYNCHRONIZER,
       policy: {
@@ -2933,58 +2939,68 @@ describe("CIP-0103 backend", () => {
     ]);
   });
 
-  it("answers a refusal at execute as outcome unknown, with the policy's reason, when only the default replay store is in use", async () => {
-    const key = await createKey();
-    const ledger = createLedger();
-    // No replayStore: the default holds this instance's claims only, so another instance may have executed it.
-    const backend = await backendFor<string>({
-      networkId: NETWORK_ID,
-      audience: AUDIENCE,
-      secret: SECRET,
-      ledger,
-      synchronizerId: SYNCHRONIZER,
-      policy: {
-        writes: () => true,
-        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
-        commands: {
-          check: async (input) =>
-            input.operation === "execute"
-              ? {
-                  allow: false as const,
-                  code: "POLICY_DENIED" as const,
-                  reason: "Trading is paused.",
-                }
-              : { allow: true as const },
+  it.each([
+    ["the default replay store", undefined],
+    [
+      "an in-memory replay store passed in",
+      createInMemoryCantonPrivyReplayStore,
+    ],
+  ] as const)(
+    "answers a refusal at execute as outcome unknown, with the policy's reason, with %s",
+    async (_name, store) => {
+      const key = await createKey();
+      const ledger = createLedger();
+      // A process-local store holds this instance's claims only, so another instance (or process) may have executed it.
+      const backend = await backendFor<string>({
+        networkId: NETWORK_ID,
+        audience: AUDIENCE,
+        secret: SECRET,
+        ...(store ? { replayStore: store() } : {}),
+        ledger,
+        synchronizerId: SYNCHRONIZER,
+        policy: {
+          writes: () => true,
+          account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+          commands: {
+            check: async (input) =>
+              input.operation === "execute"
+                ? {
+                    allow: false as const,
+                    code: "POLICY_DENIED" as const,
+                    reason: "Trading is paused.",
+                  }
+                : { allow: true as const },
+          },
         },
-      },
-    });
-    const provider = await createCantonPrivyProvider({
-      audience: AUDIENCE,
-      wallet: userWallet(privyWallet(key)),
-      partyId: key.partyId,
-      networkId: "canton:devnet",
-      transport: createCantonPrivyFetchTransport({
-        url: "/api/canton",
-        fetch: backendFetch(backend),
-      }),
-    });
-    const failure = await provider
-      .request(prepareExecute({ commandId: "cmd-paused" }))
-      .catch((error: unknown) => error as CantonProviderError);
-    expect(failure).toMatchObject({
-      code: -32002,
-      reason: "Trading is paused.",
-      data: {
-        commandId: "cmd-paused",
-        category: "not-allowed",
-        backendCode: "POLICY_DENIED",
-      },
-    });
-    expect(
-      (failure as CantonProviderError).data?.["submitted"],
-    ).toBeUndefined();
-    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
-  });
+      });
+      const provider = await createCantonPrivyProvider({
+        audience: AUDIENCE,
+        wallet: userWallet(privyWallet(key)),
+        partyId: key.partyId,
+        networkId: "canton:devnet",
+        transport: createCantonPrivyFetchTransport({
+          url: "/api/canton",
+          fetch: backendFetch(backend),
+        }),
+      });
+      const failure = await provider
+        .request(prepareExecute({ commandId: "cmd-paused" }))
+        .catch((error: unknown) => error as CantonProviderError);
+      expect(failure).toMatchObject({
+        code: -32002,
+        reason: "Trading is paused.",
+        data: {
+          commandId: "cmd-paused",
+          category: "not-allowed",
+          backendCode: "POLICY_DENIED",
+        },
+      });
+      expect(
+        (failure as CantonProviderError).data?.["submitted"],
+      ).toBeUndefined();
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    },
+  );
 
   it("answers a retry of an executed operation as outcome unknown, not submitted: false, when the policy now denies it", async () => {
     const { key, account: alice } = await account();
@@ -3028,7 +3044,10 @@ describe("CIP-0103 backend", () => {
   it("refuses at execute a token that carries no commands to check again (issued before execute asked), before the ledger", async () => {
     const { key, account: alice } = await account();
     const ledger = createLedger();
-    const { backend } = await createBackend({ ledger });
+    const { backend } = await createBackend({
+      ledger,
+      replayStore: sharedReplayStore(),
+    });
     const op = await prepareOp(backend, alice);
     const body = JSON.parse(
       Buffer.from(op.bindingToken.split(".")[1]!, "base64url").toString("utf8"),

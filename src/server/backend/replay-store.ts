@@ -34,7 +34,7 @@ export interface CantonPrivyReplayStore {
  */
 export function createInMemoryCantonPrivyReplayStore(): CantonPrivyReplayStore {
   const claimed = new Set<string>();
-  return {
+  const store: CantonPrivyReplayStore = {
     async claim({ operationId }) {
       if (claimed.has(operationId)) return false;
       claimed.add(operationId);
@@ -44,4 +44,18 @@ export function createInMemoryCantonPrivyReplayStore(): CantonPrivyReplayStore {
       return claimed.has(operationId);
     },
   };
+  processLocalStores.add(store);
+  return store;
+}
+
+const processLocalStores = new WeakSet<CantonPrivyReplayStore>();
+
+/**
+ * Whether `store` is one {@link createInMemoryCantonPrivyReplayStore} made: its claims cover this process only, so a
+ * first claim there does not show that no other instance (or an earlier process) submitted the operation.
+ */
+export function isProcessLocalReplayStore(
+  store: CantonPrivyReplayStore,
+): boolean {
+  return processLocalStores.has(store);
 }

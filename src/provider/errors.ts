@@ -145,7 +145,7 @@ export function afterSubmitError<TContext>(
         ...(transport !== undefined && { transport }),
       });
     }
-    // A command policy's refusal the backend could not call unsubmitted (its replay store covers one instance only)
+    // A command policy's refusal the backend could not call unsubmitted (its replay store covers one process only)
     // keeps its code and reason, so the app can still say why.
     const refused = facts.category === "not-allowed";
     const policyCode = error.data?.["backendCode"];
