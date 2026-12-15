@@ -1,6 +1,7 @@
 # Versioning and support
 
-`@fairmint/canton-privy-sdk` follows [semantic versioning](https://semver.org/). From 1.0.0, a change that breaks a
+What counts as a breaking change, how Privy updates are handled, how releases are tagged, and what support to expect.
+`@fairmint/canton-privy-sdk` follows [semantic versioning](https://semver.org/): from 1.0.0, a change that breaks a
 working integration goes in a new major version, with a migration note.
 
 ## What the 1.0 API covers
@@ -37,36 +38,30 @@ There are no deprecated aliases. When a name changes in a major version, the old
 
 ## Privy changes
 
-Privy ships often, and some changes break signing. The rule:
+A Privy change that breaks signing is never a silent break. The
+[Privy compatibility workflow](../.github/workflows/privy-compat.yml) runs the suite against the latest
+`@privy-io/node`, `@privy-io/react-auth` and `@privy-io/expo` every week and on every pull request. Then:
 
-> Breaking Privy signing changes are handled in a minor or patch on the 1.x line, or documented as a 2.0 with a
-> migration note, not as a silent break.
+| Result on a new Privy version                                           | What we do                                                                                                            |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Passes                                                                  | Widen the peer range in a minor release.                                                                              |
+| Breaks signing, and the SDK can absorb it (a request or response shape) | Fix in a patch or minor on 1.x, and widen the range.                                                                  |
+| Cannot be absorbed without changing the SDK's API                       | Release 2.0 with a migration note. 1.x keeps its peer range, so an app that stays on its Privy version keeps working. |
 
-In practice:
-
-- The [Privy compatibility workflow](../.github/workflows/privy-compat.yml) runs the suite against the latest
-  `@privy-io/node`, `@privy-io/react-auth` and `@privy-io/expo` every week and on every pull request.
-- When a new Privy version passes, we widen the peer range in a minor release.
-- When it breaks signing and the SDK can absorb it (a request shape, a response field), we fix it in a patch or minor
-  on 1.x and widen the range.
-- When it cannot be absorbed without changing the SDK's API, we release 2.0 with a migration note. 1.x keeps its
-  peer range, so an app that does not upgrade Privy keeps working.
-
-The supported ranges are in [supported-versions.md](supported-versions.md).
+The supported ranges are in [supported-versions.md](supported-versions.md#privy).
 
 ## Releases and npm tags
 
 - A stable version is published with the npm tag `latest`. A prerelease (`1.1.0-rc.0`) is published with `next`.
-- Every merge to `main` is published from CI: `package.json`'s version when it is new, else the next patch (or, after
-  a release candidate, the next candidate: a candidate becomes stable only when a person sets the stable version).
-- npm access is set by `publishConfig.access` in `package.json`.
-- The [changelog](../CHANGELOG.md) lists every user-visible change. Changes published in automatic patches stay under
+- Every merge to `main` is published from CI: `package.json`'s version when it is new, else the next patch (after a
+  release candidate, the next candidate). A candidate becomes stable only when a person sets the stable version.
+- The [changelog](../CHANGELOG.md) lists every user-visible change. Changes in automatic patches stay under
   `Unreleased` until the release owner gives them a version heading.
 
 ## Fixes and upgrades
 
-- Fixes, security fixes included, go into the latest release only. Older versions get no fixes and no backports. To
-  get a fix, upgrade, across a major version when the latest release is one. See [SECURITY.md](../SECURITY.md).
+- Fixes, security fixes included, go into the latest release only. There are no backports: to get a fix, upgrade (across
+  a major version when the latest release is one). See [SECURITY.md](../SECURITY.md).
 - Fairmint maintains the latest release for at least 12 months after the grant's adoption milestone (Milestone 3) is
   accepted: security fixes, Canton and Splice compatibility, Privy API changes, and integrator questions.
 

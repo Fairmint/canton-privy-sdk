@@ -2,7 +2,7 @@
 
 A `canton-privy-rpc` v1 backend in Python 3, standard library only, written from
 [`docs/wire-spec.md`](../../docs/wire-spec.md) alone. It shows that a backend in another language can implement the
-server side, and the conformance runner checks it in CI. Private: it is not published and is not a production server.
+server side, and the conformance runner checks it in CI. It is not published and not a production server.
 
 ## What it computes and what it fakes
 

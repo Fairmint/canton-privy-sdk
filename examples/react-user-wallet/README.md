@@ -1,16 +1,17 @@
 # React user wallet
 
-A user signs in with Privy and gets their own Canton wallet in the browser. The app's backend never holds the key.
-The page is one file, `src/main.tsx` (about 70 lines): a real `@privy-io/react-auth` `PrivyProvider`, `useCantonPrivy`
-for login, wallet, party and CIP-0103 provider, and `useConfirmQueue` for the approval dialog.
+The smallest React page for a user wallet: the user signs in with Privy and gets their own Canton wallet in the
+browser, and the app's backend never holds the key. The page is one file, `src/main.tsx` (about 70 lines):
+`@privy-io/react-auth`'s `PrivyProvider`, `useCantonPrivy` for login, wallet, party and CIP-0103 provider, and
+`useConfirmQueue` for the approval dialog. Concepts: [`docs/integration-guide.md`](../../docs/integration-guide.md).
 
 ## Run it against a Privy dev app and a LocalNet backend
 
 1. **Privy.** In the Privy dashboard, create a dev app. Allow `http://localhost:5173` as an origin. Copy the app id.
 2. **Backend.** Run a backend that mounts `server.handle` of `@fairmint/canton-privy-sdk/server` for the same Privy app
-   and your LocalNet (`docs/integration-guide.md`; `npm run localnet:start` in `examples/devnet-reference` when it is
-   there). Serve it at `http://localhost:3000/api/canton`. It must allow CORS from the page's origin, or run behind a
-   proxy that serves both.
+   and your LocalNet ([`examples/devnet-reference`](../devnet-reference) is one). Serve it at
+   `http://localhost:3000/api/canton`. It must allow CORS from the page's origin, or run behind a proxy that serves
+   both.
 3. **Build the SDK** at the repository root (the example links it from there):
 
    ```sh

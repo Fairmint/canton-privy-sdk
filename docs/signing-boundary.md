@@ -1,22 +1,23 @@
 # Signing boundary
 
-What the browser can and cannot get prepared and executed for a Canton party, and what the backend checks before
-anything reaches the ledger. It describes the code in `src/server/**` and `src/internal/**`; where this page and the code disagree, the code
-wins and this page is wrong.
+What the browser can get prepared and executed for a Canton party, and what the backend checks before anything
+reaches the ledger. Read it to judge the trust model or to see what a refusal means. It describes `src/server/**` and
+`src/internal/**`; where this page and the code disagree, the code wins.
 
 The model is a hostile browser: the page, its scripts and the transport can send anything. The backend
 (`createCantonPrivyServer`) and the app's participant are trusted. Privy holds the key and signs the bytes it is given.
-Server wallets and organizations call the same backend in process, so they pass the same checks.
 
-On the user path the browser signs through Privy's `signRawHash` (`src/browser/user-seam.ts`), so a hostile page can
-get the party's signature over any bytes, including a transaction hash or a topology multi-hash it chose. The backend
-does not bound what is signed. It bounds what is prepared and executed through it: the binding token, the recomputed
-hash and the replay claim. On the managed path (server wallets and organizations) signing happens on the server,
-behind the server seam and the wallet's Privy authorization key, so the browser cannot ask for a raw signature.
+- **User path.** The browser signs through Privy's `signRawHash` (`src/browser/user-seam.ts`), so a hostile page can
+  get the party's signature over any bytes, including a hash or multi-hash it chose. The backend does not bound what
+  is signed. It bounds what is prepared and executed through it: the binding token, the recomputed hash and the
+  replay claim.
+- **Managed path** (server wallets and organizations). Signing happens on the server, behind the server seam and the
+  wallet's Privy authorization key, so the browser cannot ask for a raw signature. These wallets call the same
+  backend in process and pass the same checks.
 
 Every refusal before the ledger carries `data.submitted: false`, except `-32002` (an expired or already-claimed
-operation), whose outcome is unknown because an earlier request may have submitted it. A prepared transaction that is not the request's
-also carries `category: "integrity"`.
+operation), whose outcome is unknown because an earlier request may have submitted it. A prepared transaction that is
+not the request's also carries `category: "integrity"`.
 
 ## What the browser may hold and propose
 
@@ -37,9 +38,9 @@ also carries `category: "integrity"`.
 
 ## What the backend recomputes and checks
 
-At `prepare` (`src/server/backend/prepare.ts`) everything below is checked before an operation is issued, so before
-any approval or signature. At `execute` (`src/server/backend/execute.ts`) the binding token is checked again before
-the replay claim, so a refused submission never uses the operation up.
+Everything in the `prepare` column is checked before an operation is issued, so before any approval or signature
+(`src/server/backend/prepare.ts`). At `execute` (`src/server/backend/execute.ts`) the binding token is checked again
+before the replay claim, so a refused submission never uses the operation up.
 
 | Check                 | At `prepare`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | At `execute`                                                                                                                                                                             |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -54,22 +55,22 @@ the replay claim, so a refused submission never uses the operation up.
 | Party and key binding | The account's namespace is its key's fingerprint, and `policy.account` admits it. The operation is issued for that party and key.                                                                                                                                                                                                                                                                                                                                                                                                  | The submitted key and the operation's party and key must be the caller's account, and the signature must verify against the operation's key over its payload. Either refusal is 4100.    |
 | Replay                | None.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | One claim per operation in the replay store, after every check. The execute asks the ledger to deduplicate for at least the operation's lifetime plus 5 minutes.                         |
 
-The user's browser checks the prepared operation the backend returns (audience, party, key, purpose, request ID, and
-a lifetime within `maxPreparedTtlMs`) before `appConfirm`, and verifies Privy's signature against the party's key
-before `execute`. It does not recompute the hash: the user approves the command the app sent, and the external calls
-the backend read from the transaction (V4), and trusts the backend that the hash is that transaction's. An organization member can check the hash in the browser with
-`verifyCantonPrivyOrganizationTicket`, which recomputes it from the ticket's bytes and reads the transaction back as a
-command.
+In the browser, the user's session checks the prepared operation the backend returns (audience, party, key, purpose,
+request ID, and a lifetime within `maxPreparedTtlMs`) before `appConfirm`. It verifies Privy's signature against the
+party's key before `execute`. It does not recompute the hash: the user approves the command the app sent (and, under
+V4, the external calls the backend read from the transaction) and trusts the backend that the hash is that
+transaction's. An organization member can recompute it with `verifyCantonPrivyOrganizationTicket`, which reads the
+ticket's bytes back as a command.
 
 ## What a signature authorizes
 
 This section is about what the backend will execute with a signature. It does not limit what a hostile page on the
-user path can get signed (see above).
+user path can get signed.
 
 Through the backend, a signature over a prepared transaction's hash executes that one transaction, as the party, at
-most once, until the operation expires. The hash covers the transaction's nodes and its metadata: the submitting party, the command ID, the
-synchronizer, the preparation time, the input contracts, under V3 and V4 the `maxRecordTime`, and under V4 the results
-of its external calls.
+most once, until the operation expires. The hash covers the transaction's nodes and its metadata: the submitting
+party, the command ID, the synchronizer, the preparation time, the input contracts, under V3 and V4 the
+`maxRecordTime`, and under V4 the results of its external calls.
 
 A signature over a topology multi-hash authorizes the one `PartyToParticipant` mapping above, and nothing else.
 
@@ -79,8 +80,8 @@ honest apps (`src/provider/requests.ts`), not a backend check: a hostile page ca
 
 Through the backend, a signature does not authorize:
 
-- another transaction or another command: any change to the bytes changes the hash, and the backend executes only the
-  bytes the token carries;
+- another transaction or command: any change to the bytes changes the hash, and the backend executes only the bytes
+  the token carries;
 - acting as another party: `actAs` is exactly the party, and the party's namespace is its key's fingerprint;
 - a second execution: the replay store and the ledger's deduplication accept it once;
 - anything after the expiry: the binding token bounds it, and under V3 or V4 the synchronizer refuses it after
@@ -92,50 +93,50 @@ Through the backend, a signature does not authorize:
 ## Disclosed contracts
 
 The browser may pass disclosed contracts so the participant can use contracts the party cannot see. Each needs a
-`contractId` and a `createdEventBlob`, and may carry `templateId` and `synchronizerId`; any other key is refused
+`contractId` and a `createdEventBlob`, and may carry `templateId` and `synchronizerId`. Any other key is refused
 (`parseCip103DisclosedContracts`, `src/internal/cip103.ts`). Both optional fields are the browser's claims. When the
 browser names no synchronizer, the backend uses the disclosed contracts' one.
 
-- The participant authenticates each `createdEventBlob` against its contract ID: a blob that is not the contract's is
-  refused by the ledger. Disclosed contracts appear in the transaction's input contracts, which both hashing schemes
-  cover (each contract's `createdAt` and the hash of its create node). The blob itself is not hashed, and the backend
-  does not compare it.
-- Disclosure grants no authority. It lets the participant read a contract; who may act is still decided by the Daml
-  model's signatories and controllers, and the transaction acts as the party alone.
-- **Expected templates per rule.** Each command rule declares the template IDs it expects among the disclosed
-  contracts (`disclosed`). `allowChoices` and `tokenStandardPolicy` refuse a disclosed contract of any other template,
-  or one with no `templateId`, before the ledger: `prepare` answers `-32000`, `category: "not-allowed"`,
-  `data.backendCode: "DISCLOSED_CONTRACT_REFUSED"`, `data.submitted: false`. At an organization's `execute` the
-  refusal answers `4100` ("no longer allowed") with the same `backendCode`, `submitted: false`. The default token
-  rules expect the choice-context templates of Canton Coin's registry and the DA Utility Registry
-  (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`); actions that disclose nothing expect none.
-  `tokenStandardPolicy({ disclosedContracts })` replaces this check with the app's own (it receives the default check
-  to reuse); replacing, not running after the default, is the settled design, since only a replacing hook can drop or
-  swap contracts ([token-standard.md](token-standard.md#the-disclosedcontracts-hook)). The check narrows what a
-  submission carries; it is not a security boundary: a package-id template (exactly 64 lowercase hex characters, a
-  shorter id is refused) matches on `Module:Entity`, so it does not pin the package, and the `templateId` is the
-  browser's claim. Name templates by package name (`#name:Module:Entity`) in your own code: a package id changes with
-  every package version. The
-  participant's authentication of the blob, and disclosure granting no authority, are what make disclosure safe.
-- A command policy may instead answer `{ allow: true, replaceDisclosedContracts }`. The ledger then receives that list,
-  parsed with the same bounds; an invalid one refuses the prepare (`-32603`, `submitted: false`). An organization's
-  binding token keeps the caller's list, which the policy judges again at `execute`.
+- **The blob is authenticated.** The participant checks each `createdEventBlob` against its contract ID, and the ledger
+  refuses a blob that is not the contract's. Disclosed contracts appear in the transaction's input contracts, which both
+  hashing schemes cover (each contract's `createdAt` and the hash of its create node). The blob itself is not hashed,
+  and the backend does not compare it.
+- **Disclosure grants no authority.** It lets the participant read a contract. Who may act is still decided by the
+  Daml model's signatories and controllers, and the transaction acts as the party alone.
+- **Templates are checked per rule.** Each command rule lists the templates it expects among the disclosed contracts
+  (`disclosed`). `allowChoices` and `tokenStandardPolicy` refuse a disclosed contract of any other template, or one with
+  no `templateId`, before the ledger. `prepare` answers `-32000`, `category: "not-allowed"`,
+  `data.backendCode: "DISCLOSED_CONTRACT_REFUSED"`, `data.submitted: false`. At an organization's `execute` the refusal
+  answers `4100` ("no longer allowed") with the same `backendCode` and `submitted: false`.
+- **The template check is not a security boundary.** It narrows what a submission carries. The `templateId` is the
+  browser's claim, and a package-id template matches on `Module:Entity`, so it does not pin the package. Name
+  templates by package name (`#name:Module:Entity`) in your own code. What makes disclosure safe is the participant's
+  authentication of the blob and disclosure granting no authority.
+- **A policy may replace the list.** It answers `{ allow: true, replaceDisclosedContracts }`, and the ledger then
+  receives that list, parsed with the same bounds. An invalid one refuses the prepare (`-32603`, `submitted: false`).
+  An organization's binding token keeps the caller's list, which the policy judges again at `execute`.
+
+Which templates each token action expects (the default token rules expect the choice-context templates of Canton Coin's
+registry and the DA Utility Registry; actions that disclose nothing expect none), and the `disclosedContracts` hook that
+replaces the check, are in [Token standard](token-standard.md#the-disclosedcontracts-hook).
 
 ## What the user sees
 
-On the user path the app's dialog is the only consent: Privy's `signRawHash` shows nothing. Its text comes from
+On the user path the app's dialog is the only consent: Privy's `signRawHash` shows nothing. The text comes from
 `describeCantonPrivySigningIntent`, which `createCantonPrivyConfirmQueue` and `useConfirmQueue` call for every
-transaction. Below is the whole prompt for a Canton Coin transfer as DA's wallet-sdk 1.7.0 builds it
-(`token.v1.transfer.create` with the instrument `Amulet`, Scan as its registry): `alice` sends 25.0 to `bob` with the
-memo `dinner`, and the backend gave the operation five minutes. It is the fixture `v1.transfer.amulet` in
+transaction.
+
+Below is the whole prompt for a Canton Coin transfer as DA's wallet-sdk 1.7.0 builds it (`token.v1.transfer.create` with
+the instrument `Amulet`, Scan as its registry): `alice` sends 25.0 to `bob` with the memo `dinner`, and the backend gave
+the operation five minutes. It is the fixture `v1.transfer.amulet` in
 `test/fixtures/token-standard/da-wallet-sdk-1.7.0.json`, built by wallet-sdk's own code with a canned Scan answer; every
 party, contract ID and amount is fake. `test/unit/core/what-the-user-sees.test.ts` checks this text against the
 describer, so it changes only with the code.
 
 The describer returns the title `Send tokens`, the button text `Send` (`buttonText`) and the description below
-(`description`). The confirm queue passes the dialog only `title` and `lines`: the labelled lines below, without the
-first sentence, and the app's dialog chooses its own button (the integration guide's shows `Approve`). An app that
-calls `describeCantonPrivySigningIntent` itself can show the sentence and `buttonText` as well. The description:
+(`description`). The confirm queue passes the dialog only `title` and `lines`: the labelled lines, without the first
+sentence. The app's dialog chooses its own button (the integration guide's shows `Approve`). An app that calls
+`describeCantonPrivySigningIntent` itself can show the sentence and `buttonText` as well. The description:
 
 ```text
 Send 25.0 of instrument "Amulet" to bob::12203333333333333333333333333333333333333333333333333333333333333333.
@@ -171,35 +172,37 @@ Where each line comes from:
   uninterpreted. Here Scan names the DSO's `AmuletRules`, the open mining round and the external-party config state.
 - **The submission**: one `Disclosed contract` line per disclosed contract (its contract ID, and the `templateId` and
   `synchronizerId` the caller claimed), then `Party` and `Expires`, the prepared operation's expiry.
-- **External calls** (hashing scheme V4 only): none here. See [External calls](#external-calls) below.
+- **External calls** (hashing scheme V4 only): none here. See [External calls](#external-calls).
 - **Known contracts**: not used by a transfer, whose command carries every fact. An accept, reject or withdraw names
-  only the offer's contract ID, unless the app passes `knownContracts`; the amount, instrument, parties and memo then
+  only the offer's contract ID, unless the app passes `knownContracts`. The amount, instrument, parties and memo then
   come from the app's own read of the ledger, not from the signed command.
 
 What the user does not see:
 
-- **That `Amulet` is Canton Coin.** The prompt names the instrument and its admin party; the SDK names no registry and
-  does not check that the admin is the network's DSO party. The default policy does not restrict the instrument or
-  its admin; an app that should send only some checks the admin in its own command policy.
+- **That `Amulet` is Canton Coin.** The prompt names the instrument and its admin party. The SDK names no registry and
+  does not check that the admin is the network's DSO party. The default policy does not restrict the instrument or its
+  admin; an app that should send only some checks the admin in its own command policy.
 - **The ledger effects.** The prompt describes the command, not the transaction the participant prepared: the holdings
   consumed, the change, the fees, and whether the transfer completes now or waits as an offer for the receiver (Scan
   chose an offer here; that choice is not in the command). The backend does not compare the transaction's nodes with
   the approved command (see [Known limits](#known-limits)).
-- **The hash.** The browser does not recompute it; the user approves the command and trusts the backend that the hash
+- **The hash.** The browser does not recompute it. The user approves the command and trusts the backend that the hash
   is that command's transaction.
 - **`readAs`, the command ID and the disclosed contracts' blobs.** `readAs` is set by the ledger port and is not in the
-  prepared transaction; the command ID only deduplicates; each blob is authenticated by the participant against the
-  contract ID shown.
+  prepared transaction. The command ID only deduplicates. The participant authenticates each blob against the contract
+  ID shown.
 
 ### External calls
 
 Under hashing scheme V4 (protocol version 36 or later) an exercise can call an extension service of the participant,
 and the transaction carries the call's result. External calls currently need a dev-protocol synchronizer (see
 [supported-versions.md](supported-versions.md#v4-and-external-calls)); the SDK shows them whenever a transaction makes
-them. The command does not say so, so the backend reads every call from the transaction it hashed
-and the prompt shows each one after the command's lines, before the submission's, in full and uninterpreted. The
-summary ends with "The transaction also makes 1 external call to the participant's extensions, shown below; the wallet
-does not interpret them." For the call Canton 3.6.4 recorded in Digital Asset's `v4-external-call` vector the lines are:
+them.
+
+The command does not say so, so the backend reads every call from the transaction it hashed. The prompt shows each one
+after the command's lines and before the submission's, in full and uninterpreted. The summary ends with "The
+transaction also makes 1 external call to the participant's extensions, shown below; the wallet does not interpret
+them." For the call Canton 3.6.4 recorded in Digital Asset's `v4-external-call` vector the lines are:
 
 ```text
 External call 1 of 1: Function "echo" of extension "test-extension"
@@ -208,53 +211,57 @@ External call 1 input: deadbeef
 External call 1 output: 594614b441f946abf428c0a0d1c2dbb5b648f65af9a5b9bdad3a38d22a3fc2d7
 ```
 
-The bytes are lowercase hex, `(empty)` when there are none. More than 32 calls, or a `config`, `input` or `output`
-over 16,384 hex characters (an ID over 256 characters), refuses the approval rather than shortening it, as for every
-other value. An app's describer may word its own lines as it likes (even `External call`), but the SDK still adds
-these lines itself after the app's, for every call. What a call does, and whether its output
-is right, is the extension's: the wallet shows what the transaction states.
+The bytes are lowercase hex, `(empty)` when there are none. More than 32 calls, or a `config`, `input` or `output` over
+16,384 hex characters (an ID over 256 characters), refuses the approval rather than shortening it, as for every other
+value. An app's describer may word its own lines as it likes (even `External call`), but the SDK still adds these lines
+itself after the app's, for every call. What a call does, and whether its output is right, is the extension's: the
+wallet shows what the transaction states.
 
-The server's `externalCalls` option limits which calls get as far as the prompt: `"refuse"` refuses a transaction that
-makes any, `{ allowExtensions: [...] }` one that calls an extension not listed (by `extensionId`, exactly). A command
-policy cannot do this, since it runs before the participant prepares the transaction. `prepare` refuses before anything
-is signed (`-32000`, `category: "not-allowed"`, `data.backendCode: "EXTERNAL_CALL_REFUSED"`, `data.submitted: false`),
-and `execute` checks again, under the option in force then, before the replay claim. Neither answer quotes the call.
+The server's `externalCalls` option limits which calls get as far as the prompt:
+
+- `"refuse"` refuses a transaction that makes any.
+- `{ allowExtensions: [...] }` refuses one that calls an extension not listed (matched exactly by `extensionId`).
+
+A command policy cannot do this, since it runs before the participant prepares the transaction. `prepare` refuses
+before anything is signed (`-32000`, `category: "not-allowed"`, `data.backendCode: "EXTERNAL_CALL_REFUSED"`,
+`data.submitted: false`). `execute` checks again, under the option in force then, before the replay claim. Neither
+answer quotes the call.
 
 ## Known limits
 
-- **`readAs` is not hashed or checked.** It is not in the prepared transaction at all, only in the prepare request.
-  The ledger port sets it: the shipped node-sdk port sends `readAs: []`, and the `CantonLedgerPort` contract requires
-  it, but the backend cannot verify it. Nothing the browser sends reaches it.
+- **`readAs` is not hashed or checked.** It is not in the prepared transaction, only in the prepare request. The
+  ledger port sets it: the shipped node-sdk port sends `readAs: []`, and the `CantonLedgerPort` contract requires it,
+  but the backend cannot verify it. Nothing the browser sends reaches it.
 - **Ledger effects are not compared with the approved command.** The backend binds the transaction's metadata to the
-  request, but not its nodes, `mediatorGroup` or `transactionUuid`: the participant is trusted for what the
-  transaction does. The signature covers the nodes, so a participant that changed them gets the changed transaction
-  signed: the app trusts its own participant for this.
+  request, but not its nodes, `mediatorGroup` or `transactionUuid`. The participant is trusted for what the
+  transaction does: the signature covers the nodes, so a participant that changed them gets the changed transaction
+  signed.
 - **The network's record-time tolerance bounds the lifetime.** The 24-hour ceiling assumes the synchronizer accepts a
-  transaction executed up to 24 hours after its preparation: its `preparationTimeRecordTimeTolerance`, which Splice
-  sets to 24 hours by default. The LocalNet record-time check (`demo/scripts/localnet-record-time.ts`,
-  [CONTRIBUTING.md](../CONTRIBUTING.md#live-checks)) lowers it to 180 seconds and shows the mechanism: a late approval
-  executes inside the tolerance, the ledger refuses it outside (`LOCAL_VERDICT_PREPARATION_TIME_OUT_OF_BOUND`), and
-  under V3/V4 it refuses one past the signed `maxRecordTime` (`LOCAL_VERDICT_MAX_RECORD_TIME_EXCEEDED`) whatever the
-  backend's clock says. It does not show what a given network runs: on a network with a shorter tolerance, keep
-  lifetimes under it. The SDK reports both refusals as `-32002` (outcome unknown), as the participant does not mark
-  them definite.
+  transaction executed up to 24 hours after its preparation (`preparationTimeRecordTimeTolerance`, which Splice sets
+  to 24 hours by default). On a network with a shorter tolerance, keep lifetimes under it. The SDK reports both
+  refusals below as `-32002` (outcome unknown), as the participant does not mark them definite. The LocalNet
+  record-time check (`demo/scripts/localnet-record-time.ts`, [CONTRIBUTING.md](../CONTRIBUTING.md#live-checks))
+  lowers the tolerance to 180 seconds to show the mechanism, not what a given network runs:
+  - a late approval executes inside the tolerance, and the ledger refuses it outside
+    (`LOCAL_VERDICT_PREPARATION_TIME_OUT_OF_BOUND`);
+  - under V3/V4 the ledger refuses one past the signed `maxRecordTime` (`LOCAL_VERDICT_MAX_RECORD_TIME_EXCEEDED`),
+    whatever the backend's clock says.
 - **The ledger enforces the expiry by default.** The server prepares under V3 unless configured otherwise, so every
   transaction signs the operation's expiry as its `maxRecordTime` and the synchronizer refuses it after that.
   `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"` is opt-in, for a synchronizer older than protocol version 35.
   V2 signs no `maxRecordTime`, so the ledger does not bound the operation: the binding token alone does.
-- **External calls are shown, not interpreted.** Under V4 the prompt shows every external call as the transaction
-  states it; the SDK does not know what an extension does. By default it does not limit which extensions a transaction
-  may call: the server's `externalCalls` option refuses every call or allows listed extensions only (not functions). A
-  command policy cannot see them at `prepare` (they exist only once the participant has prepared the transaction); the
-  app's managed-wallet policy receives them in `intent.prepared.externalCalls`.
+- **External calls are shown, not interpreted.** The SDK does not know what an extension does. By default it does not
+  limit which extensions a transaction may call: the `externalCalls` option refuses every call or allows listed
+  extensions only (not functions). A command policy cannot see calls at `prepare`; the app's managed-wallet policy
+  receives them in `intent.prepared.externalCalls`.
 - **Identity is the app's.** `authenticate` and `policy.account` decide who the caller is and which keys they own.
 - **The prompt's words are the app's to choose.** An app describer may describe any exercise command, a token transfer
-  included, and its prompt takes precedence over the SDK's own description: the SDK
-  is open source and enforces no boundary on what an app tells its users: its title, button, labels and values may be
-  any text in any language, refused only when empty or holding a hidden or control character. It keeps its own
-  output complete: every
-  value shown losslessly (a value too large to show in full refuses the approval), and its own lines (the template,
-  choice and contract, external calls, the submission, the party and the expiry) added after the app's.
+  included, and its prompt takes precedence over the SDK's own. The SDK enforces no boundary on what an app tells its
+  users: the title, button, labels and values may be any text in any language, refused only when empty or holding a
+  hidden or control character. The SDK keeps its own output complete: every value is shown losslessly (a value too
+  large to show in full refuses the approval), and its own lines (the template, choice and contract, external calls,
+  the submission, the party and the expiry) are added after the app's. See
+  [Describing app choices](token-standard.md#describing-app-choices).
 
 ## Negative tests
 
