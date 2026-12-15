@@ -3120,6 +3120,14 @@ describe("CIP-0103 backend", () => {
       status: 401,
       body: { error: { code: 4100, data: { submitted: false } } },
     });
+    // With a process-local store it may have run elsewhere: outcome unknown, never "prepare it again".
+    const { backend: local } = await createBackend({ ledger });
+    const answer = (await local.handle(
+      envelope("execute", alice, await signedSubmission(key, legacy)),
+      SESSION,
+    )) as { body: { error: { code: number; message: string } } };
+    expect(answer.body.error.code).toBe(-32002);
+    expect(answer.body.error.message).not.toMatch(/prepare it again/u);
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 

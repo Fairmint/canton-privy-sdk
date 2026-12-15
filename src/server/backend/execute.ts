@@ -415,7 +415,10 @@ export async function execute<TAuth>(
         throw outcomeUnknown(
           ctx,
           state.commandId as string,
-          refusal.category === "not-allowed" ? refusal.message : undefined,
+          // `data.category`, not `.category`, which every 4100 reads as "not-allowed".
+          refusal.data?.["category"] === "not-allowed"
+            ? refusal.message
+            : undefined,
           data,
           ctx.causes.get(refusal),
         );
