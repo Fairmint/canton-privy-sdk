@@ -346,10 +346,10 @@ async function setup(
   return { key, backend, ledger, privy, provider };
 }
 
-/** Stands in for a replay store shared by every instance (not process-local), as a production backend passes one. */
+/** Stands in for a replay store shared by every instance and durable, as a production backend declares one. */
 function sharedReplayStore(): CantonPrivyReplayStore {
   const store = createInMemoryCantonPrivyReplayStore();
-  return { claim: (input) => store.claim(input) };
+  return { claim: (input) => store.claim(input), shared: true };
 }
 
 /** The token-wallet rules, except that one exact package preference is allowed too. */
@@ -2945,6 +2945,13 @@ describe("CIP-0103 backend", () => {
       "an in-memory replay store passed in",
       createInMemoryCantonPrivyReplayStore,
     ],
+    [
+      "a store that does not say it is shared",
+      (): CantonPrivyReplayStore => {
+        const inner = createInMemoryCantonPrivyReplayStore();
+        return { claim: (input) => inner.claim(input) };
+      },
+    ],
   ] as const)(
     "answers a refusal at execute as outcome unknown, with the policy's reason, with %s",
     async (_name, store) => {
@@ -3046,7 +3053,7 @@ describe("CIP-0103 backend", () => {
       networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
-      replayStore: createInMemoryCantonPrivyReplayStore(),
+      replayStore: sharedReplayStore(),
       ledger,
       synchronizerId: SYNCHRONIZER,
       policy: {

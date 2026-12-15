@@ -30,7 +30,6 @@ import {
   verificationFailure,
 } from "./errors.js";
 import { CLOCK_SKEW_MS } from "./options.js";
-import { isProcessLocalReplayStore } from "./replay-store.js";
 import {
   assertActor,
   organizationTarget,
@@ -405,9 +404,10 @@ export async function execute<TAuth>(
       } catch (error) {
         throw verificationFailure(ctx, error);
       }
-      if (isProcessLocalReplayStore(ctx.replayStore)) {
-        // The in-memory store (the default) holds this process's claims only: an operation another instance (or this
-        // one before a restart) executed is claimed afresh here, so the refusal cannot say nothing was submitted. A
+      if (ctx.replayStore.shared !== true) {
+        // A store that does not say it is shared and durable (the in-memory default among them) may hold this process's
+        // claims only: an operation another instance (or this one before a restart) executed is claimed afresh here,
+        // so the refusal cannot say nothing was submitted. A
         // policy's denial keeps its message and reason, as outcome unknown; any other refusal (a token without commands,
         // a policy that threw) gets the plain outcome-unknown message, never "prepare it again". The cause is kept for
         // `onError`.

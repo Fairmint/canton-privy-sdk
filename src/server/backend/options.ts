@@ -241,9 +241,8 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    * Defaults to an in-memory store, which covers this process only. Across instances the replay guard is the ledger's
    * command deduplication, which the ledger port forwards; a port that cannot forward it needs a shared store here.
    * Required with `organization`: one durable store shared by every instance. A command policy's refusal at `execute` is
-   * `submitted: false` only with a store shared by every instance: with the in-memory store (the default, or
-   * `createInMemoryCantonPrivyReplayStore()` passed here) it is -32002, since another instance or an earlier process
-   * may have executed the operation.
+   * `submitted: false` only with a store that declares `shared: true`; with any other (the in-memory default
+   * included) it is -32002, since another instance or an earlier process may have executed the operation.
    */
   readonly replayStore?: CantonPrivyReplayStore;
   /** `handle`'s limits; `call` and the facades are not limited. */

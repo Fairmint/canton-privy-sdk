@@ -12,10 +12,10 @@
   Nothing reaches the ledger. The refusal first claims the operation: a retry of one already accepted (its answer
   lost) answers `-32002`, never `submitted: false`, and a first claim closes it, so the refusal is final and the dApp
   prepares again once the rule allows (an organization operation's refusal still leaves it unclaimed for an allowed
-  actor). That `submitted: false` needs a `replayStore` shared by every instance: with the in-memory store
-  (`createInMemoryCantonPrivyReplayStore()`, the default, passed in or not), which covers one process only, the refusal
-  is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance or an
-  earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
+  actor). That `submitted: false` needs a `replayStore` that declares `shared: true` (new, optional: set it only on a
+  store every instance shares and that survives restarts). With any other store, the in-memory default included, the
+  refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
+  or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
   it does at `prepare`. At
   `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already, and
   `tokenStandardPolicy`'s `disclosedContracts` hook is not called there (only the commands are decided again).

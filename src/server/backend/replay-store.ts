@@ -25,6 +25,13 @@ export interface CantonPrivyReplayStore {
   readonly isClaimed?: (input: {
     readonly operationId: string;
   }) => Promise<boolean>;
+  /**
+   * Set `true` only for a store every instance shares and that keeps its claims across restarts (a database row, Redis
+   * without expiry). Then a first claim shows the operation was never accepted, and a command policy's refusal at
+   * `execute` is `submitted: false`. Without it (the in-memory store, or any store that does not say so), that refusal
+   * is -32002 (outcome unknown): another instance or an earlier process may have executed the operation.
+   */
+  readonly shared?: true;
 }
 
 /**
@@ -34,7 +41,7 @@ export interface CantonPrivyReplayStore {
  */
 export function createInMemoryCantonPrivyReplayStore(): CantonPrivyReplayStore {
   const claimed = new Set<string>();
-  const store: CantonPrivyReplayStore = {
+  return {
     async claim({ operationId }) {
       if (claimed.has(operationId)) return false;
       claimed.add(operationId);
@@ -44,18 +51,4 @@ export function createInMemoryCantonPrivyReplayStore(): CantonPrivyReplayStore {
       return claimed.has(operationId);
     },
   };
-  processLocalStores.add(store);
-  return store;
-}
-
-const processLocalStores = new WeakSet<CantonPrivyReplayStore>();
-
-/**
- * Whether `store` is one {@link createInMemoryCantonPrivyReplayStore} made: its claims cover this process only, so a
- * first claim there does not show that no other instance (or an earlier process) submitted the operation.
- */
-export function isProcessLocalReplayStore(
-  store: CantonPrivyReplayStore,
-): boolean {
-  return processLocalStores.has(store);
 }

@@ -253,8 +253,8 @@ export type CantonPrivyCommandDecision =
  * (an organization operation's before the replay claim; any other's refusal claims, and so closes, the operation first,
  * or answers -32002 when it was already claimed). Deny wins: a throw or anything but `{ allow: true }` denies (-32000
  * `category: "not-allowed"`, 4100 at an organization operation's execute; a throw is -32603), with `submitted: false`.
- * At execute, with the in-memory replay store (the default), an account's refusal is -32002 (outcome unknown) with the
- * same `category`, `backendCode` and `reason`: that store covers one process only. At execute a
+ * At execute, unless the server's replay store declares `shared: true`, an account's refusal is -32002 (outcome unknown)
+ * with the same `category`, `backendCode` and `reason`: another instance may have executed it. At execute a
  * `replaceDisclosedContracts` is checked but not used: the transaction was prepared already.
  */
 export interface CantonPrivyCommandPolicy<TCaller = unknown> {
@@ -278,8 +278,8 @@ export interface CantonPrivyCommandPolicy<TCaller = unknown> {
  *
  * The first step that refuses ends the request: no later step is asked, nothing is claimed and nothing reaches the
  * ledger (`submitted: false`). The one exception is `commands.check` refusing at `execute` an operation that is not an
- * organization's: the operation is claimed first, so a retry of one already accepted answers -32002 instead (and, with
- * the default replay store, any such refusal). Deny wins and deny is the default: only exactly `true` (`{ allow: true }` for
+ * organization's: the operation is claimed first, so a retry of one already accepted answers -32002 instead (and, unless
+ * the replay store declares `shared: true`, any such refusal). Deny wins and deny is the default: only exactly `true` (`{ allow: true }` for
  * `commands`, a returned account for `account`) allows. Anything else refuses, and so does a throw or a rejection (a
  * throw is never read as an allow; `writes`, `commands` and the party hooks answer it -32603, `account` and
  * `organization.actor` 4100).
