@@ -37,7 +37,7 @@ need the local server.
 - **The status button** (top right) opens the activity: recent results, the signer, the simulated ledger's contents,
   and Reset.
 
-The page uses [Mantine](https://mantine.dev) components and their defaults, with no custom CSS. Presentation is in
+The page uses [Mantine](https://mantine.dev) components with Fairmint's colors ([`src/theme.ts`](src/theme.ts)) and no custom CSS. Presentation is in
 [`src/components/`](src/components); logic is in the `src/*.ts` files and `integrations/`.
 
 ## Live Privy

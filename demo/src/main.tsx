@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
 import { privyModeHref, readPrivyMode } from "./privyMode";
+import { theme } from "./theme";
 import { useSimulatedPrivyWallet } from "./useSimulatedPrivyWallet";
 
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -12,7 +13,9 @@ if (!root) throw new Error("Missing #app root.");
 const render = (page: ReactNode) =>
   createRoot(root).render(
     <StrictMode>
-      <MantineProvider defaultColorScheme="auto">{page}</MantineProvider>
+      <MantineProvider defaultColorScheme="auto" theme={theme}>
+        {page}
+      </MantineProvider>
     </StrictMode>,
   );
 
