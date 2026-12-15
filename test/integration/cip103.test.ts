@@ -67,6 +67,7 @@ import {
   NETWORK_ID,
 } from "../support/index.js";
 import { MAX_PREPARED_TTL_MS } from "../../src/internal/lifetime.js";
+import { MAX_BINDING_TOKEN_LENGTH } from "../../src/internal/schemas.js";
 import { base64ToBytes, bytesToBase64 } from "../../src/core/encoding.js";
 
 const packageJson = JSON.parse(
@@ -2876,6 +2877,65 @@ describe("CIP-0103 backend", () => {
       body: { error: { code: 4100, data: { submitted: false } } },
     });
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses a submission whose binding token could not hold its commands and disclosed contracts, nothing submitted", async () => {
+    const { account: alice } = await account();
+    const ledger = createLedger();
+    const check = vi.fn(async () => ({ allow: true as const }));
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: { check },
+      },
+    });
+    const commands = [mintOfferCommand()];
+    const disclosed = (blobs: readonly number[]) =>
+      blobs.map((length, index) => ({
+        contractId: `00d${String(index)}`,
+        createdEventBlob: "A".repeat(length),
+      }));
+    const prepare = (disclosedContracts: unknown, commandId: string) =>
+      backend.handle(
+        envelope("prepare", alice, { commandId, commands, disclosedContracts }),
+        SESSION,
+      );
+    const tooLarge = {
+      body: {
+        error: {
+          code: -32602,
+          message: expect.stringContaining(
+            "must fit one binding token",
+          ) as unknown,
+          data: { submitted: false },
+        },
+      },
+    };
+
+    // The kept lists alone cannot fit: refused before the policy and the participant.
+    await expect(
+      prepare(disclosed([450_000, 450_000]), "cmd-big"),
+    ).resolves.toMatchObject(tooLarge);
+    expect(check).not.toHaveBeenCalled();
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+
+    // They fit alone, but not beside the prepared transaction: refused when the token is issued.
+    const base = JSON.stringify({
+      commands,
+      disclosedContracts: disclosed([0]),
+    }).length;
+    const fits = Math.floor((MAX_BINDING_TOKEN_LENGTH * 3) / 4) - base - 8;
+    await expect(prepare(disclosed([fits]), "cmd-edge")).resolves.toMatchObject(
+      tooLarge,
+    );
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
   });
 
   it("refuses tampered, mis-signed and expired submissions without using them up", async () => {

@@ -24,7 +24,11 @@ import {
   parseCip103Commands,
   parseCip103DisclosedContracts,
 } from "../../internal/cip103.js";
-import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
+import {
+  BINDING_TOKEN_TOO_LARGE,
+  type CantonPrivyJsonValue,
+} from "../../internal/issuer.js";
+import { MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
 import { readCip103Reason } from "../../internal/reason.js";
 import { cantonPrivyPolicyRefusalCause } from "../../internal/rules.js";
 import {
@@ -50,6 +54,13 @@ import type { CantonLedgerPort } from "./ports.js";
 
 /** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
 const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
+
+/**
+ * The refusal of a submission whose binding token would be too large: the prepared transaction, its commands and the
+ * caller's disclosed contracts must fit one token (`MAX_BINDING_TOKEN_LENGTH`).
+ */
+const TOO_LARGE_TO_PREPARE =
+  "The submission is too large: its prepared transaction, commands and disclosed contracts must fit one binding token (1 MiB).";
 
 /** How long a backend keeps the ledger's connected synchronizer. */
 const SYNCHRONIZER_CACHE_MS = 60_000;
@@ -174,6 +185,14 @@ export async function prepare<TAuth>(
       return null;
     }
   });
+  // The binding token keeps the commands and the caller's disclosed contracts for execute's check, beside the prepared
+  // transaction. Refused before the policy and the participant when they alone cannot fit one token.
+  const keptBytes = new TextEncoder().encode(
+    JSON.stringify({ commands, disclosedContracts }),
+  ).length;
+  if (Math.ceil((keptBytes * 4) / 3) > MAX_BINDING_TOKEN_LENGTH) {
+    throw fail(CODES.invalidParams, TOO_LARGE_TO_PREPARE, { submitted: false });
+  }
   const replaced = await assertCommandAllowed(ctx, {
     operation: "prepare",
     caller: auth,
@@ -455,6 +474,14 @@ export async function prepare<TAuth>(
               "Preparing the transaction used up its lifetime; nothing was signed.",
               { submitted: false },
             );
+    }
+    if (
+      error instanceof CantonPrivyError &&
+      error.message === BINDING_TOKEN_TOO_LARGE
+    ) {
+      throw fail(CODES.invalidParams, TOO_LARGE_TO_PREPARE, {
+        submitted: false,
+      });
     }
     throw fail(
       CODES.internalError,

@@ -18,7 +18,10 @@
   one can carry an operation near its end past expiry (`-32002`). A policy that throws or cannot read the ledger at
   `execute` refuses an operation already signed, as it would at `prepare`. A token issued by an earlier version
   carries no commands and is refused at `execute` (`4100`, `submitted: false`, message "prepare it again"): prepare it
-  again rather than treating it as a permission refusal. Binding tokens are larger by the commands and disclosed contracts.
+  again rather than treating it as a permission refusal. Binding tokens are larger by the commands and disclosed
+  contracts: a submission whose prepared transaction, commands and disclosed contracts do not fit one token (1 MiB) is
+  refused with `-32602`, `submitted: false` (before the participant when the commands and contracts alone cannot fit),
+  where an oversized token was a generic `-32603` before.
 
 ### CI: the test member's Canton wallet
 
