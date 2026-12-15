@@ -66,8 +66,9 @@ an existing party without signing. Otherwise the user approves the new party's t
 > `user_can_sign: true`), and a member signs with it alone when the quorum's threshold is 1. Classify each linked wallet
 > on your backend (the user's own has no policy, no external id and a quorum of only that user:
 > `classifyPrivyCantonWallet`, `/privy-node`) and pass the others as `excludedWalletAddresses` to `useCantonPrivy` (or
-> the session's `update()`), `userWallet` and `assertPrivyIdentityLinkedCantonKey`. Or let
-> `verifyPrivyRequest` do it with `personalWalletsOnly` (see [The server](#the-server)).
+> the session's `update()`), `userWallet` and `assertPrivyIdentityLinkedCantonKey`. The browser exclusions
+> are always needed: `verifyPrivyRequest`'s `personalWalletsOnly` replaces only the server-side filtering (see
+> [The server](#the-server)).
 
 ## Flow 1: a user wallet in React
 
@@ -313,7 +314,7 @@ Relay `{ signature, timestamp }` only, never the member's access token: a token 
 that member's Canton wallets. Name the approver from the member's verified session (`verifyPrivyRequest`'s
 `subject`), never from the request body: the actor hook judges that user ID. Privy counts a signature before anyone can
 attribute it, so the SDK checks afterwards: if Privy counted another member, the approval is refused with
-`APPROVAL_ATTRIBUTION_MISMATCH`, a pending intent is rejected, and the operation never executes. A final signature
+`APPROVAL_ATTRIBUTION_MISMATCH`, a pending intent is rejected, and a transaction or party never executes through the SDK. A final signature
 that would meet a signers or wallet/policy change's threshold must be a token or the app's key, or it is refused
 (`INVALID_SIGNING_REQUEST`): [how approvals are attributed](docs/organizations.md#how-approvals-are-attributed).
 
