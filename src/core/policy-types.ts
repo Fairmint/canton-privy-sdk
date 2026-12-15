@@ -252,7 +252,7 @@ export type CantonPrivyCommandDecision =
  * The server's write policy for commands: asked with every command of a submission at `prepare`, and again at `execute`
  * before the replay claim. Deny wins: a throw or anything but `{ allow: true }` denies (-32000 `category: "not-allowed"`,
  * 4100 at an organization operation's execute; a throw is -32603), with `submitted: false`. At execute a
- * `replaceDisclosedContracts` is ignored: the transaction was prepared already.
+ * `replaceDisclosedContracts` is checked but not used: the transaction was prepared already.
  */
 export interface CantonPrivyCommandPolicy<TCaller = unknown> {
   check(

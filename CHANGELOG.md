@@ -9,12 +9,16 @@
   synchronizer and package preference in the binding token's state, and `execute` asks the policy in force then about
   them. A rule that changed since `prepare` (a switch turned off, a caller no longer allowed) refuses an operation that
   was already signed: `-32000`, `category: "not-allowed"`, `submitted: false`, with the policy's `code` and `reason`.
-  Nothing reaches the ledger, and the operation stays unclaimed. At `execute` a `replaceDisclosedContracts` is ignored.
+  Nothing reaches the ledger, and the operation stays unclaimed. At `execute` a `replaceDisclosedContracts` is checked
+  but not used: the transaction was prepared already.
   This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
   policy's own reads plus the submission. It does not reach a transaction already on the ledger.
   **Upgrading:** a policy whose checks are slow or only make sense before signing (a price quote, for example) can
-  branch on `input.operation`. A token issued by an earlier version carries no commands and is refused at `execute`
-  (`4100`, `submitted: false`): prepare it again. Binding tokens are larger by the commands and disclosed contracts.
+  branch on `input.operation`. Keep execute checks fast: the policy runs before the expiry is checked again, so a slow
+  one can carry an operation near its end past expiry (`-32002`). A policy that throws or cannot read the ledger at
+  `execute` refuses an operation already signed, as it would at `prepare`. A token issued by an earlier version
+  carries no commands and is refused at `execute` (`4100`, `submitted: false`, message "prepare it again"): prepare it
+  again rather than treating it as a permission refusal. Binding tokens are larger by the commands and disclosed contracts.
 
 ### CI: the test member's Canton wallet
 

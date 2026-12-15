@@ -2782,7 +2782,16 @@ describe("CIP-0103 backend", () => {
       },
     });
     const commands = [mintOfferCommand()];
-    const op = await prepareOp(backend, alice);
+    const prepared = (await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd",
+        commands,
+        synchronizerId: SYNCHRONIZER,
+        packageIdSelectionPreference: ["pkg-1"],
+      }),
+      SESSION,
+    )) as { body: { result: Parameters<typeof signedSubmission>[1] } };
+    const op = prepared.body.result;
     const submission = await signedSubmission(key, op);
 
     // Signed while allowed, refused once the rule denies: nothing reaches the ledger.
@@ -2810,6 +2819,8 @@ describe("CIP-0103 backend", () => {
     expect(check.mock.calls[1]?.[0]).toMatchObject({
       commands,
       disclosedContracts: [],
+      synchronizerId: SYNCHRONIZER,
+      packageIdSelectionPreference: ["pkg-1"],
       account: { partyId: alice.partyId, organization: false },
     });
 
