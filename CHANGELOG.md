@@ -14,7 +14,8 @@
   prepares again once the rule allows (an organization operation's refusal still leaves it unclaimed for an allowed
   actor). That `submitted: false` needs a `replayStore` that declares `shared: true` (new, optional: set it only on a
   store every instance shares, that survives restarts and that holds every claim whose payload the ledger could still
-  accept: moving to it from another store, copy those claims or leave `shared` unset). With any other store, the in-memory default included, the
+  accept: moving to it from another store, copy those claims or leave `shared` unset; likewise
+  across an `audience` change, which changes every operation ID). With any other store, the in-memory default included, the
   refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
   or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
   it does at `prepare`. At

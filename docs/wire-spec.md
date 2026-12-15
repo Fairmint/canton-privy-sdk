@@ -434,6 +434,8 @@ carries `submitted: false`):
    and `reason`; only with a store that declares it is the refusal `submitted: false`. A store declares it only once it
    holds every claim whose payload the ledger could still accept: moving from another store, copy those claims or
    leave `shared` unset (waiting does not help: the same payload can be prepared again under the same operation ID).
+   The operation ID includes the audience, so after an audience change leave `shared` unset too, for as long as the
+   ledger could accept a payload signed under the old one.
 10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
     `-32002`.
 
