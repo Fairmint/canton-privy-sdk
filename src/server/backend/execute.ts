@@ -183,16 +183,17 @@ export async function transactionMismatch<TAuth>(
 }
 
 /**
- * What an organization operation's execute asks the command policy again: every command (1 to 8, in order), the
- * disclosed contracts and the caller's synchronizer and package preference, as its prepare kept them in the binding
- * token's state. A state without readable commands is refused (4100, `submitted: false`): nothing is executed
- * unchecked.
+ * What execute asks the command policy again: every command (1 to 8, in order), the disclosed contracts and the
+ * caller's synchronizer and package preference, as its prepare kept them in the binding token's state. A state without
+ * readable commands (a token issued before execute asked again) is refused (4100, `submitted: false`): nothing is
+ * executed unchecked; prepare it again.
  */
-export function organizationCommandInput<TAuth>(
+export function executeCommandInput<TAuth>(
   ctx: BackendContext<TAuth>,
   auth: TAuth,
   account: Cip103Account,
   state: Cip103SubmissionState,
+  organization: boolean,
 ): CommandCheck<TAuth> {
   const { fail } = ctx;
   const commands = parseCip103Commands(state["commands"]);
@@ -210,15 +211,15 @@ export function organizationCommandInput<TAuth>(
   ) {
     throw fail(
       CODES.unauthorized,
-      "The organization operation carries no commands to check again.",
+      "The prepared operation carries no commands to check again; prepare it again.",
       { submitted: false },
     );
   }
   return {
-    operation: "organization.execute",
+    operation: organization ? "organization.execute" : "execute",
     caller: auth,
     account,
-    organization: true,
+    organization,
     commands,
     disclosedContracts,
     ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
@@ -284,11 +285,28 @@ export async function execute<TAuth>(
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           if (state.organization !== true) {
-            if (!requireOrganization) return;
-            actorRefusal = badParams(
-              "The prepared operation is not an organization's.",
-            );
-            throw actorRefusal;
+            if (requireOrganization) {
+              actorRefusal = badParams(
+                "The prepared operation is not an organization's.",
+              );
+              throw actorRefusal;
+            }
+            // The command policy in force now decides too, not only the one at prepare: a rule that now denies (a
+            // switch turned off, a caller no longer allowed) refuses a signed operation before the claim, so nothing
+            // reaches the ledger and the operation is left unclaimed.
+            try {
+              await assertCommandAllowed(
+                ctx,
+                executeCommandInput(ctx, auth, account, state, false),
+              );
+            } catch (error) {
+              actorRefusal =
+                error instanceof CantonProviderError
+                  ? error
+                  : unauthorized(undefined, error);
+              throw actorRefusal;
+            }
+            return;
           }
           if (!organization) {
             actorRefusal = unauthorized(
@@ -343,7 +361,7 @@ export async function execute<TAuth>(
             // rule that now denies) fails proposals still pending, before the claim.
             await assertCommandAllowed(
               ctx,
-              organizationCommandInput(ctx, auth, account, state),
+              executeCommandInput(ctx, auth, account, state, true),
               (backend) =>
                 fail(
                   CODES.unauthorized,

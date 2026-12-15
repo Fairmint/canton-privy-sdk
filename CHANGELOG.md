@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed: the command policy decides again at `execute`
+
+- **`execute` asks the command policy again for every operation**, not only an organization's, before the replay
+  claim and with `operation: "execute"`. `prepare` now keeps the commands, the caller's disclosed contracts,
+  synchronizer and package preference in the binding token's state, and `execute` asks the policy in force then about
+  them. A rule that changed since `prepare` (a switch turned off, a caller no longer allowed) refuses an operation that
+  was already signed: `-32000`, `category: "not-allowed"`, `submitted: false`, with the policy's `code` and `reason`.
+  Nothing reaches the ledger, and the operation stays unclaimed. At `execute` a `replaceDisclosedContracts` is ignored.
+  This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
+  policy's own reads plus the submission. It does not reach a transaction already on the ledger.
+  **Upgrading:** a policy whose checks are slow or only make sense before signing (a price quote, for example) can
+  branch on `input.operation`. A token issued by an earlier version carries no commands and is refused at `execute`
+  (`4100`, `submitted: false`): prepare it again. Binding tokens are larger by the commands and disclosed contracts.
+
 ### CI: the test member's Canton wallet
 
 - Manual workflow **Pregenerate test Canton wallet** (`.github/workflows/pregenerate-test-canton-wallet.yml`,

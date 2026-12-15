@@ -29,6 +29,7 @@ import {
   cantonPrivyRpcHttpStatus,
   createInMemoryCantonPrivyReplayStore,
   type CantonLedgerPort,
+  type CantonPrivyCommandCheckInput,
   type CantonPrivyOperation,
   type CantonLedgerRead,
   type CantonPartyPort,
@@ -2752,6 +2753,118 @@ describe("CIP-0103 backend", () => {
     await expect(
       backend.handle(envelope("execute", alice, submission), SESSION),
     ).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("asks the command policy again at execute with the commands prepare kept; a rule that now denies refuses before the claim and the ledger", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    let open = true;
+    const check = vi.fn(async (input: CantonPrivyCommandCheckInput<string>) =>
+      open
+        ? { allow: true as const }
+        : {
+            allow: false as const,
+            code: "POLICY_DENIED" as const,
+            reason: `closed at ${input.operation}`,
+          },
+    );
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: { check },
+      },
+    });
+    const commands = [mintOfferCommand()];
+    const op = await prepareOp(backend, alice);
+    const submission = await signedSubmission(key, op);
+
+    // Signed while allowed, refused once the rule denies: nothing reaches the ledger.
+    open = false;
+    await expect(
+      backend.handle(envelope("execute", alice, submission), SESSION),
+    ).resolves.toMatchObject({
+      body: {
+        error: {
+          code: -32000,
+          data: {
+            submitted: false,
+            category: "not-allowed",
+            backendCode: "POLICY_DENIED",
+            reason: "closed at execute",
+          },
+        },
+      },
+    });
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect(check.mock.calls.map(([input]) => input.operation)).toEqual([
+      "prepare",
+      "execute",
+    ]);
+    expect(check.mock.calls[1]?.[0]).toMatchObject({
+      commands,
+      disclosedContracts: [],
+      account: { partyId: alice.partyId, organization: false },
+    });
+
+    // The refusal left it unclaimed: allowed again, the same submission executes, once.
+    open = true;
+    await expect(
+      backend.handle(envelope("execute", alice, submission), SESSION),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { result: { commandId: "cmd" } },
+    });
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses at execute a token that carries no commands to check again (issued before execute asked), before the claim", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const { backend } = await createBackend({ ledger });
+    const op = await prepareOp(backend, alice);
+    const body = JSON.parse(
+      Buffer.from(op.bindingToken.split(".")[1]!, "base64url").toString("utf8"),
+    ) as {
+      operation: { context: Record<string, string> };
+      state: Record<string, unknown>;
+    };
+    const {
+      commands: _commands,
+      disclosedContracts: _disclosed,
+      ...legacyState
+    } = body.state;
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+    });
+    const legacy = await issuer.issue({
+      requestId: op.requestId,
+      purpose: "interactive-submission",
+      partyId: alice.partyId,
+      publicKeyDer: alice.publicKeyDer,
+      synchronizerId: SYNCHRONIZER,
+      payloadHex: op.payloadHex,
+      context: body.operation.context,
+      state: legacyState as never,
+    });
+    await expect(
+      backend.handle(
+        envelope("execute", alice, await signedSubmission(key, legacy)),
+        SESSION,
+      ),
+    ).resolves.toMatchObject({
+      status: 401,
+      body: { error: { code: 4100, data: { submitted: false } } },
+    });
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
   it("refuses tampered, mis-signed and expired submissions without using them up", async () => {

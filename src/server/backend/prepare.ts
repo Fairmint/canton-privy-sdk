@@ -184,7 +184,7 @@ export async function prepare<TAuth>(
     ...synchronizerAndPreference,
   });
   // What the ledger is handed: the policy's replacement when it gave one. The binding token keeps the caller's list,
-  // which an organization's execute asks the policy about again.
+  // which execute asks the policy about again.
   const forwardedContracts = replaced ?? disclosedContracts;
 
   const synchronizerId = await resolveSynchronizer(
@@ -413,24 +413,19 @@ export async function prepare<TAuth>(
         preparedTransaction: prepared.preparedTransaction,
         hashingSchemeVersion,
         commandId,
-        // An organization operation keeps what its execute checks again: the command policy in force then decides.
+        // What execute asks the command policy about again, so the policy in force then decides too: every command,
+        // in order (1 to 8), the caller's disclosed contracts, synchronizer and package preference.
+        commands: commands as unknown as CantonPrivyJsonValue,
+        disclosedContracts:
+          disclosedContracts as unknown as CantonPrivyJsonValue,
+        ...(requested !== undefined
+          ? { requestedSynchronizerId: requested as string }
+          : {}),
+        ...(preference !== undefined
+          ? { packageIdSelectionPreference: [...(preference as string[])] }
+          : {}),
         ...(organizationParam !== undefined && signers !== undefined
-          ? {
-              organization: true,
-              signers,
-              // Every command, in order (1 to 8): execute asks the command policy about all of them again.
-              commands: commands as unknown as CantonPrivyJsonValue,
-              disclosedContracts:
-                disclosedContracts as unknown as CantonPrivyJsonValue,
-              ...(requested !== undefined
-                ? { requestedSynchronizerId: requested as string }
-                : {}),
-              ...(preference !== undefined
-                ? {
-                    packageIdSelectionPreference: [...(preference as string[])],
-                  }
-                : {}),
-            }
+          ? { organization: true, signers }
           : {}),
       },
       ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),

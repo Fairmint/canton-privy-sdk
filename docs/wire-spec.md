@@ -423,8 +423,12 @@ carries `submitted: false`):
    account.".
 8. Defense in depth: the token's transaction (or topology) still hashes to `payloadHex` and still matches the
    operation (party, command, synchronizer, times). Else `-32603`, `category: "integrity"`.
-9. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
-   `-32002`.
+9. At `execute`, the app's command policy is asked again (`operation: "execute"`, or `"organization.execute"` after
+   the organization's checks) with the commands, disclosed contracts, synchronizer and package preference the token
+   kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an
+   organization operation). A token that kept no commands (issued by an earlier version) is `4100`: prepare again.
+10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
+    `-32002`.
 
 Every tamper case in [`vectors/binding-token.json`](vectors/binding-token.json) is answered before the claim, so the
 genuine submission still executes afterwards.

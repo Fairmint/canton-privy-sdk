@@ -31,10 +31,9 @@ export interface Cip103SubmissionState {
   readonly hashingSchemeVersion: CantonHashingScheme;
   readonly commandId: string;
   /**
-   * Set for an organization (key-quorum) wallet's operation: `organization: true` (its execute asks
-   * `policy.organization.actor`), and `commands`, `disclosedContracts`, and the caller's `requestedSynchronizerId` and
-   * `packageIdSelectionPreference` when it named them, which its execute asks the command policy about again. Absent
-   * otherwise.
+   * `commands` and `disclosedContracts`, and the caller's `requestedSynchronizerId` and `packageIdSelectionPreference`
+   * when it named them, which execute asks the command policy about again. An organization (key-quorum) wallet's
+   * operation also carries `organization: true` (its execute asks `policy.organization.actor`) and `signers`.
    */
   readonly [key: string]: CantonPrivyJsonValue;
 }
