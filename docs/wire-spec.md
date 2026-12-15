@@ -426,12 +426,14 @@ carries `submitted: false`):
 9. At `execute`, the app's command policy is asked again (`operation: "execute"`, or `"organization.execute"` after
    the organization's checks) with the commands, disclosed contracts, synchronizer and package preference the token
    kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an
-   organization operation). A token that kept no commands (issued by an earlier version) is `4100`: prepare again.
+   organization operation). A token that kept no commands (issued by an earlier version) is refused the same way (`4100`, "prepare it again", where that refusal is final).
    For an operation that is not an organization's, either refusal claims the operation first (step 10): already
    claimed answers `-32002` instead, and a first claim closes it, so the refusal is final. A backend whose replay
    store does not declare `shared: true` (the in-memory default among them) cannot tell another instance's or an
    earlier process's execute from none, so it answers that refusal `-32002` too, keeping its `category`, `backendCode`
-   and `reason`; only with a store that declares it is the refusal `submitted: false`.
+   and `reason`; only with a store that declares it is the refusal `submitted: false`. A store declares it only once it
+   holds every claim for tokens still valid: moving from another store, copy its claims or run without `shared` for
+   one prepared lifetime first.
 10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
     `-32002`.
 

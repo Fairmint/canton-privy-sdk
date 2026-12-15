@@ -30,6 +30,9 @@ export interface CantonPrivyReplayStore {
    * without expiry). Then a first claim shows the operation was never accepted, and a command policy's refusal at
    * `execute` is `submitted: false`. Without it (the in-memory store, or any store that does not say so), that refusal
    * is -32002 (outcome unknown): another instance or an earlier process may have executed the operation.
+   * It must also hold every claim for tokens still valid: when you move to it from another store (the in-memory
+   * default included), copy the old claims, or run it without `shared` for one prepared lifetime first, since an
+   * operation executed against the old store reads as never accepted here.
    */
   readonly shared?: true;
 }

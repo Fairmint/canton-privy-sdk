@@ -13,7 +13,8 @@
   lost) answers `-32002`, never `submitted: false`, and a first claim closes it, so the refusal is final and the dApp
   prepares again once the rule allows (an organization operation's refusal still leaves it unclaimed for an allowed
   actor). That `submitted: false` needs a `replayStore` that declares `shared: true` (new, optional: set it only on a
-  store every instance shares and that survives restarts). With any other store, the in-memory default included, the
+  store every instance shares, that survives restarts and that holds every claim for tokens still valid: moving to it
+  from another store, copy the old claims or run it without `shared` for one prepared lifetime first). With any other store, the in-memory default included, the
   refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
   or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
   it does at `prepare`. At
@@ -25,13 +26,15 @@
   branch on `input.operation`. Keep execute checks fast: the policy runs before the expiry is checked again, so a slow
   one can carry an operation near its end past expiry (`-32002`). A policy that throws or cannot read the ledger at
   `execute` refuses an operation already signed, as it would at `prepare`. A token issued by an earlier version
-  carries no commands and is refused at `execute` (`4100`, `submitted: false`, message "prepare it again"): prepare it
-  again rather than treating it as a permission refusal. Binding tokens are larger by the commands and disclosed
+  carries no commands and is refused at `execute`, not as a permission refusal: with a `shared: true` store, on a
+  first claim, `4100`, `submitted: false`, message "prepare it again", so prepare it again; otherwise (the in-memory
+  default, or the operation already claimed) `-32002`, outcome unknown, so reconcile it on the ledger (its command
+  ID's completion) before preparing again. Binding tokens are larger by the commands and disclosed
   contracts: a submission whose prepared transaction, commands and disclosed contracts do not fit one token (1 MiB) is
   refused with `-32602`, `submitted: false` (before the participant when the commands and contracts alone cannot fit),
   where an oversized token was a generic `-32603` before.
   **Rolling deployments:** until every instance runs this version, an older instance keeps issuing tokens without
-  commands, which upgraded instances refuse (`4100`, "prepare it again"), and an `execute` routed to an older instance
+  commands, which upgraded instances refuse (as above: `4100` "prepare it again", or `-32002` to reconcile first), and an `execute` routed to an older instance
   skips the new check, so an operation a rule now denies can still reach the ledger there. Expect those refusals for
   the rollout plus one prepared lifetime, and rely on the new check only once older instances are drained; route by
   version or pause write traffic for the rollout where either matters.
