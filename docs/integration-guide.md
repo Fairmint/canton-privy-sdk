@@ -118,8 +118,11 @@ What each option does:
 - `policy.commands` decides what may be prepared, and is asked again when the signed submission is executed
   (`operation: "execute"`), so a pause you switch on refuses operations already signed. At `execute`, re-check what
   can change (a pause flag, an eligibility) and skip what was judged against the moment of prepare (a fresh price
-  quote). `tokenStandardPolicy()` allows the token-standard and CNTN registry actions with their argument checks. Add
-  your own Daml choices with `allowChoices` ([token-standard.md](token-standard.md)).
+  quote). An `allowChoices` rule does not see the operation, so branch in your own `check`:
+  `check: (input) => (input.operation === "prepare" ? strict : relaxed).check(input)`, where `strict` and `relaxed`
+  are `allowChoices` policies with and without the prepare-moment rule. `tokenStandardPolicy()` allows the
+  token-standard and CNTN registry actions with their argument checks. Add your own Daml choices with `allowChoices`
+  ([token-standard.md](token-standard.md)).
   - Omitted, the default allows the actions in `DEFAULT_TOKEN_ACTIONS` (the CNTN actions and `lock.release`). Any
     other command needs an explicit rule.
   - Name a rule's template by package name, `#package-name:Module:Entity`, never by package id: a package id changes

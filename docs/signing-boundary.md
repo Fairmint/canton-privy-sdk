@@ -45,9 +45,11 @@ is asked again too (`operation: "execute"`), on the commands the token kept: a r
 switched on after the user signed, refuses the submission with `-32000` (`category: "not-allowed"`, `submitted: false`).
 That answer needs the replay store to say the operation is unclaimed (`isClaimed`, before and after the check): one
 already claimed goes to the claim (`-32002`), and with a store that cannot tell, the refusal claims the operation first
-(using it up) and is answered only when that claim is the first. Nothing looks again after that check, so a change that
-lands while the submission is being handed to the ledger does not stop it. A token that carries no commands (issued by
-an SDK release before this one) is refused the same way: prepare it again.
+(using it up) and is answered only when that claim is the first. It is only as certain as the store: per-process stores
+on several instances miss another instance's claim, and a concurrent execute the policy allowed a moment earlier can
+claim the operation just after this check (the ledger's deduplication keeps that to one submission). Nothing looks again
+after that check, so a change that lands while the submission is being handed to the ledger does not stop it. A token
+that carries no commands (issued by an SDK release before this one) is refused the same way: prepare it again.
 
 | Check                 | At `prepare`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | At `execute`                                                                                                                                                                             |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

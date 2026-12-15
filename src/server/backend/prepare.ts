@@ -518,8 +518,9 @@ type CommandDenialCode = "DISCLOSED_CONTRACT_REFUSED" | "POLICY_DENIED";
  * The command policy (`policy.commands`, else the default): only `{ allow: true }` allows. A denial is -32000
  * (`category: "not-allowed"`, with the policy's `code` as `backendCode` and its `reason`), a throw -32603, each with
  * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100, a personal
- * execute "no longer allowed"), and gets the `backendCode` and `reason` the denial carries, if any. Returns the disclosed contracts the policy put in place of the caller's,
- * checked, when it replaced them.
+ * execute "no longer allowed"), and gets the `backendCode` and `reason` the denial carries, if any. Returns the
+ * disclosed contracts the policy put in place of the caller's, checked, when it replaced them at `prepare`; at
+ * `execute` a replacement is ignored.
  */
 export async function assertCommandAllowed<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -578,7 +579,15 @@ export async function assertCommandAllowed<TAuth>(
       code: backend.backendCode ?? "DENIED",
       reason,
     });
-    if (refusal) throw refusal(backend, reason);
+    if (refusal) {
+      const refused = refusal(backend, reason);
+      // The default policy's failed coverage read stays the refusal's cause, for `onError`.
+      const cause = cantonPrivyPolicyRefusalCause(input);
+      if (cause !== undefined && !ctx.causes.has(refused)) {
+        ctx.causes.set(refused, cause);
+      }
+      throw refused;
+    }
     throw fail(
       CODES.invalidInput,
       "Command not allowed.",
@@ -591,6 +600,11 @@ export async function assertCommandAllowed<TAuth>(
       // The default policy's reason when it refused for lack of an answer (a failed coverage read).
       cantonPrivyPolicyRefusalCause(input),
     );
+  }
+  // At execute the transaction is already prepared and signed: a replacement is ignored, not checked.
+  if (check.operation !== "prepare") {
+    recordDecision(ctx, "commands");
+    return undefined;
   }
   const replaced = decision["replaceDisclosedContracts"];
   const parsed =

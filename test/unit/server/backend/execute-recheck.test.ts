@@ -246,6 +246,20 @@ describe("execute asks the command policy again", () => {
     expect(setup.claim).not.toHaveBeenCalled();
   });
 
+  it("ignores a replacement list an allowing policy returns at execute, even an invalid one", async () => {
+    let calls = 0;
+    const setup = await preparedAndSigned({
+      check: async () => {
+        calls += 1;
+        return calls === 1
+          ? { allow: true }
+          : ({ allow: true, replaceDisclosedContracts: [7] } as never);
+      },
+    });
+    await expect(setup.execute()).resolves.toMatchObject({ status: 200 });
+    expect(setup.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
   it("answers a policy that throws at execute with -32603, nothing submitted or claimed", async () => {
     let calls = 0;
     const setup = await preparedAndSigned({

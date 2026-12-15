@@ -37,12 +37,12 @@ them at least until the operation expires: a lost hold or mismatch could let a m
 
 The default is an in-memory store, which covers one process only.
 
-| Deployment                                                    | What you need                                                                                                                       |
-| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| One long-lived process, built-in ledger port                  | The default is enough. Across restarts the participant's command deduplication, which the built-in port always sends, is the guard. |
-| Several instances (serverless functions, containers)          | The ledger's deduplication still guards each execute. A shared store also makes every instance refuse a replay before the ledger.   |
-| A ledger port of your own that does not forward deduplication | A shared, durable store. Without it, nothing stops a replay on another instance.                                                    |
-| Organization wallets (`organization` option)                  | Required: one durable store shared by every instance. Without `replayStore`, `createCantonPrivyServer` throws.                      |
+| Deployment                                                    | What you need                                                                                                                                                                                           |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One long-lived process, built-in ledger port                  | The default is enough. Across restarts the participant's command deduplication, which the built-in port always sends, is the guard.                                                                     |
+| Several instances (serverless functions, containers)          | The ledger's deduplication still guards each execute. A shared store also makes every instance refuse a replay before the ledger, and makes a policy refusal's `submitted: false` at `execute` certain. |
+| A ledger port of your own that does not forward deduplication | A shared, durable store. Without it, nothing stops a replay on another instance.                                                                                                                        |
+| Organization wallets (`organization` option)                  | Required: one durable store shared by every instance. Without `replayStore`, `createCantonPrivyServer` throws.                                                                                          |
 
 ## The conformance kit
 

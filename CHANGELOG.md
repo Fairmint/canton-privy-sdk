@@ -10,25 +10,33 @@
   keeps the commands, disclosed contracts, synchronizer and package preference of every operation, and `execute` asks
   the policy in force then with `operation: "execute"` (no longer reserved), before the replay claim. A denial is
   `-32000` "The command is no longer allowed." (`category: "not-allowed"`, `submitted: false`, with the policy's
-  `backendCode` and `reason`), and leaves the operation unspent, so another instance, or this one once the policy allows
-  it again, can still execute it. A throw is `-32603`. Either refusal says `submitted: false` only when the replay
-  store's `isClaimed` says the operation is unclaimed, before and after the check: one claimed before or during it (a
-  retry, a concurrent execute) goes to the claim (`-32002`), and with a store that cannot tell (no `isClaimed`, or one
-  that fails) the refusal claims the operation first and is answered only when that claim is the first. A
-  `replaceDisclosedContracts` returned at `execute` is ignored: the transaction is already prepared and signed. This
-  lets an app's pause switch refuse an operation the user prepared and signed before the pause.
+  `backendCode` and `reason` on the wire; `provider.request` reports it as it does every refusal after submit, with
+  `backendCode: -32000` and no `reason`), and leaves the operation unspent, so another instance, or this one once the
+  policy allows it again, can still execute it. A throw is `-32603`. Either refusal says `submitted: false` only when
+  the replay store's `isClaimed` says the operation is unclaimed, before and after the check: one claimed before or
+  during it (a retry, a concurrent execute) goes to the claim (`-32002`), and with a store that cannot tell (no
+  `isClaimed`, or one that fails) the refusal claims the operation first and is answered only when that claim is the
+  first. A `replaceDisclosedContracts` returned at `execute` is ignored: the transaction is already prepared and signed.
+  This lets an app's pause switch refuse an operation the user prepared and signed before the pause.
 - **Limits.** The check runs once, before the claim: a policy change that lands while the submission is being handed to
   the ledger does not stop it, and a policy's own caches (a feature-flag snapshot) still delay a pause. Nothing here
   touches what is already on the ledger (an open order stays open). Without a working `isClaimed`, a refused operation
-  is used up and must be prepared and signed again once allowed. The policy's reads now run at execute too, so a read
-  that fails there (the default policy's preapproval coverage read included) refuses a signed submission. A personal
-  binding token now also carries the disclosed contracts, which count against the token's 1 MiB limit
-  (`MAX_BINDING_TOKEN_LENGTH`), as an organization operation's already did.
+  is used up and must be prepared and signed again once allowed. A refusal's `submitted: false` is only certain with a
+  replay store every instance shares: with per-process stores, a retry that reaches another instance can be refused
+  `submitted: false` after the first instance submitted it. A concurrent execute of the same operation that the policy
+  allowed a moment earlier and that claims it just after this check can still reach the ledger while this request
+  answers `submitted: false`; the ledger's deduplication keeps it to one submission. The policy's reads now run at
+  execute too, so a read that fails there (the default policy's preapproval coverage read included) refuses a signed
+  submission. A personal binding token now also carries the disclosed contracts, which count against the token's 1 MiB
+  limit (`MAX_BINDING_TOKEN_LENGTH`), as an organization operation's already did.
 - **Upgrading.** A policy that judges the moment of prepare (a fresh price quote, a slippage bound) should skip that at
-  `operation === "execute"`, or it may refuse submissions whose market moved after signing. A binding token issued by
-  an earlier release carries no commands for a personal operation and is refused at `execute` with `-32000`
-  `not-allowed`: during a rolling upgrade, operations prepared on an older instance within their lifetime (`ttlMs`,
-  5 minutes by default) are prepared again.
+  `operation === "execute"`, or it may refuse submissions whose market moved after signing. A binding token issued by an
+  earlier release carries no commands for a personal operation and is refused at `execute` with `-32000` `not-allowed`:
+  during a rolling upgrade, operations prepared on an older instance within their lifetime (`ttlMs`, 5 minutes by
+  default) are prepared again. The other way round, an instance still on 0.4.x executes a 0.5.0 token without asking the
+  policy again: do not rely on a pause to refuse signed operations until every instance that serves `execute` runs
+  0.5.0. An `allowChoices` rule does not see the operation: to skip a check at `execute`, give `policy.commands` a
+  `check` that calls one `allowChoices` policy at `prepare` and another at `execute`.
 
 ### CI: the test member's Canton wallet
 
