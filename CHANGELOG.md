@@ -4,13 +4,16 @@
 
 ### Changed: the command policy decides again at `execute`
 
-- **`execute` asks the command policy again for every operation**, not only an organization's, before the replay
-  claim and with `operation: "execute"`. `prepare` now keeps the commands, the caller's disclosed contracts,
+- **`execute` asks the command policy again for every operation**, not only an organization's, with
+  `operation: "execute"`. `prepare` now keeps the commands, the caller's disclosed contracts,
   synchronizer and package preference in the binding token's state, and `execute` asks the policy in force then about
   them. A rule that changed since `prepare` (a switch turned off, a caller no longer allowed) refuses an operation that
   was already signed: `-32000`, `category: "not-allowed"`, `submitted: false`, with the policy's `code` and `reason`.
-  Nothing reaches the ledger, and the operation stays unclaimed. At `execute` a `replaceDisclosedContracts` is checked
-  but not used: the transaction was prepared already.
+  Nothing reaches the ledger. The refusal first claims the operation: a retry of one already accepted (its answer
+  lost) answers `-32002`, never `submitted: false`, and a first claim closes it, so the refusal is final and the dApp
+  prepares again once the rule allows (an organization operation's refusal still leaves it unclaimed for an allowed
+  actor). The provider keeps the policy's `backendCode` and `reason` on this refusal, as it does at `prepare`. At
+  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already.
   This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
   policy's own reads plus the submission. It does not reach a transaction already on the ledger.
   **Upgrading:** a policy whose checks are slow or only make sense before signing (a price quote, for example) can
@@ -22,6 +25,10 @@
   contracts: a submission whose prepared transaction, commands and disclosed contracts do not fit one token (1 MiB) is
   refused with `-32602`, `submitted: false` (before the participant when the commands and contracts alone cannot fit),
   where an oversized token was a generic `-32603` before.
+  **Rolling deployments:** until every instance runs this version, an older instance keeps issuing tokens without
+  commands, which upgraded instances refuse (`4100`, "prepare it again"), and an `execute` routed to an older instance
+  skips the new check. Expect those refusals for the rollout plus one prepared lifetime, and rely on the new check only
+  once older instances are drained; route by version or pause write traffic for the rollout where either matters.
 
 ### CI: the test member's Canton wallet
 

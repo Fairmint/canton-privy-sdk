@@ -264,13 +264,16 @@ export async function execute<TAuth>(
     submitted = rest;
   }
   const submission = readSubmission(ctx, submitted);
-  let verified: VerifiedCantonPrivySubmission<Cip103SubmissionState>;
+  let verified: VerifiedCantonPrivySubmission<Cip103SubmissionState> & {
+    readonly claim: () => Promise<void>;
+  };
   let actorRefusal: CantonProviderError | undefined;
   /** Set when the organization's signers changed since prepare: the operation is closed instead. */
   let superseded: CantonProviderError | undefined;
   try {
     // The caller's own operations only, checked before the replay claim: a refused submission leaves it unclaimed.
-    verified = await issuer.verifySubmission<Cip103SubmissionState>(
+    // The claim is made below, once the command policy decided again (an operation's own account only).
+    verified = await issuer.verifyDeferringClaim<Cip103SubmissionState>(
       submission,
       {
         purpose: "interactive-submission",
@@ -289,21 +292,6 @@ export async function execute<TAuth>(
               actorRefusal = badParams(
                 "The prepared operation is not an organization's.",
               );
-              throw actorRefusal;
-            }
-            // The command policy in force now decides too, not only the one at prepare: a rule that now denies (a
-            // switch turned off, a caller no longer allowed) refuses a signed operation before the claim, so nothing
-            // reaches the ledger and the operation is left unclaimed.
-            try {
-              await assertCommandAllowed(
-                ctx,
-                executeCommandInput(ctx, auth, account, state, false),
-              );
-            } catch (error) {
-              actorRefusal =
-                error instanceof CantonProviderError
-                  ? error
-                  : unauthorized(undefined, error);
               throw actorRefusal;
             }
             return;
@@ -391,7 +379,39 @@ export async function execute<TAuth>(
     }
     throw verificationFailure(ctx, error);
   }
-  const { operation, state, signatureBase64 } = verified;
+  const { operation, state, signatureBase64, claim } = verified;
+  if (state.organization !== true) {
+    // The command policy in force now decides too, not only the one at prepare: a rule that now denies (a switch
+    // turned off, a caller no longer allowed) refuses a signed operation, so nothing reaches the ledger.
+    let refusal: CantonProviderError | undefined;
+    try {
+      await assertCommandAllowed(
+        ctx,
+        executeCommandInput(ctx, auth, account, state, false),
+      );
+    } catch (error) {
+      refusal =
+        error instanceof CantonProviderError
+          ? error
+          : unauthorized(undefined, error);
+    }
+    if (refusal !== undefined) {
+      // Claimed before refusing: a retry of an operation already accepted (its answer lost) is told its outcome is
+      // unknown (-32002), never `submitted: false`; a first claim closes it, so the refusal is final and preparing
+      // again is safe.
+      try {
+        await claim();
+      } catch (error) {
+        throw verificationFailure(ctx, error);
+      }
+      throw refusal;
+    }
+  }
+  try {
+    await claim();
+  } catch (error) {
+    throw verificationFailure(ctx, error);
+  }
   // `transactionMismatch` accepted it before the claim.
   const { preparedTransaction, hashingSchemeVersion: scheme } =
     state as Cip103SubmissionState & {

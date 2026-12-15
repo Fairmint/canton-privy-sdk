@@ -427,6 +427,8 @@ carries `submitted: false`):
    the organization's checks) with the commands, disclosed contracts, synchronizer and package preference the token
    kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an
    organization operation). A token that kept no commands (issued by an earlier version) is `4100`: prepare again.
+   For an operation that is not an organization's, either refusal claims the operation first (step 10): already
+   claimed answers `-32002` instead, and a first claim closes it, so the refusal is final.
 10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
     `-32002`.
 
@@ -473,7 +475,8 @@ genuine submission still executes afterwards.
   recorded).
 - Claims MUST NOT lapse when a token expires: a token issued later for the same payload would accept the old
   signature again. Keep claims permanently, or at least while the ledger could still accept the payload.
-- A refusal before the claim (any step 1-8 above) leaves the operation unclaimed, so a correct submission still works.
+- A refusal before the claim (any step 1-8 above, and step 9 for an organization operation) leaves the operation
+  unclaimed, so a correct submission still works.
 - On several instances, use one shared store (a unique database row, Redis `SET NX` without expiry), or rely on the
   ledger's deduplication (below).
 - `allocateParty` without `organization` is not claimed (allocation is idempotent). An organization's party proposal
