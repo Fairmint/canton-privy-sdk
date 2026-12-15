@@ -659,6 +659,18 @@ describe("privySigningDriverMethods", () => {
     expect((named as { transactions: unknown[] }).transactions).toHaveLength(
       150,
     );
+    // subscribeTransactions watches every txId: the 150th, past the old cap of 100, settles first.
+    const last = s.api.intents.get("more-149");
+    if (!last) throw new Error("no intent");
+    last.status = "rejected";
+    await expect(
+      s.alice.subscribeTransactions({
+        txIds: [
+          txId,
+          ...Array.from({ length: 149 }, (_, i) => `more-${i + 1}`),
+        ],
+      }),
+    ).resolves.toMatchObject({ txId: "more-149", status: "rejected" });
     // A listing whose cursor repeats is refused, not followed in a loop.
     s.api.state.replaceResponse = (request) =>
       request.method === "GET" && request.path === "/v1/intents"
