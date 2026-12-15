@@ -251,8 +251,10 @@ export type CantonPrivyCommandDecision =
 /**
  * The server's write policy for commands: asked with every command of a submission at `prepare`, and again at `execute`
  * (an organization operation's before the replay claim; any other's refusal claims, and so closes, the operation first,
- * or answers -32002 when it was already claimed). Deny wins: a throw or anything but `{ allow: true }` denies (-32000 `category: "not-allowed"`,
- * 4100 at an organization operation's execute; a throw is -32603), with `submitted: false`. At execute a
+ * or answers -32002 when it was already claimed). Deny wins: a throw or anything but `{ allow: true }` denies (-32000
+ * `category: "not-allowed"`, 4100 at an organization operation's execute; a throw is -32603), with `submitted: false`.
+ * At execute, without a shared `replayStore` in the server's options, an account's refusal is -32002 (outcome unknown)
+ * with the same `category`, `backendCode` and `reason`: the default store covers one instance only. At execute a
  * `replaceDisclosedContracts` is checked but not used: the transaction was prepared already.
  */
 export interface CantonPrivyCommandPolicy<TCaller = unknown> {
@@ -276,7 +278,8 @@ export interface CantonPrivyCommandPolicy<TCaller = unknown> {
  *
  * The first step that refuses ends the request: no later step is asked, nothing is claimed and nothing reaches the
  * ledger (`submitted: false`). The one exception is `commands.check` refusing at `execute` an operation that is not an
- * organization's: the operation is claimed first, so a retry of one already accepted answers -32002 instead. Deny wins and deny is the default: only exactly `true` (`{ allow: true }` for
+ * organization's: the operation is claimed first, so a retry of one already accepted answers -32002 instead (and, with
+ * the default replay store, any such refusal). Deny wins and deny is the default: only exactly `true` (`{ allow: true }` for
  * `commands`, a returned account for `account`) allows. Anything else refuses, and so does a throw or a rejection (a
  * throw is never read as an allow; `writes`, `commands` and the party hooks answer it -32603, `account` and
  * `organization.actor` 4100).

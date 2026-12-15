@@ -2933,6 +2933,59 @@ describe("CIP-0103 backend", () => {
     ]);
   });
 
+  it("answers a refusal at execute as outcome unknown, with the policy's reason, when only the default replay store is in use", async () => {
+    const key = await createKey();
+    const ledger = createLedger();
+    // No replayStore: the default holds this instance's claims only, so another instance may have executed it.
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: {
+          check: async (input) =>
+            input.operation === "execute"
+              ? {
+                  allow: false as const,
+                  code: "POLICY_DENIED" as const,
+                  reason: "Trading is paused.",
+                }
+              : { allow: true as const },
+        },
+      },
+    });
+    const provider = await createCantonPrivyProvider({
+      audience: AUDIENCE,
+      wallet: userWallet(privyWallet(key)),
+      partyId: key.partyId,
+      networkId: "canton:devnet",
+      transport: createCantonPrivyFetchTransport({
+        url: "/api/canton",
+        fetch: backendFetch(backend),
+      }),
+    });
+    const failure = await provider
+      .request(prepareExecute({ commandId: "cmd-paused" }))
+      .catch((error: unknown) => error as CantonProviderError);
+    expect(failure).toMatchObject({
+      code: -32002,
+      reason: "Trading is paused.",
+      data: {
+        commandId: "cmd-paused",
+        category: "not-allowed",
+        backendCode: "POLICY_DENIED",
+      },
+    });
+    expect(
+      (failure as CantonProviderError).data?.["submitted"],
+    ).toBeUndefined();
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
   it("answers a retry of an executed operation as outcome unknown, not submitted: false, when the policy now denies it", async () => {
     const { key, account: alice } = await account();
     const ledger = createLedger();

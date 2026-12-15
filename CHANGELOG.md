@@ -12,8 +12,11 @@
   Nothing reaches the ledger. The refusal first claims the operation: a retry of one already accepted (its answer
   lost) answers `-32002`, never `submitted: false`, and a first claim closes it, so the refusal is final and the dApp
   prepares again once the rule allows (an organization operation's refusal still leaves it unclaimed for an allowed
-  actor). The provider keeps the policy's `backendCode` and `reason` on this refusal, as it does at `prepare`. At
-  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already.
+  actor). That `submitted: false` needs a `replayStore` passed in the options, shared by every instance: with the
+  default in-memory store, which covers one instance only, the refusal is `-32002` (outcome unknown) with the same
+  `category`, `backendCode` and `reason`, since another instance may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as it does at `prepare`. At
+  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already, and
+  `tokenStandardPolicy`'s `disclosedContracts` hook is not called there (only the commands are decided again).
   This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
   policy's own reads plus the submission. It does not reach a transaction already on the ledger.
   **Upgrading:** a policy whose checks are slow or only make sense before signing (a price quote, for example) can

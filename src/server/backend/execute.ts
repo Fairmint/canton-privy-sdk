@@ -404,6 +404,18 @@ export async function execute<TAuth>(
       } catch (error) {
         throw verificationFailure(ctx, error);
       }
+      if (ctx.options.replayStore === undefined) {
+        // The default store holds this process's claims only: an operation another instance (or this one before a
+        // restart) executed is claimed afresh here, so the refusal cannot say nothing was submitted. It keeps the
+        // policy's reason, as outcome unknown.
+        const { submitted: _submitted, ...data } = refusal.data ?? {};
+        throw outcomeUnknown(
+          ctx,
+          state.commandId as string,
+          refusal.message,
+          data,
+        );
+      }
       throw refusal;
     }
   }
