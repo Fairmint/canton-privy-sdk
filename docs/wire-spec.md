@@ -432,8 +432,8 @@ carries `submitted: false`):
    store does not declare `shared: true` (the in-memory default among them) cannot tell another instance's or an
    earlier process's execute from none, so it answers that refusal `-32002` too, keeping its `category`, `backendCode`
    and `reason`; only with a store that declares it is the refusal `submitted: false`. A store declares it only once it
-   holds every claim for tokens still valid: moving from another store, copy its claims or run without `shared` for
-   one prepared lifetime first.
+   holds every claim whose payload the ledger could still accept: moving from another store, copy those claims or
+   leave `shared` unset (waiting does not help: the same payload can be prepared again under the same operation ID).
 10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
     `-32002`.
 
