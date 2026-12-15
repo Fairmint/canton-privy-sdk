@@ -5,3 +5,10 @@ version: 1
 triggers:
   drafts: false
   frequency: everyPush
+review:
+  effort: smart
+  smartPrompt: >-
+    Use Default effort for changes touching authentication, Privy, sessions or permissions,
+    payments, compliance gates, cap table, equity or transfer logic, wallets or blockchain
+    signing, database migrations, IAM, infrastructure or serverless config. Use Low effort
+    for everything else, including docs, tests, UI copy, styling and PRs under 30 changed lines.
