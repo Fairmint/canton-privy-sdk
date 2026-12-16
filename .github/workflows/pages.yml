@@ -24,6 +24,10 @@ concurrency:
 # number), and deploy waits until the artifact is listed.
 jobs:
   build:
+    # No write scopes here: npm install runs third-party scripts.
+    permissions:
+      contents: read
+      pages: read
     runs-on: ubuntu-latest
     outputs:
       artifact_name: ${{ steps.artifact.outputs.name }}
@@ -68,6 +72,8 @@ jobs:
         with:
           name: ${{ steps.artifact.outputs.name }}
           path: demo/dist
+          # Long enough to re-run only the deploy job after a failure.
+          retention-days: 7
 
   deploy:
     needs: build
@@ -86,7 +92,11 @@ jobs:
           ARTIFACT_NAME: ${{ needs.build.outputs.artifact_name }}
         run: |
           for attempt in $(seq 1 12); do
-            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" --jq '.total_count')
+            if ! count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" --jq '.total_count'); then
+              echo "Listing artifacts failed; retrying"
+              sleep 5
+              continue
+            fi
             echo "Listed artifacts named $ARTIFACT_NAME: $count"
             if [ "$count" = 1 ]; then exit 0; fi
             if [ "$count" -gt 1 ]; then echo "::error::$count artifacts named $ARTIFACT_NAME"; exit 1; fi
