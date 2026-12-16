@@ -147,12 +147,15 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
     CantonPrivyUserWallet["signRawHash"]
   >(
     async (input) => {
+      // Bind to the step's list now: the SDK can give up on a slow Privy answer (timeout, abort) while Privy's call
+      // keeps running, and a late answer must land in the abandoned step's list, not the next step's.
+      const bucket = signed.current;
       const answer = await signRawHash(
         input as Parameters<typeof signRawHash>[0],
       );
       const signature = signatureText(answer);
       if (signature !== null) {
-        signed.current.push({ hash: input.hash, signature });
+        bucket.push({ hash: input.hash, signature });
       }
       return answer;
     },
