@@ -194,6 +194,13 @@
   created and edited, and one owned by another party refused), and its CI job builds and uploads the DAR; both ran
   green on LocalNet on both wirings.
 - `examples/dapp-sdk-browser`: the sample command creates that `Note`.
+- `examples/devnet-reference`: evidence an outside reviewer can check. Each page `EVIDENCE` line now carries the
+  wallet's raw Ed25519 `publicKey` and the step's `signatures` (the bytes signed and Privy's signature). The recorder
+  adds a `signer` block to each row (the key's fingerprint against the party ID's namespace, each signature verified
+  with `node:crypto`) and, for a party step, `scanHosting` from Scan's public participant-id lookup. A logged key or
+  signature that does not check out fails the run; logs from before this change still parse (`absent`). The checks
+  live in `scripts/evidence.ts`, with unit tests. The README's Evidence section says how to check a run without
+  access to the participant.
 
 ## 0.4.0
 

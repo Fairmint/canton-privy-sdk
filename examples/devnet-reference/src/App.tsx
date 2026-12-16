@@ -1,7 +1,9 @@
 /**
  * The DevNet reference page: Privy login, then every ledger step signed by the user's own Privy `canton` wallet after
  * the user approved it in this page's dialog. Each step that lands on the ledger appends an `EVIDENCE {...}` line to the
- * log; scripts/record-evidence.ts confirms those update ids on the ledger.
+ * log; scripts/record-evidence.ts confirms those update ids on the ledger. The line carries the wallet's public key and
+ * each signature the wallet made during the step (the bytes signed and Privy's signature), so a reviewer can check the
+ * key against the party ID and the signatures against the key without ledger access.
  *
  * It uses the browser entry's functions directly, not `useCantonPrivy` from `/react`: the page allocates and drives two
  * parties of one key (sender and receiver), while the hook's session holds one.
@@ -29,7 +31,9 @@ import {
 import {
   CantonPrivyError,
   isCantonPrivyUserRejection,
+  privyCantonWalletPublicKeyDer,
 } from "@fairmint/canton-privy-sdk";
+import { rawEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   useCallback,
   useEffect,
@@ -62,6 +66,28 @@ interface Note {
 interface Parties {
   readonly sender: string | null;
   readonly receiver: string | null;
+}
+
+/** The bytes the wallet signed (`0x` hex, as the SDK gave them to Privy) and Privy's signature. */
+interface SignedHash {
+  readonly hash: string;
+  readonly signature: string;
+}
+
+/** Privy's signature answer as text: the answer itself or its `signature` field (hex or base64). */
+function signatureText(answer: unknown): string | null {
+  if (typeof answer === "string") return answer;
+  if (typeof answer === "object" && answer !== null && "signature" in answer) {
+    const { signature } = answer;
+    if (typeof signature === "string") return signature;
+  }
+  return null;
+}
+
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
 }
 
 function errorText(error: unknown): string {
@@ -114,6 +140,24 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
   const { ready, authenticated, user, login, logout } = usePrivy();
   const { createWallet } = useCreateWallet();
   const { signRawHash } = useSignRawHash();
+  // Every signature the wallet makes in the current step, for its EVIDENCE line: Privy's signRawHash, wrapped. The SDK
+  // verifies each signature against the wallet's key before it submits anything; this only records them.
+  const signed = useRef<SignedHash[]>([]);
+  const recordingSignRawHash = useCallback<
+    CantonPrivyUserWallet["signRawHash"]
+  >(
+    async (input) => {
+      const answer = await signRawHash(
+        input as Parameters<typeof signRawHash>[0],
+      );
+      const signature = signatureText(answer);
+      if (signature !== null) {
+        signed.current.push({ hash: input.hash, signature });
+      }
+      return answer;
+    },
+    [signRawHash],
+  );
   const { identityToken } = useIdentityToken();
 
   // The identity token goes to server.ts in the `privy-id-token` header; the reader avoids hammering Privy.
@@ -162,7 +206,11 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
   // The user's Privy `canton` embedded wallet, or null until they have one.
   const wallet = useMemo<CantonPrivyUserWallet | null>(() => {
     try {
-      return userWallet({ user, signRawHash, confirm: queue.confirm });
+      return userWallet({
+        user,
+        signRawHash: recordingSignRawHash,
+        confirm: queue.confirm,
+      });
     } catch (error) {
       if (
         error instanceof CantonPrivyError &&
@@ -172,7 +220,18 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
       }
       throw error;
     }
-  }, [user, signRawHash, queue]);
+  }, [user, recordingSignRawHash, queue]);
+  // The wallet's raw Ed25519 key (hex): its fingerprint is the namespace of every party it allocates.
+  const publicKey = useMemo<string | null>(() => {
+    if (!wallet) return null;
+    try {
+      return hex(
+        rawEd25519PublicKey(privyCantonWalletPublicKeyDer(wallet.privyWallet)),
+      );
+    } catch {
+      return null;
+    }
+  }, [wallet]);
 
   const [parties, setParties] = useState<Parties>({
     sender: null,
@@ -201,9 +260,16 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
       fields: { updateId: string | null; partyId: string; outcome?: string },
     ) =>
       append(
-        `EVIDENCE ${JSON.stringify({ step, walletKind: "user", wiring: config.wiring, ...fields })}`,
+        `EVIDENCE ${JSON.stringify({
+          step,
+          walletKind: "user",
+          wiring: config.wiring,
+          ...fields,
+          ...(publicKey !== null ? { publicKey } : {}),
+          signatures: [...signed.current],
+        })}`,
       ),
-    [append, config.wiring],
+    [append, config.wiring, publicKey],
   );
 
   /** The party's CIP-0103 provider (one per party), connected. */
@@ -251,6 +317,7 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
   const run = useCallback(
     async (label: string, step: () => Promise<void>) => {
       setBusy(true);
+      signed.current = [];
       append(`${label}...`);
       try {
         await step();

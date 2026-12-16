@@ -186,9 +186,10 @@ The buttons carry `data-testid`s: `login`, `create-wallet`, `onboard`, `onboard-
 ## Evidence
 
 Record a run against your own participant (DevNet or LocalNet). Each step that reaches the ledger appends an
-`EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`, the wiring, the party and the update ID. A
-party step logs none (the participant answers an allocation with the party, not an update); the recorder finds it.
-Download the log once per wiring, then:
+`EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`, the wiring, the party, the update ID, the
+wallet's raw Ed25519 `publicKey` (hex) and `signatures`: each signature the wallet made during the step, as
+`{ hash, signature }` (the bytes the SDK gave Privy's `signRawHash`, and Privy's answer). A party step logs no update
+ID (the participant answers an allocation with the party, not an update); the recorder finds it. Download the log once per wiring, then:
 
 ```bash
 npm run evidence -- --log page-log-wallet-sdk.txt --log page-log-node-sdk.txt --out evidence.json
@@ -199,12 +200,23 @@ npm run evidence -- --row step=cc-send,walletKind=user,wiring=wallet-sdk,partyId
 `scripts/record-evidence.ts` never signs or submits. It looks each update up on the ledger through the row's own wiring
 (`/v2/updates/update-by-id`, as the row's party), each party on the participant (`/v2/parties/{party}`) with the
 topology update that hosted it, and the CC updates on Scan (`/v2/updates/{id}`). It writes `evidence.json` with one row
-per step: `{ step, walletKind, updateId, wiring, partyId, ledger, scan }`.
+per step: `{ step, walletKind, updateId, wiring, partyId, publicKey, signatures, ledger, scan, signer, scanHosting }`.
+
+- `signer` needs no network: the key's Canton fingerprint, `partyNamespace` (`matches` when the fingerprint is the
+  party ID's namespace, else `mismatch`, `invalid-key`, or `absent` with no key logged) and `signature` (`verified`
+  when every logged signature verifies over its bytes with the key, using `node:crypto`; `failed` when one does not;
+  `absent` with no key or no signature). Logs from before the page logged them still parse and record `absent`.
+- `scanHosting` (party steps): the participant Scan's public
+  `/v0/domains/{synchronizer}/parties/{party}/participant-id` names, as `hosted-by:<participant>`; `not-listed` when
+  Scan answers 404 (whether Scan lists external parties is not established, so this is a recorded state, not a
+  failure), `unreachable`, or `skipped` with no synchronizer ID (`SYNCHRONIZER_ID`, else the party's topology update).
 
 - Per wiring, it reports which of the user-approved steps grant M1 needs are confirmed (party allocation, CC receive,
   CC send, non-CC choice: the `Note_Edit`), and exits non-zero until all are. The Note's create (`non-cc-create`) is
   recorded too, but not required.
 - A server-wallet run may be recorded as extra rows (`walletKind: "server"`) but never fills a user-approved step.
+- A logged key whose fingerprint is not the party's namespace, or a logged signature that does not verify, also exits
+  non-zero.
 
 A party's update ID is the topology transaction in which the participant began hosting the party
 (`ParticipantAuthorizationAdded`, or `Changed`). `scripts/topology-update.ts` reads `POST /v2/updates` with only that
@@ -212,3 +224,29 @@ party's participant-authorization topology events (the participant filters them;
 starts at the row's `allocatedAfter` (the ledger end before the allocation, when known; for example
 `--row step=party-allocation,...,allocatedAfter=<offset>`), else at the participant's pruning offset. A party row is
 confirmed only with that update, and a party-allocation row counts only with outcome `created`.
+
+### Check a run as an outside reviewer
+
+`evidence.json` and the page logs are enough for these checks; none needs access to the participant or to Fairmint.
+
+1. **CC steps on Scan.** For each `cc-receive`, `cc-send` and `cc-send-accept` row, fetch `<scan>/v2/updates/<updateId>`
+   from any Super Validator's public Scan on the same network. The answer's `update_id` is the row's, and its events
+   show the Amulet move and its parties.
+2. **The key is the party's.** An external party's ID is `<hint>::<namespace>`, and its namespace is the Canton
+   fingerprint of its key: `1220` followed by the hex SHA-256 of the 4-byte big-endian `12` and the raw 32-byte key.
+   Recompute it from the row's `publicKey` and compare it with the part of `partyId` after `::` (`signer.fingerprint`
+   and `signer.partyNamespace` record the same check). Rows of one wallet share one key across both parties.
+3. **The signatures are the key's.** Each `signatures[]` entry verifies as Ed25519 over the bytes of `hash` with the
+   row's `publicKey` (`signer.signature`). For a transaction step the bytes are the prepared transaction's hash; for a
+   party step, the topology transactions' multi-hash.
+4. **The party is hosted.** For a party step with `scanHosting: hosted-by:<participant>`, Scan named the hosting
+   participant; repeat the lookup above with the synchronizer ID. A `not-listed` row needs the participant export below.
+
+What still needs an export from the participant (its operator runs it and shares the output):
+
+- The party allocation itself: the topology transaction in the row's `updateId` (`PartyToParticipant` and the
+  party's namespace delegation, signed by the key), read from the participant's update stream or topology store.
+- Non-CC steps (`non-cc-create`, `non-cc-choice`: the `Note_Edit`). A Note is private to its party, so Scan does not
+  show it; the update is read on the participant as the party (`/v2/updates/update-by-id`).
+- That a logged `hash` is that update's prepared transaction hash. The signatures prove the key signed those bytes;
+  tying the bytes to the update needs the prepared transaction (recomputing its hash) from the participant.
