@@ -15,12 +15,22 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+# Build and deploy are separate jobs, as in GitHub's Pages starter workflow.
+# deploy-pages lists every artifact of the run, across attempts, and needs
+# exactly one with its name, and does not retry. In one job it listed under a
+# second after the upload and sometimes found none, and every re-run uploaded
+# another and found two. Re-running only the failed deploy job now reuses the
+# build's artifact, a full re-run uploads under a new name (the attempt
+# number), and deploy waits until the artifact is listed.
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
+    # No write scopes here: npm install runs third-party scripts.
+    permissions:
+      contents: read
+      pages: read
     runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.artifact.outputs.name }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -53,11 +63,50 @@ jobs:
       - name: Build static playground
         run: npm --prefix demo run build
 
+      - name: Name Pages artifact
+        id: artifact
+        run: echo "name=github-pages-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
+          name: ${{ steps.artifact.outputs.name }}
           path: demo/dist
+          # Long enough to re-run only the deploy job after a failure.
+          retention-days: 7
+
+  deploy:
+    needs: build
+    permissions:
+      actions: read
+      id-token: write
+      pages: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for the Pages artifact to be listed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ needs.build.outputs.artifact_name }}
+        run: |
+          for attempt in $(seq 1 12); do
+            if ! count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" --jq '.total_count'); then
+              echo "Listing artifacts failed; retrying"
+              sleep 5
+              continue
+            fi
+            echo "Listed artifacts named $ARTIFACT_NAME: $count"
+            if [ "$count" = 1 ]; then exit 0; fi
+            if [ "$count" -gt 1 ]; then echo "::error::$count artifacts named $ARTIFACT_NAME"; exit 1; fi
+            sleep 5
+          done
+          echo "::error::$ARTIFACT_NAME was not listed within a minute"
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}
