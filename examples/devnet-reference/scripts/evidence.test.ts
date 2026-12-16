@@ -260,6 +260,75 @@ describe("record-evidence", () => {
     assert.equal(recorded.scanHosting, `hosted-by:${PARTICIPANT}`);
   });
 
+  it("takes the synchronizer from the party's topology update when the environment names none", async () => {
+    const partyId = "reference-receiver::1220aa";
+    const fromTopology = "global-domain::1220ee";
+    const urls: string[] = [];
+    const hosting: CantonLedgerApi = {
+      request: async ({ params }) => {
+        if (params.resource === "/v2/parties/{party}") {
+          return { partyDetails: [{ party: partyId }] };
+        }
+        if (params.resource === "/v2/state/ledger-end") return { offset: 40 };
+        if (params.resource === "/v2/updates") {
+          return [
+            {
+              update: {
+                TopologyTransaction: {
+                  value: {
+                    updateId: UPDATE_ID,
+                    offset: 17,
+                    synchronizerId: fromTopology,
+                    recordTime: "2026-12-01T00:00:00Z",
+                    events: [
+                      {
+                        event: {
+                          ParticipantAuthorizationAdded: {
+                            value: {
+                              partyId,
+                              participantId: PARTICIPANT,
+                              participantPermission:
+                                "PARTICIPANT_PERMISSION_CONFIRMATION",
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ];
+        }
+        throw new Error(`unexpected ${params.resource}`);
+      },
+    };
+    const recorded = await record(
+      {
+        ledgerFor: () => hosting,
+        scanApiUrl: "https://scan.example/api/scan",
+        fetch: async (input) => {
+          urls.push(String(input));
+          return Response.json({ participant_id: PARTICIPANT });
+        },
+      },
+      onlyRow(
+        line({
+          step: "receiver-party",
+          partyId,
+          updateId: null,
+          allocatedAfter: 10,
+        }),
+      ),
+    );
+    assert.equal(recorded.ledger.confirmed, true);
+    assert.equal(recorded.synchronizerId, fromTopology);
+    assert.equal(recorded.scanHosting, `hosted-by:${PARTICIPANT}`);
+    assert.deepEqual(urls, [
+      `https://scan.example/api/scan/v0/domains/${encodeURIComponent(fromTopology)}/parties/${encodeURIComponent(partyId)}/participant-id`,
+    ]);
+  });
+
   it("records a 200 from Scan without a participant id as unreachable, not as absence", async () => {
     const { deps: recorder } = deps(() => Response.json({}));
     const recorded = await record(
