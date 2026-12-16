@@ -75,13 +75,44 @@ interface SignedHash {
 }
 
 /** Privy's signature answer as text: the answer itself or its `signature` field (hex or base64). */
-function signatureText(answer: unknown): string | null {
-  if (typeof answer === "string") return answer;
-  if (typeof answer === "object" && answer !== null && "signature" in answer) {
-    const { signature } = answer;
-    if (typeof signature === "string") return signature;
+/**
+ * Privy's answer as the SDK reads it (`signature` and `data` wrappers, then a string, bytes or a byte array), so every
+ * signature the SDK used is logged. A shape it can't read is logged as `unreadable`, which the recorder reports as a
+ * failed signature instead of leaving it out.
+ */
+function signatureText(answer: unknown): string {
+  let candidate = answer;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (typeof candidate === "object" && candidate !== null) {
+      if ("signature" in candidate) {
+        candidate = candidate.signature;
+        continue;
+      }
+      if ("data" in candidate) {
+        candidate = candidate.data;
+        continue;
+      }
+    }
+    if (typeof candidate === "string") return candidate;
+    if (candidate instanceof Uint8Array) return `0x${hex(candidate)}`;
+    if (candidate instanceof ArrayBuffer) {
+      return `0x${hex(new Uint8Array(candidate))}`;
+    }
+    if (
+      Array.isArray(candidate) &&
+      candidate.every(
+        (item) =>
+          typeof item === "number" &&
+          Number.isInteger(item) &&
+          item >= 0 &&
+          item <= 255,
+      )
+    ) {
+      return `0x${hex(Uint8Array.from(candidate as number[]))}`;
+    }
+    break;
   }
-  return null;
+  return "unreadable";
 }
 
 function hex(bytes: Uint8Array): string {
@@ -153,10 +184,7 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
       const answer = await signRawHash(
         input as Parameters<typeof signRawHash>[0],
       );
-      const signature = signatureText(answer);
-      if (signature !== null) {
-        bucket.push({ hash: input.hash, signature });
-      }
+      bucket.push({ hash: input.hash, signature: signatureText(answer) });
       return answer;
     },
     [signRawHash],

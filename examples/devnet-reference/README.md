@@ -188,7 +188,8 @@ The buttons carry `data-testid`s: `login`, `create-wallet`, `onboard`, `onboard-
 Record a run against your own participant (DevNet or LocalNet). Each step that reaches the ledger appends an
 `EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`, the wiring, the party, the update ID, the
 wallet's raw Ed25519 `publicKey` (hex) and `signatures`: each signature the wallet made during the step, as
-`{ hash, signature }` (the bytes the SDK gave Privy's `signRawHash`, and Privy's answer). A party step logs no update
+`{ hash, signature }` (the bytes the SDK gave Privy's `signRawHash`, and Privy's answer, read as the SDK reads it;
+a shape it can't read is logged as `unreadable` and records a failed signature). A party step logs no update
 ID (the participant answers an allocation with the party, not an update); the recorder finds it. Download the log once per wiring, then:
 
 ```bash

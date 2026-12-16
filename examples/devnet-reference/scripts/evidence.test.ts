@@ -164,6 +164,22 @@ describe("record-evidence", () => {
     );
   });
 
+  it("records a signature the page could not read as failed", () => {
+    const key = walletKey();
+    const signer = checkSigner(
+      onlyRow(
+        line({
+          step: "cc-send",
+          partyId: `reference-sender::${key.fingerprint}`,
+          updateId: UPDATE_ID,
+          publicKey: key.publicKey,
+          signatures: [{ hash: HASH, signature: "unreadable" }],
+        }),
+      ),
+    );
+    assert.equal(signer.signature, "failed");
+  });
+
   it("refuses logged signatures without the key that made them", () => {
     assert.throws(
       () =>
