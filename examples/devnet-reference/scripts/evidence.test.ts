@@ -164,6 +164,22 @@ describe("record-evidence", () => {
     );
   });
 
+  it("refuses logged signatures without the key that made them", () => {
+    assert.throws(
+      () =>
+        parseLog(
+          line({
+            step: "cc-send",
+            partyId: "reference-sender::1220aa",
+            updateId: UPDATE_ID,
+            signatures: [{ hash: HASH, signature: "00" }],
+          }),
+          "page-log.txt",
+        ),
+      /signatures need the publicKey/,
+    );
+  });
+
   it("records a key whose fingerprint is not the party's namespace", () => {
     const key = walletKey();
     const other = walletKey();

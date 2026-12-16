@@ -180,6 +180,13 @@ export function parseRow(value: unknown, where: string): InputRow {
     throw new Error(`${where}: publicKey is the wallet's key, as a string.`);
   }
   const signatures = parseSignatures(value, where);
+  if (
+    publicKey === undefined &&
+    signatures !== undefined &&
+    signatures.length > 0
+  ) {
+    throw new Error(`${where}: signatures need the publicKey that made them.`);
+  }
   return {
     step: step as Step,
     walletKind,
