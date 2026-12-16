@@ -209,7 +209,7 @@ per step: `{ step, walletKind, updateId, wiring, partyId, publicKey, signatures,
 - `scanHosting` (party steps): the participant Scan's public
   `/v0/domains/{synchronizer}/parties/{party}/participant-id` names, as `hosted-by:<participant>`; `not-listed` when
   Scan answers 404 (whether Scan lists external parties is not established, so this is a recorded state, not a
-  failure), `unreachable`, or `skipped` with no synchronizer ID (`SYNCHRONIZER_ID`, else the party's topology update).
+  failure), `unreachable` (no answer within 15 s, an error, or a 200 without a participant ID), or `skipped` with no synchronizer ID (`SYNCHRONIZER_ID`, else the party's topology update).
   The row's `synchronizerId` is the one the lookup asked about.
 
 - Per wiring, it reports which of the user-approved steps grant M1 needs are confirmed (party allocation, CC receive,
@@ -246,8 +246,9 @@ a Scan on the same network that you can reach (a Super Validator's Scan may admi
 
 What still needs an export from the participant (its operator runs it and shares the output):
 
-- The party allocation itself: the topology transaction in the row's `updateId` (`PartyToParticipant` and the
-  party's namespace delegation, signed by the key), read from the participant's update stream or topology store.
+- The party allocation itself: the signed `PartyToParticipant` mapping (the party's only topology transaction,
+  signed by its key; the SDK accepts no namespace delegation), read from the participant's topology store. The
+  row's `updateId` is the hosting update the participant's update stream reports for it, not the signed mapping.
 - Non-CC steps (`non-cc-create`, `non-cc-choice`: the `Note_Edit`). A Note is private to its party, so Scan does not
   show it; the update is read on the participant as the party (`/v2/updates/update-by-id`).
 - That a logged `hash` is that update's prepared transaction hash. The signatures prove the key signed those bytes;

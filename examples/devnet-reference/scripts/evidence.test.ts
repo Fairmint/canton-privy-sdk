@@ -227,4 +227,19 @@ describe("record-evidence", () => {
     );
     assert.equal(recorded.scanHosting, `hosted-by:${PARTICIPANT}`);
   });
+
+  it("records a 200 from Scan without a participant id as unreachable, not as absence", async () => {
+    const { deps: recorder } = deps(() => Response.json({}));
+    const recorded = await record(
+      recorder,
+      onlyRow(
+        line({
+          step: "receiver-party",
+          partyId: "reference-receiver::1220aa",
+          updateId: null,
+        }),
+      ),
+    );
+    assert.equal(recorded.scanHosting, "unreachable");
+  });
 });

@@ -402,6 +402,9 @@ async function confirmUpdate(
 }
 
 /** Scan's public view of the update (Amulet moves only). */
+/** Covers the response body too: `fetch` keeps the signal for the body read. */
+const SCAN_TIMEOUT_MS = 15_000;
+
 async function confirmOnScan(
   deps: RecorderDeps,
   updateId: string,
@@ -409,7 +412,10 @@ async function confirmOnScan(
   try {
     const response = await (deps.fetch ?? fetch)(
       `${deps.scanApiUrl}/v2/updates/${encodeURIComponent(updateId)}`,
-      { headers: { accept: "application/json" } },
+      {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(SCAN_TIMEOUT_MS),
+      },
     );
     if (response.status === 404) return "not-found";
     if (!response.ok) return "unreachable";
@@ -425,7 +431,8 @@ async function confirmOnScan(
 /**
  * The participant Scan names as the party's host on the synchronizer (Scan's public
  * `/v0/domains/{domain}/parties/{party}/participant-id`). A 404 is recorded as `not-listed`, not a failure: whether
- * Scan answers for an external party is not established.
+ * Scan answers for an external party is not established. A 200 without a participant id is `unreachable`: it proves no
+ * absence.
  */
 async function hostingOnScan(
   deps: RecorderDeps,
@@ -435,7 +442,10 @@ async function hostingOnScan(
   try {
     const response = await (deps.fetch ?? fetch)(
       `${deps.scanApiUrl}/v0/domains/${encodeURIComponent(synchronizerId)}/parties/${encodeURIComponent(partyId)}/participant-id`,
-      { headers: { accept: "application/json" } },
+      {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(SCAN_TIMEOUT_MS),
+      },
     );
     if (response.status === 404) return "not-listed";
     if (!response.ok) return "unreachable";
@@ -444,7 +454,7 @@ async function hostingOnScan(
       typeof body["participant_id"] === "string" &&
       body["participant_id"].length > 0
       ? `hosted-by:${body["participant_id"]}`
-      : "not-listed";
+      : "unreachable";
   } catch {
     return "unreachable";
   }
