@@ -202,6 +202,7 @@ describe("record-evidence", () => {
       ),
     );
     assert.equal(recorded.scanHosting, "not-listed");
+    assert.equal(recorded.synchronizerId, SYNCHRONIZER);
     assert.equal(recorded.scan, "skipped");
     assert.equal(recorded.signer.partyNamespace, "matches");
     assert.equal(recorded.signer.signature, "absent");

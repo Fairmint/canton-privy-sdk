@@ -111,6 +111,8 @@ export interface EvidenceRow extends InputRow {
   readonly signer: SignerEvidence;
   /** Party steps: the participant Scan names as the party's host on the synchronizer. */
   readonly scanHosting?: ScanHosting;
+  /** Party steps: the synchronizer the hosting lookup asked about, so a reviewer can repeat it. */
+  readonly synchronizerId?: string;
 }
 
 /** What the recorder reads with: the row's ledger client, Scan, and the synchronizer when the environment names one. */
@@ -552,9 +554,23 @@ export async function record(
   const signer = checkSigner(row);
   if (!partyStep)
     return { ...row, updateId, ledger: confirmation, scan, signer };
-  const scanHosting: ScanHosting =
-    synchronizerId === undefined
-      ? "skipped"
-      : await hostingOnScan(deps, synchronizerId, row.partyId);
-  return { ...row, updateId, ledger: confirmation, scan, signer, scanHosting };
+  if (synchronizerId === undefined) {
+    return {
+      ...row,
+      updateId,
+      ledger: confirmation,
+      scan,
+      signer,
+      scanHosting: "skipped",
+    };
+  }
+  return {
+    ...row,
+    updateId,
+    ledger: confirmation,
+    scan,
+    signer,
+    scanHosting: await hostingOnScan(deps, synchronizerId, row.partyId),
+    synchronizerId,
+  };
 }
