@@ -3,27 +3,42 @@
 How to add Canton signing to an app that already logs users in with Privy. Build the backend first, then add the
 wallet kinds you need:
 
-1. [The app backend](#the-app-backend): one route that prepares and executes on your participant.
+1. [The app backend](#the-app-backend), and [mounting its route](#mounting-the-route) in your framework.
 2. [Browser-approved user wallet](#browser-approved-user-wallet): the user approves each transaction in your page.
-3. [Policy-managed server wallet](#policy-managed-server-wallet): your server's policy approves; no user in the loop.
-4. [Organization approvals](#organization-approvals): several people approve through a Privy key quorum.
+3. [Handling outcomes](#handling-outcomes), and what to do
+   [when the outcome is unknown](#when-the-outcome-is-unknown). Do this before you move anything of value.
+4. [Policy-managed server wallet](#policy-managed-server-wallet): your server's policy approves; no user in the loop.
+5. [Organization approvals](#organization-approvals): several people approve through a Privy key quorum.
 
-Then see [what happens on each call](#prepare-and-execute-step-by-step) and
-[how to handle outcomes](#handling-outcomes). The code uses `@privy-io/node` on the server and
-`@privy-io/react-auth` in the browser.
+[Recipes](#recipes) covers party limits, deadlines, secret rotation and more. Every option and its default is in
+[configuration.md](configuration.md). New to Canton or Privy terms: [concepts.md](concepts.md).
 
 ## Before you start
 
-- **A Privy app** with `canton` embedded wallets on and your origin allowed. Server wallets and organizations also
-  need a P-256 authorization key. [privy-setup.md](privy-setup.md) lists every setting.
-- **A participant** on DevNet or LocalNet, with a participant user that may act for the parties it hosts, plus its
-  Ledger JSON API URL and a token.
+- **A Privy app** with `canton` embedded wallets on, your origin allowed, and "Return user data in an identity token"
+  on. Server wallets and organizations also need a P-256 authorization key. [privy-setup.md](privy-setup.md) lists every
+  setting.
+- **A participant** (below).
 - **Canton Coin** for flows that move CC: [devnet-funding.md](devnet-funding.md).
-- **Node 22.12 or newer** on the server. The package is ESM only.
+- **Node 22.12 or newer** on the server.
 
 ```bash
-npm install @fairmint/canton-privy-sdk @privy-io/node @privy-io/react-auth react
+npm install --save-exact @fairmint/canton-privy-sdk
+npm install @privy-io/node @privy-io/react-auth react
 ```
+
+### What you need from Canton
+
+The server talks to one participant: your own validator's, a hosting provider's, or
+[LocalNet](../examples/devnet-reference/README.md#localnet) on your machine. From whoever runs it, get:
+
+- **The Ledger JSON API URL**, for `createLedgerApiFetch`'s `url`.
+- **A participant user**, for `userId`. It prepares and executes, so it needs `CanActAs` for every party it acts for.
+  Creating a party through the SDK grants it that right for the new party. To create parties, it also needs
+  `ParticipantAdmin` or identity-provider admin. If an identity-provider admin is refused
+  `GET /v2/parties/participant-id`, it needs `ParticipantAdmin`.
+- **An access token for that user**, for `token`: usually OIDC client credentials, as below.
+- **The network's name**, for `networkId`: `canton:devnet`, `canton:testnet` or `canton:mainnet`. It is a label only.
 
 ## How the pieces fit
 
@@ -44,94 +59,317 @@ authorizes one prepared operation and nothing else.
 
 ## The app backend
 
-Every wallet kind goes through one server, created once and mounted on one route. `GET` returns its config and `POST`
-carries the `canton-privy-rpc` operations ([wire-spec.md](wire-spec.md)).
+Every wallet kind goes through one server on one route. `GET` answers its config and `POST` carries the
+`canton-privy-rpc` operations ([wire-spec.md](wire-spec.md)).
 
 <!-- docs-typecheck: prelude
-import type { AccessTokenProvider } from "@canton-network/core-wallet-auth";
-declare const accessTokenProvider: AccessTokenProvider;
-declare function isAllowedToTrade(subject: string): boolean;
+declare function mayWrite(userId: string): Promise<boolean>;
 -->
 
 ```ts
 // server/canton.ts
 import { PrivyClient } from "@privy-io/node";
-import { LedgerProvider } from "@canton-network/wallet-sdk";
 import {
-  createCantonPrivyServer,
-  tokenStandardPolicy,
   assertPrivyIdentityLinkedCantonKey,
+  createCantonPrivyServer,
+  createLedgerApiFetch,
+  tokenStandardPolicy,
+  type CantonPrivyServer,
 } from "@fairmint/canton-privy-sdk/server";
 import {
   verifyPrivyRequest,
   type PrivyVerifiedCaller,
 } from "@fairmint/canton-privy-sdk/privy-node";
 
-const privy = new PrivyClient({
-  appId: process.env.PRIVY_APP_ID!,
-  appSecret: process.env.PRIVY_APP_SECRET!,
-});
+let server: Promise<CantonPrivyServer<PrivyVerifiedCaller>> | undefined;
 
-export const server = await createCantonPrivyServer<PrivyVerifiedCaller>({
-  ledgerApi: new LedgerProvider({
-    baseUrl: process.env.LEDGER_API_URL!,
-    accessTokenProvider,
-  }),
-  userId: process.env.PARTICIPANT_USER_ID!,
-  secret: process.env.CANTON_PRIVY_SECRET!, // 32+ random bytes, the same on every instance
-  audience: "https://app.example.com",
-  networkId: "canton:devnet",
-  // The caller every policy hook receives: { subject (the Privy user ID, the rate-limit key), identity }.
-  authenticate: verifyPrivyRequest({ client: privy }),
-  policy: {
-    writes: (caller) => isAllowedToTrade(caller.subject),
-    account: async (caller, claimed) => {
-      assertPrivyIdentityLinkedCantonKey({
-        verifiedIdentity: caller.identity,
-        publicKeyDer: claimed.publicKeyDer,
-      });
-      return { partyId: claimed.partyId, publicKeyDer: claimed.publicKeyDer };
+/** Created on the first request, not at import, so a build needs no secrets. A failed start is tried again. */
+export function cantonServer() {
+  server ??= createServer().catch((error: unknown) => {
+    server = undefined;
+    throw error;
+  });
+  return server;
+}
+
+/** The route: GET and POST. */
+export async function handleCanton(request: Request): Promise<Response> {
+  return (await cantonServer()).handle(request);
+}
+
+export function ledgerApi() {
+  return createLedgerApiFetch({
+    url: process.env.LEDGER_API_URL!,
+    token: ledgerToken,
+  });
+}
+
+function createServer() {
+  const privy = new PrivyClient({
+    appId: process.env.PRIVY_APP_ID!,
+    appSecret: process.env.PRIVY_APP_SECRET!,
+    jwtVerificationKey: process.env.PRIVY_JWT_VERIFICATION_KEY!,
+  });
+  return createCantonPrivyServer<PrivyVerifiedCaller>({
+    ledgerApi: ledgerApi(),
+    userId: process.env.LEDGER_USER_ID!,
+    secret: process.env.CANTON_BINDING_SECRET!, // openssl rand -hex 32; the same on every instance
+    audience: "https://app.example.com",
+    networkId: "canton:devnet",
+    authenticate: verifyPrivyRequest({ client: privy }),
+    policy: {
+      writes: (caller) => mayWrite(caller.subject), // your rule: a feature flag, a KYC state
+      account: async (caller, claimed) => {
+        assertPrivyIdentityLinkedCantonKey({
+          verifiedIdentity: caller.identity,
+          publicKeyDer: claimed.publicKeyDer,
+        });
+        return { partyId: claimed.partyId, publicKeyDer: claimed.publicKeyDer };
+      },
+      commands: tokenStandardPolicy(),
     },
-    commands: tokenStandardPolicy(),
-  },
-});
+    onError: (event) => console.error("canton", event), // server logs only
+  });
+}
 
-// Any framework that gives you a Fetch API Request:
-export const POST = (request: Request) => server.handle(request);
-export const GET = (request: Request) => server.handle(request);
+let cached: { token: string; expiresAt: number } | undefined;
+
+/** The participant user's token, through OIDC client credentials. Kept until a minute before it expires. */
+async function ledgerToken(): Promise<string> {
+  if (cached && Date.now() < cached.expiresAt - 60_000) return cached.token;
+  const response = await fetch(process.env.LEDGER_TOKEN_URL!, {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: process.env.LEDGER_CLIENT_ID!,
+      client_secret: process.env.LEDGER_CLIENT_SECRET!,
+      audience: process.env.LEDGER_AUDIENCE!,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`Token endpoint: ${response.status}.`);
+  const answer = (await response.json()) as {
+    access_token: string;
+    expires_in: number;
+  };
+  cached = {
+    token: answer.access_token,
+    expiresAt: Date.now() + answer.expires_in * 1_000,
+  };
+  return cached.token;
+}
 ```
 
-What each option does:
-
-- `ledgerApi` is how the server reaches the participant. Here it is DA's `LedgerProvider`. Other clients, and the
-  zero-dependency `createLedgerApiFetch`, change only this line: [ledger-clients.md](ledger-clients.md).
-- `userId` is the participant user that prepares and executes. It needs `actAs` for the parties the app hosts, and
-  each party the server allocates grants it `CanActAs`.
-- `authenticate` turns the request into a caller, or `null` (401). `verifyPrivyRequest` verifies Privy's access token
-  (`Authorization: Bearer`) and identity token (`privy-id-token`), which `useCantonPrivy` sends, and requires both to
-  name one user. The caller is `{ subject, identity }`, where the identity carries the user's linked `canton` wallets
-  (listed from Privy when the token lists none).
-  Tokens are never logged or put in an error.
-- `policy.writes` decides who may write at all. It is deny by default: anything but `true` refuses.
+- `ledgerApi`: any client with the same `request` method works, such as DA's `LedgerProvider`
+  ([ledger-clients.md](ledger-clients.md)).
+- `audience` is any stable string for this app and environment. Do not change it later: operations in flight are then
+  refused.
+- `authenticate` answers the caller every policy hook receives: `{ subject, identity }`. `subject` is the Privy user ID.
+- `policy.writes` decides who may write at all. Anything but `true` refuses.
 - `policy.account` proves the caller owns the key they claim: it must be a `canton` wallet linked to their verified
-  Privy identity. Add your own check that the party is theirs.
-- `policy.commands` decides what may be prepared. `tokenStandardPolicy()` allows the token-standard and CNTN registry
-  actions with their argument checks. Add your own Daml choices with `allowChoices`
-  ([token-standard.md](token-standard.md)).
-  - Omitted, the default allows the actions in `DEFAULT_TOKEN_ACTIONS` (the CNTN actions and `lock.release`). Any
-    other command needs an explicit rule.
-  - Name a rule's template by package name, `#package-name:Module:Entity`, never by package id: a package id changes
-    with every version. Rules take the package-name form only.
-  - Where the SDK accepts a package id (a disclosed contract a registry names that way), it must be a real one, 64
-    lowercase hex characters, matched on `Module:Entity` alone ([token-standard.md](token-standard.md#actions)).
-- `privy` (Privy's server-wallet API) is needed only for server wallets and organizations; see below.
+  Privy identity. Never take a party ID from a request without this check.
+- `policy.commands` decides what may be prepared. `tokenStandardPolicy()` allows the token actions in
+  `DEFAULT_TOKEN_ACTIONS` with their argument checks. Add your own Daml choices with `allowChoices`, naming templates by
+  package name (`#package-name:Module:Entity`) ([token-standard.md](token-standard.md#app-rules)).
+- **Several instances?** Pass a shared `replayStore` ([replay-stores.md](replay-stores.md)) and a shared
+  `limits.limiter`. The defaults cover one process.
 
-Running more than one server instance? Also pass a shared `replayStore` ([replay-stores.md](replay-stores.md)).
+## Mounting the route
 
-Under `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4"` a transaction may make external calls, which the approval
-shows ([supported-versions.md](supported-versions.md#v4-and-external-calls)). `policy.commands` runs before the
-participant prepares, so it cannot see them. The `externalCalls` option limits them afterwards: `"refuse"`, or
-`{ allowExtensions: ["my-extension"] }` to allow only those extensions. Omitted, every call is allowed and shown.
+`server.handle` takes a Fetch `Request` and answers a `Response`. Mount it for `GET` and `POST`.
+
+### Next.js (App Router)
+
+<!-- docs-typecheck: skip imports the reader's own module -->
+
+```ts
+// app/api/canton/route.ts
+import { handleCanton } from "@/server/canton";
+
+export const GET = handleCanton;
+export const POST = handleCanton;
+```
+
+### Hono
+
+<!-- docs-typecheck: skip hono is not a dependency of this package -->
+
+```ts
+import { Hono } from "hono";
+import { handleCanton } from "./canton.js";
+
+const app = new Hono();
+app.all("/api/canton", (c) => handleCanton(c.req.raw));
+```
+
+### Express, Fastify and node:http
+
+These hand you a Node request, which `handle` refuses. Convert it with this function, which streams the body, keeps
+repeated headers, and aborts the request's reads when the client disconnects:
+
+```ts
+// server/fetch-request.ts
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+
+export function fetchRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Request {
+  const method = req.method ?? "GET";
+  const hasBody = method !== "GET" && method !== "HEAD";
+  if (hasBody && req.readableDidRead) {
+    throw new Error("A body parser read the body: mount this route before it.");
+  }
+  const headers = new Headers();
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
+  }
+  const disconnected = new AbortController();
+  res.once("close", () => disconnected.abort());
+  // The origin is a placeholder: the SDK reads the method, headers and body, not the URL.
+  return new Request(new URL(req.url ?? "/", "http://localhost"), {
+    method,
+    headers,
+    signal: disconnected.signal,
+    ...(hasBody
+      ? { body: Readable.toWeb(req) as ReadableStream, duplex: "half" }
+      : {}),
+  });
+}
+```
+
+It is for HTTP/1.1. Mount the route before any body parser (`express.json()`, or the one a framework built on Express
+adds by default): the parser consumes the body, and the function then throws.
+
+**Express** 4 and 5:
+
+<!-- docs-typecheck: prelude
+import type { IncomingMessage, ServerResponse } from "node:http";
+declare function handleCanton(request: Request): Promise<Response>;
+declare function fetchRequest(req: IncomingMessage, res: ServerResponse): Request;
+type Handler = (req: IncomingMessage, res: ServerResponse, next: (error?: unknown) => void) => void;
+declare const app: { all(path: string, handler: Handler): void; use(handler: Handler): void };
+declare const express: { json(): Handler };
+-->
+
+```ts
+app.all("/api/canton", (req, res, next) => {
+  handleCanton(fetchRequest(req, res))
+    .then(async (response) => {
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(await response.text());
+    })
+    .catch(next);
+});
+app.use(express.json()); // after the route
+```
+
+**Fastify** 5, in its own plugin so that only this route skips Fastify's body parser:
+
+<!-- docs-typecheck: prelude
+import type { IncomingMessage, ServerResponse } from "node:http";
+declare function handleCanton(request: Request): Promise<Response>;
+declare function fetchRequest(req: IncomingMessage, res: ServerResponse): Request;
+interface Reply { raw: ServerResponse; code(status: number): Reply; headers(headers: Record<string, string>): Reply; send(body: string): Reply }
+interface Route {
+  removeAllContentTypeParsers(): void;
+  addContentTypeParser(type: string, parser: (request: unknown, body: unknown, done: (error: Error | null) => void) => void): void;
+  route(options: { method: string[]; url: string; handler(request: { raw: IncomingMessage }, reply: Reply): Promise<Reply> }): void;
+}
+declare const app: { register(plugin: (route: Route) => Promise<void>): Promise<void> };
+-->
+
+```ts
+await app.register(async (route) => {
+  route.removeAllContentTypeParsers();
+  route.addContentTypeParser("*", (_request, _body, done) => done(null));
+  route.route({
+    method: ["GET", "POST"],
+    url: "/api/canton",
+    handler: async (request, reply) => {
+      const response = await handleCanton(fetchRequest(request.raw, reply.raw));
+      return reply
+        .code(response.status)
+        .headers(Object.fromEntries(response.headers))
+        .send(await response.text());
+    },
+  });
+});
+```
+
+**node:http**:
+
+<!-- docs-typecheck: prelude
+import type { IncomingMessage, ServerResponse } from "node:http";
+declare function handleCanton(request: Request): Promise<Response>;
+declare function fetchRequest(req: IncomingMessage, res: ServerResponse): Request;
+-->
+
+```ts
+import { createServer } from "node:http";
+
+createServer((req, res) => {
+  if (req.url?.split("?")[0] !== "/api/canton") {
+    res.writeHead(404).end();
+    return;
+  }
+  handleCanton(fetchRequest(req, res))
+    .then(async (response) => {
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(await response.text());
+    })
+    .catch((error: unknown) => {
+      console.error(error);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+}).listen(8787);
+```
+
+### A frontend on another origin
+
+If the page and the route are on different origins, the browser asks first with `OPTIONS`. `handle` answers that with 405
+and never sends CORS headers, so your app does. Wrap the route and mount `handleCantonFromPage`, for `OPTIONS` too (in
+Next.js, `export const OPTIONS = handleCantonFromPage`; in Fastify, add it to `method`):
+
+<!-- docs-typecheck: prelude
+declare function handleCanton(request: Request): Promise<Response>;
+-->
+
+```ts
+const PAGE_ORIGINS = new Set(["https://app.example.com"]); // exact origins, never "*" or the caller's own
+
+export async function handleCantonFromPage(
+  request: Request,
+): Promise<Response> {
+  const preflight = request.method === "OPTIONS";
+  const response = preflight
+    ? new Response(null, { status: 204 })
+    : await handleCanton(request);
+  const headers = new Headers(response.headers);
+  headers.append("vary", "Origin");
+  const origin = request.headers.get("origin");
+  if (origin !== null && PAGE_ORIGINS.has(origin)) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-expose-headers", "retry-after");
+    if (preflight) {
+      headers.set("access-control-allow-methods", "GET, POST");
+      headers.set(
+        "access-control-allow-headers",
+        "authorization, privy-id-token, content-type",
+      );
+      headers.set("access-control-max-age", "600");
+    }
+  }
+  return new Response(response.body, { status: response.status, headers });
+}
+```
+
+- Your framework's CORS plugin works too, with the same values.
+- The allowed headers must include every header your `getHeaders` sends. These are the default ones.
+- CORS is not access control: `authenticate` and `policy` still decide every call.
+- In development, a dev-server proxy for `/api` avoids it.
 
 ## Browser-approved user wallet
 
@@ -140,103 +378,213 @@ dialog. Privy signs only after the user approves there.
 
 ### With React
 
+Call `useCantonPrivy` once, near the app's root and under Privy's `PrivyProvider`, and share it through a context. Each
+call is its own session, and unmounting it disconnects the wallet: a transaction already sent then ends as
+[outcome unknown](#when-the-outcome-is-unknown).
+
 ```tsx
+"use client";
+import { createContext, useContext, type ReactNode } from "react";
 import {
   useCantonPrivy,
   useConfirmQueue,
+  type UseCantonPrivyResult,
 } from "@fairmint/canton-privy-sdk/react";
 
-function CantonWallet() {
-  const { snapshot, connect, provider, error } = useCantonPrivy({
-    url: "/api/canton",
-  });
-  const approval = useConfirmQueue();
-  const request = approval.current;
+const Canton = createContext<UseCantonPrivyResult | null>(null);
 
+export function CantonProvider({ children }: { children: ReactNode }) {
+  const canton = useCantonPrivy({ url: "/api/canton", timeoutMs: 120_000 });
+  return (
+    <Canton.Provider value={canton}>
+      {children}
+      <ApprovalDialog />
+    </Canton.Provider>
+  );
+}
+
+export function useCanton(): UseCantonPrivyResult {
+  const canton = useContext(Canton);
+  if (canton === null) throw new Error("Render this under CantonProvider.");
+  return canton;
+}
+
+export function ConnectButton() {
+  const { snapshot, connect, error } = useCanton();
+  if (snapshot.phase === "ready") return <p>Party: {snapshot.partyId}</p>;
   return (
     <>
-      <button onClick={connect}>Connect Canton wallet</button>
-      {snapshot.phase === "ready" && <p>Party: {snapshot.partyId}</p>}
+      <button onClick={() => void connect()}>Connect Canton wallet</button>
       {error && <p role="alert">{error.message}</p>}
-      {request && (
-        <dialog open key={request.id}>
-          <h2>{request.title}</h2>
-          <dl>
-            {request.lines.map(([label, value], i) => (
-              <div key={i}>
-                <dt>{label}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-          </dl>
-          <button onClick={() => approval.reject(request.id)}>Reject</button>
-          <button onClick={() => approval.approve(request.id)}>Approve</button>
-        </dialog>
-      )}
     </>
+  );
+}
+
+function ApprovalDialog() {
+  const { current, approve, reject } = useConfirmQueue();
+  if (current === null) return null;
+  return (
+    <dialog open key={current.id}>
+      <h2>{current.title}</h2>
+      <dl>
+        {current.lines.map(([label, value], i) => (
+          <div key={i}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <button onClick={() => reject(current.id)}>Reject</button>
+      <button onClick={() => approve(current.id)}>Approve</button>
+    </dialog>
   );
 }
 ```
 
-Render it under Privy's `PrivyProvider`. `connect()` logs the user in if needed, creates their `canton` wallet if they
-have none, finds or creates their party, and resolves `provider`. A returning user's party is recovered without a
-signature.
+`connect()` logs the user in if needed, creates their `canton` wallet if they have none, finds or creates their party, and
+resolves `provider`. A returning user's party is recovered without a signature.
 
-`connect` never rejects: a failure lands in `error`. Its waits are bounded:
+To disconnect, call `provider.request({ method: "disconnect" })`. `snapshot.phase` stays `ready`, and `connect()` connects
+the same provider again.
 
-- Closing Privy's login modal ends it at once with `PRIVY_IDENTITY_REQUIRED`.
-- An app `login` promise that never settles ends after 5 minutes, or 10 seconds after it settles without a session.
-- After a logout or user switch, while Privy still lists only the previous user's wallet, it creates the new user's
-  wallet when it can. Otherwise it waits up to 30 seconds for the list, then fails with `NO_CANTON_WALLET`.
+#### When connect fails
 
-The dialog is the only consent:
+`connect` never rejects: the failure lands in `error`.
 
+- Privy not ready within 30 seconds: `PRIVY_UNAVAILABLE`, retryable. Check `PrivyProvider`, the app ID and the allowed
+  origins.
+- The user closes Privy's login: `PRIVY_IDENTITY_REQUIRED` at once. A login that never finishes ends the same way after
+  5 minutes.
+- No `canton` wallet appears within 30 seconds: `NO_CANTON_WALLET`.
+- Calls to `url` have no deadline unless you set `timeoutMs`. A read or prepare that times out submitted nothing. An
+  execute that times out is outcome unknown.
+- A logout or another user ends a waiting `connect` without an `error`: the failure is not the next user's.
+
+#### The approval dialog
+
+The dialog is the only consent, so:
+
+- Render it whenever the wallet can sign. Nothing else shows a request.
 - Show every line in full. Never shorten an amount or a party ID.
-- Key the dialog by `request.id` and answer with that id (`approve(request.id)`). An id that is no longer the open
-  request's does nothing, so a click aimed at a request that closed never answers the one that replaced it.
-- The text comes from `describeCantonPrivySigningIntent` without app describers: a token action in the SDK's words,
-  your own choices as raw JSON. To show any command in your own words, pass your own `confirm` that renders
-  `describeCantonPrivySigningIntent(intent, { describers })`. An app describer takes precedence over the SDK's
-  ([token-standard.md](token-standard.md#describing-app-choices)).
-- A transaction of 2 to 8 commands shows one section per command, in order (`Command i of n`). More than 8 is refused,
-  never submitted.
-- A Canton Coin transfer's whole prompt, and what it does not show, is in
-  [signing-boundary.md](signing-boundary.md#what-the-user-sees).
+- Key it by `current.id` and answer with that id, so a click aimed at a closed request never answers the next one.
+- Requests are shown one at a time, in order; up to 8 wait. `current` is `null` for 600 ms before a request that was
+  waiting, so a double click does not approve it.
+- A transaction request closes when the operation expires (`ttlMs`), as `SIGNING_REQUEST_EXPIRED`, not submitted. A
+  message request does not expire.
+- Token actions are described in the SDK's words, and your own Daml choices as raw JSON. Pass `describers` for your own
+  words, and `knownContracts` so that an accept or reject shows what it acts on
+  ([token-standard.md](token-standard.md#describing-app-choices)):
 
-The hook covers the user's own wallet only. Granting your server a signer (`grantCantonPrivyServerSigner`, with
-Privy's `useSigners().addSigners`) and a member's organization approval (`signCantonPrivyOrganizationApproval`, with
-Privy's `useAuthorizationSignature`) are plain functions from `/browser`. Call them from your component with Privy's
-hooks ([Policy-managed server wallet](#policy-managed-server-wallet), [Member's browser](#members-browser)). The hook
-does not wrap them because they need Privy hooks the user wallet does not. Its result is the same for React and Expo.
+  <!-- docs-typecheck: prelude
+  import { useCantonPrivy } from "@fairmint/canton-privy-sdk/react";
+  import type { CantonChoiceDescriber, CantonKnownContracts } from "@fairmint/canton-privy-sdk";
+  declare const myDescribers: readonly CantonChoiceDescriber[], loadedContracts: CantonKnownContracts;
+  -->
+
+  ```ts
+  const canton = useCantonPrivy({
+    url: "/api/canton",
+    describers: myDescribers,
+    knownContracts: () => loadedContracts,
+  });
+  ```
+
+- `current.intent` is the signing intent behind the text, for a dialog with your own layout. It is absent for a request
+  made with the queue's `ask`.
+
+The hook covers the user's own wallet only. Granting your server a signer
+([privy-setup.md](privy-setup.md#delegated-wallets)) and approving for an organization
+([Member's browser](#members-browser)) are plain functions from `/browser`.
+
+What a Canton Coin transfer's prompt says, and what no prompt shows, is in
+[signing-boundary.md](signing-boundary.md#what-the-user-sees).
+
+#### Returning users
+
+The hook remembers the user's party in this browser. If your server also stores it, pass it, so that a new browser finds
+the same one:
+
+<!-- docs-typecheck: prelude
+import { useCantonPrivy } from "@fairmint/canton-privy-sdk/react";
+declare const me: { partyId: string | null };
+-->
+
+```ts
+const canton = useCantonPrivy({
+  url: "/api/canton",
+  partyPolicy: { storedPartyId: me.partyId },
+});
+```
+
+Render the component only once your server has answered. A party already in use is kept, so a value that arrives after
+the browser's own was recovered changes nothing; `onboard({ partyHint })` switches to it. A stored party of another key
+is ignored.
+
+#### Members' own wallets
+
+Privy lists an organization's wallet among each member's linked accounts, like the member's own. If your app has
+organization wallets, tell the hook which they are. `null` means not known yet:
+
+<!-- docs-typecheck: prelude
+import { useCantonPrivy } from "@fairmint/canton-privy-sdk/react";
+declare const organizationWallets: readonly string[] | undefined;
+-->
+
+```ts
+// organizationWallets: from your server, undefined until it has answered.
+const canton = useCantonPrivy({
+  url: "/api/canton",
+  excludedWalletAddresses: organizationWallets ?? null,
+});
+```
+
+While it is `null`, `connect()` waits, with no limit, and nothing is created or signed. If the list cannot be loaded, keep
+`null` and show your own error. Never fall back to `[]`: the user could then sign with the organization's wallet. On the
+server, set [`personalWalletsOnly`](configuration.md#verifyprivyrequest).
 
 ### Without React
 
+The same functions work with any framework, or none:
+
 <!-- docs-typecheck: prelude
-import type { CantonPrivyAppConfirm as Confirm, CantonPrivyUserWalletOptions as Options } from "@fairmint/canton-privy-sdk/browser";
-declare const user: Options["user"], signRawHash: Options["signRawHash"], confirm: Confirm;
-declare function getHeaders(): Promise<Record<string, string>>; -->
+import type { CantonPrivyUserWalletOptions as Options } from "@fairmint/canton-privy-sdk/browser";
+declare const user: Options["user"], signRawHash: Options["signRawHash"];
+declare function getAccessToken(): Promise<string | null>;
+declare function getIdentityToken(): Promise<string | null>;
+declare function renderDialog(request: unknown): void; -->
 
 ```ts
 import {
   connectCantonPrivy,
+  createCantonPrivyConfirmQueue,
   userWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 
-const canton = connectCantonPrivy({ url: "/api/canton", getHeaders });
-const wallet = userWallet({ user, signRawHash, confirm });
+const queue = createCantonPrivyConfirmQueue();
+queue.subscribe(() => renderDialog(queue.getSnapshot())); // buttons call queue.settle(id, approved)
+
+const canton = connectCantonPrivy({
+  url: "/api/canton",
+  timeoutMs: 120_000,
+  getHeaders: async () => ({
+    authorization: `Bearer ${(await getAccessToken()) ?? ""}`,
+    "privy-id-token": (await getIdentityToken()) ?? "",
+  }),
+});
+const wallet = userWallet({ user, signRawHash, confirm: queue.confirm });
 const { partyId } = await canton.onboard(wallet);
 const provider = await canton.connect(wallet, { partyId });
 ```
 
-- `getHeaders` returns Privy's access token and identity token as the headers `verifyPrivyRequest` reads.
-- `connectCantonPrivy` reads the route's `GET` once: protocol version, audience, network and whether it creates
-  parties. You never pass them by hand.
-- `user` is `usePrivy().user`; `signRawHash` is `useSignRawHash().signRawHash` from Privy's `extended-chains` entry.
-- `confirm(intent, { signal })` is your dialog. It resolves `true` to approve. `createCantonPrivyConfirmQueue()` gives a
-  framework-free queue to drive it.
-- `userWallet` throws `NO_CANTON_WALLET` when the user has no `canton` wallet. Create one with Privy's
-  `useCreateWallet()` and `{ chainType: "canton" }` first.
-- `onboard` recovers the user's existing party, or creates one (one approval, one topology signature).
+- `user`, the tokens and `signRawHash` come from Privy: `user`, `getAccessToken` and `getIdentityToken` from
+  `@privy-io/react-auth`, and `signRawHash` from `useSignRawHash()` in its `extended-chains` entry.
+- `userWallet` throws `NO_CANTON_WALLET` when the user has no `canton` wallet. Create one first with Privy's
+  `createWallet({ chainType: "canton" })`.
+- `onboard` recovers the user's party, or creates one (one approval, one signature). `connect` signs nothing.
+- Your own `confirm(intent, { signal })` can replace the queue. It resolves `true` to approve. Close the dialog when
+  `signal` aborts: the operation expired or the provider disconnected, and a late answer signs nothing.
+- `createCantonPrivySession` is the state machine behind the hook, for a framework that wants the same steps
+  ([configuration.md](configuration.md#createcantonprivysession)).
 
 #### React Native
 
@@ -256,14 +604,17 @@ The provider is a CIP-0103 provider. Send it what a dApp sends any CIP-0103 wall
 
 <!-- docs-typecheck: prelude
 import type { Cip103Provider } from "@fairmint/canton-privy-sdk/browser";
-declare const provider: Cip103Provider, transferCommand: Record<string, unknown>; -->
+declare const provider: Cip103Provider, transferCommand: Record<string, unknown>, paymentId: string; -->
 
 ```ts
 const result = await provider.request({
   method: "prepareExecuteAndWait",
-  params: { commands: [transferCommand] },
+  params: { commandId: paymentId, commands: [transferCommand] },
 });
 ```
+
+`commandId` is your own ID for this action, 1 to 255 characters. Keep the same one if you ever send the action again
+([why](#when-the-outcome-is-unknown)). Left out, the SDK makes a random one.
 
 Build `transferCommand` with any builder:
 
@@ -273,7 +624,237 @@ Build `transferCommand` with any builder:
   ([token-standard.md](token-standard.md#fetching-a-registrys-choice-context)), or
 - canton-protocol's builder from `@fairmint/canton-protocol/token-standard`, which works without this SDK.
 
-The SDK sets `actAs` to the user's party and `readAs` to `[]`. The browser cannot change either.
+One transaction carries 1 to 8 commands. The SDK sets `actAs` to the user's party and `readAs` to `[]`. The browser
+cannot change either.
+
+## Handling outcomes
+
+Every error carries an `outcome` ([errors.md](errors.md)):
+
+- `not-submitted`: nothing reached the ledger. Preparing again is safe.
+- `rejected`: the ledger refused it. Nothing executed.
+- `unknown`: the ledger may have executed it. Never send it again before you looked it up.
+
+<!-- docs-typecheck: prelude
+import type { Cip103Provider } from "@fairmint/canton-privy-sdk/browser";
+declare const provider: Cip103Provider, transferCommand: Record<string, unknown>, paymentId: string;
+declare function showDone(): void;
+declare function showPending(paymentId: string): void; -->
+
+```ts
+import {
+  CantonProviderError,
+  isCantonPrivyUserRejection,
+} from "@fairmint/canton-privy-sdk";
+
+try {
+  await provider.request({
+    method: "prepareExecuteAndWait",
+    params: { commandId: paymentId, commands: [transferCommand] },
+  });
+  showDone();
+} catch (error) {
+  if (isCantonPrivyUserRejection(error)) {
+    // The user said no. Not a failure.
+  } else if (
+    error instanceof CantonProviderError &&
+    error.outcome !== "unknown"
+  ) {
+    throw error; // Nothing executed: show it, and let the user try again.
+  } else {
+    showPending(paymentId); // Your server finds out (below). Offer no "try again" yet.
+  }
+}
+```
+
+### When the outcome is unknown
+
+An execute whose answer was lost, or that the participant could not settle in time, ends as -32002: the transaction may
+have executed. The same is true when the page closes after the user approved. Sending the payment again then can pay twice.
+Do this instead:
+
+1. Give each payment its own `commandId`, and never a second one.
+2. Record every prepared transaction on your server, before the user can sign it.
+3. Look the `commandId` up on the ledger.
+4. Send again only when the ledger can no longer accept the first one, and only with the same `commandId`.
+
+The ledger refuses a repeated `commandId` by itself for a short time only (10 minutes with the default `ttlMs`), so it
+does not replace the lookup.
+
+**Record.** Mount `handleCantonRecorded` instead of `handleCanton`. The page has nothing to sign until the record is
+saved:
+
+<!-- docs-typecheck: prelude
+import type { CantonLedgerApi } from "@fairmint/canton-privy-sdk/server";
+declare function handleCanton(request: Request): Promise<Response>;
+declare function ledgerApi(): CantonLedgerApi;
+declare const attempts: { record(attempt: Attempt): Promise<void> };
+-->
+
+```ts
+// server/recorded.ts
+import type { CantonPrivyPreparedOperation } from "@fairmint/canton-privy-sdk";
+
+export interface Attempt {
+  partyId: string;
+  commandId: string;
+  /** The ledger's end before the transaction could be signed: where the lookup starts. */
+  beginExclusive: number;
+  /** After this time the ledger refuses the transaction. */
+  expiresAt: string;
+}
+
+export async function ledgerEnd(ledger: CantonLedgerApi): Promise<number> {
+  const answer = (await ledger.request(
+    {
+      method: "ledgerApi",
+      params: { requestMethod: "get", resource: "/v2/state/ledger-end" },
+    },
+    { semantics: "read" },
+  )) as { offset?: number };
+  if (!Number.isSafeInteger(answer.offset)) throw new Error("No ledger end.");
+  return answer.offset!;
+}
+
+export async function handleCantonRecorded(
+  request: Request,
+): Promise<Response> {
+  const response = await handleCanton(request);
+  if (!response.ok) return response;
+  const { result } = (await response.clone().json()) as {
+    result?: CantonPrivyPreparedOperation;
+  };
+  if (result?.purpose === "interactive-submission") {
+    await attempts.record({
+      partyId: result.partyId,
+      commandId: String(result.context?.["commandId"]),
+      beginExclusive: await ledgerEnd(ledgerApi()),
+      expiresAt: result.expiresAt,
+    });
+  }
+  return response;
+}
+```
+
+`attempts` is a table in your database with one row per `(partyId, commandId)`. When the row exists (the user declined
+and tried again), `record` keeps the lower `beginExclusive` and the later `expiresAt`:
+
+```sql
+INSERT INTO attempts (party_id, command_id, begin_exclusive, expires_at) VALUES ($1, $2, $3, $4)
+ON CONFLICT (party_id, command_id) DO UPDATE SET
+  begin_exclusive = LEAST(attempts.begin_exclusive, EXCLUDED.begin_exclusive),
+  expires_at = GREATEST(attempts.expires_at, EXCLUDED.expires_at);
+```
+
+Read `begin_exclusive` back as a number: some database drivers answer a `bigint` as a string.
+
+A server wallet does not go through the route: record its attempts in its `policy.authorize`, from `intent.partyId`,
+`intent.commandId` and `intent.prepared.expiresAt`. An organization's outcome is `org.status(ticket)`.
+
+**Look up.** Read the party's transactions from that offset to the ledger's end, and match `commandId`:
+
+<!-- docs-typecheck: prelude
+import type { CantonLedgerApi } from "@fairmint/canton-privy-sdk/server";
+interface Attempt { partyId: string; commandId: string; beginExclusive: number; expiresAt: string }
+declare function ledgerEnd(ledger: CantonLedgerApi): Promise<number>;
+-->
+
+```ts
+// server/find-outcome.ts
+export type Outcome =
+  | { status: "executed"; updateId: string }
+  | { status: "not-executed" } // final: it can never execute
+  | { status: "unknown" }; // not found yet: ask again later
+
+/** Clocks differ: the ledger's time may be behind this server's. */
+const CLOCK_MARGIN_MS = 5 * 60_000;
+
+export async function findOutcome(
+  ledger: CantonLedgerApi,
+  attempt: Attempt,
+): Promise<Outcome> {
+  // The clock first, then the ledger: what executed before the expiry is then in the range read below.
+  const expired = Date.now() > Date.parse(attempt.expiresAt) + CLOCK_MARGIN_MS;
+  const end = await ledgerEnd(ledger);
+  let begin = attempt.beginExclusive;
+  while (begin < end) {
+    const page = (await ledger.request(
+      {
+        method: "ledgerApi",
+        params: {
+          requestMethod: "post",
+          resource: "/v2/updates",
+          query: { limit: 100 },
+          body: {
+            beginExclusive: begin,
+            endInclusive: end,
+            updateFormat: {
+              includeTransactions: {
+                eventFormat: {
+                  filtersByParty: { [attempt.partyId]: { cumulative: [] } },
+                  verbose: false,
+                },
+                transactionShape: "TRANSACTION_SHAPE_LEDGER_EFFECTS",
+              },
+            },
+          },
+        },
+      },
+      { semantics: "read" },
+    )) as {
+      update: Record<
+        string,
+        { value: { offset?: number; commandId?: string; updateId?: string } }
+      >;
+    }[];
+    if (!Array.isArray(page)) throw new Error("/v2/updates answered no list.");
+    if (page.length === 0) break; // only an empty page is the end of the range
+    let last = begin;
+    for (const { update } of page) {
+      const transaction = update["Transaction"]?.value;
+      if (transaction?.commandId === attempt.commandId) {
+        return { status: "executed", updateId: transaction.updateId! };
+      }
+      for (const { value } of Object.values(update)) {
+        last = Math.max(last, value.offset ?? 0);
+      }
+    }
+    if (last === begin) throw new Error("/v2/updates did not advance.");
+    begin = last;
+  }
+  return { status: expired ? "not-executed" : "unknown" };
+}
+```
+
+**Act on it.** Run it for every payment that has a record and no result: when the page asks, and from a job every minute
+or so.
+
+| `findOutcome`           | What to do                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `executed`              | Done. Store the `updateId`.                                                                    |
+| `not-executed`          | The payment may be sent again: same `commandId`, same input contracts.                         |
+| `unknown`, or it throws | Send nothing. Ask again. It settles within `ttlMs` plus 5 minutes. Alert when it takes longer. |
+
+- "Not found" means nothing before the expiry: the first transaction may still arrive. It is final only after
+  `expiresAt` plus the clock margin, because the transaction carries its expiry (`maxRecordTime`) and the ledger refuses it
+  later. That holds under hashing schemes V3 (the default) and V4. V2 signs no expiry: there, treat `not-executed` as
+  `unknown`, however late it is.
+- Reusing the input contracts (a transfer's `inputHoldingCids`) is a second guard: if the first transaction did execute,
+  they are spent and the ledger refuses the second.
+- A new `commandId` is a new payment. The ledger cannot tell it repeats the first.
+- To cancel a payment instead of sending it again, first make `record` throw for its `commandId`, then look it up. Otherwise
+  a page left open can still send it.
+- `DUPLICATE_COMMAND` as `cantonErrorId` means an earlier one was accepted: look it up.
+  `SUBMISSION_ALREADY_IN_FLIGHT` means wait, then look it up.
+- Read from the participant that executed: offsets are its own. If it was down or disconnected from the synchronizer,
+  wait until it has caught up. If it pruned past `beginExclusive`, the read fails: settle that payment by hand.
+- Do not add `stream_idle_timeout_ms`. It can cut an answer short, which looks like "not found".
+- Mark a payment as paid from this lookup, or your own read of the ledger, never because the page said so.
+
+A page without its own backend job can run the same reads through `provider.request({ method: "ledgerApi", params })`. The
+provider does not serve `/v2/commands/completions`.
+
+Creating a party is safe to repeat: the same key and hint give the same party, so call `connect` or `onboard` again.
 
 ## Policy-managed server wallet
 
@@ -427,6 +1008,8 @@ await fetch("/api/org/approve", {
 - `verifyCantonPrivyOrganizationTicket` recomputes the transaction's hash from its bytes and refuses a ticket whose
   hash, party, wallet or intent differ from what the member is about to sign. It makes no network call, so it is only
   as good as the `intent` you pass: read it from Privy in the member's browser.
+- For your own Daml choices, pass it the same `describers` as your approval queue. They read the commands from the hashed
+  transaction, never the ticket's copy. An interface choice needs the `{ packageId, module, entity }` form.
 - `signCantonPrivyOrganizationApproval` refuses an approval request whose intent ID, method, URL, body, expiry header
   or app ID differ from that intent's request and your app, and one past its deadline.
 - The [organization-approvals example](../examples/organization-approvals/browser/) also checks the request's payload
@@ -434,6 +1017,113 @@ await fetch("/api/org/approve", {
 
 One signer works but is discouraged: if that person loses their Privy login, the organization loses its party. Prefer
 a backup signer ([organizations.md](organizations.md), [recovery.md](recovery.md)).
+
+## Recipes
+
+### One party per user
+
+A key can have many parties, and each costs traffic. `policy.party.allow` defaults to allowing every caller who passes
+`writes`, so set a limit. Keep one row per user, unique on the user ID, and reserve it before the ledger call:
+
+<!-- docs-typecheck: prelude
+import type { PrivyVerifiedCaller } from "@fairmint/canton-privy-sdk/privy-node";
+declare const parties: {
+  find(userId: string): Promise<string | undefined>;
+  claim(userId: string, partyId: string): Promise<string>;
+};
+-->
+
+```ts
+import {
+  CantonPrivyPartyRefusedError,
+  type CantonPrivyPolicy,
+} from "@fairmint/canton-privy-sdk/server";
+
+// policy: { writes, account, commands, party }
+const party: CantonPrivyPolicy<PrivyVerifiedCaller>["party"] = {
+  // Early: refuses before the user is asked to sign.
+  allow: async ({ caller, account }) => {
+    const stored = await parties.find(caller.subject);
+    return stored === undefined || stored === account.partyId;
+  },
+  // Binding: claim inserts the row unless the user has one, and returns the row's party.
+  allocate: async ({ caller, partyId, allocate }) => {
+    if ((await parties.claim(caller.subject, partyId)) !== partyId) {
+      throw new CantonPrivyPartyRefusedError("You already have a party.", {
+        reason: "already-has-party",
+      });
+    }
+    await allocate();
+  },
+  // Also records a party the user created before you kept this table.
+  onAllocated: async ({ caller, partyId }) => {
+    await parties.claim(caller.subject, partyId);
+  },
+};
+```
+
+- `allow` alone is not a limit: two requests at once both pass it. The unique row is.
+- Keep the row when `allocate()` fails: the party may exist, and a retry gives the same party ID.
+- For a limit of n, claim one of n numbered rows per user.
+- To limit who may create a party at all, check your own rule in `allow` too, such as a KYC state.
+- Give the stored party to the page as `partyPolicy.storedPartyId` ([returning users](#returning-users)).
+
+### A participant with many parties
+
+`onboard` and `connect` look for the user's party in the participant's whole party list, because the participant cannot
+search by key. The defaults read 10,000 parties in at most 10 seconds. Past either bound the list is incomplete, and
+`onboard` without a `partyHint` may refuse with `STATE_CONFLICT` rather than create a second party.
+
+- Raise the bounds with [`partyListing`](configuration.md#partylisting). The user waits for the listing.
+- Or store each user's party and pass it (`partyPolicy.storedPartyId`, or `onboard({ partyHint })`): the SDK then looks up
+  that party alone.
+
+### Deadlines
+
+Nothing in the SDK limits how long a call takes unless you set it:
+
+- **Page to server:** `timeoutMs` on `useCantonPrivy` or `connectCantonPrivy`.
+- **Server to participant:** [a `fetch` with a deadline](ledger-clients.md#deadlines).
+- **The user's approval:** `ttlMs` on the server, 5 minutes by default. To raise it, set `maxPreparedTtlMs` in the page to
+  at least the same (`useCantonPrivy`, `createCantonPrivySession`, or `onboard` and `connect`). Otherwise the page refuses
+  every operation before it asks the user.
+
+A deadline that ends an execute already sent leaves the outcome [unknown](#when-the-outcome-is-unknown), so keep it well
+above your participant's usual time.
+
+### Rate limits
+
+By default each caller has 120 reads and 10 transactions a minute. `writesPerMinute` is two budgets of that size, one for
+preparing and one for submitting, so preparing never uses up what is left for submitting. Past a budget the server
+answers 429 with `Retry-After`; the error has `retryAfterMs`.
+
+- The default limiter counts in one process. For several instances, pass a shared `limits.limiter`: an object with
+  `consume({ key, kind, limit, windowMs })` that answers whether the call is allowed.
+- `GET` is not limited, and `authenticate` runs before the limit. Put an IP or edge limit in front.
+
+### Rotate the binding secret
+
+Rotate without refusing operations in flight:
+
+1. On every instance, add the new secret to `previousSecrets`.
+2. On every instance, make the new one `secret` and move the old one to `previousSecrets`.
+3. Once the longest operation lifetime has passed, remove the old one. That is `ttlMs`, or with organizations up to 24
+   hours for a transaction and 72 hours for a party.
+
+Finish each step everywhere before the next. A **leaked** secret can forge operations: never list it, replace it at once.
+
+After a secret is gone, an operation prepared under it is refused as not submitted, even one that already ran. So look the
+outcome up before you prepare it again.
+
+### Change the hashing scheme
+
+An operation prepared under one `hashingSchemeVersion` is refused under another, with `backendCode`
+`HASHING_SCHEME_CHANGED`. The user prepares again. Before you change it:
+
+- Check that the synchronizer's protocol version supports the new scheme
+  ([supported-versions.md](supported-versions.md#protocol-version)).
+- Finish or reject open organization proposals: they can no longer execute.
+- Change every instance at once. While two run different schemes, some executes are refused.
 
 ## Prepare and execute, step by step
 
@@ -468,17 +1158,6 @@ Every wallet kind runs the same two calls against the backend.
 
 Every rule, field and error code is in [wire-spec.md](wire-spec.md). What a signature does and does not authorize is
 in [signing-boundary.md](signing-boundary.md).
-
-## Handling outcomes
-
-Every error carries an `outcome` ([errors.md](errors.md)):
-
-- `not-submitted`: nothing reached the ledger. Preparing again is safe.
-- `rejected`: the ledger refused it. Nothing executed.
-- `unknown`: the ledger may have executed it. Do not resubmit automatically. Look up the outcome first.
-
-The user declining is `isCantonPrivyUserRejection(error)`: a provider rejects with CIP-0103 code `4001`, onboarding
-with `USER_REJECTED`. Treat it as a normal answer, not a failure.
 
 ## Choosing this SDK or a CIP-0103 wallet
 

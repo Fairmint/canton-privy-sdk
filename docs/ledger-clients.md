@@ -32,7 +32,8 @@ refuses any other, and the server checks the same at runtime.
 
 - **`ledgerApi` and `userId`** (`identityProviderId` is optional, default `""`). The server builds its ledger and party
   ports over the transport. You may replace one of them, `ledger` or `parties` (`parties: false` turns onboarding off),
-  but not both, or `ledgerApi` would serve nothing.
+  but not both, or `ledgerApi` would serve nothing. To search a large participant for parties, raise
+  [`partyListing`](configuration.md#partylisting) before you write a party port of your own.
 - **Your own `ledger` (a `CantonLedgerPort`)**, with no `ledgerApi`, `userId` or `identityProviderId`. Onboarding is
   offered only with a party port in `parties`.
 
@@ -46,6 +47,38 @@ refuses any other, and the server checks the same at runtime.
 `examples/devnet-reference` runs one backend with either DA's `LedgerProvider` or the node-sdk adapter
 (`LEDGER_CLIENT=wallet-sdk|node-sdk`). CI checks that the two `createCantonPrivyServer` calls differ only in the `ledgerApi` line.
 
+### Deadlines
+
+No request to the participant has a deadline by default, except two reads of the built-in party port: the participant's ID
+(10 seconds) and the party listing (`partyListing.timeoutMs`). With the built-in transport, add one through `fetch`:
+
+<!-- docs-typecheck: prelude
+declare const url: string;
+declare function token(): Promise<string>;
+-->
+
+```ts
+import { createLedgerApiFetch } from "@fairmint/canton-privy-sdk/server";
+
+const ledgerApi = createLedgerApiFetch({
+  url,
+  token,
+  fetch: (input, init) =>
+    fetch(input, {
+      ...init,
+      signal: AbortSignal.any([
+        AbortSignal.timeout(60_000),
+        ...(init?.signal ? [init.signal] : []),
+      ]),
+    }),
+});
+```
+
+It covers every request, `executeAndWait` and `allocate` included. One of those that runs out ends as
+[outcome unknown](integration-guide.md#when-the-outcome-is-unknown), so keep the deadline well above your participant's
+usual time. `token` is outside it: give the token request its own. When `token` fails during an execute, the answer is also
+outcome unknown, although nothing was sent.
+
 ## The transport contract
 
 `CantonLedgerApi.request({ method: "ledgerApi", params }, { signal, semantics })`:
@@ -54,7 +87,8 @@ refuses any other, and the server checks the same at runtime.
   `params.query` is the query string (an array value repeats its key). `params.body` is a POST's JSON body.
 - `semantics` is `"read"` for reads, `prepare`, `generate-topology` and the completions lookup, and `"mutation"` for
   `executeAndWait` and `allocate`.
-- `signal` aborts the request.
+- `signal` aborts the request. Reads and prepares get the caller's: it aborts when the caller's HTTP request ends.
+  `executeAndWait` and `allocate` get none, so a client that disconnects does not stop a submission.
 
 ### Retries
 
@@ -68,7 +102,16 @@ A transport may retry reads and prepares freely. It may also retry an execute, b
 4. If the earlier attempt succeeded, the execute answers `executed` with its `updateId`. If it is not found, failed, or
    the lookup fails, the answer is outcome unknown (`LEDGER_OUTCOME_UNKNOWN`, -32002).
 
-The SDK itself never sends an execute again. A port of your own should do the same lookup or throw the duplicate.
+The SDK itself never sends an execute again. A port of your own should do the same lookup or throw the duplicate. This
+covers one execute sent twice. For a payment your app wants to send again, see
+[When the outcome is unknown](integration-guide.md#when-the-outcome-is-unknown).
+
+### Your own ports
+
+- `read`, `prepareSubmission`, `connectedSynchronizers`, `generateTopology`, `findParty` and `listParties` receive the
+  caller's `signal`. `executeSubmissionAndWait` and `allocate` do not.
+- `participantId` receives none, and every onboarding waits for it: give it its own deadline.
+- `listParties` answers `complete: false` when it could not read the whole list.
 
 ### Errors
 
