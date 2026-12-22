@@ -97,6 +97,9 @@ The operation's replay claim is spent either way: sending the same signed operat
 `submitted: false`, prepare a new operation and ask the user to approve again. After `-32002`,
 [look the outcome up](integration-guide.md#when-the-outcome-is-unknown) first.
 
+An organization's proposal ends the same way: with `submitted: false`, `status`, `approve` and `resumeByIntent` answer
+`{ state: "failed", code: "BACKEND_REFUSED" }`. Store it and propose again.
+
 When the token fails only on the execute itself, the answer stays outcome unknown. A transport may retry, so an earlier
 attempt may have reached the participant. An allocation request whose token fails is outcome unknown too, and so is an
 execute through any other client.

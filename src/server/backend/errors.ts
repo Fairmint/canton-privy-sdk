@@ -255,6 +255,20 @@ export function executeFailure<TAuth>(
   return outcomeUnknown(ctx, undefined, undefined, data, error);
 }
 
+/**
+ * Whether an `execute` answer is the one {@link executeFailure} gives for a {@link LedgerNotSentError}: nothing was
+ * submitted and the claim is spent, so the operation is over. No other refusal of an execute is `unavailable` without a
+ * `backendCode` (a Privy outage names itself, and leaves the operation unclaimed).
+ */
+export function isNotSentAnswer(error: CantonProviderError): boolean {
+  return (
+    error.code === CODES.internalError &&
+    error.data?.["submitted"] === false &&
+    error.data["category"] === "unavailable" &&
+    error.data["backendCode"] === undefined
+  );
+}
+
 export function causeData(cause: ReturnType<typeof classifyLedgerFailure>) {
   return {
     category: cause.category,

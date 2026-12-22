@@ -73,6 +73,7 @@ import {
 import { RPC_PROTOCOL } from "../../../../src/core/wire.js";
 import { bytesToBase64 } from "../../../../src/core/encoding.js";
 import { DEDUPLICATION_MARGIN_MS } from "../../../../src/server/backend/options.js";
+import { LedgerNotSentError } from "../../../../src/server/ledger/transport.js";
 
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
@@ -3178,6 +3179,67 @@ describe("server.organization(spec)", () => {
       code: "LEDGER_OUTCOME_UNKNOWN",
     });
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns an execute the ledger port never sent as failed BACKEND_REFUSED: its claim is spent, so a retry could only read claimed", async () => {
+    const env = await setup({
+      appKeyMember: false,
+      replayStore: { ...createInMemoryCantonPrivyReplayStore(), shared: true },
+    });
+    const { org, ticket } = await proposedWithOneApproval(env);
+    env.ledger.executeSubmissionAndWait.mockRejectedValueOnce(
+      new LedgerNotSentError(new Error("no token")),
+    );
+    await expect(
+      org.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
+    ).resolves.toEqual({ state: "failed", code: "BACKEND_REFUSED" });
+    await expect(
+      orgFor(env, "job").resumeByIntent({
+        intentId: ticket.intentId,
+        loadTicket: () => ticket,
+      }),
+    ).resolves.toMatchObject({ status: { state: "claimed" } });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws a Privy outage at execute, which leaves the proposal open: the next status executes it", async () => {
+    let outage = false;
+    const env = await setup({
+      appKeyMember: false,
+      authorizeActor: (input) => {
+        if (outage && input.action === "execute") {
+          throw new CantonPrivyError("PRIVY_UNAVAILABLE", "identity", "down");
+        }
+        return true;
+      },
+    });
+    const { org, ticket } = await proposedWithOneApproval(env);
+    outage = true;
+    await expect(
+      org.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
+    ).rejects.toMatchObject({
+      code: "BACKEND_REFUSED",
+      category: "unavailable",
+      outcome: "not-submitted",
+    });
+    outage = false;
+    await expect(org.status(ticket)).resolves.toMatchObject({
+      state: "executed",
+    });
+  });
+
+  it("throws an execute the ledger port never sent as outcome unknown when the store does not declare shared: true", async () => {
+    const env = await setup({ appKeyMember: false });
+    const { org, ticket } = await proposedWithOneApproval(env);
+    env.ledger.executeSubmissionAndWait.mockRejectedValueOnce(
+      new LedgerNotSentError(new Error("no token")),
+    );
+    await expect(
+      org.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
+    ).rejects.toMatchObject({
+      code: "LEDGER_OUTCOME_UNKNOWN",
+      outcome: "unknown",
+    });
   });
 
   it("returns Privy's policy refusal as failed PRIVY_POLICY_DENIED", async () => {
