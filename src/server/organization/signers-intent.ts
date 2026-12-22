@@ -298,8 +298,8 @@ const unrejectedMismatches = new Set<string>();
 /**
  * Signature approvals this process relayed that are not attributed yet: the answer was lost and the intent could not be
  * read again, or the caller aborted while the request was still at Privy. Per intent, the intent as read just before
- * the approval and the member it named. The intent's next approval attributes it first ({@link
- * refuseUncheckedApproval}).
+ * the approval and the member it named. The intent's next approval attributes it first
+ * ({@link refuseUncheckedApproval}).
  */
 const unattributedApprovals = new Map<
   string,
@@ -312,15 +312,16 @@ const unattributedApprovals = new Map<
 /**
  * Asks Privy to count one approval of a pending signers or change intent (`before`, the intent as read just before,
  * inside the approval's serialization). The member Privy newly shows as signed must be exactly the one a signature
- * approval named ({@link approvalAttribution}); anyone else refuses the change ({@link
- * refuseMisattributedWalletApproval}). A token approval's member must show as signed (`SIGNER_PARTY_MISMATCH`).
+ * approval named ({@link approvalAttribution}); anyone else refuses the change
+ * ({@link refuseMisattributedWalletApproval}). A token approval's member must show as signed (`SIGNER_PARTY_MISMATCH`).
  *
  * A signature approval's request is not given the caller's signal: a read made while Privy may still count the
  * signature proves nothing. When the caller aborts in flight, the abort is thrown at once (outcome `unknown`) and the
  * approval is attributed in the background once the request settled. That work is retained on the intent's
  * serialization barrier (`retain`), so no other approval of the intent through this process is counted in between. A
- * request that never settles is waited for until Privy can no longer count its signature ({@link
- * heldSignatureBoundMs}), and the attribution holds the barrier for at most {@link HELD_ATTRIBUTION_GRACE_MS} more.
+ * request that never settles is waited for until Privy can no longer count its signature
+ * ({@link heldSignatureBoundMs}), and the attribution holds the barrier for at most {@link HELD_ATTRIBUTION_GRACE_MS}
+ * more.
  */
 export async function authorizeWalletApproval(
   ctx: Pick<SignersContext, "spec" | "adapter" | "now">,
@@ -457,10 +458,10 @@ async function attributeRelayed(
 /**
  * Attributes a signature approval whose answer was lost once its request settled, since Privy may have counted it: the
  * intent is read again with `reread`, detached from the caller's signal, and compared with `before`. Nobody newly
- * signed, or exactly the named member, throws `error` (outcome `unknown`); anyone else refuses the change ({@link
- * refuseMisattributedWalletApproval}). When the intent cannot be read, `error` is thrown and the approval is remembered
- * for {@link refuseUncheckedApproval}. The app's key and a token approval, bound to their member before relay, throw
- * `error` unchanged.
+ * signed, or exactly the named member, throws `error` (outcome `unknown`); anyone else refuses the change
+ * ({@link refuseMisattributedWalletApproval}). When the intent cannot be read, `error` is thrown and the approval is
+ * remembered for {@link refuseUncheckedApproval}. The app's key and a token approval, bound to their member before
+ * relay, throw `error` unchanged.
  */
 export async function attributeLostWalletApproval(
   ctx: Pick<SignersContext, "spec" | "adapter">,

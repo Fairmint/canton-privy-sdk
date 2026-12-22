@@ -1,6 +1,6 @@
 /**
- * The providers this SDK built. Keep this module free of runtime imports, so the root entry can answer {@link
- * isCantonPrivyProvider} without importing the provider core (which imports the root).
+ * The providers this SDK built. Keep this module free of runtime imports, so the root entry can answer
+ * {@link isCantonPrivyProvider} without importing the provider core (which imports the root).
  */
 import type { Cip103Provider } from "../provider/core.js";
 

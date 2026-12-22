@@ -450,19 +450,19 @@ export function readApprover(
 
 /**
  * Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with. A token approval's
- * member must show as signed (`SIGNER_PARTY_MISMATCH`). A signature approval is held at the backend first ({@link
- * holdSignatureApproval}), and its member must be exactly who Privy newly counted against `before`, the intent as read
- * just before: then the hold is released, else the proposal is refused and closed ({@link
- * refuseMisattributedApproval}).
+ * member must show as signed (`SIGNER_PARTY_MISMATCH`). A signature approval is held at the backend first
+ * ({@link holdSignatureApproval}), and its member must be exactly who Privy newly counted against `before`, the intent
+ * as read just before: then the hold is released, else the proposal is refused and closed
+ * ({@link refuseMisattributedApproval}).
  *
  * When Privy's answer is lost, the hold is decided from a fresh read (nobody newly counted releases it too), but only
  * once the adapter's request settled: a held approval's request is not given the caller's signal, and a caller's abort
  * in flight is thrown at once while the hold is decided in the background. That work is retained on the intent's
  * serialization barrier (`retain`, {@link serializeApproval}), so no other approval through this process is counted in
  * between and mistaken for a misattribution. A request that never settles is waited for until Privy can no longer count
- * its signature ({@link heldSignatureBoundMs}); the decision then holds the barrier for at most {@link
- * HELD_ATTRIBUTION_GRACE_MS} more. If the intent cannot be read, the hold stays and the operation cannot execute until
- * it expires.
+ * its signature ({@link heldSignatureBoundMs}); the decision then holds the barrier for at most
+ * {@link HELD_ATTRIBUTION_GRACE_MS} more. If the intent cannot be read, the hold stays and the operation cannot execute
+ * until it expires.
  */
 export async function authorizeIntentFor(
   org: OrganizationContext,

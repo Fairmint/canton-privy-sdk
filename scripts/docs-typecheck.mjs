@@ -139,8 +139,8 @@ function writeProject(entries) {
       2,
     )}\n`,
   );
-  // DA's wallet-sdk is not a devDependency; its `LedgerProvider` is `@canton-network/core-provider-ledger`'s, which is,
-  // so the docs can import it as apps do.
+  // DA's wallet-sdk is not a devDependency. Its `LedgerProvider` comes from `@canton-network/core-provider-ledger`,
+  // which is one, so this shim lets the docs import it as apps do.
   mkdirSync(join(OUT, "shims"), { recursive: true });
   writeFileSync(
     join(OUT, "shims", "canton-network-wallet-sdk.d.ts"),

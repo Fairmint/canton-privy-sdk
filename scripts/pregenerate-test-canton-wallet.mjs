@@ -125,8 +125,8 @@ function stop(detail) {
 }
 
 /**
- * Canton wallets linked to the user or listed for them, organization wallets included: {@link
- * classifyPrivyCantonWallet} drops those later.
+ * Canton wallets linked to the user or listed for them, organization wallets included:
+ * {@link classifyPrivyCantonWallet} drops those later.
  */
 async function cantonCandidates(client, userId) {
   const byAddress = new Map();

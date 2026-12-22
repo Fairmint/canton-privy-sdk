@@ -2,8 +2,8 @@
 /**
  * Live checks of Privy behaviour the SDK relies on but cannot prove with its fakes. It creates users, key quorums,
  * policies and `canton` wallets that Privy cannot delete. Run it against Privy's DEV app only, by hand or in CI (the
- * manual job `live-privy-owner` runs it with no check named). Node 24 (it runs as TypeScript with type stripping; `npx
- * tsx` works too):
+ * manual job `live-privy-owner` runs it with no check named). Node 24 (it runs as TypeScript with type stripping;
+ * `npx tsx` works too):
  *
  *   npm run build
  *   PRIVY_APP_ID=... PRIVY_APP_SECRET=... node scripts/live-privy-checks.ts [check ...]
@@ -32,7 +32,7 @@
  * - removed-earlier-approval: Does an approval a key gave before its removal still count when another member approves?
  * - expiry-cap: Is an intent expiring in 72 hours accepted, and one in 7 days refused with 400?
  *
- * Regression checks (anything else FAILS):
+ * Regression checks (anything else FAILS, except that `change-intents` only reports a WALLET or POLICY change):
  *
  * - policy-enforced: A canton wallet whose Privy policy allows nothing yet: raw sign refused with 400
  *   (`PRIVY_POLICY_DENIED`).

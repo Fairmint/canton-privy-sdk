@@ -1,6 +1,6 @@
 /**
  * The `delegated` wallet kind: the user's own Privy `canton` wallet, which the user let the app's server sign with by
- * adding the app's key quorum as an additional signer. Signed with as a server wallet is, under the app's policy.
+ * adding the app's key quorum as an additional signer. It signs as a server wallet does, under the app's policy.
  */
 
 import { CantonPrivyError } from "../../core/errors.js";

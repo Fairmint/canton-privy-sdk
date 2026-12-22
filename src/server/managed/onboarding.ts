@@ -81,7 +81,7 @@ export async function onboardCantonPrivyParty<TAuth>(
   const spec = refuseKeyQuorum(validateManagedSpec(options.wallet));
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  // Checked before any Privy, policy or ledger call.
+  // An explicit hint is checked before any Privy, policy or ledger call; with `discoverPartyHint` it is left to discovery.
   const partyHint =
     options.partyHint === undefined && options.discoverPartyHint === true
       ? undefined

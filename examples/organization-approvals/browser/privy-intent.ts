@@ -3,7 +3,7 @@
  *
  * The app's server built the proposal, so it is the party being checked: nothing the page shows or signs may rest on
  * its word alone. The page reads the intent from Privy with the member's own access token, checks the ticket against
- * it, then accepts the server's approval request only if it is exactly that intent's.
+ * it, then accepts the server's approval request only if it is exactly that intent's request.
  *
  * No imports: plain `fetch` and structural types, so it runs (and is tested) without the SDK or Privy's SDK.
  */
@@ -42,8 +42,8 @@ export interface PrivyIntentAsRead {
 
 /**
  * The approval request the app's server relays (`server.organization(spec).approvalRequest(ticket)`): Privy's
- * authorization signature input for the intent, narrowed to a raw-sign intent's (`POST`). Untrusted until {@link
- * checkApprovalRequest} accepts it.
+ * authorization signature input for the intent, narrowed to a raw-sign intent's (`POST`). Untrusted until
+ * {@link checkApprovalRequest} accepts it.
  */
 export interface ApprovalRequest {
   readonly intentId: string;
