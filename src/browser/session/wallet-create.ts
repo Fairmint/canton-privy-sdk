@@ -16,7 +16,7 @@ import {
   Superseded,
   SUPERSEDED_CREATE_HOLD_MS,
 } from "./helpers.js";
-import { runStep, type StepScope } from "./steps.js";
+import { runStep, type StepCaller, type StepScope } from "./steps.js";
 import type {
   CantonPrivyHookState,
   CantonPrivySessionResult,
@@ -48,6 +48,7 @@ export function walletCreateBlocker<TWallet extends PrivyCantonBrowserWallet>(
 
 export function createWallet<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
+  caller?: StepCaller,
 ): Promise<CantonPrivySessionResult> {
   if (session.disposed) return Promise.resolve(refused("disposed"));
   if (session.operation !== null) return Promise.resolve(refused("busy"));
@@ -58,18 +59,23 @@ export function createWallet<TWallet extends PrivyCantonBrowserWallet>(
   }
   const blocker = walletCreateBlocker(session);
   if (blocker !== null) return Promise.resolve(refused(blocker));
-  const ran = runStep(session, "create-wallet", async (scope) => {
-    // Checked again once the latch runs the step: a latch that runs it later (an app's shared latch) leaves time for
-    // an `update()` that lists an embedded wallet, or a list that went back to loading.
-    const late = walletCreateBlocker(session);
-    if (late !== null) return late;
-    session.createStep = scope.signal;
-    try {
-      return await runCreate(scope, createPrivyWallet);
-    } finally {
-      if (session.createStep === scope.signal) session.createStep = null;
-    }
-  });
+  const ran = runStep(
+    session,
+    "create-wallet",
+    async (scope) => {
+      // Checked again once the latch runs the step: a latch that runs it later (an app's shared latch) leaves time for
+      // an `update()` that lists an embedded wallet, or a list that went back to loading.
+      const late = walletCreateBlocker(session);
+      if (late !== null) return late;
+      session.createStep = scope.signal;
+      try {
+        return await runCreate(scope, createPrivyWallet);
+      } finally {
+        if (session.createStep === scope.signal) session.createStep = null;
+      }
+    },
+    caller,
+  );
   // `update()` left the selection alone while the step ran: catch up now (a wallet listed meanwhile, the step's
   // failure, or a supersession that left nothing selected), as the next `update()` would.
   return ran.then((result) => {

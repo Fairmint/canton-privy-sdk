@@ -2,7 +2,7 @@
  * `useCantonPrivy` and `useConfirmQueue` of `/react` and `/expo`, rendered with React over faked Privy hooks and the
  * real backend in memory, with and without StrictMode.
  */
-import { act, useEffect, useState } from "react";
+import { act, createElement, useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CantonPrivyStorageLike } from "../../../src/internal/observable.js";
@@ -286,6 +286,43 @@ describe.each(cases)("$name rendered (StrictMode: $strict)", (testCase) => {
     await settle(() => seen.result!.provider !== null);
     expect(seen.result!.error).toBeNull();
     expect(seen.queue!.current).toBeNull();
+    await root.unmount();
+  });
+
+  it("connects the user a child's effect sees, when one user replaces another in one render", async () => {
+    const alice = await createEd25519Key();
+    const bob = await createEd25519Key();
+    const fetch = await backend();
+    const seen = { result: null as Result | null };
+    const Child = (props: {
+      readonly user: string;
+      readonly connect: Result["connect"];
+    }) => {
+      const { user, connect } = props;
+      useEffect(() => {
+        void connect();
+      }, [user, connect]);
+      return null;
+    };
+    const App = (_props: { readonly tick: number }) => {
+      const result = entry.useCantonPrivy({ url, fetch, confirm });
+      seen.result = result;
+      return createElement(Child, {
+        user: privy.user!.id,
+        connect: result.connect,
+      });
+    };
+    logIn("did:privy:alice", alice);
+    const root = await mount(App, { tick: 0 }, { strict });
+    await settle(() => seen.result!.provider !== null);
+    logIn("did:privy:bob", bob);
+    await root.render({ tick: 1 });
+    await settle(
+      () =>
+        seen.result!.snapshot.partyId === `wallet::${bob.fingerprint}` &&
+        seen.result!.provider !== null,
+    );
+    expect(seen.result!.error).toBeNull();
     await root.unmount();
   });
 

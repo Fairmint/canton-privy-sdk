@@ -246,7 +246,7 @@ function codeForRpc(error: CantonProviderError): CantonPrivyErrorCode {
   }
   const backendCode = error.data?.["backendCode"];
   if (backendCode === "MANAGED_POLICY_DENIED") return "MANAGED_POLICY_DENIED";
-  const signingCode = PRIVY_BACKEND_CODES.find((code) => code === backendCode);
+  const signingCode = signingFailureCode(error);
   if (signingCode !== undefined) return signingCode;
   switch (error.category) {
     case "not-allowed":
@@ -294,6 +294,26 @@ const PRIVY_BACKEND_CODES: readonly CantonPrivyErrorCode[] = [
   "SIGNING_TIMEOUT",
 ];
 
+/** Failures of the service behind a server wallet's signature. A backend sends the first one too, without `retryable`. */
+const SIGNING_SERVICE_CODES: readonly CantonPrivyErrorCode[] = [
+  "PRIVY_UNAVAILABLE",
+  "PRIVY_INVALID_RESPONSE",
+  "AUTHORIZATION_KEY_UNAVAILABLE",
+];
+
+/** The named signing failure `error` carries, when it is one. */
+function signingFailureCode(
+  error: CantonProviderError,
+): CantonPrivyErrorCode | undefined {
+  const named = error.data?.["backendCode"];
+  return (
+    PRIVY_BACKEND_CODES.find((code) => code === named) ??
+    (typeof error.data?.["retryable"] === "boolean"
+      ? SIGNING_SERVICE_CODES.find((code) => code === named)
+      : undefined)
+  );
+}
+
 /**
  * Whether a wrapped backend failure may be retried: a signing failure says so itself (`data.retryable`, true only
  * when exactly true), and so does a failure to connect (4900); a transport failure only when nothing was submitted (a read, or a call never sent), since a sent
@@ -305,10 +325,9 @@ function rpcRetryable(error: CantonProviderError): boolean {
   if (transportFailure(error.code, error.data) !== undefined) {
     return error.outcome === "not-submitted";
   }
-  const backendCode = error.data?.["backendCode"];
   if (
     error.code === CODES.disconnected ||
-    PRIVY_BACKEND_CODES.some((code) => code === backendCode)
+    signingFailureCode(error) !== undefined
   ) {
     return (
       error.data?.["retryable"] === true || error.category === "rate-limited"

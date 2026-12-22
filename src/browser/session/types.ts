@@ -404,7 +404,11 @@ export interface CantonPrivyLiveProvider {
 
 /** The options of {@link CantonPrivySessionLike.connect}. */
 export interface CantonPrivySessionConnectOptions {
-  /** Aborts the wait (for the login, Privy's wallet or the provider): `connect` rejects with `SIGNING_ABORTED`. */
+  /**
+   * Ends the call, whatever it waits for or runs: `connect` rejects with `SIGNING_ABORTED`, an open approval closes and
+   * a late answer creates nothing. Its `outcome` is `unknown` once a party creation was sent: connecting again finds
+   * that party. A wallet Privy is already creating is still created.
+   */
   readonly signal?: AbortSignal;
   /**
    * The party to use, by hint (trimmed). After the login and the wallet steps, the key's party with this hint is chosen

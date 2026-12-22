@@ -132,7 +132,22 @@ Act on each line that names something your app does. Everything else in this sec
   `partyPolicy.storedPartyId`, or raise `partyListing`.
 - `session.connect()` connects again after the dApp sent the provider a CIP-0103 `disconnect`.
 - Two `connect()` calls at once share the setup; the second no longer fails with `STATE_CONFLICT`.
-- A waiting `connect()` rejects when its user logs out or another logs in, so it never asks the next user.
+- **A cancelled `submit` of the browser signer never executes.** Its `signal` was ignored while Privy signed. Aborting now
+  ends the call at once, also when Privy never answers.
+- **`connect({ signal })` stops when it aborts**, also while a step runs: an open approval closes and no party is created.
+  Once a creation was sent, the error's `outcome` is `unknown`: connect again, which finds the party.
+- A `connect()` rejects when its user logs out or another logs in, so it never asks the next user. A `createWallet()`
+  waiting for a shared latch ends too.
+- `restore()` waits for its retry when the shared latch was busy, instead of answering null. The dapp-sdk forgot the
+  connection on that null.
+- The dapp-sdk adapter's `teardown()` ends a connect still running, and no longer says nothing was submitted when a party
+  may exist.
+- `useCantonPrivy` reads the backend's config again when it had joined the previous user's read and that one failed.
+- **Failures keep their category and `retryable` through a provider:** a Privy or KMS outage while a server wallet signs, and
+  a prepare refused with an HTTP status alone (429, 502) or for an expired login, no longer read as invalid input.
+- An aborted approval or party creation is `SIGNING_ABORTED`, never the user declining or an outage to retry.
+- The approval queue's "too many waiting" error stays retryable through the browser signer, the key export and the signer
+  grant.
 - The `error` of `useCantonPrivy` clears on a login, a logout and a recovery.
 - `LEDGER_OUTCOME_UNKNOWN` (-32002) is never `retryable`.
 - A participant that never answers its ID no longer blocks onboarding for good: the read gives up after 10 seconds and is

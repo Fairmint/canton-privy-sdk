@@ -587,6 +587,47 @@ describe("onboarding with recovery", () => {
     expect(setup.ops).toEqual([]);
   });
 
+  it("rejects as cancelled, not as an outage to retry, when the signal aborts while the party is prepared", async () => {
+    const controller = new AbortController();
+    const setup = await userSetup({
+      client: (inner) => ({
+        call: async (op, account, params, options) => {
+          if (op !== "prepareParty") {
+            return inner.call(op, account, params, options);
+          }
+          controller.abort();
+          throw new CantonProviderError(-32603, "Unreachable.", {
+            transport: "network",
+          });
+        },
+      }),
+    });
+    await expect(
+      setup.onboard({ partyHint: "alice", signal: controller.signal }),
+    ).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      category: "aborted",
+      retryable: false,
+    });
+    expect(setup.appConfirm).not.toHaveBeenCalled();
+  });
+
+  it("rejects as cancelled when the app's own dialog answers false because it was aborted", async () => {
+    const setup = await userSetup();
+    const controller = new AbortController();
+    setup.appConfirm.mockImplementationOnce(
+      ((_intent: unknown, options: { readonly signal: AbortSignal }) =>
+        new Promise<boolean>((resolve) => {
+          options.signal.addEventListener("abort", () => resolve(false));
+          controller.abort();
+        })) as never,
+    );
+    await expect(
+      setup.onboard({ partyHint: "alice", signal: controller.signal }),
+    ).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(setup.signRawHash).not.toHaveBeenCalled();
+  });
+
   it("checks the hint exactly as deriveCantonPrivyPartyId does, and refuses the hints it refuses", async () => {
     const setup = await userSetup();
     const derived = deriveCantonPrivyPartyId(setup.key.publicKeyDer, "alice");

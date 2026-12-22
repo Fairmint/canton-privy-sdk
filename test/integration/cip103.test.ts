@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CantonPrivyError,
   CANTON_PRIVY_SDK_VERSION,
   CIP103_MAX_QUEUED_REQUESTS,
   CantonProviderError,
@@ -1501,6 +1502,32 @@ describe("CIP-0103 provider", () => {
       expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
     }
   });
+
+  it.each([
+    [429, "rate-limited", "RATE_LIMITED", true],
+    [502, "unknown", "BACKEND_REFUSED", false],
+  ] as const)(
+    "keeps what a prepare's bare HTTP %s says, rather than invalid input",
+    async (status, category, code, retryable) => {
+      const { provider } = await setup({
+        hook: async (op, _body, forward) =>
+          op === "prepare" ? new Response("oops", { status }) : forward(),
+      });
+      const error: unknown = await provider
+        .request(prepareExecute())
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: -32000,
+        category,
+        outcome: "not-submitted",
+      });
+      expect(toCantonPrivyError(error)).toMatchObject({
+        code,
+        category,
+        retryable,
+      });
+    },
+  );
 
   it("keeps retryAfterMs on an execute refused by a rate limit, as at prepare", async () => {
     const limited = (on: string) =>
@@ -4510,6 +4537,48 @@ describe("server provider", () => {
     expect(strict.ledger.prepareSubmission).not.toHaveBeenCalled();
     expect(strict.policy.authorize).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["PRIVY_UNAVAILABLE", true],
+    ["PRIVY_UNAVAILABLE", false],
+    ["AUTHORIZATION_KEY_UNAVAILABLE", true],
+  ] as const)(
+    "keeps %s with retryable %s when a server wallet cannot sign, for a transaction and a message",
+    async (code, retryable) => {
+      const setup = await managedSetup({ allowMessage: () => true });
+      setup.adapter.rawSign.mockRejectedValue(
+        new CantonPrivyError(code, "raw-sign", "Down.", { retryable }),
+      );
+      const provider = await setup.create();
+      for (const [request, rpcCode] of [
+        [prepareExecute(), -32000],
+        [
+          {
+            method: "signMessage",
+            params: { message: ownershipMessage(setup.key.partyId) },
+          },
+          -32603,
+        ],
+      ] as const) {
+        const error: unknown = await provider
+          .request(request)
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+          code: rpcCode,
+          outcome: "not-submitted",
+          category: "unavailable",
+          data: { submitted: false, backendCode: code, retryable },
+        });
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code,
+          category: "unavailable",
+          outcome: "not-submitted",
+          retryable,
+        });
+      }
+      expect(setup.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    },
+  );
 
   it("reads through the backend in-process, pinned to the managed party", async () => {
     const setup = await managedSetup();

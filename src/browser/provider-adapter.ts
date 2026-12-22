@@ -83,7 +83,10 @@ export interface Cip103ProviderAdapter {
   detect(): Promise<boolean>;
   /** A new provider, not connected until dapp-sdk sends it `connect`. */
   provider(): Cip103AdapterProvider;
-  /** Detaches every provider this adapter returned. It does not disconnect or dispose the session. */
+  /**
+   * Detaches every provider this adapter returned and ends a `connect` still running. It does not disconnect or dispose
+   * the session.
+   */
   teardown(): void;
   /** A returning visit's provider, already connected, or null when the session has nothing to restore. */
   restore(): Promise<Cip103AdapterProvider | null>;
@@ -189,6 +192,7 @@ export function createCantonPrivyProviderAdapter(
     const forwarders = new Map<string, Listener>();
     let bound: Cip103Provider | null = null;
     let closed = false;
+    const closing = new AbortController();
 
     const attach = (event: string) => {
       if (!bound || forwarders.has(event)) return;
@@ -215,6 +219,8 @@ export function createCantonPrivyProviderAdapter(
     const handle = {
       close() {
         closed = true;
+        // A connect still running ends with it: no approval opens for a provider nobody holds.
+        closing.abort();
         detachAll();
         bound = null;
         live.delete(handle);
@@ -235,11 +241,19 @@ export function createCantonPrivyProviderAdapter(
         if (closed) throw notConnected("connect");
         let provider: Cip103Provider;
         try {
-          provider = await session.connect();
+          provider = await session.connect({ signal: closing.signal });
         } catch (error) {
           throw connectFailed(error);
         }
-        if (closed) throw notConnected("connect");
+        if (closed) {
+          // The session finished anyway: it may have created a party.
+          throw new CantonProviderError(
+            CODES.disconnected,
+            "The Privy wallet adapter was torn down while it connected; connect again.",
+            undefined,
+            { outcome: "unknown" },
+          );
+        }
         bind(provider);
         return provider.request({ method: "connect" });
       }

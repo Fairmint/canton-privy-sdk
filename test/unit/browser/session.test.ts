@@ -2677,7 +2677,7 @@ describe("the write latch", () => {
       expect(t.session.getSnapshot().phase).toBe("load");
       t.session.dispose();
     }
-    // A latch without getSnapshot that answers busy is tried once per update(), never in a loop.
+    // A latch without getSnapshot that answers busy is asked again after a pause (100 ms), never in a tight loop.
     expect(busyLatch.run).toHaveBeenCalledTimes(1);
   });
 
@@ -4522,6 +4522,234 @@ describe("connect() of a user who left", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(t.confirm).toHaveBeenCalledTimes(1);
       expect(t.partyLedger.parties.size).toBe(0);
+      t.session.dispose();
+    },
+  );
+});
+
+describe("connect() whose caller stops asking while the parties load", () => {
+  /** A shared latch that runs `after` when the first `load` has ended, before its caller hears of it. */
+  const latchThen = (after: () => void): CantonPrivyWriteLatch => {
+    let first = true;
+    return {
+      run: async (_label, fn) => {
+        await fn({ signal: new AbortController().signal });
+        if (first) {
+          first = false;
+          after();
+          await flush();
+        }
+        return { status: "done" };
+      },
+    };
+  };
+
+  it.each([undefined, "chosen"])(
+    "never sets up the next user after a switch (partyHint %s)",
+    async (partyHint) => {
+      let leave = () => {};
+      const t = await setup({
+        keys: [await createEd25519Key(), await createEd25519Key()],
+        session: { latch: latchThen(() => leave()) },
+      });
+      const [alice, bob] = t.keys;
+      const as = (id: string, key: TestKey) =>
+        t.hook({ user: linkedUser(id, key), wallets: [embedded(key)] });
+      leave = () => t.session.update(as("did:privy:bob", bob!));
+      t.session.update(as("did:privy:alice", alice!));
+      await expect(
+        t.session.connect(partyHint === undefined ? {} : { partyHint }),
+      ).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+      expect(t.confirm).not.toHaveBeenCalled();
+      expect(t.partyLedger.parties.size).toBe(0);
+      // Only Alice's list was read.
+      expect(t.purposes).toEqual(["list-parties"]);
+      t.session.dispose();
+    },
+  );
+
+  it.each([
+    [undefined, true],
+    [undefined, false],
+    ["chosen", true],
+  ])(
+    "never asks for an approval once its signal aborted (partyHint %s, complete list %s)",
+    async (partyHint, complete) => {
+      const abort = new AbortController();
+      const t = await setup({
+        list: { complete },
+        session: { latch: latchThen(() => abort.abort()) },
+      });
+      t.session.update(t.hook());
+      await expect(
+        t.session.connect({
+          signal: abort.signal,
+          ...(partyHint === undefined ? {} : { partyHint }),
+        }),
+      ).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+      expect(t.confirm).not.toHaveBeenCalled();
+      expect(t.purposes).toEqual(["list-parties"]);
+      t.session.dispose();
+    },
+  );
+});
+
+describe("connect() aborted while a step runs", () => {
+  const connecting = async (
+    make: (abort: AbortController) => Parameters<typeof setup>[0],
+  ) => {
+    const abort = new AbortController();
+    const t = await setup(make(abort));
+    t.session.update(t.hook());
+    const connected = t.session.connect({ signal: abort.signal });
+    connected.catch(() => {});
+    return { ...t, abort, connected };
+  };
+
+  it("opens no approval when it aborts before the party is prepared", async () => {
+    const t = await connecting((abort) => ({
+      deps: {
+        onboard: (options) => {
+          abort.abort();
+          return onboardCantonPrivyParty(options);
+        },
+      },
+    }));
+    await expect(t.connected).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      outcome: "not-submitted",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.partyLedger.parties.size).toBe(0);
+    t.session.dispose();
+  });
+
+  it("closes an open approval, and a late yes creates nothing", async () => {
+    const answer = deferred<boolean>();
+    let dialog: AbortSignal | undefined;
+    const confirm = vi.fn(
+      (_intent: unknown, options: { readonly signal: AbortSignal }) => {
+        dialog = options.signal;
+        return answer.promise;
+      },
+    );
+    const t = await connecting(() => ({ session: { confirm } }));
+    await vi.waitFor(() => expect(dialog).toBeDefined());
+    t.abort.abort();
+    await expect(t.connected).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      outcome: "not-submitted",
+    });
+    expect(dialog!.aborted).toBe(true);
+    answer.resolve(true);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(t.signRawHash).not.toHaveBeenCalled();
+    expect(t.partyLedger.parties.size).toBe(0);
+    t.session.dispose();
+  });
+
+  it("ends a load that never answers", async () => {
+    const loadContext = vi.fn(
+      () => new Promise<CantonPrivySessionContext>(() => {}),
+    );
+    const t = await connecting(() => ({ session: { loadContext } }));
+    await vi.waitFor(() => expect(loadContext).toHaveBeenCalled());
+    t.abort.abort();
+    await expect(t.connected).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+    });
+    t.session.dispose();
+  });
+
+  it("says the party may exist once its creation was sent, and the next connect finds it", async () => {
+    const t = await connecting((abort) => ({
+      deps: {
+        onboard: (options) =>
+          onboardCantonPrivyParty({
+            ...options,
+            transport: {
+              call: async (op, account, params, callOptions) => {
+                const answer = await options.transport.call(
+                  op,
+                  account,
+                  params,
+                  callOptions,
+                );
+                if (op === "allocateParty") abort.abort();
+                return answer;
+              },
+            },
+          }),
+      },
+    }));
+    await expect(t.connected).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      outcome: "unknown",
+    });
+    expect(t.partyLedger.parties.size).toBe(1);
+    await expect(t.session.connect()).resolves.toBeDefined();
+    expect(t.confirm).toHaveBeenCalledTimes(1);
+    expect(t.partyLedger.parties.size).toBe(1);
+    t.session.dispose();
+  });
+});
+
+describe("a shared latch that lets a step wait", () => {
+  it.each(["createWallet", "connect"] as const)(
+    "never creates a wallet for the next user from a %s() that waited through a logout",
+    async (method) => {
+      const free = deferred<void>();
+      const latch: CantonPrivyWriteLatch = {
+        run: async (_label, fn) => {
+          await free.promise;
+          await fn({ signal: new AbortController().signal });
+          return { status: "done" };
+        },
+      };
+      const t = await setup({ session: { latch } });
+      const createWallet = vi.fn(async () => ({}));
+      const as = (id: string) =>
+        t.hook({ user: { id, linkedAccounts: [] }, wallets: [], createWallet });
+      t.session.update(as("did:privy:alice"));
+      const asked = Promise.resolve(t.session[method]()).catch(() => null);
+      await flush();
+      t.session.update(t.hook({ authenticated: false, wallets: [] }));
+      t.session.update(as("did:privy:bob"));
+      free.resolve();
+      await asked;
+      expect(createWallet).not.toHaveBeenCalled();
+      t.session.dispose();
+    },
+  );
+
+  it.each(["that does not show its holder", "that does"])(
+    "restore() waits for its retry when a latch %s was busy",
+    async (which) => {
+      const shown = nodeLikeLatch();
+      let refusals = 2;
+      const hidden: CantonPrivyWriteLatch = {
+        run: async (_label, fn) => {
+          if (refusals-- > 0) return { status: "refused", reason: "busy" };
+          await fn({ signal: new AbortController().signal });
+          return { status: "done" };
+        },
+      };
+      const latch = which === "that does" ? shown : hidden;
+      const t = await setup({
+        existing: (key) => [`alice::${key.fingerprint}`],
+        partyPolicy: undefined,
+        session: { latch },
+      });
+      t.setPolicy({ storedPartyId: `alice::${t.key.fingerprint}` });
+      t.session.update(t.hook());
+      const restored = t.session.restore();
+      const write = deferred<void>();
+      // Another writer takes the latch in the same tick, before the restore's own step.
+      if (latch === shown) void shown.run("token", () => write.promise);
+      setTimeout(() => write.resolve(), 30);
+      await expect(restored).resolves.not.toBeNull();
+      expect(t.session.getSnapshot().phase).toBe("ready");
       t.session.dispose();
     },
   );

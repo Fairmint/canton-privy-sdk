@@ -227,9 +227,10 @@ export function createCantonPrivySessionCore<
       selectWallet(session, typeof address === "string" ? address : null);
       sync(session);
     },
-    createWallet: (...args) => createWallet(session, ...args),
-    load: (...args) => load(session, ...args),
-    refreshParties: (...args) => refreshParties(session, ...args),
+    // Only the declared arguments: a page may pass a method as an event handler.
+    createWallet: () => createWallet(session),
+    load: (...args) => load(session, args[0]),
+    refreshParties: () => refreshParties(session),
     choose: (hint) => choose(session, hint),
     create: (hint) => create(session, hint),
     retry() {

@@ -1013,6 +1013,66 @@ describe("useCantonPrivy's connect", () => {
   });
 });
 
+describe("useCantonPrivy's config read across users", () => {
+  it("reads the config again when the previous user's pending read fails", async () => {
+    const alice = await createEd25519Key();
+    const bob = await createEd25519Key();
+    const { controller, fetch, options, render } = await harness(
+      alice,
+      {},
+      {
+        partyLedger: createTestPartyLedger({
+          existing: [`savings::${bob.fingerprint}`],
+        }),
+        options: {
+          partyPolicy: { storedPartyId: `savings::${bob.fingerprint}` },
+        },
+      },
+    );
+    let answerAlice: ((response: Response) => void) | undefined;
+    let reads = 0;
+    options.current = {
+      ...options.current,
+      fetch: ((input: string | URL | Request, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET" && ++reads === 1) {
+          return new Promise<Response>((resolve) => (answerAlice = resolve));
+        }
+        return fetch(input, init);
+      }) as never,
+    };
+    void controller.session.restore();
+    await vi.waitFor(() => expect(answerAlice).toBeDefined());
+    render({ state: LOGGED_OUT });
+    render({
+      state: {
+        ...loggedIn(bob, "did:privy:bob"),
+        signRawHash: signRawHashWith(bob),
+      },
+    });
+    const restored = controller.session.restore();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    answerAlice!(new Response("{}", { status: 401 }));
+    await expect(restored).resolves.not.toBeNull();
+    expect(reads).toBe(2);
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().snapshot.partyId).toBe(
+      `savings::${bob.fingerprint}`,
+    );
+    controller.dispose();
+  });
+
+  it("does not repeat a user's own failed read", async () => {
+    const key = await createEd25519Key();
+    const { controller, options } = await harness(key);
+    const refuse = vi.fn(async () => new Response("{}", { status: 401 }));
+    options.current = { ...options.current, fetch: refuse as never };
+    await controller.connect();
+    expect(controller.getState().error?.code).toBe("BACKEND_REFUSED");
+    expect(refuse).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+});
+
 describe("useCantonPrivy's storage", () => {
   function memoryStorage() {
     const data = new Map<string, string>();

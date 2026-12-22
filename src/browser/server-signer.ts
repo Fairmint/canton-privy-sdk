@@ -10,6 +10,7 @@ import { isRecord } from "../internal/cip103.js";
 import {
   classifyPrivySignFailure,
   classifyPrivySignRejection,
+  isConfirmQueueError,
 } from "../internal/privy-decline.js";
 import {
   type CantonPrivyAppConfirm,
@@ -120,6 +121,7 @@ export async function grantCantonPrivyServerSigner(
     });
   } catch (cause) {
     aborted(signal);
+    if (isConfirmQueueError(cause)) throw cause;
     // An app bug, not the user declining.
     throw new CantonPrivyError(
       "PRIVY_SIGNING_FAILED",

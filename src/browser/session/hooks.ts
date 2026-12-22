@@ -414,10 +414,31 @@ export function createCantonPrivyHookController(
       return appFetch ? appFetch(input, init) : globalThis.fetch(input, init);
     },
   });
+  /**
+   * The backend's config. Calls share one pending read, so this user may join one sent with an earlier user's
+   * credentials: when that one fails, it is read again with this user's own.
+   */
+  let sharedRead: {
+    readonly promise: Promise<unknown>;
+    readonly departures: number;
+  } | null = null;
+  const readConfig = async (signal: AbortSignal) => {
+    const answer = connection.config({ signal });
+    if (signal.aborted) return answer;
+    const promise = connection.config();
+    if (sharedRead?.promise !== promise) sharedRead = { promise, departures };
+    const joinedEarlierUsers = sharedRead.departures !== departures;
+    try {
+      return await answer;
+    } catch (caught) {
+      if (!joinedEarlierUsers || signal.aborted) throw caught;
+      return connection.config({ signal });
+    }
+  };
   const session = createCantonPrivySession({
     transport: () => connection.transport,
     loadContext: async (signal) => {
-      const config = await connection.config({ signal });
+      const config = await readConfig(signal);
       const { partyPolicy } = options();
       return {
         audience: config.audience,
@@ -498,6 +519,13 @@ export function createCantonPrivyHookController(
   // Only the latest connect()/onboard() reports: an older call that settles after a newer one started (a second
   // click supersedes the first login) must not overwrite the newer call's outcome.
   let latestRun = 0;
+  // The latest render's user asks: an effect that connects may run before the one that hands the session that render.
+  const connectNow = async (connectOptions?: {
+    readonly partyHint?: string;
+  }) => {
+    session.update(hookSessionState(options(), inputs()));
+    await session.connect(connectOptions);
+  };
   const run = async (action: () => Promise<unknown>) => {
     const id = ++latestRun;
     lastError = null;
@@ -526,10 +554,10 @@ export function createCantonPrivyHookController(
       };
     },
     getState: read,
-    connect: () => run(() => session.connect()),
+    connect: () => run(() => connectNow()),
     onboard: (onboardOptions = {}) =>
       run(() =>
-        session.connect(
+        connectNow(
           onboardOptions.partyHint === undefined
             ? {}
             : { partyHint: onboardOptions.partyHint },

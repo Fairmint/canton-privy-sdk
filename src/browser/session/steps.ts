@@ -46,6 +46,13 @@ import type {
   CantonPrivySessionStep,
 } from "./types.js";
 
+/** Who a step runs for, when `connect()` runs it: their signal ends the step as a logout does. */
+export interface StepCaller {
+  readonly signal?: AbortSignal | undefined;
+  /** Set once `allocateParty` was sent: from then on the party may exist, whatever ends the step. */
+  allocationSent?: boolean;
+}
+
 export interface StepScope {
   readonly signal: AbortSignal;
   /** Awaits `promise`, ending the step as superseded as soon as its context ends. */
@@ -72,6 +79,7 @@ export async function runStep<TWallet extends PrivyCantonBrowserWallet>(
   step: CantonPrivySessionStep,
   /** Resolves with a refusal when the step found it cannot go on (it took no action). */
   body: (scope: StepScope) => Promise<CantonPrivySessionRefusal | void>,
+  caller?: StepCaller,
 ): Promise<CantonPrivySessionResult> {
   if (session.disposed) return refused("disposed");
   if (session.operation !== null) return refused("busy");
@@ -89,6 +97,7 @@ export async function runStep<TWallet extends PrivyCantonBrowserWallet>(
         const controller = new AbortController();
         const abort = () => controller.abort();
         const sources = [owner.signal, latchContext.signal];
+        if (caller?.signal) sources.push(caller.signal);
         for (const source of sources) {
           if (source.aborted) controller.abort();
           else source.addEventListener("abort", abort, { once: true });
@@ -222,17 +231,24 @@ export async function onboardHint<TWallet extends PrivyCantonBrowserWallet>(
   ctx: CantonPrivySessionContext,
   hint: string,
   scope: StepScope,
+  caller?: StepCaller,
 ): Promise<CantonPrivyPartyResult> {
   // Creating allocates the party (topology the user signs).
   scope.markSubmitted();
+  const transport = session.input.transport({
+    purpose: "create-party",
+    signal: scope.signal,
+  });
   const result = await scope.guard(
     session.deps.onboard({
       wallet: sessionUserWallet(session, wallet),
       audience: ctx.audience,
-      transport: session.input.transport({
-        purpose: "create-party",
-        signal: scope.signal,
-      }),
+      transport: {
+        call: (op, account, params, options) => {
+          if (op === "allocateParty" && caller) caller.allocationSent = true;
+          return transport.call(op, account, params, options);
+        },
+      },
       partyHint: hint,
       ...(session.input.maxPreparedTtlMs !== undefined
         ? { maxPreparedTtlMs: session.input.maxPreparedTtlMs }
@@ -332,65 +348,71 @@ export async function followPolicy<TWallet extends PrivyCantonBrowserWallet>(
 export function load<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   options: { readonly recoverPreferred?: boolean } = {},
+  caller?: StepCaller,
 ): Promise<CantonPrivySessionResult> {
   const blocked = stepPreconditions(session);
   if (blocked) return Promise.resolve(refused(blocked));
-  return runStep(session, "load", async (scope) => {
-    const wallet = selectedWallet(session);
-    const fingerprint = currentFingerprint(session);
-    if (!wallet || !fingerprint) throw new Superseded();
-    const loaded = await scope.guard(session.input.loadContext(scope.signal));
-    scope.check();
-    const ctx: CantonPrivySessionContext = Object.freeze({ ...loaded });
-    const listed = scope.resumed(await listInto(session, wallet, scope));
-    // The context and the list take effect together.
-    session.context = ctx;
-    session.discovery = listed;
-    // Only a row the new list still leaves out can stay missing.
-    session.missingPartyIds = keepUnlisted(
-      session.missingPartyIds,
-      listed.parties,
-    );
-    scope.commit();
-    if (!options.recoverPreferred || session.partyId !== null) return;
-    const remembered = scope.resumed(
-      await rememberedHint(session, wallet.address),
-    );
-    const preferred = preferredCantonPrivyParty({
-      parties: listed.parties,
-      publicKeyFingerprint: fingerprint,
-      rememberedHint: remembered,
-      ...(ctx.partyPolicy ? { partyPolicy: ctx.partyPolicy } : {}),
-    });
-    if (!preferred) return;
-    // A preferred party made elsewhere whose hint has surrounding whitespace is not restored: the SDK refuses such a hint
-    // (as choose answers unsupported-hint), so the session stays at choose-party instead of failing the load.
-    if (hasSurroundingWhitespace(preferred.partyHint)) return;
-    // A miss (the stored party is gone) leaves the session at choose-party: creating one is the user's action.
-    const listedPreferred = listed.parties.find(
-      (party) => party.partyId === preferred.partyId,
-    );
-    const recovered = resolveRow(
-      session,
-      {
-        partyId: preferred.partyId,
-        listed: listedPreferred !== undefined,
-      },
-      scope.resumed(
-        await lookUpHint(
-          session,
-          wallet,
-          preferred.partyHint,
-          "recover-party",
-          scope,
+  return runStep(
+    session,
+    "load",
+    async (scope) => {
+      const wallet = selectedWallet(session);
+      const fingerprint = currentFingerprint(session);
+      if (!wallet || !fingerprint) throw new Superseded();
+      const loaded = await scope.guard(session.input.loadContext(scope.signal));
+      scope.check();
+      const ctx: CantonPrivySessionContext = Object.freeze({ ...loaded });
+      const listed = scope.resumed(await listInto(session, wallet, scope));
+      // The context and the list take effect together.
+      session.context = ctx;
+      session.discovery = listed;
+      // Only a row the new list still leaves out can stay missing.
+      session.missingPartyIds = keepUnlisted(
+        session.missingPartyIds,
+        listed.parties,
+      );
+      scope.commit();
+      if (!options.recoverPreferred || session.partyId !== null) return;
+      const remembered = scope.resumed(
+        await rememberedHint(session, wallet.address),
+      );
+      const preferred = preferredCantonPrivyParty({
+        parties: listed.parties,
+        publicKeyFingerprint: fingerprint,
+        rememberedHint: remembered,
+        ...(ctx.partyPolicy ? { partyPolicy: ctx.partyPolicy } : {}),
+      });
+      if (!preferred) return;
+      // A preferred party made elsewhere whose hint has surrounding whitespace is not restored: the SDK refuses such a hint
+      // (as choose answers unsupported-hint), so the session stays at choose-party instead of failing the load.
+      if (hasSurroundingWhitespace(preferred.partyHint)) return;
+      // A miss (the stored party is gone) leaves the session at choose-party: creating one is the user's action.
+      const listedPreferred = listed.parties.find(
+        (party) => party.partyId === preferred.partyId,
+      );
+      const recovered = resolveRow(
+        session,
+        {
+          partyId: preferred.partyId,
+          listed: listedPreferred !== undefined,
+        },
+        scope.resumed(
+          await lookUpHint(
+            session,
+            wallet,
+            preferred.partyHint,
+            "recover-party",
+            scope,
+          ),
         ),
-      ),
-    );
-    // An unlisted row the backend positively lacks is now shown `missing`, so `create` may take its hint again.
-    if (recovered === "missing-party") return;
-    session.partyId = recovered;
-    session.error = null;
-  });
+      );
+      // An unlisted row the backend positively lacks is now shown `missing`, so `create` may take its hint again.
+      if (recovered === "missing-party") return;
+      session.partyId = recovered;
+      session.error = null;
+    },
+    caller,
+  );
 }
 
 export function refreshParties<TWallet extends PrivyCantonBrowserWallet>(
@@ -464,6 +486,7 @@ export async function settleChoice<TWallet extends PrivyCantonBrowserWallet>(
 export function choose<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   hint: string,
+  caller?: StepCaller,
 ): Promise<CantonPrivySessionResult> {
   const blocked = stepPreconditions(session);
   if (blocked) return Promise.resolve(refused(blocked));
@@ -480,27 +503,32 @@ export function choose<TWallet extends PrivyCantonBrowserWallet>(
     return Promise.resolve(refused("unsupported-hint"));
   }
   // A `missing` row is looked up again, not refused up front: the party may have appeared since.
-  return runStep(session, "choose-party", async (scope) => {
-    const wallet = selectedWallet(session);
-    if (!wallet || !session.context) throw new Superseded();
-    // A choice only binds an existing party: it never approves, signs or allocates (creating is `create`).
-    const resolved = resolveRow(
-      session,
-      row,
-      scope.resumed(
-        await lookUpHint(session, wallet, hint, "choose-party", scope),
-      ),
-    );
-    if (resolved === "missing-party") return resolved;
-    await settleChoice(
-      session,
-      wallet,
-      hint,
-      { partyId: resolved, recovered: true },
-      false,
-      scope,
-    );
-  });
+  return runStep(
+    session,
+    "choose-party",
+    async (scope) => {
+      const wallet = selectedWallet(session);
+      if (!wallet || !session.context) throw new Superseded();
+      // A choice only binds an existing party: it never approves, signs or allocates (creating is `create`).
+      const resolved = resolveRow(
+        session,
+        row,
+        scope.resumed(
+          await lookUpHint(session, wallet, hint, "choose-party", scope),
+        ),
+      );
+      if (resolved === "missing-party") return resolved;
+      await settleChoice(
+        session,
+        wallet,
+        hint,
+        { partyId: resolved, recovered: true },
+        false,
+        scope,
+      );
+    },
+    caller,
+  );
 }
 
 export function createBlocker<TWallet extends PrivyCantonBrowserWallet>(
@@ -522,6 +550,7 @@ export function createBlocker<TWallet extends PrivyCantonBrowserWallet>(
 export function create<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   hint: string,
+  caller?: StepCaller,
 ): Promise<CantonPrivySessionResult> {
   const blocked = stepPreconditions(session);
   if (blocked) return Promise.resolve(refused(blocked));
@@ -532,13 +561,18 @@ export function create<TWallet extends PrivyCantonBrowserWallet>(
   if (blocker !== null) return Promise.resolve(refused(blocker));
   // createBlocker refused a hint with surrounding whitespace: the hint is used exactly as given.
   const partyHint = hint;
-  return runStep(session, "create-party", async (scope) => {
-    const wallet = selectedWallet(session);
-    const ctx = session.context;
-    if (!wallet || !ctx) throw new Superseded();
-    const onboarded = scope.resumed(
-      await onboardHint(session, wallet, ctx, partyHint, scope),
-    );
-    await settleChoice(session, wallet, partyHint, onboarded, true, scope);
-  });
+  return runStep(
+    session,
+    "create-party",
+    async (scope) => {
+      const wallet = selectedWallet(session);
+      const ctx = session.context;
+      if (!wallet || !ctx) throw new Superseded();
+      const onboarded = scope.resumed(
+        await onboardHint(session, wallet, ctx, partyHint, scope, caller),
+      );
+      await settleChoice(session, wallet, partyHint, onboarded, true, scope);
+    },
+    caller,
+  );
 }
