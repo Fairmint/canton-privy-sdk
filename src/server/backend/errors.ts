@@ -249,14 +249,24 @@ export function causeData(cause: ReturnType<typeof classifyLedgerFailure>) {
   };
 }
 
+/**
+ * A submission that failed its checks or its claim. `error` is always kept as the cause, for `onError`: the answer alone
+ * does not tell a replayed operation from a replay store that is down (whose own error is the cause's cause). The
+ * issuer's errors name operation IDs, never a token, a signature or the secret.
+ */
 export function verificationFailure<TAuth>(
   ctx: BackendContext<TAuth>,
   error: unknown,
 ): CantonProviderError {
-  const { fail, badParams, unauthorized } = ctx;
-  if (!(error instanceof CantonPrivyError)) {
-    return fail(CODES.internalError, "The submission could not be verified.");
-  }
+  const { fail, unauthorized } = ctx;
+  const unverified = () =>
+    fail(
+      CODES.internalError,
+      "The submission could not be verified.",
+      undefined,
+      error,
+    );
+  if (!(error instanceof CantonPrivyError)) return unverified();
   switch (error.code) {
     // Already claimed, or the replay store could not answer the claim: it may have executed earlier.
     case "STATE_CONFLICT":
@@ -264,6 +274,8 @@ export function verificationFailure<TAuth>(
         ctx,
         undefined,
         "This operation may already have been submitted; its outcome is unknown.",
+        undefined,
+        error,
       );
     // Expiry is checked before the replay store, so an expired token cannot show that the operation was never
     // executed: a retry of an executed operation looks the same. Outcome unknown, never "not submitted".
@@ -272,16 +284,29 @@ export function verificationFailure<TAuth>(
         ctx,
         undefined,
         "The prepared operation expired and may already have been submitted; its outcome is unknown.",
+        undefined,
+        error,
       );
     case "PRIVY_SIGNATURE_INVALID":
-      return badParams("The signature does not cover the prepared operation.");
+      return fail(
+        CODES.invalidParams,
+        "The signature does not cover the prepared operation.",
+        undefined,
+        error,
+      );
     case "INVALID_SIGNING_REQUEST":
     case "TRANSPORT_INVALID_RESPONSE":
-      return unauthorized("The binding token is not valid for this account.");
+      return unauthorized(
+        "The binding token is not valid for this account.",
+        error,
+      );
     case "SIGNER_PARTY_MISMATCH":
-      return unauthorized("The prepared operation belongs to another account.");
+      return unauthorized(
+        "The prepared operation belongs to another account.",
+        error,
+      );
     default:
-      return fail(CODES.internalError, "The submission could not be verified.");
+      return unverified();
   }
 }
 

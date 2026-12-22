@@ -490,6 +490,8 @@ export async function prepare<TAuth>(
     throw fail(
       CODES.internalError,
       "The prepared transaction could not be issued.",
+      undefined,
+      error,
     );
   }
 }

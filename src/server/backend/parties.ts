@@ -241,8 +241,13 @@ export async function prepareParty<TAuth>(
       },
       ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
     });
-  } catch {
-    throw fail(CODES.internalError, "The party topology could not be issued.");
+  } catch (error) {
+    throw fail(
+      CODES.internalError,
+      "The party topology could not be issued.",
+      undefined,
+      error,
+    );
   }
 }
 

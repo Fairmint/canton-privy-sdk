@@ -1,4 +1,6 @@
 /** createCantonPrivyServer: the fetch-style handler over the backend, with Node's own Request and Response. */
+import { inspect } from "node:util";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -20,6 +22,7 @@ import {
   assertPrivyIdentityLinkedCantonKey,
   createCantonPrivyServer,
   createInMemoryCantonPrivyRateLimiter,
+  createInMemoryCantonPrivyReplayStore,
   tokenStandardPolicy,
   type CantonLedgerApi,
   type CantonPartyPort,
@@ -1205,6 +1208,154 @@ describe("createCantonPrivyServer secrets", () => {
       }
     }
     for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("tells onError why a submission failed its checks or claim, with no token, signature or secret in the cause chain", async () => {
+    const key = await createEd25519Key();
+    const secret = "T".repeat(32);
+    const outage = new Error("store down");
+    let storeDown = false;
+    const memory = createInMemoryCantonPrivyReplayStore();
+    let clock = Date.now();
+    const { server, events } = await setup({
+      keys: [key],
+      secret,
+      writes: () => true,
+      now: () => clock,
+      limits: { writesPerMinute: 1_000 },
+      replayStore: {
+        claim: async (input: { readonly operationId: string }) => {
+          if (storeDown) throw outage;
+          return memory.claim(input);
+        },
+      },
+    });
+    const sign = async (commandId: string) => {
+      const { result } = (await bodyOf(
+        await server.handle(post(prepareBody(key, commandId))),
+      )) as { result: CantonPrivyPreparedOperation };
+      return {
+        operationId: result.operationId,
+        requestId: result.requestId,
+        bindingToken: result.bindingToken,
+        publicKeyDer: key.publicKeyDer,
+        signatureBase64: bytesToBase64(
+          await key.sign(fromHex(result.payloadHex)),
+        ),
+      };
+    };
+    const execute = async (submission: Record<string, string>) => {
+      events.length = 0;
+      const response = await server.handle(
+        post(envelope("execute", accountOf(key), submission)),
+      );
+      expect(response.status).toBe(
+        events.length === 0 ? 200 : events[0]?.status,
+      );
+      return {
+        code: events[0]?.code,
+        cause: events[0]?.cause as CantonPrivyError,
+      };
+    };
+    const leaks: string[] = [secret];
+    const first = await sign("cmd-1");
+    leaks.push(first.bindingToken, first.signatureBase64);
+
+    // The store is down: its own error is the cause's cause, so an outage never reads as a replay.
+    storeDown = true;
+    const down = await execute(first);
+    expect(down).toMatchObject({
+      code: -32002,
+      cause: { code: "STATE_CONFLICT", cause: outage },
+    });
+    storeDown = false;
+    expect((await execute(first)).code).toBeUndefined();
+    const replayed = await execute(first);
+    expect(replayed).toMatchObject({
+      code: -32002,
+      cause: { code: "STATE_CONFLICT" },
+    });
+    expect(replayed.cause.cause).toBeUndefined();
+
+    const second = await sign("cmd-2");
+    leaks.push(second.bindingToken, second.signatureBase64);
+    const badSignature = await execute({
+      ...second,
+      signatureBase64: first.signatureBase64,
+    });
+    expect(badSignature).toMatchObject({
+      code: -32602,
+      cause: { code: "PRIVY_SIGNATURE_INVALID" },
+    });
+    const altered = await execute({
+      ...second,
+      bindingToken: `${second.bindingToken}x`,
+    });
+    expect(altered).toMatchObject({
+      code: 4100,
+      cause: { code: "INVALID_SIGNING_REQUEST" },
+    });
+    const otherOperation = await execute({
+      ...second,
+      operationId: first.operationId,
+    });
+    expect(otherOperation).toMatchObject({
+      code: 4100,
+      cause: { code: "INVALID_SIGNING_REQUEST" },
+    });
+    // A token this server's secret signs, over an operation it would never issue: the schema's own error.
+    const forgedBody = bytesToBase64(
+      new TextEncoder().encode(
+        JSON.stringify({ operation: { operationId: 7, partyId: key.partyId } }),
+      ),
+    )
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+    const hmac = await crypto.subtle.sign(
+      "HMAC",
+      await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(secret),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      ),
+      new TextEncoder().encode(`cpb1.${forgedBody}`),
+    );
+    const forgedToken = `cpb1.${forgedBody}.${bytesToBase64(new Uint8Array(hmac))}`;
+    leaks.push(forgedToken, forgedBody);
+    const forged = await execute({ ...second, bindingToken: forgedToken });
+    expect(forged.code).toBe(4100);
+    expect(forged.cause.cause).toBeInstanceOf(Error);
+    clock += 6 * 60_000;
+    const expired = await execute(second);
+    expect(expired).toMatchObject({
+      code: -32002,
+      cause: { code: "SIGNING_REQUEST_EXPIRED" },
+    });
+
+    for (const { cause } of [
+      down,
+      replayed,
+      badSignature,
+      altered,
+      otherOperation,
+      forged,
+      expired,
+    ]) {
+      let depth = 0;
+      for (
+        let next: unknown = cause;
+        next !== undefined;
+        next = (next as Error).cause
+      ) {
+        depth += 1;
+        expect(depth).toBeLessThan(5);
+        const text = inspect(next, { depth: 10, maxStringLength: Infinity });
+        for (const leak of leaks) expect(text).not.toContain(leak);
+      }
+    }
   });
 
   it("ignores an onError that throws or rejects", async () => {
