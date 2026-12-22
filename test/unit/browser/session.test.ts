@@ -4337,3 +4337,31 @@ describe("excludedWalletAddresses: holds a later exclusion drops", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 });
+
+describe("maxPreparedTtlMs", () => {
+  it.each([0, 0.5, Number.NaN, 24 * 60 * 60_000 + 1])(
+    "refuses %s when the session is created",
+    async (maxPreparedTtlMs) => {
+      await expect(
+        setup({ session: { maxPreparedTtlMs } }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    },
+  );
+
+  it("bounds both the new party and the provider", async () => {
+    const onboard = vi.fn(onboardCantonPrivyParty);
+    const buildProvider = vi.fn(createCantonPrivyProvider);
+    const t = await setup({
+      session: { maxPreparedTtlMs: 600_000 },
+      deps: { onboard, buildProvider },
+    });
+    t.session.update(t.hook());
+    await t.session.connect();
+    for (const call of [onboard, buildProvider]) {
+      expect(call).toHaveBeenCalledWith(
+        expect.objectContaining({ maxPreparedTtlMs: 600_000 }),
+      );
+    }
+    t.session.dispose();
+  });
+});

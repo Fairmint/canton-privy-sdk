@@ -161,6 +161,12 @@ export interface CantonPrivySessionOptions {
   /** The base of `listParties`' suggested hint. Defaults to `wallet`. Public and permanent: never personal data. */
   readonly hintBase?: string;
   /**
+   * The longest prepared-operation lifetime accepted, for a new party and every transaction. Defaults to 5 minutes; 1 ms
+   * to 24 hours, anything else is refused when the session is created. Must be at least the server's `ttlMs`, or every
+   * new party and transaction is refused before the user is asked.
+   */
+  readonly maxPreparedTtlMs?: number;
+  /**
    * Where the hint last used per wallet address is remembered: one entry per wallet, key
    * `${storageKey}.party-prefix:${address}`, value the hint as a plain string (public data). Recovery only preselects a
    * listed, hosted party of the wallet's own key with that hint. Defaults to `globalThis.localStorage`; null disables

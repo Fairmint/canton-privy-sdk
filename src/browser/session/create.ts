@@ -12,6 +12,7 @@ import {
   notifyListeners,
 } from "../../internal/observable.js";
 import { lookUpPartyCore } from "../../provider/onboarding.js";
+import { validateRequestTtl } from "../../provider/seam.js";
 import {
   createCantonPrivyProvider,
   isCantonEmbeddedWallet,
@@ -88,6 +89,9 @@ export function createCantonPrivySessionCore<
   input: CantonPrivySessionOptions,
   deps: CantonPrivySessionDeps,
 ): CantonPrivySession<TWallet> {
+  if (input.maxPreparedTtlMs !== undefined) {
+    validateRequestTtl(input.maxPreparedTtlMs);
+  }
   const listeners = new Set<() => void>();
   const latchLabel = input.latchLabel ?? "privy";
   const storageKey = `${input.storageKey ?? "canton-privy"}.party-prefix`;
