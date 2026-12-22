@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PROTOCOL_VERSION, type Cip103Account } from "../../../src/index.js";
 import { toCantonPrivyError } from "../../../src/core/rpc-errors.js";
@@ -113,6 +113,109 @@ describe("fetch client onboarding ops", () => {
         },
       }).call("prepareParty", alice, { requestId: "r", partyHint: "a" }, {}),
     ).rejects.toMatchObject({ code: -32603, data: { transport: "network" } });
+  });
+
+  it("says a getHeaders failure is the app's, and keeps what threw as a local cause", async () => {
+    const alice = await account();
+    const thrown = new Error("secret-token-123");
+    let sent = 0;
+    const failure: unknown = await createCantonPrivyFetchTransport({
+      url: "/api/canton",
+      getHeaders: () => {
+        throw thrown;
+      },
+      fetch: async () => {
+        sent += 1;
+        return new Response("{}");
+      },
+    })
+      .call("prepareParty", alice, { requestId: "r", partyHint: "a" }, {})
+      .catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: -32603,
+      message: "getHeaders failed; nothing was sent.",
+      data: { transport: "network", submitted: false },
+    });
+    expect((failure as Error).cause).toBe(thrown);
+    expect(JSON.stringify(failure)).not.toContain("secret-token-123");
+    expect(sent).toBe(0);
+
+    const offline = new TypeError("Failed to fetch");
+    const network: unknown = await createCantonPrivyFetchTransport({
+      url: "/api/canton",
+      fetch: async () => {
+        throw offline;
+      },
+    })
+      .call("prepareParty", alice, { requestId: "r", partyHint: "a" }, {})
+      .catch((error: unknown) => error);
+    expect((network as Error).cause).toBe(offline);
+  });
+
+  it("bounds a hung getHeaders with timeoutMs, not submitted because nothing was sent", async () => {
+    const alice = await account();
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(async () => new Response("{}"));
+      const client = createCantonPrivyFetchTransport({
+        url: "/api/canton",
+        timeoutMs: 50,
+        getHeaders: () => new Promise(() => undefined),
+        fetch,
+      });
+      const settled = expect(
+        client.call(
+          "allocateParty",
+          alice,
+          {
+            operationId: "op",
+            requestId: "r-1",
+            bindingToken: "token",
+            publicKeyDer: alice.publicKeyDer,
+            signatureBase64: "c2ln",
+          },
+          {},
+        ),
+      ).rejects.toMatchObject({
+        code: -32603,
+        outcome: "not-submitted",
+        data: { transport: "timeout", submitted: false },
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      await settled;
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts getHeaders and the answer in one deadline; a call sent and timed out is outcome unknown", async () => {
+    const alice = await account();
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(() => new Promise<Response>(() => undefined));
+      const client = createCantonPrivyFetchTransport({
+        url: "/api/canton",
+        timeoutMs: 50,
+        getHeaders: () =>
+          new Promise((resolve) => setTimeout(() => resolve({}), 30)),
+        fetch,
+      });
+      const failure = client
+        .call("prepareParty", alice, { requestId: "r", partyHint: "a" }, {})
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(30);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(await failure).toMatchObject({
+        code: -32603,
+        outcome: "unknown",
+        data: { transport: "timeout" },
+      });
+      expect(await failure).not.toHaveProperty("data.submitted");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("drops a backend's data.transport, so only the client's own failure is TRANSPORT_FAILED", async () => {

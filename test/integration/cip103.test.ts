@@ -657,7 +657,7 @@ describe("CIP-0103 provider", () => {
           data: {
             commandId: "cmd-fail",
             submitted: false,
-            ...(code === "PRIVY_SIGNING_FAILED" ? {} : { backendCode: code }),
+            backendCode: code,
           },
         });
         if (code === "PRIVY_RATE_LIMITED") {
@@ -666,16 +666,12 @@ describe("CIP-0103 provider", () => {
             retryAfterMs: 20_000,
           });
         }
-        expect(toCantonPrivyError(error)).toMatchObject(
-          code === "PRIVY_SIGNING_FAILED"
-            ? { code: "BACKEND_REFUSED" }
-            : {
-                code,
-                outcome: "not-submitted",
-                // The source's retryability survives the wire (a timed-out MFA may be retried, max attempts not).
-                retryable: classifyPrivySignFailure(make()).retryable,
-              },
-        );
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code,
+          outcome: "not-submitted",
+          // The source's retryability survives the wire (a timed-out MFA may be retried, max attempts not).
+          retryable: classifyPrivySignFailure(make()).retryable,
+        });
         expect(isCantonPrivyUserRejection(error)).toBe(false);
         expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
         expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
@@ -708,7 +704,7 @@ describe("CIP-0103 provider", () => {
           .catch((caught: unknown) => caught);
         expect(error).toMatchObject(
           code === "PRIVY_SIGNING_FAILED"
-            ? { code: -32603 }
+            ? { code: -32603, data: { submitted: false, backendCode: code } }
             : { code: -32000, data: { backendCode: code } },
         );
         if (code === "PRIVY_RATE_LIMITED") {
@@ -717,15 +713,11 @@ describe("CIP-0103 provider", () => {
             retryAfterMs: 20_000,
           });
         }
-        expect(toCantonPrivyError(error)).toMatchObject(
-          code === "PRIVY_SIGNING_FAILED"
-            ? { code: "BACKEND_REFUSED", retryable: false }
-            : {
-                code,
-                outcome: "not-submitted",
-                retryable: classifyPrivySignFailure(make()).retryable,
-              },
-        );
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code,
+          outcome: "not-submitted",
+          retryable: classifyPrivySignFailure(make()).retryable,
+        });
         expect(isCantonPrivyUserRejection(error)).toBe(false);
       },
     );
@@ -870,6 +862,81 @@ describe("CIP-0103 provider", () => {
       }),
     ).rejects.toMatchObject({ code: -32603 });
     expect(privy.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("keeps what threw as a local cause, on no event and in no JSON", async () => {
+    const thrown = new TypeError("secret-token-123");
+    const { key, provider, privy } = await setup({
+      confirm: async () => {
+        throw thrown;
+      },
+    });
+    const events: unknown[] = [];
+    provider.on("txChanged", (event) => events.push(event));
+    provider.on("messageSignature", (event) => events.push(event));
+    for (const request of [
+      prepareExecute({ commandId: "cmd-cause" }),
+      {
+        method: "signMessage",
+        params: { message: ownershipMessage(key.partyId) },
+      },
+    ]) {
+      const error = (await provider
+        .request(request)
+        .catch((caught: unknown) => caught)) as CantonProviderError;
+      expect(error).toMatchObject({
+        message: "The app's confirmation failed; nothing was signed.",
+        data: { submitted: false, backendCode: "PRIVY_SIGNING_FAILED" },
+      });
+      // The provider's error, then the SDK's, then what the app threw.
+      expect((error.cause as Error).cause).toBe(thrown);
+      expect(Object.keys(error)).not.toContain("cause");
+      expect(JSON.stringify(error)).not.toContain("secret-token-123");
+      expect(toCantonPrivyError(error)).toMatchObject({
+        code: "PRIVY_SIGNING_FAILED",
+        outcome: "not-submitted",
+      });
+    }
+    expect(events).toHaveLength(4);
+    for (const event of events) {
+      expect(JSON.stringify(event)).not.toContain("secret-token-123");
+      expect(event).not.toHaveProperty("error.cause");
+    }
+    expect(privy.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("restores a signing timeout and a bad signature as their own codes", async () => {
+    const slow = await setup({ signingTimeoutMs: 20 });
+    slow.privy.signRawHash.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    const timedOut: unknown = await slow.provider
+      .request(prepareExecute())
+      .catch((error: unknown) => error);
+    expect(timedOut).toMatchObject({
+      code: -32000,
+      category: "timeout",
+      data: { submitted: false, backendCode: "SIGNING_TIMEOUT" },
+    });
+    expect(toCantonPrivyError(timedOut)).toMatchObject({
+      code: "SIGNING_TIMEOUT",
+      category: "timeout",
+      outcome: "not-submitted",
+      retryable: true,
+    });
+    slow.privy.signRawHash.mockResolvedValueOnce({
+      signature: `0x${"00".repeat(64)}`,
+    });
+    const invalid: unknown = await slow.provider
+      .request(prepareExecute())
+      .catch((error: unknown) => error);
+    expect(toCantonPrivyError(invalid)).toMatchObject({
+      code: "PRIVY_SIGNATURE_INVALID",
+      category: "integrity",
+      outcome: "not-submitted",
+      retryable: false,
+    });
+    expect(slow.ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
   it("validates params: 1 to 8 commands, its own party", async () => {
@@ -1364,6 +1431,53 @@ describe("CIP-0103 provider", () => {
     }
   });
 
+  it("keeps retryAfterMs on an execute refused by a rate limit, as at prepare", async () => {
+    const limited = (on: string) =>
+      setup({
+        hook: async (op, _body, forward) =>
+          op === on
+            ? Response.json(
+                {
+                  error: {
+                    code: -32005,
+                    message: "Too many requests; try again in a minute.",
+                    data: {
+                      submitted: false,
+                      category: "rate-limited",
+                      retryAfterMs: 60_000,
+                    },
+                  },
+                },
+                { status: 429 },
+              )
+            : forward(),
+      });
+    for (const op of ["prepare", "execute"]) {
+      const { provider, ledger } = await limited(op);
+      const error: unknown = await provider
+        .request(prepareExecute({ commandId: "cmd-r" }))
+        .catch((caught: unknown) => caught);
+      expect(error, op).toMatchObject({
+        code: -32000,
+        category: "rate-limited",
+        retryAfterMs: 60_000,
+        data: {
+          commandId: "cmd-r",
+          submitted: false,
+          backendCode: -32005,
+          retryAfterMs: 60_000,
+        },
+      });
+      expect(toCantonPrivyError(error), op).toMatchObject({
+        code: "RATE_LIMITED",
+        outcome: "not-submitted",
+        retryable: true,
+        retryAfterMs: 60_000,
+      });
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
+  });
+
   it("refuses execute when a transport substitutes the prepared transaction", async () => {
     const other = await buildPreparedTransaction({
       partyId: "mallory::1220ab",
@@ -1706,6 +1820,31 @@ describe("CIP-0103 provider", () => {
       retryable: true,
     });
     expect(ops).toEqual(["prepare"]);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("answers -32000, not submitted, when execute's headers outlive timeoutMs", async () => {
+    let headerCalls = 0;
+    const { provider, ledger } = await setup({
+      timeoutMs: 200,
+      getHeaders: async () => {
+        headerCalls += 1;
+        return headerCalls === 2 ? new Promise(() => undefined) : {};
+      },
+    });
+    const error: unknown = await provider
+      .request(prepareExecute({ commandId: "cmd-gt" }))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-gt", submitted: false, transport: "timeout" },
+    });
+    expect(toCantonPrivyError(error)).toMatchObject({
+      code: "TRANSPORT_FAILED",
+      category: "timeout",
+      outcome: "not-submitted",
+      retryable: true,
+    });
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 

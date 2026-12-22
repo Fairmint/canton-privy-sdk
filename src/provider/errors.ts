@@ -32,9 +32,11 @@ const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
  * wallet's policy denial is -32000 with `category: "not-allowed"` and `backendCode: "MANAGED_POLICY_DENIED"` (the app's
  * policy) or `"PRIVY_POLICY_DENIED"` (Privy's policy for the wallet, HTTP 400 on its raw sign). Privy's MFA and rate-limit
  * failures are -32000 with `backendCode` `"PRIVY_MFA_REQUIRED"`, `"PRIVY_MFA_FAILED"` or `"PRIVY_RATE_LIMITED"` (the
- * last with `category: "rate-limited"` and `retryAfterMs` when Privy gave one). A browser transport failure (a prepare
+ * last with `category: "rate-limited"` and `retryAfterMs` when Privy gave one). The other signing failures
+ * (`PRIVY_SIGNING_FAILED`, `PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`, `SIGNING_TIMEOUT`) keep their code as
+ * `backendCode`, with their `category`. A browser transport failure (a prepare
  * that timed out or could not reach the backend) keeps its `data.transport`, so the SDK reads it as `TRANSPORT_FAILED`,
- * not submitted and retryable.
+ * not submitted and retryable. Every error's `cause` is what was caught.
  */
 export function beforeSubmitError<TContext>(
   ctx: ProviderContext<TContext>,
@@ -42,7 +44,7 @@ export function beforeSubmitError<TContext>(
   commandId: string,
   signal: AbortSignal,
 ): CantonProviderError {
-  const { fail } = ctx;
+  const fail = failWith(ctx, error);
   const unsubmitted = { commandId, submitted: false };
   if (signal.aborted) {
     return fail(
@@ -81,9 +83,13 @@ export function beforeSubmitError<TContext>(
       case "PRIVY_MFA_REQUIRED":
       case "PRIVY_MFA_FAILED":
       case "PRIVY_RATE_LIMITED":
+      case "PRIVY_SIGNING_FAILED":
+      case "PRIVY_SIGNATURE_INVALID":
+      case "SIGNING_REQUEST_EXPIRED":
+      case "SIGNING_TIMEOUT":
         return fail(CODES.invalidInput, error.message, {
           ...unsubmitted,
-          ...privyFailureData(error),
+          ...signingFailureData(error),
         });
       case "SIGNING_ABORTED":
         return fail(CODES.disconnected, error.message, unsubmitted);
@@ -103,8 +109,8 @@ export function beforeSubmitError<TContext>(
 /**
  * A failure after the signature was handed to the backend. A ledger rejection is -32003. A failure the backend found
  * before asking the ledger to execute (`submitted: false`: a bad signature or token, another account's operation) is
- * -32000, keeping the local transport's `data.transport` when the execute was never sent, and a command policy's denial
- * keeps its `backendCode` and `reason`. Anything else is -32002, including an abort or disconnect while the backend executes, and an expired or
+ * -32000, keeping the local transport's `data.transport` when the execute was never sent and a rate limit's
+ * `retryAfterMs`, and a command policy's denial keeps its `backendCode` and `reason`. Anything else is -32002, including an abort or disconnect while the backend executes, and an expired or
  * already claimed operation: the outcome is unknown and the dApp must not resubmit. A command policy's refusal that the
  * backend answered as outcome unknown (`category: "not-allowed"`) keeps its message, `backendCode` and `reason`.
  */
@@ -113,7 +119,7 @@ export function afterSubmitError<TContext>(
   error: unknown,
   commandId: string,
 ): CantonProviderError {
-  const { fail } = ctx;
+  const fail = failWith(ctx, error);
   if (error instanceof CantonProviderError) {
     const facts = ledgerFacts(error.data);
     if (error.code === CODES.transactionRejected) {
@@ -142,6 +148,9 @@ export function afterSubmitError<TContext>(
             : error.code,
         ...facts,
         ...(error.reason !== undefined && { reason: error.reason }),
+        ...(error.retryAfterMs !== undefined && {
+          retryAfterMs: error.retryAfterMs,
+        }),
         ...(transport !== undefined && { transport }),
       });
     }
@@ -174,12 +183,16 @@ export function afterSubmitError<TContext>(
   );
 }
 
+/**
+ * A message that was not signed. The codes are {@link beforeSubmitError}'s, except that a signing failure Privy did not
+ * name is -32603 (`submitted: false`, with its SDK code as `backendCode`).
+ */
 export function signingError<TContext>(
   ctx: ProviderContext<TContext>,
   error: unknown,
   signal: AbortSignal,
 ): CantonProviderError {
-  const { fail } = ctx;
+  const fail = failWith(ctx, error);
   if (signal.aborted) {
     return fail(CODES.disconnected, "The Privy Canton provider disconnected.");
   }
@@ -198,7 +211,19 @@ export function signingError<TContext>(
       case "PRIVY_MFA_REQUIRED":
       case "PRIVY_MFA_FAILED":
       case "PRIVY_RATE_LIMITED":
-        return fail(CODES.invalidInput, error.message, privyFailureData(error));
+        return fail(
+          CODES.invalidInput,
+          error.message,
+          signingFailureData(error),
+        );
+      case "PRIVY_SIGNING_FAILED":
+      case "PRIVY_SIGNATURE_INVALID":
+      case "SIGNING_REQUEST_EXPIRED":
+      case "SIGNING_TIMEOUT":
+        return fail(CODES.internalError, error.message, {
+          submitted: false,
+          ...signingFailureData(error),
+        });
       case "SIGNING_ABORTED":
         return fail(CODES.disconnected, error.message);
       case "INVALID_SIGNING_REQUEST":
@@ -210,24 +235,37 @@ export function signingError<TContext>(
   return fail(CODES.internalError, "The message was not signed.");
 }
 
+/** `ctx.fail` whose errors carry `error`, what was caught, as their local `cause`. */
+function failWith<TContext>(
+  ctx: ProviderContext<TContext>,
+  error: unknown,
+): (
+  code: number,
+  message: string,
+  data?: Readonly<Record<string, unknown>>,
+) => CantonProviderError {
+  return (code, message, data) => ctx.fail(code, message, data, error);
+}
+
 /**
- * Privy's named signing failures (MFA, rate limit; see `privySignFailureError`) as wire data: the SDK code as
- * `backendCode`, whether it may be retried as `retryable` (a timed-out or wrong MFA code may, the maximum attempts may
- * not), and for a rate limit `category: "rate-limited"` with Privy's bounded `retryAfterMs`, so a dApp can tell
- * "complete MFA" and "retry later" from a generic failure, and `toCantonPrivyError` restores the same error. Never
- * Privy's message or payload.
+ * A named signing failure (see `privySignFailureError`, and the expiry, timeout and signature checks) as error data: the
+ * SDK code as `backendCode`, whether it may be retried as `retryable` (a timed-out or wrong MFA code may, the maximum
+ * attempts may not), its `category` (left out for MFA, whose code says more), and for a rate limit Privy's bounded
+ * `retryAfterMs`, so a dApp can tell "complete MFA" and "retry later" from a generic failure, and `toCantonPrivyError`
+ * restores the same error. Never Privy's message or payload.
  */
-function privyFailureData(error: CantonPrivyError): Readonly<{
+function signingFailureData(error: CantonPrivyError): Readonly<{
   backendCode: string;
   retryable: boolean;
-  category?: "rate-limited";
+  category?: CantonPrivyErrorCategory;
   retryAfterMs?: number;
 }> {
   const named = { backendCode: error.code, retryable: error.retryable };
-  if (error.code !== "PRIVY_RATE_LIMITED") return named;
+  if (error.code === "PRIVY_MFA_REQUIRED" || error.code === "PRIVY_MFA_FAILED")
+    return named;
   return {
     ...named,
-    category: "rate-limited",
+    category: error.category,
     ...(error.retryAfterMs === undefined
       ? {}
       : { retryAfterMs: error.retryAfterMs }),

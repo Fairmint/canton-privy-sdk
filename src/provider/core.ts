@@ -94,7 +94,8 @@ export interface Cip103Provider {
 
 /**
  * How one wallet kind approves and signs. The core calls `authorize` once the backend prepared the operation (or, for
- * a message, once the message passed its checks), then `sign` with whatever `authorize` returned. `sign` returns the
+ * a message, once the message passed its checks), then `sign` with whatever `authorize` returned. A user's `authorize`
+ * is waited for only until the prepared operation expires (see `authorizeOperation`). `sign` returns the
  * 64 raw signature bytes; the core verifies them, so a seam never verifies its own output.
  */
 export interface Cip103SigningSeam<TContext> {
@@ -152,6 +153,8 @@ export interface ProviderContext<TContext> {
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
+    /** What threw, kept locally as the error's `cause`. */
+    cause?: unknown,
   ) => CantonProviderError;
   readonly requireConnected: (data?: Readonly<Record<string, unknown>>) => void;
   readonly track: () => {
@@ -280,7 +283,8 @@ export function createCip103ProviderCore<TContext>(options: {
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
-  ) => new CantonProviderError(code, message, data);
+    cause?: unknown,
+  ) => new CantonProviderError(code, message, data, { cause });
   const connection = () => ({
     isConnected: state.connected,
     isNetworkConnected: state.connected,
@@ -402,7 +406,12 @@ export function createCip103ProviderCore<TContext>(options: {
         return await dispatch(args);
       } catch (error) {
         if (error instanceof CantonProviderError) throw error;
-        throw fail(CODES.internalError, "The Privy Canton provider failed.");
+        throw fail(
+          CODES.internalError,
+          "The Privy Canton provider failed.",
+          undefined,
+          error,
+        );
       }
     }) as Cip103Provider["request"],
     on,
