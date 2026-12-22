@@ -75,10 +75,13 @@ export interface CantonPrivyOrganizationSigners {
 export interface CantonPrivyOrganizationSignersTicket {
   readonly version: 1;
   readonly kind: "signers";
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's key-quorum update intent. */
   readonly intentId: string;
+  /** The signers that approve the change: the organization's when it was proposed. */
   readonly from: PrivyKeyQuorumOwner;
+  /** The signers afterwards, whole. */
   readonly to: PrivyKeyQuorumOwner;
 }
 

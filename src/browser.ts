@@ -25,6 +25,7 @@ export {
   type CantonPrivyOrganizationTicketCheck,
   type CantonPrivyOrganizationTicketRefusal,
 } from "./internal/organization-ticket.js";
+export type { CantonHashingScheme } from "./internal/hashing-schemes.js";
 export {
   signCantonPrivyOrganizationApproval,
   type SignCantonPrivyOrganizationApprovalOptions,

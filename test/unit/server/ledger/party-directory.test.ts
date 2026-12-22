@@ -1,5 +1,5 @@
 /** The built-in party port over a fake `CantonLedgerApi`: request semantics, existing-party confirmation, the bounded directory. */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import type { CantonLedgerApi } from "../../../../src/server.js";
@@ -46,7 +46,76 @@ async function onboardingInput() {
   };
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("built-in party port", () => {
+  it("gives up on a participant id that never comes, and asks again on the next call", async () => {
+    vi.useFakeTimers();
+    const uid = `participant::1220${"a".repeat(64)}`;
+    let stalled = true;
+    // The first request ignores its signal and never settles.
+    const { ledgerApi, calls } = fakeTransport(() =>
+      stalled ? new Promise(() => undefined) : { participantId: uid },
+    );
+    const port = createBuiltInPartyPort({ ledgerApi });
+    const outcomes = Promise.allSettled([
+      port.participantId(),
+      port.participantId(),
+    ]);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    for (const outcome of await outcomes) {
+      expect(outcome).toMatchObject({
+        status: "rejected",
+        reason: { code: "TRANSPORT_FAILED" },
+      });
+    }
+    expect(calls[0]!.signal?.aborted).toBe(true);
+    stalled = false;
+    await expect(port.participantId()).resolves.toBe(uid);
+    // Kept, and no timer is left behind.
+    await expect(port.participantId()).resolves.toBe(uid);
+    expect(calls).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("passes the caller's signal to the topology and the exact lookup, never to an allocation", async () => {
+    const { key, input } = await onboardingInput();
+    const { signal } = new AbortController();
+    const { ledgerApi, calls } = fakeTransport((call) => {
+      if (call.resource.endsWith("/generate-topology")) {
+        return {
+          partyId: key.partyId,
+          publicKeyFingerprint: key.fingerprint,
+          topologyTransactions: ["dHg="],
+          multiHash: "EiA=",
+        };
+      }
+      return call.requestMethod === "get"
+        ? { partyDetails: [] }
+        : { partyId: key.partyId };
+    });
+    const port = createBuiltInPartyPort({ ledgerApi });
+    await port.generateTopology({ ...input, signal });
+    await port.findParty({ ...input, signal });
+    await port.allocate({
+      ...input,
+      multiHashHex: "1220",
+      signatureBase64: "c2ln",
+      topologyTransactions: ["dHg="],
+      submissionId: "op-1",
+    });
+    expect(calls.map((call) => call.signal)).toEqual([
+      signal,
+      signal,
+      undefined,
+    ]);
+  });
+
   it("generates the topology as a read and allocates as a mutation, granting the user CanActAs", async () => {
     const { key, input } = await onboardingInput();
     const { ledgerApi, calls } = fakeTransport((call) =>

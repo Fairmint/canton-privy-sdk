@@ -26,11 +26,12 @@
 - `tokenStandardPack` (object)
 - `tokenStandardPolicy` (function)
 
-## Type exports (127)
+## Type exports (133)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
 - `CantonBurnPolicy`
+- `CantonDefaultTokenAction`
 - `CantonDisclosedContractsDefaults`
 - `CantonDisclosedContractsHook`
 - `CantonEd25519PayloadRequest`
@@ -93,6 +94,7 @@
 - `CantonPrivyPartyAllocateInput`
 - `CantonPrivyPartyAllocatedEvent`
 - `CantonPrivyPartyAllowInput`
+- `CantonPrivyPartyListingOptions`
 - `CantonPrivyPendingSignature`
 - `CantonPrivyPolicy`
 - `CantonPrivyPolicyDecision`
@@ -105,7 +107,10 @@
 - `CantonPrivyReplayStoreContractTest`
 - `CantonPrivyRpcResponse`
 - `CantonPrivyServer`
+- `CantonPrivyServerCommonOptions`
 - `CantonPrivyServerErrorEvent`
+- `CantonPrivyServerLedgerApiOptions`
+- `CantonPrivyServerLedgerPortOptions`
 - `CantonPrivyServerOptions`
 - `CantonPrivyServerOrganizationOptions`
 - `CantonPrivyServerWallet`
@@ -143,6 +148,7 @@
 - `PrivyLinkedCantonWallet`
 - `PrivyListedIntentType`
 - `PrivyOtherIntentRecord`
+- `PrivyPolicyIds`
 - `PrivyPolicyRecord`
 - `PrivyPolicyRule`
 - `PrivyRawSignIntentRecord`

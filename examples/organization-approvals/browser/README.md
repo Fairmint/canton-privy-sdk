@@ -10,8 +10,8 @@ What the page does:
 2. It loads the proposal from the app's server: the ticket and the approval request (`verify.ts`). Both are untrusted.
 3. It reads the ticket's Privy intent from Privy itself, `GET https://api.privy.io/v1/intents/<id>` with the member's
    own access token (`privy-intent.ts`), so the server that built the proposal never supplies the intent. An intent
-   that is not a pending raw signature is refused. Privy's Node SDK documents that a user's token retrieves only the intents that
-   user created, must approve, or has signed (others answer 404); this is not yet confirmed live from a browser.
+   that is not a pending raw signature is refused. Privy answers a user outside the quorum 404
+   ([checked live](../../../docs/wire-spec.md#verified-against-privy)).
 4. It calls `verifyCantonPrivyOrganizationTicket` with that intent. The hash is recomputed in the browser from the
    ticket's bytes and compared with the intent's hash. A ticket that is not what the intent signs is refused and
    nothing is shown.
@@ -25,7 +25,8 @@ What the page does:
    A server that pairs a harmless ticket with a request for another intent, or with other bytes to sign, is refused
    before anything is shown.
 
-6. It shows the command the approval signs, every line in full.
+6. It shows the command the approval signs, every line in full. For your own templates, pass your
+   [describers](../../../docs/token-standard.md#describing-app-choices) to the ticket check in `verify.ts`.
 7. On approve, `signCantonPrivyOrganizationApproval` signs that request, and only that request, with the member's own
    key (`useAuthorizationSignature`), checking it against the verified ticket again. Only `{ signature, timestamp }`
    goes to the server.

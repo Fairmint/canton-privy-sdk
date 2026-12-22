@@ -1497,7 +1497,8 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     wallet.additional_signers = [{ signer_id: "kq-y" }];
     await expect(s.propose("org-cmd-6")).rejects.toMatchObject({
       code: "WALLET_OWNERSHIP_MISMATCH",
-      message: "The managed Privy wallet has unexpected additional signers.",
+      message:
+        "The managed Privy wallet has unexpected additional signers; if a change was just approved, resume its ticket to adopt it.",
     });
     // Exactly the configured signers pass the core's check.
     await expect(
@@ -2529,6 +2530,90 @@ describe("organization signers over a fake Privy API", () => {
       });
     }
     expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a raw-sign intent of bytes as OTHER: listings and the adoption of a signers change go on, and no ticket matches it", async () => {
+    const s = await signersSetup();
+    const [alice, bob] = s.members as [FakeUser, FakeUser];
+    const own = await pendingTicket(s.propose("org-cmd-own"));
+    const foreign = await pendingTicket(s.propose("org-cmd-foreign"));
+    const withParams = (params: unknown) => {
+      s.api.state.transformIntent = (intent) =>
+        intent["intent_id"] === foreign.intentId
+          ? {
+              ...intent,
+              request_details: {
+                ...(intent["request_details"] as object),
+                body: { params },
+              },
+            }
+          : intent;
+    };
+    // What Privy's raw_sign takes besides a hash; another tool with the same app secret may open one.
+    withParams({ bytes: "0x00", encoding: "hex", hash_function: "sha256" });
+    const query = {
+      resourceId: s.api.wallets[0]!.id,
+      intentType: "RAW_SIGN" as const,
+    };
+    const expected = [
+      expect.objectContaining({
+        intentId: own.intentId,
+        intentType: "RAW_SIGN",
+      }),
+      expect.objectContaining({
+        intentId: foreign.intentId,
+        intentType: "OTHER",
+        privyIntentType: "RAW_SIGN",
+      }),
+    ];
+    await expect(s.privy.listIntents!(query)).resolves.toEqual(expected);
+    await expect(s.privy.listIntentPage!(query)).resolves.toMatchObject({
+      intents: expected,
+    });
+    await expect(approve(s, foreign, s.members[0]!)).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+    });
+
+    // A params with neither, or a hash that is no string, is still an invalid answer.
+    for (const params of [
+      {},
+      { hash: 5 },
+      { hash: null, bytes: "0x00" },
+      { bytes: 5 },
+    ]) {
+      withParams(params);
+      await expect(s.privy.listIntents!(query)).rejects.toMatchObject({
+        code: "PRIVY_INVALID_RESPONSE",
+      });
+    }
+
+    withParams({ bytes: "0x00", encoding: "hex", hash_function: "sha256" });
+    const proposed = await proposeCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      to: {
+        threshold: 1,
+        userIds: [alice.userId, bob.userId],
+        authorizationPublicKeysDer: [],
+      },
+      ttlMs: HOUR,
+    });
+    if (proposed.status !== "pending") throw new Error("not pending");
+    const { ticket } = proposed;
+    await approveCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      ticket,
+      approval: s.approvalOf(alice),
+    });
+    await expect(
+      approveCantonPrivyOrganizationSigners({
+        ...s.signers(),
+        ticket,
+        approval: s.approvalOf(bob),
+      }),
+    ).resolves.toMatchObject({
+      status: "executed",
+      supersededIntentIds: [own.intentId, foreign.intentId],
+    });
   });
 
   it("maps key-quorum intents strictly: a readable PATCH is an update; a delete, another field or another type is OTHER; an executed update needs a 2xx", async () => {

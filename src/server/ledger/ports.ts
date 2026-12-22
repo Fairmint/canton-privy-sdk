@@ -104,6 +104,7 @@ export function createBuiltInLedgerPort(
           },
         },
         "read",
+        input.signal,
       );
       const prepared = isRecord(response) ? response : {};
       const transaction = prepared["preparedTransaction"];
@@ -217,12 +218,14 @@ export function createBuiltInLedgerPort(
       return { updateId, completionOffset };
     },
 
-    async read(input) {
+    async read(input, readOptions) {
+      const signal = readOptions?.signal;
       if (input.requestMethod === "get") {
         return ledgerRequest(
           ledgerApi,
           { requestMethod: "get", resource: input.resource },
           "read",
+          signal,
         );
       }
       const paged = input.resource === "/v2/state/active-contracts-page";
@@ -235,12 +238,12 @@ export function createBuiltInLedgerPort(
         body: input.body,
         ...(input.query !== undefined ? { query: input.query } : {}),
       } as const;
-      if (!paged) return ledgerRequest(ledgerApi, params, "read");
+      if (!paged) return ledgerRequest(ledgerApi, params, "read", signal);
       let raw: unknown;
       try {
         return await ledgerApi.request(
           { method: "ledgerApi", params },
-          { semantics: "read" },
+          { semantics: "read", ...(signal !== undefined ? { signal } : {}) },
         );
       } catch (thrown) {
         raw = thrown;

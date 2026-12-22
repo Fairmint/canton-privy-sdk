@@ -70,6 +70,7 @@ import {
 export interface CantonPrivyOrganizationPartyTicket {
   readonly version: 1;
   readonly kind: "party";
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's raw-sign intent for the topology's multi-hash. */
   readonly intentId: string;

@@ -115,7 +115,8 @@ const { policyId } = await createPrivyCantonPolicy({
   owner, not by user. Listing a user's keys (`getKeys`, `getTransactions` by public key) reads every page of the
   authorization key's wallets, so it slows as the total number of keys grows. Signing by public key looks the key up
   directly, with Privy's listing filtered to that key's address. `getTransactions` by public key also reads every page
-  of each key-quorum key's Privy intents and each intent's state, so it slows as a key's history grows.
+  of each key-quorum key's Privy intents and each intent's state, so it slows as a key's history grows. It leaves out
+  raw-sign intents of `bytes`, which only another tool with the same app secret can have opened.
 
 ## CIP-0103 composition
 

@@ -20,6 +20,7 @@ import * as root from "../../../../src/index.js";
 import {
   CantonPrivyError,
   toSafeCantonPrivyError,
+  type CantonChoiceDescriber,
   type Cip103Command,
 } from "../../../../src/index.js";
 import { readPreparedCommands } from "../../../../src/internal/prepared-command.js";
@@ -713,6 +714,92 @@ describe("transaction tickets", () => {
     expect(checked.tokenWalletCommand).toBeNull();
     expect(checked.description.title).toBe("Approve Canton transaction");
     expect(checked.description.description).toContain("#test:Test:Note");
+    expectNothingWritten(env);
+  });
+
+  it("describes the app's own commands with its describers, from the hashed bytes, and keeps the SDK's lines", async () => {
+    const describers: readonly CantonChoiceDescriber[] = [
+      {
+        templateId: "#test:Test:Note",
+        create: true,
+        describe: (argument) => ({
+          title: "Create note",
+          description: `Create the note ${(argument as { note: string }).note}.`,
+          buttonText: "Create",
+        }),
+      },
+      {
+        templateId: "#test:Test:Note",
+        choice: "Echo",
+        describe: (argument) => ({
+          title: "Echo note",
+          description: `Echo ${JSON.stringify(argument)}.`,
+          buttonText: "Echo",
+          details: [{ label: "Template", value: "another" }],
+        }),
+      },
+    ];
+    const env = await setup({ appKeyMember: false });
+    const check = (
+      ticket: CantonPrivyOrganizationTransactionTicket,
+      given: unknown = describers,
+    ) =>
+      verifyCantonPrivyOrganizationTicket({
+        ticket,
+        intent: intentOf(env, ticket),
+        walletId: "org-wallet",
+        partyId: env.partyId,
+        describers: given as readonly CantonChoiceDescriber[],
+        now: env.now,
+      });
+    const create = await proposeTransaction(env);
+    // The ticket's own copy of the commands is not what the describer sees: the hashed bytes are.
+    const relabelled = forge(create, (body) => {
+      body.state["commands"] = [
+        {
+          CreateCommand: {
+            templateId: "#test:Test:Note",
+            createArguments: { owner: env.partyId, note: "forged" },
+          },
+        },
+      ];
+    });
+    const created = await check(relabelled);
+    expect(created.description.title).toBe("Create note");
+    expect(created.description.description.split("\n")[0]).toBe(
+      "Create the note 1.",
+    );
+    expect(created.description.lines).toEqual(
+      expect.arrayContaining([
+        ["Template", "#test:Test:Note"],
+        ["Party", env.partyId],
+      ]),
+    );
+    const error = await refusal(check(create, {}));
+    expect(error.code).toBe("INVALID_SIGNING_REQUEST");
+    expect(error.safeContext["reason"]).toBe("input");
+
+    env.privy.intents.clear();
+    prepareRoots(env, [
+      {
+        exercise: {
+          template: "#test:Test:Note",
+          contractId: HOLDING_CID,
+          choice: "Echo",
+          argument: v.record({ times: v.text("2") }),
+        },
+      },
+    ]);
+    const echoed = await check(await proposeTransaction(env));
+    expect(echoed.description.title).toBe("Echo note");
+    expect(echoed.description.lines).toEqual(
+      expect.arrayContaining([
+        ["Template", "another"],
+        ["Template", "#test:Test:Note"],
+        ["Choice", "Echo"],
+        ["Contract", HOLDING_CID],
+      ]),
+    );
     expectNothingWritten(env);
   });
 

@@ -5,28 +5,31 @@ actions, approve them by signature in their own browser, and see them execute. T
 as the organization's party. `server.ts` is the backend; the member's page is in [`browser/`](browser/README.md).
 Concepts (proposals, approvals, the sweep): [`docs/organizations.md`](../../docs/organizations.md).
 
-Every store here is in memory for brevity. A real app keeps tickets and the replay store in its database, shared by
-every instance.
+Every store here is in memory for brevity. A real app keeps tickets and the
+[replay store](../../docs/replay-stores.md) in its database, shared by every instance.
 
 ## Routes
 
 The member routes are served under `/api/organization`. They need the member's Privy access token
 (`authorization: Bearer <token>`) and identity token (`privy-id-token`), which `verifyPrivyRequest` reads. The approver
-is always that verified member, never a user ID from the request body.
+is always that verified member, never a user ID from the request body. A proposal's own routes (`:id`) answer 403 to
+anyone else.
 
 | Route                                                  | What it does                                                                                                |
 | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | `POST /api/organization/proposals`                     | `{ action, submission }`: proposes a token action, `201 { proposalId }`                                     |
 | `POST /api/organization/proposals`                     | `{ message }`: proposes signing an ownership proof, `201 { proposalId }`                                    |
-| `GET /api/organization/proposals/:id`                  | its status (and executes it once approved)                                                                  |
-| `GET /api/organization/proposals/:id/approval-request` | the exact request the member's browser signs (members only)                                                 |
-| `GET /api/organization/proposals/:id/review`           | `{ ticket, walletId, partyId, approvalRequest }` for the page (members only)                                |
+| `GET /api/organization/proposals/:id`                  | its status (and executes it once approved), or its stored final answer                                      |
+| `GET /api/organization/proposals/:id/approval-request` | the exact request the member's browser signs                                                                |
+| `GET /api/organization/proposals/:id/review`           | `{ ticket, walletId, partyId, approvalRequest }` for the page                                               |
 | `POST /api/organization/proposals/:id/approve`         | `{ signature, timestamp }`; for a message, no body or `{ mfaToken? }` (the member's MFA token, if required) |
 | `POST /api/organization/proposals/:id/reject`          | rejects it at Privy; it never executes                                                                      |
 | `GET /api/organization/intents/mine`                   | the proposals waiting for this member                                                                       |
 | `POST /privy/webhook`                                  | Privy's `intent.*` and `wallet.*` deliveries (no token)                                                     |
 
-- A timer runs `sweep()` every five minutes, as a cron would.
+- A timer runs `sweep()` every five minutes, as a cron would. The routes propose no signers, owner or additional-signers
+  change. If yours do, adopt the executed ones first, as in the
+  [sweep recipe](../../docs/organizations.md#a-sweep-cron).
 - The member's page runs on another origin, so the server answers the browser's CORS preflight for `PAGE_ORIGIN` only,
   before authentication.
 
@@ -39,7 +42,7 @@ is always that verified member, never a user ID from the request body.
    export PRIVY_AUTHORIZATION_KEY=<the app's P-256 key, PKCS#8 base64>
    export PRIVY_WEBHOOK_SECRET=<the webhook's signing secret>
    export PRIVY_POLICY_ID=<the wallet's Privy policy: createPrivyCantonPolicy>
-   export CANTON_BINDING_SECRET=<32 bytes or more>
+   export CANTON_BINDING_SECRET=<the output of: openssl rand -hex 32>
    export LEDGER_API_URL=<the participant's Ledger JSON API> LEDGER_API_TOKEN=<its token> LEDGER_USER_ID=<its user>
    export ORGANIZATION='{"partyHint":"acme","partyId":"acme::1220…","keyQuorum":{"keyQuorumId":"…","threshold":2,"userIds":["did:privy:…"],"authorizationPublicKeysDer":[]}}'
    export PORT=8787                           # the default

@@ -77,11 +77,16 @@ export interface CantonPrivyServerWalletOnboardOptions {
   /** Defaults to a stable ID of the audience and party, so a retry shares it. */
   readonly requestId?: string;
   /**
-   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. Must be at least the
-   * backend's `ttlMs`.
+   * The longest prepared-operation lifetime accepted. Defaults to the server's own `ttlMs`; at most 24 hours. A shorter
+   * one refuses an operation the server prepared to live longer.
    */
   readonly maxPreparedTtlMs?: number;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Aborts the call. Once the signed topology was sent the outcome is unknown: a new call recovers the party if it
+   * exists.
+   */
   readonly signal?: AbortSignal;
 }
 
@@ -93,6 +98,7 @@ export interface CantonPrivyServerWalletProviderOptions {
   readonly allowMessage?: (message: string) => boolean;
   /** As for {@link CantonPrivyServerWalletOnboardOptions.maxPreparedTtlMs}. */
   readonly maxPreparedTtlMs?: number;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
   /** Aborting it disconnects the provider. */
   readonly signal?: AbortSignal;
@@ -369,7 +375,7 @@ export function createServerWalletFacade<TCaller>(
   const facade: CantonPrivyServerWallet<TCaller> = {
     onboard: (options) =>
       withCantonPrivyErrors(() => {
-        const { create, partyHint, ...rest } = readOptions(
+        const { create, partyHint, maxPreparedTtlMs, ...rest } = readOptions(
           options,
           ONBOARD_KEYS,
           "onboard",
@@ -388,22 +394,29 @@ export function createServerWalletFacade<TCaller>(
           backend,
           auth,
           allowCreate: create ?? false,
+          maxPreparedTtlMs: maxPreparedTtlMs ?? context.ttlMs,
           ...(partyHint !== undefined
             ? { partyHint }
             : { discoverPartyHint: true }),
         });
       }),
     provider: (options) =>
-      withCantonPrivyErrors(() =>
-        createCantonPrivyProvider({
-          ...readOptions(options, PROVIDER_KEYS, "provider"),
+      withCantonPrivyErrors(() => {
+        const { maxPreparedTtlMs, ...rest } = readOptions(
+          options,
+          PROVIDER_KEYS,
+          "provider",
+        );
+        return createCantonPrivyProvider({
+          ...rest,
           wallet,
           audience,
           networkId,
           backend,
           auth,
-        }),
-      ),
+          maxPreparedTtlMs: maxPreparedTtlMs ?? context.ttlMs,
+        });
+      }),
     signer: () =>
       withCantonPrivyErrors(async () => {
         const spec = validateManagedSpec(wallet);
@@ -475,7 +488,7 @@ function createDelegatedWalletFacade<TCaller>(
           auth,
           ...(hint !== undefined ? { partyHint: hint } : {}),
           ...(requestId !== undefined ? { requestId } : {}),
-          ...(maxPreparedTtlMs !== undefined ? { maxPreparedTtlMs } : {}),
+          maxPreparedTtlMs: maxPreparedTtlMs ?? context.ttlMs,
           now: clock,
           ...(signal ? { signal } : {}),
         });
@@ -503,7 +516,7 @@ function createDelegatedWalletFacade<TCaller>(
           backend,
           auth,
           ...(allowMessage !== undefined ? { allowMessage } : {}),
-          ...(maxPreparedTtlMs !== undefined ? { maxPreparedTtlMs } : {}),
+          maxPreparedTtlMs: maxPreparedTtlMs ?? context.ttlMs,
           now: clock,
           ...(signal ? { signal } : {}),
         });

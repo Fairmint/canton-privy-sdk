@@ -13,12 +13,17 @@ export interface PrivyLinkedCantonWallet {
    * `verifyPrivyRequest`'s `cantonWallets`. Absent when Privy left it out.
    */
   readonly walletId?: string;
+  /** The linked account, or the verified wallet, it was read from. */
   readonly raw: unknown;
 }
 
 /** The options of {@link findPrivyIdentityLinkedCantonKey}. */
 export interface FindPrivyIdentityLinkedCantonKeyOptions {
+  /**
+   * The user as Privy verified them: `verifyPrivyRequest`'s `identity`, or `@privy-io/node`'s user. Never client input.
+   */
   readonly verifiedIdentity: unknown;
+  /** The claimed key, base64 (raw or DER). */
   readonly publicKeyDer: string;
   /**
    * Linked `canton` wallets that are not the user's own (an organization's key-quorum wallet the user is a member of,
@@ -89,7 +94,9 @@ export function findPrivyIdentityLinkedCantonKey(
 
 /** The options of {@link assertPrivyIdentityLinkedCantonKey}. */
 export interface AssertPrivyIdentityLinkedCantonKeyOptions {
+  /** The user as Privy verified them; null or undefined throws `PRIVY_IDENTITY_REQUIRED`. */
   readonly verifiedIdentity: unknown | null | undefined;
+  /** The claimed key, base64 (raw or DER). */
   readonly publicKeyDer: string;
   /** As {@link FindPrivyIdentityLinkedCantonKeyOptions.excludedWalletAddresses}. */
   readonly excludedWalletAddresses?: readonly string[];

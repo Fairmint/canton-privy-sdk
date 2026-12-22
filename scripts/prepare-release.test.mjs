@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   assertReleaseTagIntegrity,
   nextVersion,
   planRelease,
 } from "./prepare-release.mjs";
+import { versionSource } from "./write-version.mjs";
 
 test("publishes and tags a new explicit release candidate", () => {
   assert.deepEqual(planRelease("0.1.0-rc.1", ["0.0.24"]), {
@@ -133,4 +146,97 @@ test("validates that an existing release tag points to the same package version"
     () => assertReleaseTagIntegrity("0.1.0-rc.1", "0.1.0-rc.1", false),
     /not an ancestor of HEAD/u,
   );
+});
+
+/** A git repository holding the release scripts at package version 0.2.0, tagged v0.2.0, then one commit per name. */
+function releaseRepository(t, commits) {
+  const root = mkdtempSync(join(tmpdir(), "canton-privy-sdk-release-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "tag.gpgsign=false",
+        ...args,
+      ],
+      { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+  mkdirSync(join(root, "scripts"));
+  mkdirSync(join(root, "src", "core"), { recursive: true });
+  for (const script of ["prepare-release.mjs", "write-version.mjs"]) {
+    cpSync(
+      fileURLToPath(new URL(script, import.meta.url)),
+      join(root, "scripts", script),
+    );
+  }
+  writeFileSync(
+    join(root, "package.json"),
+    JSON.stringify({ name: "example", version: "0.2.0", type: "module" }),
+  );
+  writeFileSync(
+    join(root, "src", "core", "version.ts"),
+    versionSource("0.2.0"),
+  );
+  git("init", "--quiet");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "Release 0.2.0");
+  git("tag", "-a", "v0.2.0", "-m", "Release v0.2.0");
+  const shas = commits.map((name) => {
+    git("commit", "--quiet", "--allow-empty", "-m", name);
+    return git("rev-parse", "HEAD");
+  });
+  const prepare = (env = {}) =>
+    spawnSync(process.execPath, ["scripts/prepare-release.mjs"], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GITHUB_OUTPUT: "",
+        CONFIRM_PUBLISHED_VERSION: "",
+        RELEASE_AUTO_PATCH: "true",
+        ...env,
+      },
+    });
+  const version = () =>
+    JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  return { git, prepare, shas, version };
+}
+
+test("refuses to publish from a commit that does not contain the latest release", (t) => {
+  const { git, prepare, shas, version } = releaseRepository(t, ["old", "new"]);
+  git("tag", "-a", "v0.2.1", "-m", "Release v0.2.1");
+  // Re-running the old commit's failed run: a newer release came out meanwhile.
+  git("checkout", "--quiet", shas[0]);
+  const stale = prepare();
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /HEAD does not contain v0\.2\.1/u);
+  assert.equal(version(), "0.2.0");
+  // Confirming a published version would tag this commit, so it is refused too.
+  const confirmed = prepare({
+    RELEASE_AUTO_PATCH: "false",
+    CONFIRM_PUBLISHED_VERSION: "0.2.2",
+  });
+  assert.equal(confirmed.status, 1);
+  assert.match(confirmed.stderr, /HEAD does not contain v0\.2\.1/u);
+  // A manual run that publishes nothing still targets the latest release, to repair it.
+  const repair = prepare({ RELEASE_AUTO_PATCH: "false" });
+  assert.equal(repair.status, 0, repair.stderr);
+  assert.match(repair.stdout, /Already released example@0\.2\.1/u);
+});
+
+test("publishes from a commit that contains the latest release, or is it", (t) => {
+  const { git, prepare, shas, version } = releaseRepository(t, ["one", "two"]);
+  git("tag", "-a", "v0.2.1", "-m", "Release v0.2.1", shas[0]);
+  assert.equal(prepare().status, 0);
+  assert.equal(version(), "0.2.2");
+  git("checkout", "--quiet", "--force", shas[0]);
+  assert.equal(prepare().status, 0);
+  assert.equal(version(), "0.2.2");
 });

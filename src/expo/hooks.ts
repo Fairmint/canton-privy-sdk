@@ -25,6 +25,10 @@ import {
  * refuses a logged-out user with `PRIVY_IDENTITY_REQUIRED`); and React Native has no `localStorage`, so pass
  * `storage: AsyncStorage` to remember the party between launches.
  *
+ * Call it once, near the app's root and under Privy's `PrivyProvider`, and share the result (a React context). Each call
+ * is its own session: two calls do not see each other's wallet, party or error. Unmounting it disconnects its provider,
+ * and a transaction already sent then ends as outcome unknown, so do not call it in a page the user navigates away from.
+ *
  * Call `installCantonPrivyExpoCrypto()` once at startup, before this hook signs anything.
  */
 export function useCantonPrivy(

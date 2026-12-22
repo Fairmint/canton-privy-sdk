@@ -2,8 +2,10 @@ name: Privy compatibility
 
 # Runs the suite against the latest @privy-io/node, @privy-io/react-auth, @privy-io/expo and
 # @canton-network/core-tx-hashing, not the pinned dev dependencies. Weekly, and on every pull request, so a release
-# that breaks the SDK shows up before users hit it. A failure here means: widen nothing, fix the SDK or the
-# peer range (docs/supported-versions.md). The react-18 job runs the React side on React 18.
+# that breaks the SDK shows up before users hit it. A failing test here means: widen nothing, fix the SDK or the
+# peer range (docs/supported-versions.md). When the tests pass on a Privy release outside the peer range, a pull request
+# gets a warning, and the weekly or manual run fails in its last step: widen the range. The react-18 job runs the React
+# side on React 18.
 
 on:
   pull_request:
@@ -21,6 +23,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -52,6 +56,11 @@ jobs:
           grep -q "rejects an intent with an empty JSON body" test/unit/privy-node/privy-node.test.ts
           npx vitest run test/unit/privy-node/privy-node.test.ts -t "rejects an intent with an empty JSON body"
 
+      # Last, so its failure means only this. A pull request is not failed for a Privy release it did not cause.
+      - name: The latest Privy releases are inside the peer range
+        if: github.event_name != 'pull_request'
+        run: node scripts/compat-latest.mjs --check-peer-range
+
   # React 18 is in the `react` peer range. Against the pinned Privy releases, swap React 19 for 18 and run the
   # typecheck and the tests of the React, Expo and browser session code. `--force`: react-native (a peer of
   # @privy-io/expo) needs React 19, so npm refuses the tree otherwise; `/expo` itself is not supported on React 18.
@@ -61,6 +70,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v7

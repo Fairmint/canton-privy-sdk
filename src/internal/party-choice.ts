@@ -7,18 +7,13 @@ import {
   parsePartyId,
   readPartyNamespace,
 } from "@fairmint/canton-protocol/party";
-import { validateNewPartyHint, type NewPartyHintError } from "./party-hints.js";
+import {
+  validateNewPartyHint,
+  type CantonPrivyPartyHintError,
+} from "./party-hints.js";
 import type { CantonPrivyKnownParty } from "../core/wire.js";
 
-/**
- * Why a new party hint is refused:
- *
- * - `empty`: nothing but whitespace.
- * - `too-long`: more than 40 characters.
- * - `charset`: not a letter or digit followed by letters, digits, `-` and `_`.
- * - `taken`: one of the key's parties already has it (use that party instead).
- */
-export type CantonPrivyPartyHintError = NewPartyHintError;
+export type { CantonPrivyPartyHintError } from "./party-hints.js";
 
 /**
  * Checks a hint the user typed for a **new** party, exactly as given (never trimmed: a stray space is `charset`, so
@@ -98,9 +93,13 @@ function unlistedStoredParty(
 
 /** The options of {@link cantonPrivyPartyChoices}. */
 export interface CantonPrivyPartyChoicesOptions {
+  /** The key's parties, as `listParties` answers them. */
   readonly parties: readonly CantonPrivyKnownParty[];
+  /** The wallet key's Canton fingerprint. */
   readonly publicKeyFingerprint: string;
+  /** The party in use, when there is one. */
   readonly currentPartyId?: string | null;
+  /** The app's stored party and its own refusal to choose, when it has any. */
   readonly partyPolicy?: CantonPrivyPartyPolicy;
 }
 
@@ -141,9 +140,13 @@ export function cantonPrivyPartyChoices(
 
 /** The options of {@link preferredCantonPrivyParty}. */
 export interface PreferredCantonPrivyPartyOptions {
+  /** The key's parties, as `listParties` answers them. */
   readonly parties: readonly CantonPrivyKnownParty[];
+  /** The wallet key's Canton fingerprint. */
   readonly publicKeyFingerprint: string;
+  /** The hint this wallet used last, when the app remembered it. */
   readonly rememberedHint?: string | null;
+  /** The app's stored party, when it has one. */
   readonly partyPolicy?: CantonPrivyPartyPolicy;
 }
 
@@ -174,8 +177,11 @@ export function preferredCantonPrivyParty(
 
 /** The options of {@link cantonPrivyCreatePartyBlocker}. */
 export interface CantonPrivyCreatePartyBlockerOptions {
+  /** The hint the user typed. */
   readonly hint: string;
+  /** The party step's rows, whose hints are taken. */
   readonly choices: readonly Pick<CantonPrivyKnownParty, "partyHint">[];
+  /** The app's own refusal to create, when it has one. */
   readonly partyPolicy?: CantonPrivyPartyPolicy;
 }
 

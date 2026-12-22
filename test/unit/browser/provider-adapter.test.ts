@@ -4,12 +4,14 @@ import {
   CantonPrivyError,
   CantonProviderError,
   CIP103_ERROR_CODES,
+  isCantonPrivyUserRejection,
 } from "../../../src/index.js";
 import {
   createCantonPrivyProviderAdapter,
   type CantonPrivyAdapterSession,
   type Cip103Provider,
 } from "../../../src/browser.js";
+import { toCantonPrivyError } from "../../../src/core/rpc-errors.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -196,10 +198,12 @@ describe("createCantonPrivyProviderAdapter", () => {
       .request({ method: "connect" })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CantonProviderError);
+    // An error the SDK does not know proves nothing about what the session did.
     expect(error).toMatchObject({
       code: CIP103_ERROR_CODES.disconnected,
-      data: { submitted: false },
+      outcome: "unknown",
     });
+    expect(error).not.toHaveProperty("data");
     expect(String((error as Error).message)).not.toContain("secret");
 
     const sdkError = new CantonPrivyError(
@@ -217,6 +221,13 @@ describe("createCantonPrivyProviderAdapter", () => {
     await expect(refused.request({ method: "connect" })).rejects.toMatchObject({
       code: CIP103_ERROR_CODES.disconnected,
       message: "Log in with Privy first.",
+      data: {
+        submitted: false,
+        backendCode: "NO_CANTON_WALLET",
+        retryable: false,
+        category: sdkError.category,
+      },
+      cause: sdkError,
     });
 
     const declined = new CantonProviderError(
@@ -234,6 +245,104 @@ describe("createCantonPrivyProviderAdapter", () => {
     await expect(rejecting.request({ method: "connect" })).rejects.toBe(
       declined,
     );
+  });
+
+  it("does not claim that nothing was submitted when a party creation's outcome is unknown", async () => {
+    const lost = new CantonPrivyError(
+      "LEDGER_OUTCOME_UNKNOWN",
+      "backend",
+      "The party allocation's outcome is unknown: it may have been allocated.",
+      { rpcCode: CIP103_ERROR_CODES.resourceUnavailable },
+    );
+    const provider = createCantonPrivyProviderAdapter({
+      session: fakeSession({
+        connect: async () => {
+          throw lost;
+        },
+      }),
+    }).provider();
+    const error = await provider
+      .request({ method: "connect" })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: CIP103_ERROR_CODES.disconnected,
+      outcome: "unknown",
+      message: lost.message,
+      cause: lost,
+    });
+    expect((error as CantonProviderError).data).toEqual({
+      backendCode: "LEDGER_OUTCOME_UNKNOWN",
+      retryable: false,
+      category: lost.category,
+    });
+    expect(toCantonPrivyError(error)).toMatchObject({
+      code: "LEDGER_OUTCOME_UNKNOWN",
+      outcome: "unknown",
+      retryable: false,
+    });
+  });
+
+  it.each([
+    ["PRIVY_UNAVAILABLE", "timeout", true, undefined],
+    ["PRIVY_RATE_LIMITED", "rate-limited", true, 5_000],
+    ["SIGNING_ABORTED", "aborted", false, undefined],
+  ] as const)(
+    "keeps the category of a failure to connect, so a retryable one never reads as an abort: %s, %s",
+    async (code, category, retryable, retryAfterMs) => {
+      const failure = new CantonPrivyError(code, "identity", "Not connected.", {
+        category,
+        retryable,
+        outcome: "not-submitted",
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      });
+      const provider = createCantonPrivyProviderAdapter({
+        session: fakeSession({
+          connect: async () => {
+            throw failure;
+          },
+        }),
+      }).provider();
+      const error = await provider
+        .request({ method: "connect" })
+        .catch((e: unknown) => e);
+      const same = { category, outcome: "not-submitted" };
+      expect(error).toMatchObject({
+        ...same,
+        code: CIP103_ERROR_CODES.disconnected,
+        data: { backendCode: code, retryable, submitted: false },
+      });
+      expect((error as CantonProviderError).retryAfterMs).toBe(retryAfterMs);
+      expect(toCantonPrivyError(error)).toMatchObject({
+        ...same,
+        code,
+        retryable,
+      });
+    },
+  );
+
+  it("maps the user declining while connecting to 4001, as CIP-0103 asks, not submitted", async () => {
+    const declined = new CantonPrivyError(
+      "USER_REJECTED",
+      "browser-sign",
+      "The user did not approve the Canton request.",
+    );
+    const provider = createCantonPrivyProviderAdapter({
+      session: fakeSession({
+        connect: async () => {
+          throw declined;
+        },
+      }),
+    }).provider();
+    const error = await provider
+      .request({ method: "connect" })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: CIP103_ERROR_CODES.userRejected,
+      message: "The user did not approve the Canton request.",
+      data: { submitted: false },
+      cause: declined,
+    });
+    expect(isCantonPrivyUserRejection(error)).toBe(true);
   });
 
   it("re-emits the session provider's events, including listeners added before connect", async () => {
@@ -321,10 +430,13 @@ describe("createCantonPrivyProviderAdapter", () => {
     const racingConnect = racing.request({ method: "connect" });
     adapter.teardown();
     release(real);
-    await expect(racingConnect).rejects.toMatchObject({
+    // This session finished though its signal aborted: a party may exist, so nothing claims the opposite.
+    const late: unknown = await racingConnect.catch((e: unknown) => e);
+    expect(late).toMatchObject({
       code: CIP103_ERROR_CODES.disconnected,
-      data: { submitted: false },
+      outcome: "unknown",
     });
+    expect((late as CantonProviderError).data).toBeUndefined();
 
     expect(real.listenerCount("txChanged")).toBe(0);
     await expect(
@@ -341,6 +453,31 @@ describe("createCantonPrivyProviderAdapter", () => {
     const reconnecting = again.request({ method: "connect" });
     release(fakeProvider("fresh"));
     await expect(reconnecting).resolves.toMatchObject({ name: "fresh" });
+  });
+
+  it("teardown aborts a connect still running, but not one that finished", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const adapter = createCantonPrivyProviderAdapter({
+      session: fakeSession({
+        connect: (options) =>
+          new Promise<Cip103Provider>((_resolve, reject) => {
+            signals.push(options?.signal);
+            options?.signal?.addEventListener("abort", () =>
+              reject(
+                new CantonPrivyError("SIGNING_ABORTED", "state", "Aborted."),
+              ),
+            );
+          }),
+      }),
+    });
+    const pending = adapter.provider().request({ method: "connect" });
+    await Promise.resolve();
+    expect(signals[0]?.aborted).toBe(false);
+    adapter.teardown();
+    await expect(pending).rejects.toMatchObject({
+      code: CIP103_ERROR_CODES.disconnected,
+      data: { submitted: false, backendCode: "SIGNING_ABORTED" },
+    });
   });
 
   it("a listener's failure does not stop the others", async () => {

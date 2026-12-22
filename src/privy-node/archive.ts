@@ -25,8 +25,14 @@ import { canonicalP256Spki } from "../server/managed/wallet.js";
  *   key-quorum wallet included, with no member's approval). Only for an operator's deliberate recovery step.
  */
 export type ArchivePrivyCantonWalletOwner =
-  | { readonly authorizationKey: CantonPrivyAuthorizationKey }
-  | { readonly anyOwner: true };
+  | {
+      /** The app's own key: only a wallet it alone owns is archived. */
+      readonly authorizationKey: CantonPrivyAuthorizationKey;
+    }
+  | {
+      /** True archives any `canton` wallet of the app, whoever owns it. */
+      readonly anyOwner: true;
+    };
 
 /** The options of {@link archivePrivyCantonWallet}. */
 export interface ArchivePrivyCantonWalletOptions {
@@ -36,11 +42,13 @@ export interface ArchivePrivyCantonWalletOptions {
   readonly owner: ArchivePrivyCantonWalletOwner;
   /** Privy's wallet ID. */
   readonly walletId: string;
+  /** Aborts the call. What already reached Privy is not undone. */
   readonly signal?: AbortSignal;
 }
 
 /** What {@link archivePrivyCantonWallet} archived. */
 export interface PrivyArchivedCantonWallet {
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's `address`: the key's Canton fingerprint. */
   readonly address: string;

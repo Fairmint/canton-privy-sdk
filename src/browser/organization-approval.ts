@@ -62,6 +62,7 @@ export interface SignCantonPrivyOrganizationApprovalOptions {
    * counted exactly this member, and refuses the proposal otherwise (`APPROVAL_ATTRIBUTION_MISMATCH`).
    */
   readonly userId: string;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -69,6 +70,7 @@ export interface SignCantonPrivyOrganizationApprovalOptions {
 export interface CantonPrivyOrganizationApprovalSignature {
   /** The member's Privy user ID, as `userId` was given. */
   readonly userId: string;
+  /** Privy's authorization signature, base64: relay it unchanged. */
   readonly signature: string;
   /** The signed request's timestamp, in Unix milliseconds: relay it unchanged. */
   readonly timestamp: number;

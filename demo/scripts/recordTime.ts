@@ -189,8 +189,8 @@ export type CaseVerdict =
   | { readonly result: "not-run"; readonly detail: string };
 
 /**
- * Reads one case's outcome. The SDK reports a late execute's refusal as `-32002` (outcome unknown: the participant
- * answers it as contention, not a definite answer), so a refusal is read from the server's `onError` Canton error id.
+ * Reads one case's outcome. A late execute is refused (`-32003`, a final verdict), and the server's `onError` Canton
+ * error id says by which bound, so a refusal is read from that id.
  */
 export function judgeCase(
   testCase: RecordTimeCase,

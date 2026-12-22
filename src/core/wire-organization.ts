@@ -9,7 +9,7 @@ import type {
 } from "./wire.js";
 
 /** `organizationAction`'s params and result: what `CantonPrivyRpcOps.organizationAction` documents. */
-export interface OrganizationActionWire {
+export interface CantonPrivyOrganizationActionOp {
   readonly params: {
     /**
      * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store.

@@ -311,6 +311,20 @@ describe("toCantonPrivyError", () => {
           retryable: false,
         },
       ],
+      // Whatever a backend says beside it: the ledger may have executed the operation.
+      [
+        new CantonProviderError(-32002, "Unknown.", {
+          category: "unavailable",
+        }),
+        { code: "LEDGER_OUTCOME_UNKNOWN", retryable: false },
+      ],
+      [
+        new CantonProviderError(-32002, "Unknown.", {
+          backendCode: "SIGNING_TIMEOUT",
+          retryable: true,
+        }),
+        { code: "LEDGER_OUTCOME_UNKNOWN", retryable: false },
+      ],
       // A named category still wins over the transport's; the code stays TRANSPORT_FAILED.
       [
         new CantonProviderError(-32603, "Lost.", {
@@ -339,6 +353,18 @@ describe("toCantonPrivyError", () => {
     // Anything else passes through unchanged.
     const other = new Error("x");
     expect(toCantonPrivyError(other)).toBe(other);
+  });
+
+  it("lets the thrower say the outcome is unknown where the code reads as not submitted", () => {
+    expect(new CantonProviderError(4900, "x").outcome).toBe("not-submitted");
+    const error = new CantonProviderError(4900, "x", undefined, {
+      outcome: "unknown",
+    });
+    expect(error.outcome).toBe("unknown");
+    expect(toCantonPrivyError(error)).toMatchObject({
+      outcome: "unknown",
+      retryable: false,
+    });
   });
 
   it("keeps only primitive, bounded data in safeContext", () => {

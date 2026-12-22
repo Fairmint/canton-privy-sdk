@@ -18,12 +18,86 @@ import type {
   CantonPrivyTransport,
   CantonPrivyPreparedOperation,
 } from "../core/wire.js";
-import { isRecord } from "../internal/cip103.js";
+import { isRecord, validatePreparedOperation } from "../internal/cip103.js";
 import { decodeCantonPublicKey } from "../internal/keys.js";
 import { normalizeIdentifier } from "../internal/identifier.js";
 import { MAX_PREPARED_TTL_MS } from "../internal/lifetime.js";
 import { verifyHashSignature } from "../internal/signature.js";
 import type { Cip103SigningSeam } from "./core.js";
+
+/**
+ * Asks the seam to authorize a prepared operation. A user's approval is waited for only until the operation expires:
+ * then `signal` (the one the app's dialog got) aborts, so the dialog closes, and this rejects with
+ * `SIGNING_REQUEST_EXPIRED`, not submitted. It races the approval, so an app whose dialog ignores the signal cannot hold
+ * the request, and a later answer is ignored: nothing is signed. A server wallet's policy runs on its own terms.
+ */
+export async function authorizeOperation<TContext>(
+  seam: Cip103SigningSeam<TContext>,
+  intent: CantonPrivySigningIntent,
+  options: {
+    readonly expiresAtMs: number;
+    readonly now: () => number;
+    readonly signal: AbortSignal;
+  },
+): Promise<TContext> {
+  if (seam.kind !== "user") {
+    return seam.authorize(intent, { signal: options.signal });
+  }
+  const controller = new AbortController();
+  const unlink = linkAbortSignal(options.signal, controller);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    // At most 24 hours (`MAX_PREPARED_TTL_MS`) and the clock skew allowed, well within the timer limit.
+    timer = setTimeout(
+      () => {
+        // Rejected first, so the abort below is never what the caller sees.
+        reject(
+          new CantonPrivyError(
+            "SIGNING_REQUEST_EXPIRED",
+            "input",
+            "The Canton signing request expired before it was approved; nothing was signed.",
+          ),
+        );
+        controller.abort();
+      },
+      Math.max(0, options.expiresAtMs - options.now()),
+    );
+  });
+  try {
+    const authorizing = seam.authorize(intent, { signal: controller.signal });
+    // If the expiry wins the race, a later rejection of the approval must not go unhandled. It cannot change the
+    // outcome: the race already settled.
+    authorizing.catch(() => undefined);
+    return await Promise.race([authorizing, expired]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    unlink();
+  }
+}
+
+/**
+ * Whether a prepared operation `validatePreparedOperation` refused lives longer than `expected.maxTtlMs` and is
+ * otherwise valid: the requested operation, under a server `ttlMs` above the client's bound, not another operation.
+ */
+export function exceedsOnlyLifetime(
+  prepared: unknown,
+  expected: Parameters<typeof validatePreparedOperation>[1],
+): boolean {
+  try {
+    validatePreparedOperation(prepared, {
+      ...expected,
+      maxTtlMs: Number.POSITIVE_INFINITY,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The message of an operation {@link exceedsOnlyLifetime} finds: it names the two settings to align. */
+export function lifetimeMessage(maxPreparedTtlMs: number): string {
+  return `The prepared operation lives longer than maxPreparedTtlMs (${String(maxPreparedTtlMs)} ms); raise it to the server's ttlMs. Nothing was signed or submitted.`;
+}
 
 /** Asks the seam to sign, then checks it returned a 64-byte Ed25519 signature by the wallet's key over `bytes`. */
 export async function signVerified<TContext>(

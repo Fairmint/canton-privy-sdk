@@ -10,7 +10,7 @@ You need Node 22.12 or newer and npm 11 or later. CI uses Node 22.14 and npm 11.
 ```bash
 (cd ~ && npm install --global npm@11)   # Node 22 ships npm 10; run it outside the checkout
 npm install --package-lock=false
-npm run build
+npm run validate                        # formatting, types and tests; no secret, Privy app or Canton node needed
 ```
 
 - `package.json` refuses npm 10 (`devEngines`): its peer-dependency resolver crashes on this tree. The refusal covers
@@ -23,29 +23,75 @@ npm run build
 - `demo/` and `examples/*` are separate packages. Install inside the folder, for example
   `npm --prefix demo install --package-lock=false`.
 
+## Find the code
+
+New to the code? Read [`docs/concepts.md`](docs/concepts.md) for the words and the integration guide's [How the pieces
+fit](docs/integration-guide.md#how-the-pieces-fit) for the path of a signature, then start from the entry file you use:
+`src/index.ts`, `src/browser.ts`, `src/server.ts`, `src/privy-node.ts`, `src/react.ts` or `src/expo.ts`. Each only
+re-exports what is public.
+
+| Folder                                 | What is there                                                                                                                                      |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/core`                             | Errors, the wire protocol's types, signing intents and their descriptions. Safe in a browser                                                       |
+| `src/internal`                         | Checks both sides share: prepared transactions, topologies, binding tokens, the token-standard rules                                               |
+| `src/provider`                         | The CIP-0103 provider, the same for every wallet kind                                                                                              |
+| `src/browser`, `src/react`, `src/expo` | The user's wallet, the transport, the approval queue, the session (`src/browser/session`) and the hooks over it                                    |
+| `src/server`                           | The RPC (`handler.ts`, `backend`), the Ledger API ports (`ledger`), server and delegated wallets (`managed`), key-quorum wallets (`organization`)  |
+| `src/privy-node`                       | Everything that calls Privy's server API                                                                                                           |
+| `test`                                 | `unit` mirrors `src`; `integration` runs a provider against a server; `types` checks types; `support` holds the fake ledger, Privy and React hooks |
+| `docs`, `docs/vectors`                 | The guides, and the generated wire vectors other backends test against                                                                             |
+| `examples`, `integrations`, `demo`     | Runnable apps, the Wallet Gateway driver, and the playground. Each installs on its own                                                             |
+
+While you work, run one test file, or watch it:
+
+```bash
+npx vitest run test/unit/browser/confirm-queue.test.ts
+npx vitest test/unit/browser
+```
+
 ## Checks
 
-Run `npm run verify` before leaving draft. It runs what required CI runs, read-only (no `--fix` or `--write`), and
-excludes `test/live/**`, so credentials in your environment never trigger live Privy calls.
+Run `npm run verify` before leaving draft. It runs most of what CI runs on a pull request, read-only (no `--fix` or
+`--write`), and excludes `test/live/**`, so credentials in your environment never trigger live Privy calls.
 
 It leaves out the Python conformance stub, the per-example installs, the replay recipes, the Example DAR (needs
 `dpm`), the LocalNet job, the latest-Privy compatibility run (it rewrites `package.json`) and the live Privy checks
 (they need secrets or infra). The table lists each check on its own.
 
-| Command                        | What it checks                                                                                  |
-| ------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `npm run validate`             | Prettier, typecheck of `src` and `test`, and the unit and integration tests                     |
-| `npm run check:boundaries`     | Each entry point imports only what it may (the browser entry never imports server code)         |
-| `npm run api:check`            | The public API still matches the snapshot in `api/`                                             |
-| `npm run pack:check`           | What `npm pack` would publish                                                                   |
-| `npm run smoke:package`        | Installs the packed tarball in a scratch project and checks every entry's exports               |
-| `npm run check:attw`           | Type resolution of the packed package (Are the types wrong?)                                    |
-| `npm run check:publint`        | `package.json` metadata (publint)                                                               |
-| `npm run check:docs-dts`       | TSDoc in the public declarations parses (typedoc)                                               |
-| `npm run check:version`        | `src/core/version.ts` matches `package.json`                                                    |
-| `npm run check:gateway-driver` | The Wallet Gateway driver in `integrations/` typechecks and passes its tests (CI, not required) |
+| Command                        | What it checks                                                                                   |
+| ------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `npm run validate`             | Prettier, typecheck of `src` and `test`, and the unit and integration tests                      |
+| `npm run check:boundaries`     | Each entry point imports only what it may (the browser entry never imports server code)          |
+| `npm run api:check`            | The public API still matches the snapshot in `api/`                                              |
+| `npm run pack:check`           | What `npm pack` would publish                                                                    |
+| `npm run smoke:package`        | Installs the packed tarball in a scratch project and checks every entry's exports                |
+| `npm run check:attw`           | Type resolution of the packed package (Are the types wrong?)                                     |
+| `npm run check:publint`        | `package.json` metadata (publint)                                                                |
+| `npm run check:docs-dts`       | Every type a public signature names is exported, and every `{@link}` in TSDoc resolves (typedoc) |
+| `npm run docs:typecheck`       | Every `ts` and `tsx` block in `README.md` and `docs/` compiles against the built package         |
+| `npm run docs:vectors:check`   | `docs/vectors` and the generated tables of `docs/errors.md` and `docs/wire-spec.md` are current  |
+| `npm run conformance:ts`       | The server passes the wire protocol's conformance runner                                         |
+| `npm run examples:typecheck`   | The React example and the organization example's browser code compile                            |
+| `npm run check:version`        | `src/core/version.ts` matches `package.json`                                                     |
+| `npm run check:gateway-driver` | The Wallet Gateway driver in `integrations/` typechecks and passes its tests (CI, not required)  |
 
-`npm run format:fix` rewrites formatting.
+`npm run format:fix` rewrites formatting, and `npm run docs:vectors` the generated files.
+
+### Green checks on a pull request from a fork
+
+You need no secret, no Privy app and no Canton node. Work on a branch of your fork, run `npm run verify`, and open the
+pull request against `main`.
+
+- **What runs:** every job of `ci.yml` but the live and LocalNet ones, and both jobs of `privy-compat.yml`. They use a
+  read-only token and no secrets, so they answer the same for a fork as for a branch of this repository.
+- **What must be green:** all of them, except "Wallet Gateway driver (not required)". GitHub does not block the merge
+  yet, so the reviewer checks this: every merge publishes.
+- **Nothing started?** GitHub can hold the workflows of a first contribution until a maintainer approves the run. Ask in
+  the pull request.
+- **`latest` (Privy compatibility) is red and you did not touch that code?** It tests against the newest Privy releases,
+  so one of them may have broken it. Say so in the pull request; you do not have to fix it.
+- **Live and LocalNet checks** never block you. A maintainer adds the `localnet` label, or runs the live checks on a
+  branch of this repository, when a change needs them.
 
 ## Rules
 
@@ -54,12 +100,19 @@ It leaves out the Python conformance stub, the per-example installs, the replay 
   `api/` disagree.
 - **No backward compatibility.** Rename or remove a thing outright. Do not leave an alias, a deprecated name or a
   shim.
+- **Document what you export.** Give an exported type, option or method one true sentence in TSDoc, with its default and
+  unit, unless the name already says it. Examples in `docs/` must compile, and none may resubmit after an unknown
+  outcome or trust a party ID the client sent.
 - **Do not hand-edit `src/core/version.ts`.** `npm run build` writes it from `package.json`.
 - **Every merge to `main` publishes.** CI publishes `package.json`'s version when it is new, else the next patch (the
   next candidate after a release candidate; `.github/workflows/publish.yml`, `scripts/prepare-release.mjs`). Set
   `version` in `package.json` only for a minor or major release.
+- **A change an upgrader must act on raises the minor version before 1.0** (a new required option, a changed default, a
+  removed name, a rollout step; [`docs/versioning.md`](docs/versioning.md#before-10)). In the same pull request, set
+  `version` in `package.json` to the next minor and run `npm run build`, which updates `src/core/version.ts`. Skip it
+  when `main` already holds a minor that is not published yet.
 - **Keep entries separate.** The root and `./browser` run in browsers: no Node imports. Optional peers
-  (`@fairmint/canton-node-sdk`, `@privy-io/*`) are imported only by the entries that need them.
+  (`react`, `@privy-io/*`) are imported only by the entries that need them.
 - **Strict TypeScript.** No `any`. Avoid `unknown` unless the value really is unknown at that point.
 - **Tests do not call the network.** Use the fakes in `test/support`. Never put real party IDs, keys, tokens or
   amounts in a test, a fixture or a doc.
@@ -95,8 +148,8 @@ Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.m
   `null` means not configured) and `demo/privy.config.json` (the playground's app id). `PRIVY_APP_ID` overrides the
   file, so a local run can use another dev app.
 - Never put a secret, or any login email or OTP, in those files.
-- To test a branch before it merges, push it to this repository and start the workflow on it (Actions, CI, "Run
-  workflow"), or run the command locally against your own dev app.
+- To test a branch before it merges, a maintainer pushes it to this repository and starts the workflow on it (Actions,
+  CI, "Run workflow"). Anyone can run the command locally against their own dev app.
 
 ### Secrets
 
@@ -166,8 +219,11 @@ hours). It says nothing about the tolerance a given network runs.
 
 ## Changelog
 
-Add a line for every user-visible change under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), under the heading for
-the area you changed. Say what changed and what a user must do. Do not add a version heading: the release owner does.
+Add a line for every user-visible change under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), in one or two
+sentences: under `Added`, `Changed` or `Fixed`, for the area you changed. When an integrator must act on it, also add a
+line to the `Upgrading` list at the top: who is affected, and what to do. A line that matters only to people developing
+the SDK goes under `### Internal`; leave out changes to tests and docs. Do not add a version heading: the release owner
+does, from the git tags.
 
 ## Pull requests
 

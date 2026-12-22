@@ -11,7 +11,7 @@ import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import type {
-  NonEmptyStrings,
+  PrivyPolicyIds,
   PrivyKeyQuorumOwner,
   PrivyKeyQuorumRecord,
   PrivyAuthorizationKeyRef,
@@ -19,12 +19,16 @@ import type {
 } from "./types.js";
 import { canonicalP256Spki } from "./wallet.js";
 
+/** The usual cause of an organization's mismatch: an approved change Privy applied and the app has not adopted yet. */
+const ADOPT_CHANGE =
+  "if a change was just approved, resume its ticket to adopt it.";
+
 export function assertManagedWallet(
   wallet: PrivyServerWalletRecord,
   expected: {
     readonly externalId: string;
     readonly authorizationKey: PrivyAuthorizationKeyRef;
-    readonly policyIds: NonEmptyStrings;
+    readonly policyIds: PrivyPolicyIds;
     readonly keyQuorum?: PrivyKeyQuorumOwner;
     readonly additionalSignerIds: readonly string[];
   },
@@ -83,12 +87,12 @@ export function assertManagedWallet(
     }
     if (owner.keyQuorumId !== quorum.keyQuorumId) {
       throw ownerMismatch(
-        "The organization wallet is owned by another key quorum.",
+        `The organization wallet is owned by another key quorum; ${ADOPT_CHANGE}`,
       );
     }
     if (owner.threshold !== quorum.threshold) {
       throw ownerMismatch(
-        "The organization wallet's key quorum has an unexpected threshold.",
+        `The organization wallet's key quorum has an unexpected threshold; ${ADOPT_CHANGE}`,
       );
     }
     if (
@@ -99,7 +103,7 @@ export function assertManagedWallet(
       )
     ) {
       throw ownerMismatch(
-        "The organization wallet's key quorum has unexpected members.",
+        `The organization wallet's key quorum has unexpected members; ${ADOPT_CHANGE}`,
       );
     }
     if ((owner.nestedKeyQuorumIds ?? []).length > 0) {
@@ -111,7 +115,9 @@ export function assertManagedWallet(
   // A signer can sign without the owner: the set must be exactly the configured one (none by default).
   if (!sameStrings(wallet.additionalSignerIds, expected.additionalSignerIds)) {
     throw ownerMismatch(
-      "The managed Privy wallet has unexpected additional signers.",
+      expected.keyQuorum === undefined
+        ? "The managed Privy wallet has unexpected additional signers."
+        : `The managed Privy wallet has unexpected additional signers; ${ADOPT_CHANGE}`,
     );
   }
   if (!sameStrings(wallet.policyIds, expected.policyIds)) {
@@ -195,7 +201,7 @@ export function normalizeNonEmptyStrings(
     readonly code: CantonPrivyErrorCode;
     readonly phase: CantonPrivyErrorPhase;
   },
-): NonEmptyStrings {
+): PrivyPolicyIds {
   if (
     !Array.isArray(values) ||
     values.some((value) => typeof value !== "string")

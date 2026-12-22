@@ -3,7 +3,10 @@
  * onboarding and the user CIP-0103 provider, from one URL.
  */
 
-import { CantonPrivyError } from "../core/errors.js";
+import {
+  CantonPrivyError,
+  type CantonPrivyErrorCategory,
+} from "../core/errors.js";
 import type { CantonPrivyPartyResult } from "../core/party.js";
 import {
   PROTOCOL_VERSION,
@@ -13,6 +16,7 @@ import {
 import {
   CantonProviderError,
   CIP103_ERROR_CODES,
+  isCip103ErrorCode,
   toCantonPrivyError,
 } from "../core/rpc-errors.js";
 import { isRecord } from "../internal/cip103.js";
@@ -22,7 +26,11 @@ import {
 } from "../internal/party-choice.js";
 import type { Cip103Provider } from "../provider/core.js";
 import { throwIfAbortedBeforeDispatch } from "../provider/seam.js";
-import { createCantonPrivyFetchTransport, raceAbort } from "./transport.js";
+import {
+  createCantonPrivyFetchTransport,
+  GET_HEADERS_FAILED,
+  raceAbort,
+} from "./transport.js";
 import {
   createCantonPrivyProvider,
   type CantonPrivyUserWallet,
@@ -56,15 +64,16 @@ export interface ConnectCantonPrivyOptions {
   /** Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof fetch;
   /**
-   * Per-call deadline in milliseconds, for the config `GET` and every `POST` alike: a `POST` from dispatch to the answer
-   * read, the shared config `GET` from its start (`getHeaders` included) to the answer read. Both time out with the
-   * same error as a read `POST` (not submitted). Unbounded by default.
+   * Per-call deadline in milliseconds, for the config `GET` and every `POST` alike, from the call's start (`getHeaders`
+   * included) to the answer read. A call that runs out before it is sent, or a read, is not submitted; an `execute` or
+   * `allocateParty` already sent is outcome unknown. 1 to 2147483647; unbounded by default.
    */
   readonly timeoutMs?: number;
 }
 
 /** The options of {@link CantonPrivyConnection.config}. */
 export interface CantonPrivyConfigOptions {
+  /** Ends this caller's wait with `SIGNING_ABORTED`; the shared read keeps running for the others. */
   readonly signal?: AbortSignal;
 }
 
@@ -75,6 +84,7 @@ export interface CantonPrivyListPartiesOptions {
    * label or a nickname the user picks, never personal data.
    */
   readonly hintBase?: string;
+  /** Aborts the read. */
   readonly signal?: AbortSignal;
 }
 
@@ -89,6 +99,15 @@ export interface CantonPrivyOnboardOptions {
   readonly hintBase?: string;
   /** The client's idempotency key. Defaults to a stable ID of the audience and party. */
   readonly requestId?: string;
+  /**
+   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. Must be at least the
+   * server's `ttlMs`, or a new party is refused (`INVALID_SIGNING_REQUEST`) before the user is asked.
+   */
+  readonly maxPreparedTtlMs?: number;
+  /**
+   * Aborts the call. Once the signed topology was sent the outcome is unknown: a new call recovers the party if it
+   * exists.
+   */
   readonly signal?: AbortSignal;
 }
 
@@ -98,7 +117,10 @@ export interface CantonPrivyConnectOptions {
   readonly partyId: string;
   /** An extra `signMessage` policy; every message the built-in checks accept is allowed by default. */
   readonly allowMessage?: (message: string) => boolean;
-  /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. */
+  /**
+   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. Must be at least the
+   * server's `ttlMs`, or every transaction is refused before the user is asked.
+   */
   readonly maxPreparedTtlMs?: number;
   /** Aborts the config read `connect` may need (the provider's own calls take their own signals). */
   readonly signal?: AbortSignal;
@@ -115,7 +137,9 @@ export interface CantonPrivyConnection {
    * read, bounded by `timeoutMs` only; each caller's `signal` ends that caller's own wait (`SIGNING_ABORTED`, not
    * submitted) and never the shared read. Rejects with `TRANSPORT_FAILED` when the route cannot be reached or did not
    * answer within `timeoutMs` (then the same error as a timed-out read `POST`: `rpcCode` -32603, category `timeout`,
-   * retryable, not submitted, `safeContext.transport: "timeout"`), `BACKEND_REFUSED` when it refuses (`safeContext.status`), and
+   * retryable, not submitted, `safeContext.transport: "timeout"`), `BACKEND_REFUSED` when it refuses (the HTTP status is
+   * `safeContext.status` and in the message, a `canton-privy-rpc` error's code is `rpcCode`; category `identity` for 401,
+   * `rate-limited` for 429, `unavailable` for 5xx), and
    * `TRANSPORT_INVALID_RESPONSE` (category `schema`) when it answers another protocol or version.
    */
   config(options?: CantonPrivyConfigOptions): Promise<CantonPrivyServerConfig>;
@@ -239,6 +263,9 @@ export function connectCantonPrivy(
         ...(onboardOptions.requestId !== undefined
           ? { requestId: onboardOptions.requestId }
           : {}),
+        ...(onboardOptions.maxPreparedTtlMs !== undefined
+          ? { maxPreparedTtlMs: onboardOptions.maxPreparedTtlMs }
+          : {}),
         ...(onboardOptions.signal ? { signal: onboardOptions.signal } : {}),
       });
     },
@@ -335,13 +362,12 @@ async function readConfig(
   if (timeoutMs !== undefined) {
     timer = setTimeout(() => controller.abort(), timeoutMs);
   }
-  const unreachable = (caught: unknown) =>
-    new CantonPrivyError(
-      "TRANSPORT_FAILED",
-      "transport",
-      "The Canton backend could not be reached.",
-      { cause: caught, retryable: true, outcome: "not-submitted" },
-    );
+  const failed = (message: string, caught: unknown) =>
+    new CantonPrivyError("TRANSPORT_FAILED", "transport", message, {
+      cause: caught,
+      retryable: true,
+      outcome: "not-submitted",
+    });
   try {
     let headers: Record<string, string>;
     try {
@@ -353,7 +379,7 @@ async function readConfig(
       };
     } catch (caught) {
       if (controller.signal.aborted) throw configTimeoutError();
-      throw unreachable(caught);
+      throw failed(GET_HEADERS_FAILED, caught);
     }
     // Checked again right before dispatch, as the POST transport does.
     if (controller.signal.aborted) throw configTimeoutError();
@@ -370,7 +396,7 @@ async function readConfig(
       );
     } catch (caught) {
       if (controller.signal.aborted) throw configTimeoutError();
-      throw unreachable(caught);
+      throw failed("The Canton backend could not be reached.", caught);
     }
     let body: unknown;
     try {
@@ -386,22 +412,53 @@ async function readConfig(
   }
 }
 
-/** Checks the route's answer to `GET`. */
+/** What a refused config `GET` means, by its HTTP status: the first error an app sees names what to check. */
+function configRefusal(status: number): {
+  readonly message: string;
+  readonly category?: CantonPrivyErrorCategory;
+} {
+  const http = `HTTP ${String(status)}`;
+  switch (status) {
+    case 401:
+      return {
+        message: `The Canton backend did not accept the caller (${http}): check that the user is logged in and that getHeaders sends Privy's access token and identity token.`,
+        category: "identity",
+      };
+    case 404:
+    case 405:
+      return {
+        message: `No canton-privy-rpc route answers GET at this URL (${http}): mount server.handle there for GET and POST.`,
+      };
+    default:
+      return {
+        message: `The Canton backend did not give its config (${http}).`,
+        ...(status === 429
+          ? { category: "rate-limited" as const }
+          : status >= 500
+            ? { category: "unavailable" as const }
+            : {}),
+      };
+  }
+}
+
+/** Checks the route's answer to `GET`; `body` is undefined when it is not JSON. */
 function checkConfig(
   response: Response,
   body: unknown,
 ): CantonPrivyServerConfig {
   if (!response.ok) {
-    throw new CantonPrivyError(
-      "BACKEND_REFUSED",
-      "backend",
-      "The Canton backend refused to give its config.",
-      {
-        retryable: response.status === 429 || response.status >= 500,
-        outcome: "not-submitted",
-        safeContext: { status: response.status },
-      },
-    );
+    const { status } = response;
+    const { message, category } = configRefusal(status);
+    const error = isRecord(body) ? body["error"] : undefined;
+    const rpcCode = isRecord(error) ? error["code"] : undefined;
+    throw new CantonPrivyError("BACKEND_REFUSED", "backend", message, {
+      retryable: status === 429 || status >= 500,
+      outcome: "not-submitted",
+      safeContext: { status },
+      ...(category !== undefined ? { category } : {}),
+      // Another service's JSON error (a gateway's `code: 404`) is not a backend code.
+      ...(isCip103ErrorCode(rpcCode) ? { rpcCode } : {}),
+    });
   }
   const invalid = (message: string) =>
     new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message, {
@@ -413,7 +470,9 @@ function checkConfig(
     body["version"] !== PROTOCOL_VERSION
   ) {
     throw invalid(
-      `The Canton backend does not answer ${RPC_PROTOCOL} version ${PROTOCOL_VERSION}.`,
+      body === undefined
+        ? `The Canton backend does not answer ${RPC_PROTOCOL} version ${PROTOCOL_VERSION}: its answer is not JSON, so check that the URL is the server's route.`
+        : `The Canton backend does not answer ${RPC_PROTOCOL} version ${PROTOCOL_VERSION}.`,
     );
   }
   const { audience, networkId, onboarding } = body;

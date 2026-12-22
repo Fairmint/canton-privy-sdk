@@ -30,6 +30,8 @@ export interface ReferenceEnv {
   readonly bindingSecret: string;
   readonly privyAppId: string;
   readonly privyAppSecret: string;
+  /** The Privy app's verification key (PEM). Absent, PrivyClient fetches Privy's keys to verify a token. */
+  readonly privyJwtVerificationKey: string | undefined;
   /** The largest DevNet tap the policy allows, in CC. */
   readonly maxTapAmount: number;
   readonly port: number;
@@ -165,6 +167,7 @@ export function readReferenceEnv(
     bindingSecret,
     privyAppId: required(source, "PRIVY_APP_ID"),
     privyAppSecret: required(source, "PRIVY_APP_SECRET"),
+    privyJwtVerificationKey: optional(source, "PRIVY_JWT_VERIFICATION_KEY"),
     maxTapAmount,
     port,
   };

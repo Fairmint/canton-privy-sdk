@@ -8,9 +8,15 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createCantonPrivyBrowserSigner,
   type CantonPrivyAppConfirm,
+  createCantonPrivyConfirmQueue,
+  exportCantonPrivyKey,
+  grantCantonPrivyServerSigner,
 } from "../../../src/browser.js";
 import { base64ToBytes } from "../../../src/core/encoding.js";
-import { CantonPrivyError } from "../../../src/index.js";
+import {
+  CantonPrivyError,
+  isCantonPrivyUserRejection,
+} from "../../../src/index.js";
 import {
   buildPreparedTransaction,
   createEd25519Key,
@@ -22,6 +28,7 @@ import {
 import {
   buildRollbackTransaction,
   buildRootsTransaction,
+  fakeWalletSdk,
 } from "../../support/privy-signer.js";
 import { generatedTopology } from "../../support/topology.js";
 
@@ -334,5 +341,119 @@ describe("createCantonPrivyBrowserSigner", () => {
         ).signPreparedTransaction(input),
       ),
     ).toBe("PRIVY_SIGNATURE_INVALID");
+  });
+});
+
+describe("createCantonPrivyBrowserSigner: what ends a call", () => {
+  it("never executes once its signal aborted while Privy signed", async () => {
+    const s = await setup();
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+    });
+    const { sdk, executed } = fakeWalletSdk({
+      preparedTransaction: tx.preparedTransaction,
+      preparedTransactionHash: tx.preparedTransactionHashHex,
+      hashingSchemeVersion: tx.hashingSchemeVersion,
+    });
+    const options = {
+      partyId: s.key.partyId,
+      commands: [],
+      commandId: "cmd-1",
+      hashingSchemeVersion: tx.hashingSchemeVersion,
+    };
+    const abort = new AbortController();
+    const signer = createCantonPrivyBrowserSigner({
+      wallet: privyCantonWallet(s.key),
+      signRawHash: async (input) => {
+        abort.abort();
+        return s.signRawHash(input);
+      },
+      confirm: s.confirm,
+      participantId: TEST_PARTICIPANT_UID,
+    });
+    await expect(
+      signer.submit(sdk, options, { signal: abort.signal }),
+    ).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      outcome: "not-submitted",
+    });
+    expect(executed).toEqual([]);
+    // The same call goes through while nobody aborts it.
+    await expect(s.signer.submit(sdk, options)).resolves.toEqual({
+      updateId: "update-1",
+    });
+  });
+
+  it("ends when its signal aborts though Privy never answers", async () => {
+    const s = await setup();
+    const signRawHash = vi.fn(() => new Promise<never>(() => {}));
+    const signer = createCantonPrivyBrowserSigner({
+      wallet: privyCantonWallet(s.key),
+      signRawHash,
+      confirm: s.confirm,
+    });
+    const abort = new AbortController();
+    const signed = signer.signMessage("hello", { signal: abort.signal });
+    signed.catch(() => {});
+    await vi.waitFor(() => expect(signRawHash).toHaveBeenCalled());
+    abort.abort();
+    await expect(signed).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      phase: "browser-sign",
+    });
+  });
+
+  it("reports an aborted dialog as aborted, never as the user declining", async () => {
+    const s = await setup();
+    const queue = createCantonPrivyConfirmQueue();
+    const signer = createCantonPrivyBrowserSigner({
+      wallet: privyCantonWallet(s.key),
+      signRawHash: s.signRawHash,
+      confirm: queue.confirm,
+    });
+    const abort = new AbortController();
+    const signed = signer.signMessage("hello", { signal: abort.signal });
+    signed.catch(() => {});
+    await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+    abort.abort();
+    const error: unknown = await signed.catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(isCantonPrivyUserRejection(error)).toBe(false);
+    queue.dispose();
+  });
+
+  it("passes on a full queue's retryable error, in the signer, the export and the grant", async () => {
+    const s = await setup();
+    const queue = createCantonPrivyConfirmQueue();
+    // One open, eight waiting.
+    for (let i = 0; i < 9; i += 1) void queue.ask({ title: "Q", lines: [] });
+    const wallet = privyCantonWallet(s.key);
+    const { confirm } = queue;
+    const privy = vi.fn(async () => undefined);
+    const calls = [
+      createCantonPrivyBrowserSigner({
+        wallet,
+        signRawHash: s.signRawHash,
+        confirm,
+      }).signMessage("hello"),
+      exportCantonPrivyKey({ wallet, exportWallet: privy, confirm }),
+      grantCantonPrivyServerSigner({
+        wallet,
+        addSigners: privy as never,
+        signerId: "kq-app",
+        policyIds: ["pol-1"],
+        confirm,
+      }),
+    ];
+    for (const result of await Promise.allSettled(calls)) {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { code: "PRIVY_SIGNING_FAILED", retryable: true },
+      });
+    }
+    expect(privy).not.toHaveBeenCalled();
+    expect(s.signRawHash).not.toHaveBeenCalled();
+    queue.dispose();
   });
 });

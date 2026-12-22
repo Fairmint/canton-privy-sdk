@@ -19,7 +19,7 @@ The SDK does not run a participant, buy traffic or decide recovery. You supply:
 | Synchronizer     | DevNet global synchronizer                                              | MainNet global synchronizer. Set `synchronizerId`, or let the server read the one connected synchronizer. |
 | `networkId`      | e.g. `canton:devnet`                                                    | A MainNet value. The browser reads it from the server's `GET`; never hard-code it in the page.            |
 | `audience`       | Your DevNet origin                                                      | Your MainNet origin.                                                                                      |
-| Binding `secret` | DevNet secret                                                           | A new secret of 32 or more random bytes, shared by every MainNet instance.                                |
+| Binding `secret` | DevNet secret                                                           | A new secret (`openssl rand -hex 32`), the same on every MainNet instance.                                |
 | Funding source   | Validator wallet tap or faucet ([devnet-funding.md](devnet-funding.md)) | Real Canton Coin, bought or transferred. There is no tap. Never allow `AmuletRules_DevNet_Tap`.           |
 | Privy app        | Privy dev app                                                           | A separate production Privy app, with its own allowed origins and policies.                               |
 
@@ -40,22 +40,41 @@ A party ID is `hint::fingerprint`, and the fingerprint is the key's. A key used 
 
 MainNet mistakes cost real funds. These apply on DevNet too.
 
-- [ ] **Several instances.** Pass a shared `replayStore` (a unique-key row, or Redis `SET NX` without expiry) and a
-      shared rate limiter. The in-memory ones work for one process only ([replay-stores.md](replay-stores.md)).
-- [ ] **Rate limits.** Every `execute` and party allocation costs traffic. Set `limits.writesPerMinute` and
-      `limits.readsPerMinute` per caller.
+- [ ] **Exact version.** Install with `npm install --save-exact`, and read the changelog before each upgrade. Before 1.0
+      a minor version may break your integration ([versioning.md](versioning.md#before-10)).
+- [ ] **Unknown outcomes.** Record every prepared payment, run the lookup job, and send again only as
+      [the guide](integration-guide.md#when-the-outcome-is-unknown) says. Getting this wrong pays twice.
+- [ ] **Several instances.** Pass a shared, durable `replayStore` (a unique-key row, or Redis `SET NX` without expiry)
+      with `isClaimed`, and a shared `limits.limiter`. The in-memory ones work for one process only
+      ([replay-stores.md](replay-stores.md)). Set `shared: true` only on a store that meets [its
+      conditions](replay-stores.md#when-to-set-shared-true).
+- [ ] **Rate limits.** Every `execute` and party allocation costs traffic. The defaults are 120 reads and 10
+      transactions a minute per caller: set `limits.readsPerMinute` and `limits.writesPerMinute` for your app
+      ([how they count](integration-guide.md#rate-limits)). They do not cover `GET` or callers who fail to
+      authenticate, so put an IP or edge limit in front.
+- [ ] **Who may create parties.** `policy.party.allow` allows every caller who may write. Limit it, for example to
+      [one party per user](integration-guide.md#one-party-per-user).
+- [ ] **Many parties.** If the participant knows more than 10,000 parties, raise `partyListing` or pass each user's
+      stored party ([how](integration-guide.md#a-participant-with-many-parties)).
+- [ ] **Deadlines.** Set `timeoutMs` in the page and a deadline on the ledger client. Neither has one by default
+      ([deadlines](integration-guide.md#deadlines)).
+- [ ] **Secret rotation.** Practise it once on DevNet: `previousSecrets` keeps operations in flight valid
+      ([steps](integration-guide.md#rotate-the-binding-secret)). Drop a leaked secret at once.
 - [ ] **Identity.** `authenticate` reads the caller from your session headers (for example `verifyPrivyRequest`),
       never from the request body. The caller's `subject` is a stable user ID, never a token.
+- [ ] **Privy's verification key.** Give the `PrivyClient` your app's `jwtVerificationKey`. Without it each process
+      fetches Privy's keys, and while that fails every signed-in user gets 401.
 - [ ] **Writes.** `policy.writes` decides who may write (a feature flag, a KYC state). Deny by default.
 - [ ] **Commands.** `policy.commands` allows only the actions your app needs. Leave out DevNet-only packs.
 - [ ] **Token packages.** Transfer and allocation commands run the token factory contract's own code, so vet on your
       participant only the token packages you trust.
-- [ ] **Organization wallets on the user route.** Choose `verifyPrivyRequest`'s `personalWalletsOnly`. With `false`
-      (the default), Privy lists an organization's key-quorum wallet among each member's linked accounts, so a member
-      whose signature alone satisfies the quorum can act for the organization's party through the user route. Pass
-      `true` to keep only the user's own wallets.
+- [ ] **Organization wallets on the user route.** Set `personalWalletsOnly: true`, or a member whose signature alone
+      satisfies the quorum can act for the organization's party
+      ([why](privy-setup.md#linked-wallets-are-not-always-the-users-own)).
 - [ ] **Organizations.** One durable `replayStore` shared by every instance. Prefer a backup signer to a single signer.
-- [ ] **Logs.** Log `onError` events on the server. `authenticate` must never throw an error that quotes a token.
+- [ ] **Logs and alerts.** Log `onError` events on the server. Alert on code -32002 (outcome unknown), on 401s that rise
+      together (`cause` says which check failed) and on category `unavailable` or `timeout`. `authenticate` must never throw
+      an error that quotes a token.
 - [ ] **Browser.** A strict `Content-Security-Policy` (`script-src` your origin and Privy's, no inline scripts) and
       `frame-ancestors`. The app's approval dialog is the only consent, so no other script may run in the page.
 
@@ -106,6 +125,6 @@ hosting provider.
   `actAs` party. With enforcement on, `prepare` and `execute` are refused when that party's account is short, and
   accounts are funded only through the participant's `TrafficService`, with no automatic top-up.
 
-Details and the queries for current values: Canton's
-[Synchronizer traffic](https://docs.canton.network/global-synchronizer/deployment/synchronizer-traffic) and
-[Local traffic management](https://docs.canton.network/global-synchronizer/production-operations/local-traffic-management).
+Details and the queries for current values: Canton's [Synchronizer
+traffic](https://docs.canton.network/global-synchronizer/deployment/synchronizer-traffic) and [Local traffic
+management](https://docs.canton.network/global-synchronizer/production-operations/local-traffic-management).

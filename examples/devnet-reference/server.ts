@@ -47,6 +47,9 @@ function privyAuthenticate(
   const privy = new PrivyClient({
     appId: env.privyAppId,
     appSecret: env.privyAppSecret,
+    ...(env.privyJwtVerificationKey !== undefined
+      ? { jwtVerificationKey: env.privyJwtVerificationKey }
+      : {}),
   });
   return async (request) => {
     const token = request.headers.get(IDENTITY_HEADER);

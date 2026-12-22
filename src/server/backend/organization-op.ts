@@ -26,13 +26,20 @@ import {
   mismatchKey,
   record,
 } from "./attribution.js";
-import { outcomeUnknown, verificationFailure } from "./errors.js";
+import {
+  outcomeUnknown,
+  privyOutageFailure,
+  verificationFailure,
+} from "./errors.js";
 import type {
   CantonPrivyOrganizationOperationActorInput,
   CantonPrivyOrganizationOperationKind,
 } from "../../core/policy-types.js";
 
-/** The `policy.organization.actor` hook: exactly true, or 4100 with `submitted: false`. */
+/**
+ * The `policy.organization.actor` hook: exactly true, or 4100 with `submitted: false` (503 when it could not ask
+ * Privy).
+ */
 export async function assertActor<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
@@ -43,11 +50,14 @@ export async function assertActor<TAuth>(
   try {
     allowed = await org.actor(Object.freeze({ ...input }));
   } catch (error) {
-    throw fail(
-      CODES.unauthorized,
-      "The caller may not act for this organization.",
-      { submitted: false },
-      error,
+    throw (
+      privyOutageFailure(ctx, error) ??
+      fail(
+        CODES.unauthorized,
+        "The caller may not act for this organization.",
+        { submitted: false },
+        error,
+      )
     );
   }
   if (allowed !== true) {
@@ -61,7 +71,7 @@ export async function assertActor<TAuth>(
 
 /**
  * The digest of the organization's signers as the app declares them now (`organization.keyQuorum`). A throw or an
- * invalid answer is -32603 with `submitted: false`: nothing is issued or claimed.
+ * invalid answer is refused as {@link declaredSigners} says: nothing is issued or claimed.
  */
 export async function currentSignersDigest<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -75,7 +85,7 @@ export async function currentSignersDigest<TAuth>(
 
 /**
  * The organization's signers as the app declares them now (`organization.keyQuorum`), validated. A throw or an invalid
- * answer is -32603 with `submitted: false`.
+ * answer is -32603 with `submitted: false` (503 when it could not ask Privy).
  */
 export async function declaredSigners<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -91,11 +101,14 @@ export async function declaredSigners<TAuth>(
       Object.freeze({ caller: auth, account, kind }),
     );
   } catch (error) {
-    throw fail(
-      CODES.internalError,
-      "The organization's signers could not be read.",
-      { submitted: false },
-      error,
+    throw (
+      privyOutageFailure(ctx, error) ??
+      fail(
+        CODES.internalError,
+        "The organization's signers could not be read.",
+        { submitted: false },
+        error,
+      )
     );
   }
   try {

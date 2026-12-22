@@ -18,6 +18,7 @@ import {
 } from "../internal/external-signer.js";
 import {
   classifyPrivySignRejection,
+  isConfirmQueueError,
   privySignFailureError,
 } from "../internal/privy-decline.js";
 import { isParticipantUid } from "@fairmint/canton-protocol/topology";
@@ -46,6 +47,7 @@ export interface CreateCantonPrivyBrowserSignerOptions {
    * hosted there alone with `CONFIRMATION`. Absent: such a topology is refused.
    */
   readonly participantId?: string;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -101,13 +103,8 @@ export function createCantonPrivyBrowserSigner(
           signal: signal ?? new AbortController().signal,
         });
       } catch (cause) {
-        if (signal?.aborted) {
-          throw new CantonPrivyError(
-            "SIGNING_ABORTED",
-            "browser-sign",
-            "Signing was cancelled.",
-          );
-        }
+        aborted(signal);
+        if (isConfirmQueueError(cause)) throw cause;
         // A throw is the app failing, never the user declining, whatever it carries (CantonPrivyAppConfirm: a decline
         // resolves false). Privy's decline codes are read around signRawHash only.
         throw new CantonPrivyError(
@@ -117,6 +114,8 @@ export function createCantonPrivyBrowserSigner(
           { cause, outcome: "not-submitted" },
         );
       }
+      // An aborted dialog answers false: that is not the user declining.
+      aborted(signal);
       if (confirmed === false) {
         throw new CantonPrivyError(
           "USER_REJECTED",
@@ -157,4 +156,14 @@ export function createCantonPrivyBrowserSigner(
       return normalizePrivySignatureBytes(answer);
     },
   });
+}
+
+function aborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new CantonPrivyError(
+      "SIGNING_ABORTED",
+      "browser-sign",
+      "Signing was cancelled.",
+    );
+  }
 }

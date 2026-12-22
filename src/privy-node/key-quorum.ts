@@ -28,6 +28,7 @@ const P256_SPKI_PREFIX = base64ToBytes("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE");
 
 /** The options of {@link createPrivyKeyQuorum}. */
 export interface CreatePrivyKeyQuorumOptions {
+  /** The app's `PrivyClient` (only `keyQuorums()` is called). */
   readonly client: Pick<PrivyNodeClient, "keyQuorums">;
   /**
    * The member users' Privy user IDs, distinct, with or without `did:privy:` (one user in both forms is refused). They

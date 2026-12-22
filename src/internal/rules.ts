@@ -79,9 +79,11 @@ export type CantonLedgerRead =
 export interface CantonRuleInput {
   /** The account the command acts as (the backend confirmed the caller owns it). */
   readonly account: Cip103Account;
+  /** The one command judged; a submission's commands are judged one by one. */
   readonly command: Cip103Command;
   /** The command's argument: `createArguments` of a `CreateCommand`, `choiceArgument` otherwise. */
   readonly argument: unknown;
+  /** Every contract the submission discloses. */
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
   /** The policy's clock, in milliseconds. */
   readonly now: number;
@@ -114,9 +116,10 @@ export interface CantonRule {
    */
   readonly disclosed?: readonly CantonTemplateReference[];
   /**
-   * The approval prompt for this command, from its argument (`createArguments` of a `CreateCommand`,
-   * `choiceArgument` otherwise), so a rule list doubles as the app's describers (`{ templateId, choice, describe }`).
-   * Not used to allow or deny.
+   * The approval prompt for this command, so a rule also serves as one of the app's describers (see
+   * `CantonChoiceDescriber`): `describeCantonPrivySigningIntent(intent, { describers })` calls it with the
+   * `createArguments` of a `CreateCommand` (a `create: true` rule) or the `choiceArgument` of an `ExerciseCommand`. A
+   * `CreateAndExerciseCommand` and an `ExerciseByKeyCommand` always show raw. Not used to allow or deny.
    */
   readonly describe?: (argument: unknown) => CantonPrivyApprovalPrompt;
 }
@@ -138,9 +141,11 @@ const REQUESTED_AT_SKEW_MS = 5 * 60_000;
 const MAX_EXECUTE_BEFORE_MS = 366 * 24 * 60 * 60_000;
 
 /** An action with a published rule: every action of {@link DEFAULT_TOKEN_ACTIONS}. */
-type DefaultTokenAction = (typeof DEFAULT_TOKEN_ACTIONS)[number];
+export type CantonDefaultTokenAction = (typeof DEFAULT_TOKEN_ACTIONS)[number];
 
-function isDefaultTokenAction(action: unknown): action is DefaultTokenAction {
+function isDefaultTokenAction(
+  action: unknown,
+): action is CantonDefaultTokenAction {
   return (DEFAULT_TOKEN_ACTIONS as readonly unknown[]).includes(action);
 }
 
@@ -184,7 +189,7 @@ function saneTimes(
  * What the default rules of a registry-backed action (a transfer, a transfer offer's answer, a mint offer's accept, a
  * burn request) expect disclosed: the choice-context contracts of Canton Coin's registry and of the DA Utility Registry,
  * the two registries those actions are verified against. A submission through any other registry discloses its own
- * templates: give `tokenStandardPolicy` a `disclosedContracts` hook for it. The other actions disclose nothing.
+ * templates: name them in `tokenStandardPolicy({ disclosed })`. The other actions disclose nothing.
  */
 const REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] = Object.freeze([
   ...AMULET_REGISTRY_DISCLOSURES,
@@ -200,7 +205,7 @@ const REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] = Object.freeze([
  * policy), next to these.
  */
 export const TOKEN_WALLET_ACTIONS: Readonly<
-  Record<DefaultTokenAction, CantonRule>
+  Record<CantonDefaultTokenAction, CantonRule>
 > = Object.freeze({
   // The sender is the caller, and it names its own inputs, so a replayed transfer fails on archived holdings instead
   // of the registry picking fresh ones.
@@ -295,7 +300,7 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
     choice: AMULET_OWNER_EXPIRE_LOCK_CHOICE,
     allows: (input: CantonRuleInput) => parsed(input, "lock.release") !== null,
   }),
-} satisfies Record<DefaultTokenAction, CantonRule>);
+} satisfies Record<CantonDefaultTokenAction, CantonRule>);
 
 /** Whether `actors` is exactly the caller: the only party a submission signed by the caller alone can act as. */
 function onlyCaller(
@@ -365,7 +370,7 @@ type AllocationAction =
   "allocation.allocate" | "allocation.withdraw" | "allocation.execute";
 
 /** An action with a published rule: the default actions and the allocations. */
-type PublishedTokenAction = DefaultTokenAction | AllocationAction;
+type PublishedTokenAction = CantonDefaultTokenAction | AllocationAction;
 
 /**
  * `requestedAt` fresh and not in the future: Splice refuses one over 24 hours old (the margin leaves an approval window
@@ -534,7 +539,9 @@ declare const cantonRulePackBrand: unique symbol;
  */
 export interface CantonRulePack {
   readonly [cantonRulePackBrand]: true;
+  /** The pack's name, for logs. */
   readonly name: string;
+  /** The token actions it allows. */
   readonly actions: readonly CantonTokenAction[];
   /**
    * Each action's published rules, in the order of `actions`: `TOKEN_WALLET_ACTIONS[action]` (V1), then the action's
@@ -677,6 +684,7 @@ function assertNoLooseDuplicates(rules: readonly CantonRule[]): void {
 
 /** The options of {@link allowChoices}. */
 export interface AllowChoicesOptions {
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -744,13 +752,18 @@ export function ruleCheck(
   return (input) => match(input).length > 0;
 }
 
-/** The rules that allow one command (none: refused). */
+/**
+ * The rules that allow one command (none: refused). `registryDisclosures` adds templates to what each published
+ * registry-backed rule expects disclosed, and to no other rule.
+ */
 function ruleMatcher(
   rules: readonly CantonRule[],
   options: AllowChoicesOptions = {},
+  registryDisclosures: readonly CantonTemplateReference[] = [],
 ): (input: RuleCheckInput) => readonly CantonRule[] {
   const now = options.now ?? Date.now;
   assertNoLooseDuplicates(rules);
+  const published = new Set<CantonRule>(PUBLISHED_RULES);
   const checked = rules.map((rule) => {
     const valid =
       isRecord(rule) &&
@@ -778,7 +791,14 @@ function ruleMatcher(
     return Object.freeze({
       ...rule,
       ...(rule.disclosed !== undefined
-        ? { disclosed: Object.freeze([...rule.disclosed]) }
+        ? {
+            disclosed: Object.freeze([
+              ...rule.disclosed,
+              ...(published.has(rule) && rule.disclosed === REGISTRY_DISCLOSURES
+                ? registryDisclosures
+                : []),
+            ]),
+          }
         : {}),
     });
   });
@@ -894,6 +914,7 @@ function burnPolicyCheck(
 
 /** A ledger port's read, as the token-wallet policy's preapproval coverage check uses it. */
 export interface CantonLedgerReader {
+  /** Runs one read, filtered to the caller's party. */
   read(input: CantonLedgerRead): Promise<unknown>;
 }
 
@@ -911,8 +932,20 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
    * (`packs: [tokenStandardPack]` means transfers only); with both, their union; with neither, `DEFAULT_TOKEN_ACTIONS`.
    */
   readonly packs?: readonly CantonRulePack[];
+  /** The app's own rules, added to the actions'. */
   readonly rules?: readonly CantonRule[];
+  /** Narrows burn requests. Defaults to no limit beyond the published rule's. */
   readonly burn?: CantonBurnPolicy;
+  /**
+   * More templates (`#pkg:Module:Entity`) a registry-backed token action may disclose: the choice-context contracts of
+   * a CIP-56 registry other than Canton Coin's and the DA Utility Registry's, for example
+   * `["#acme-registry:Acme.Registry:TransferRule"]`. They are added to the published rules that already expect a
+   * registry's contracts, V1 and V2, and matched as {@link CantonRule.disclosed} is. An action that discloses nothing
+   * (such as `mintOffer.reject`) and the app's own `rules` are unchanged. Disclosure grants no authority, and every
+   * command check stays. The `disclosedContracts` hook gets them in its `defaults`. Default: none. A malformed
+   * template throws when the policy is built.
+   */
+  readonly disclosed?: readonly CantonTemplateReference[];
   /** The app's last check of each command; only exactly true (returned or resolved) allows. */
   readonly authorize?: (
     input: CantonPrivyCommandCheckInput<TCaller> & {
@@ -926,12 +959,13 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
    * are allowed, with the caller's disclosed contracts, the commands and the default check (`defaults.expected`, the
    * rules' templates, and `defaults.accepts(list)`), it returns the list to submit, which becomes the decision's
    * `replaceDisclosedContracts`. Returning `contracts` unchanged forwards the caller's list unchecked; to keep the
-   * default check, throw unless `defaults.accepts(contracts)` (and, for example, also accept one more registry's
-   * templates yourself), or return a replacement fetched from the registry yourself. A throw, anything but an array, or
-   * an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`. Without it, each disclosed contract must be of a
-   * template a rule that allowed one of the commands names in its `disclosed` (see {@link CantonRule.disclosed}).
+   * default check (with the templates of `disclosed`), throw unless `defaults.accepts(contracts)`, or return a
+   * replacement fetched from the registry yourself. A throw, anything but an array, or an invalid list refuses with
+   * `DISCLOSED_CONTRACT_REFUSED`. Without it, each disclosed contract must be of a template a rule that allowed one of
+   * the commands names in its `disclosed` (see {@link CantonRule.disclosed}).
    */
   readonly disclosedContracts?: CantonDisclosedContractsHook;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -952,9 +986,9 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
  * - `authorize` is a last async check for the app (for example by `input.caller`, its own ledger read or a feature
  *   flag); a command is allowed only when it resolves true.
  * - Disclosed contracts: each must be of a template the rules of the submission's commands expect (a registry's choice
- *   context: Canton Coin's or the DA Utility Registry's), else the submission is refused with
- *   `DISCLOSED_CONTRACT_REFUSED`; `disclosedContracts` puts the app's own decision in its place (it gets the default
- *   check to build on, and turns it off unless it calls it).
+ *   context: Canton Coin's or the DA Utility Registry's, plus the templates of `disclosed` for another registry), else
+ *   the submission is refused with `DISCLOSED_CONTRACT_REFUSED`; `disclosedContracts` puts the app's own decision in
+ *   its place (it gets the default check to build on, and turns it off unless it calls it).
  */
 export function tokenStandardPolicy<TCaller = unknown>(
   options: TokenStandardPolicyOptions<TCaller> = {},
@@ -996,6 +1030,17 @@ export function tokenStandardPolicy<TCaller = unknown>(
       "disclosedContracts must be a function.",
     );
   }
+  if (
+    options.disclosed !== undefined &&
+    (!Array.isArray(options.disclosed) ||
+      !options.disclosed.every((id: unknown) => isPackageNameReference(id)))
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "disclosed must be an array of #pkg:Module:Entity template ids.",
+    );
+  }
   const burnAllowed = burnPolicyCheck(options.burn);
   const now = options.now ?? Date.now;
   const match = ruleMatcher(
@@ -1004,6 +1049,7 @@ export function tokenStandardPolicy<TCaller = unknown>(
       ...(options.rules ?? []),
     ],
     options.now ? { now: options.now } : {},
+    options.disclosed,
   );
   const { authorize } = options;
   const { disclosedContracts: disclosedContractsHook } = options;
@@ -1068,11 +1114,6 @@ export function tokenStandardPolicy<TCaller = unknown>(
   });
 }
 
-/**
- * Whether the party already holds an active DA `TransferPreapproval` under the same operator and instrument admin that
- * covers the requested one (one for every instrument, or one naming every requested id). True, so the create is
- * refused, when the read fails or answers something it cannot read.
- */
 /** The `contractEntry` variants that are not an active contract and may be skipped (node-sdk's state schema). */
 const NON_ACTIVE_ENTRIES = [
   "JsIncompleteAssigned",
@@ -1094,6 +1135,11 @@ export function cantonPrivyPolicyRefusalCause(input: object): unknown {
   return policyRefusalCauses.get(input);
 }
 
+/**
+ * Whether the party already holds an active DA `TransferPreapproval` under the same operator and instrument admin that
+ * covers the requested one (one for every instrument, or one naming every requested id). True, so the create is
+ * refused, when the read fails or answers something it cannot read.
+ */
 async function transferPreapprovalCovered(
   ledger: CantonLedgerReader,
   partyId: string,

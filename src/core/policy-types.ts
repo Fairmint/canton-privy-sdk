@@ -92,6 +92,7 @@ export interface CantonPrivyOrganizationOperationActorInput<
   readonly kind: CantonPrivyOrganizationOperationKind;
   /** The organization's party, as `policy.account` confirmed it (for a party proposal, the party to create). */
   readonly account: Cip103Account;
+  /** What the caller is about to do to the operation. */
   readonly action: CantonPrivyOrganizationAction;
   /** The prepared operation, for `approve`, `reject`, `close` and `execute`. */
   readonly operationId?: string;
@@ -105,6 +106,7 @@ export interface CantonPrivyOrganizationSignersActorInput<
   TCaller,
 > extends OrganizationActorInputBase<TCaller> {
   readonly kind: "signers";
+  /** What the caller is about to do to the change. */
   readonly action: CantonPrivyOrganizationChangeAction;
   /** Privy's ID of the organization's wallet. */
   readonly walletId: string;
@@ -129,6 +131,7 @@ export interface CantonPrivyOrganizationChangeActorInput<
   TCaller,
 > extends OrganizationActorInputBase<TCaller> {
   readonly kind: "change";
+  /** What the caller is about to do to the change. */
   readonly action: CantonPrivyOrganizationChangeAction;
   /** Privy's ID of the organization's wallet. */
   readonly walletId: string;
@@ -136,6 +139,7 @@ export interface CantonPrivyOrganizationChangeActorInput<
   readonly account?: Cip103Account;
   /** The signers that approve the change (for `propose`, the app's declaration). */
   readonly from: CantonPrivyOrganizationSignerSet;
+  /** The change itself, whole. */
   readonly change: CantonPrivyOrganizationChange;
   /** Privy's intent, for every action but `propose`. */
   readonly intentId?: string;
@@ -151,6 +155,7 @@ export interface CantonPrivyOrganizationMessageActorInput<
   TCaller,
 > extends OrganizationActorInputBase<TCaller> {
   readonly kind: "message";
+  /** What the caller is about to do to the message. */
   readonly action: CantonPrivyOrganizationChangeAction;
   /** Privy's ID of the organization's wallet. */
   readonly walletId: string;
@@ -164,8 +169,11 @@ export interface CantonPrivyOrganizationMessageActorInput<
 
 /** What `policy.party.allow` judges: may this caller create this party? */
 export interface CantonPrivyPartyAllowInput<TCaller> {
+  /** The caller, as the app authenticated it. */
   readonly caller: TCaller;
+  /** The account `policy.account` confirmed: the party to create and its key. */
   readonly account: Cip103Account;
+  /** The party ID's hint, the part before `::`: public and permanent on the ledger. */
   readonly partyHint: string;
 }
 
@@ -175,9 +183,13 @@ export interface CantonPrivyPartyAllowInput<TCaller> {
  * persist) and returns once it is done.
  */
 export interface CantonPrivyPartyAllocateInput<TCaller> {
+  /** The caller, as the app authenticated it. */
   readonly caller: TCaller;
+  /** The account `policy.account` confirmed. */
   readonly account: Cip103Account;
+  /** The party to allocate, checked against the signed topology. */
   readonly partyId: string;
+  /** The party ID's hint, the part before `::`. */
   readonly partyHint: string;
   /**
    * The caller's request, when the transport gave one (`handle` passes the HTTP request's signal). The server sets no
@@ -196,12 +208,17 @@ export interface CantonPrivyPartyAllocateInput<TCaller> {
 
 /** What `policy.party.onAllocated` receives: a party allocated or recovered for `caller`. */
 export interface CantonPrivyPartyAllocatedEvent<TCaller> {
+  /** The caller, as the app authenticated it. */
   readonly caller: TCaller;
+  /** The account `policy.account` confirmed. */
   readonly account: Cip103Account;
+  /** The party, which exists on the participant. */
   readonly partyId: string;
+  /** The party ID's hint, the part before `::`. */
   readonly partyHint: string;
   /** `recovered`: `findParty` found it on the participant; nothing was allocated by this call. */
   readonly outcome: "created" | "already-existed" | "recovered";
+  /** True when an existing party was found (`outcome` `recovered`) and nothing was allocated. */
   readonly recovered: boolean;
 }
 
@@ -217,9 +234,11 @@ export interface CantonPrivyCommandCheckInput<TCaller = unknown> {
   readonly account: CantonPrivyAccount;
   /** The submission's commands, in order (1 to 8). */
   readonly commands: readonly Cip103Command[];
+  /** The contracts the caller discloses with the submission. */
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
   /** A read-only view of the server's ledger (for example a preapproval coverage read). */
   readonly ledger: CantonLedgerReader;
+  /** The caller's request, at `prepare`: once it aborts, the decision is no longer read. */
   readonly signal?: AbortSignal;
   /** The caller, as the app authenticated it. */
   readonly caller: TCaller;
@@ -240,11 +259,14 @@ export interface CantonPrivyCommandCheckInput<TCaller = unknown> {
 export type CantonPrivyCommandDecision =
   | {
       readonly allow: true;
+      /** The disclosed contracts to submit instead of the caller's; read at `prepare` only. */
       readonly replaceDisclosedContracts?: readonly Cip103DisclosedContract[];
     }
   | {
       readonly allow: false;
+      /** The refusal's `error.data.backendCode`; none when left out. */
       readonly code?: "DISCLOSED_CONTRACT_REFUSED" | "POLICY_DENIED";
+      /** Sent to the caller as `error.data.reason`: one line, at most 300 characters, never a secret. */
       readonly reason?: string;
     };
 
@@ -258,6 +280,7 @@ export type CantonPrivyCommandDecision =
  * `replaceDisclosedContracts` is ignored, not checked: the transaction was prepared already.
  */
 export interface CantonPrivyCommandPolicy<TCaller = unknown> {
+  /** Judges one submission; only `{ allow: true }` allows it. */
   check(
     input: CantonPrivyCommandCheckInput<TCaller>,
   ): Promise<CantonPrivyCommandDecision>;
@@ -283,6 +306,12 @@ export interface CantonPrivyCommandPolicy<TCaller = unknown> {
  * `commands`, a returned account for `account`) allows. Anything else refuses, and so does a throw or a rejection (a
  * throw is never read as an allow; `writes`, `commands` and the party hooks answer it -32603, `account` and
  * `organization.actor` 4100).
+ *
+ * A hook that could not ask Privy throws a `CantonPrivyError` with code `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED`, as
+ * the SDK's own Privy lookups do: `writes`, `account`, `organization.actor` (for a transaction or party), `party.allow`,
+ * `party.allocate` before `allocate()` and `commands` then answer HTTP 503 (-32603 or -32005, category `unavailable` or
+ * `rate-limited`, `submitted: false`, and `retryAfterMs` with a `retry-after` header when the error has it), so an
+ * outage never reads as a refusal of the caller. `commands` at an account's `execute` keeps the exception above.
  *
  * The organization marker: an account `account` returns with `organization: true` writes only as an organization. Its
  * `prepare`, `prepareParty` and `allocateParty` without the request's `organization` flag are refused before step 3
@@ -406,7 +435,9 @@ export type CantonPrivyPolicyRefusalCode =
  * `CantonPrivyPartyRefusedError`, its bounded, showable reason.
  */
 export interface CantonPrivyPolicyDecision {
+  /** The hook that was asked. */
   readonly step: CantonPrivyPolicyStep;
+  /** Whether the hook allowed the request. */
   readonly allowed: boolean;
   /** Set on a refusal. */
   readonly code?: CantonPrivyPolicyRefusalCode;

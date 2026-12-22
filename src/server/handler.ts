@@ -17,10 +17,13 @@ import {
   RPC_PROTOCOL,
   type CantonPrivyRpcRequest,
 } from "../core/wire.js";
+import { authRefusalOf } from "../internal/auth-refusal.js";
+import { readBackendCode } from "../internal/backend-codes.js";
 import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
 import type { BackendContext } from "./backend/context.js";
 import { decision } from "./backend/decisions.js";
 import { createHandle } from "./backend/dispatch.js";
+import { privyOutageOf } from "./backend/errors.js";
 import type {
   CantonPrivyRpcResponse,
   CantonPrivyServer,
@@ -47,6 +50,16 @@ const WRITE_OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "prepareParty",
   "allocateParty",
 ]);
+/**
+ * The writes that finish what an earlier write prepared and the user already signed. They have a budget of their own, so
+ * a caller who spent theirs preparing can still submit what they approved.
+ */
+const FINISHING_OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
+  "execute",
+  "allocateParty",
+]);
+/** Before the subject in a finishing write's limiter key. {@link SUBJECT_PATTERN} refuses U+001F, so no subject collides. */
+const FINISHING_KEY_PREFIX = "execute\u001F";
 const SUBJECT_PATTERN = /^[^\u0000-\u001F\u007F]{1,256}$/u;
 const WINDOW_MS = 60_000;
 const DEFAULT_READS_PER_MINUTE = 120;
@@ -131,6 +144,7 @@ export function createServerRpc<TCaller>(
     } = {},
   ): Refusal => {
     const category = extra.data?.["category"];
+    const backendCode = readBackendCode(extra.data);
     ctx.emit({
       ...(context.op !== undefined ? { op: context.op } : {}),
       ...(context.partyId !== undefined ? { partyId: context.partyId } : {}),
@@ -139,6 +153,7 @@ export function createServerRpc<TCaller>(
       message,
       status,
       ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
+      ...(backendCode !== undefined ? { backendCode } : {}),
       ...(extra.cause !== undefined ? { cause: extra.cause } : {}),
       ...(extra.decisions !== undefined
         ? { decisions: Object.freeze([...extra.decisions]) }
@@ -170,6 +185,25 @@ export function createServerRpc<TCaller>(
   };
 
   /**
+   * `authenticate` or `policy.writes` could not ask Privy (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`): 503, never 401,
+   * so a client does not take a Privy outage for a signed-out user. Undefined for any other failure.
+   */
+  const privyOutage = (
+    context: Context,
+    cause: unknown,
+    decisions?: readonly CantonPrivyPolicyDecision[],
+  ): Refusal | undefined => {
+    const outage = privyOutageOf(cause);
+    if (outage === undefined) return undefined;
+    return refuse(context, 503, outage.code, outage.message, {
+      cause,
+      data: outage.data,
+      ...retryAfterHeader(outage.data),
+      ...(decisions !== undefined ? { decisions } : {}),
+    });
+  };
+
+  /**
    * `policy.writes`, deny by default: a refusal unless it answered exactly true. An allow is the first decision of the
    * request's trace, which the backend continues.
    */
@@ -182,12 +216,13 @@ export function createServerRpc<TCaller>(
     try {
       allowed = await options.policy.writes(caller, op);
     } catch (cause) {
-      return refuse(
-        context,
-        500,
-        CODES.internalError,
-        "The write policy failed.",
-        { cause, decisions: [decision("writes", { code: "THREW" })] },
+      const decisions = [decision("writes", { code: "THREW" })];
+      return (
+        privyOutage(context, cause, decisions) ??
+        refuse(context, 500, CODES.internalError, "The write policy failed.", {
+          cause,
+          decisions,
+        })
       );
     }
     if (allowed === true) return [decision("writes")];
@@ -201,62 +236,6 @@ export function createServerRpc<TCaller>(
         decisions: [decision("writes", { code: "DENIED" })],
       },
     );
-  };
-
-  /**
-   * `authenticate` could not ask Privy (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`): 503, never 401, so a client does
-   * not take a Privy outage for a signed-out user. Undefined for any other failure.
-   */
-  const privyOutage = (
-    context: Context,
-    cause: unknown,
-  ): Refusal | undefined => {
-    if (!(cause instanceof CantonPrivyError)) return undefined;
-    // Privy's own `Retry-After` (a 429, or a 5xx that sent one), forwarded as the delay and the header.
-    const retryAfterMs = cause.retryAfterMs;
-    const retryAfter =
-      retryAfterMs !== undefined
-        ? {
-            headers: {
-              "retry-after": String(Math.ceil(retryAfterMs / 1_000)),
-            },
-          }
-        : {};
-    if (cause.code === "PRIVY_UNAVAILABLE") {
-      return refuse(
-        context,
-        503,
-        CODES.internalError,
-        "Privy is unavailable; try again.",
-        {
-          cause,
-          data: {
-            category: "unavailable",
-            backendCode: "PRIVY_UNAVAILABLE",
-            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-          },
-          ...retryAfter,
-        },
-      );
-    }
-    if (cause.code === "PRIVY_RATE_LIMITED") {
-      return refuse(
-        context,
-        503,
-        CODES.limitExceeded,
-        "Privy rate-limited the request; try again later.",
-        {
-          cause,
-          data: {
-            category: "rate-limited",
-            backendCode: "PRIVY_RATE_LIMITED",
-            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-          },
-          ...retryAfter,
-        },
-      );
-    }
-    return undefined;
   };
 
   /** The caller `handle` was given, else `authenticate`'s; and its subject, which the rate limit needs. */
@@ -285,7 +264,15 @@ export function createServerRpc<TCaller>(
         );
       }
       if (caller === null || caller === undefined) {
-        return refuse(context, 401, CODES.unauthorized, "Unauthorized.");
+        // `verifyPrivyRequest` says which check refused it: for onError alone, the answer stays the same.
+        const reason = authRefusalOf(request);
+        return refuse(
+          context,
+          401,
+          CODES.unauthorized,
+          "Unauthorized.",
+          reason !== undefined ? { cause: new Error(reason) } : {},
+        );
       }
     }
     const subject = ctx.subjectOf(caller);
@@ -302,6 +289,12 @@ export function createServerRpc<TCaller>(
     request: Request,
     given?: { readonly caller?: TCaller },
   ): Promise<Response> {
+    // Checked for callers without types: a Node or Express request has plain headers, and no fetch body to read.
+    if (typeof (request as Partial<Request>)?.headers?.get !== "function") {
+      throw invalid(
+        "handle takes a Fetch API Request and answers a Response; convert a Node or Express request first.",
+      );
+    }
     const context: Context = {};
     let dispatched = false;
     try {
@@ -349,7 +342,21 @@ export function createServerRpc<TCaller>(
           ),
         );
       }
-      const text = await readText(request, maxBodyBytes);
+      let text: string | null;
+      try {
+        text = await readText(request, maxBodyBytes);
+      } catch (cause) {
+        // The client went away, or something read the body first: nothing of the request was used.
+        return json(
+          refuse(
+            context,
+            400,
+            CODES.invalidRequest,
+            "The request body could not be read.",
+            { cause },
+          ),
+        );
+      }
       if (text === null) return tooLarge();
       let body: unknown;
       try {
@@ -373,10 +380,13 @@ export function createServerRpc<TCaller>(
 
       // Charged before the writes gate, so a refused write still spends the caller's write budget.
       const write = isWrite(op);
+      const subject = context.subject as string;
       let withinBudget: unknown;
       try {
         withinBudget = await limiter.consume({
-          key: context.subject as string,
+          key: FINISHING_OPS.has(op)
+            ? `${FINISHING_KEY_PREFIX}${subject}`
+            : subject,
           kind: write ? "write" : "read",
           limit: write ? writesPerMinute : readsPerMinute,
           windowMs: WINDOW_MS,
@@ -415,8 +425,15 @@ export function createServerRpc<TCaller>(
       }
 
       dispatched = true;
+      const answer = await backend(body, caller, {
+        signal: request.signal,
+        decisions,
+      });
+      // The backend answers 503 only for a policy hook that could not ask Privy.
       return json(
-        await backend(body, caller, { signal: request.signal, decisions }),
+        answer.status === 503 && "error" in answer.body
+          ? { ...answer, ...retryAfterHeader(answer.body.error.data) }
+          : answer,
       );
     } catch (cause) {
       // The backend answers its own errors, so this is the server's own failure. After hand-off the outcome is not
@@ -471,6 +488,14 @@ const refusals = new WeakSet<object>();
 
 function isRefusal<TCaller>(value: TCaller | Refusal): value is Refusal {
   return typeof value === "object" && value !== null && refusals.has(value);
+}
+
+/** Privy's own `Retry-After` (a 429, or a 5xx that sent one), forwarded as the header beside `data.retryAfterMs`. */
+function retryAfterHeader(data: unknown): Pick<Refusal, "headers"> {
+  const delay = isRecord(data) ? data["retryAfterMs"] : undefined;
+  return typeof delay === "number"
+    ? { headers: { "retry-after": String(Math.ceil(delay / 1_000)) } }
+    : {};
 }
 
 function withoutHeaders(refusal: Refusal): CantonPrivyRpcResponse {

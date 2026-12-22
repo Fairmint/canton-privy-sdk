@@ -27,6 +27,7 @@ export type CantonPrivyAdapterSession = Pick<
 
 /** What {@link createCantonPrivyProviderAdapter} takes. */
 export interface CantonPrivyProviderAdapterOptions {
+  /** The session, or any object with its `connect`, `restore` and `dispose`. */
   readonly session: CantonPrivyAdapterSession;
   /** The wallet picker's id for this wallet. Defaults to `privy`. */
   readonly providerId?: string;
@@ -51,18 +52,22 @@ export interface Cip103ProviderAdapterInfo {
  * dapp-sdk's `Provider` ones, whose result and event types the caller picks.
  */
 export interface Cip103AdapterProvider {
+  /** Sends one CIP-0103 request; rejects with a `CantonProviderError`. */
   request<TResult = unknown>(args: {
     readonly method: string;
     readonly params?: unknown;
   }): Promise<TResult>;
+  /** Subscribes to an event of the session's provider. */
   on<TArg>(
     event: string,
     listener: (...args: TArg[]) => void,
   ): Cip103AdapterProvider;
+  /** Removes a listener added with `on`. */
   removeListener<TArg>(
     event: string,
     listener: (...args: TArg[]) => void,
   ): Cip103AdapterProvider;
+  /** Calls the event's listeners; true when there was one. */
   emit<TArg>(event: string, ...args: TArg[]): boolean;
 }
 
@@ -72,12 +77,16 @@ export interface Cip103ProviderAdapter {
   readonly name: string;
   readonly type: "browser";
   readonly icon?: string;
+  /** The wallet picker's entry for this wallet. */
   getInfo(): Cip103ProviderAdapterInfo;
   /** Always true: the session runs in the page. */
   detect(): Promise<boolean>;
   /** A new provider, not connected until dapp-sdk sends it `connect`. */
   provider(): Cip103AdapterProvider;
-  /** Detaches every provider this adapter returned. It does not disconnect or dispose the session. */
+  /**
+   * Detaches every provider this adapter returned and ends a `connect` still running. It does not disconnect or dispose
+   * the session.
+   */
   teardown(): void;
   /** A returning visit's provider, already connected, or null when the session has nothing to restore. */
   restore(): Promise<Cip103AdapterProvider | null>;
@@ -95,23 +104,57 @@ function notConnected(method: string): CantonProviderError {
   );
 }
 
-/** The session's failure as a provider error: its own message when it is the SDK's (bounded, no values), else none. */
+/**
+ * The session's failure as a provider error, with the failure as its local `cause`: 4001 when the user declined, else
+ * 4900. An SDK failure keeps its own message (bounded, no values), its category (a timeout is no abort), and its code as `data.backendCode`. One whose outcome
+ * is unknown (a party creation whose answer was lost, or an error the SDK does not know) has no `data.submitted` and
+ * `outcome` `unknown`: the party may exist, and connecting again finds it.
+ */
 function connectFailed(error: unknown): CantonProviderError {
   if (error instanceof CantonProviderError) return error;
-  const message =
-    error instanceof CantonPrivyError
-      ? error.message
-      : "The Privy session could not connect a Canton wallet.";
-  return new CantonProviderError(CODES.disconnected, message, {
-    submitted: false,
-  });
+  if (!(error instanceof CantonPrivyError)) {
+    return new CantonProviderError(
+      CODES.disconnected,
+      "The Privy session could not connect a Canton wallet.",
+      undefined,
+      { cause: error, outcome: "unknown" },
+    );
+  }
+  if (error.code === "USER_REJECTED") {
+    return new CantonProviderError(
+      CODES.userRejected,
+      error.message,
+      { submitted: false },
+      { cause: error },
+    );
+  }
+  const data = {
+    backendCode: error.code,
+    retryable: error.retryable,
+    category: error.category,
+    ...(error.retryAfterMs !== undefined
+      ? { retryAfterMs: error.retryAfterMs }
+      : {}),
+  };
+  return error.outcome === "unknown"
+    ? new CantonProviderError(CODES.disconnected, error.message, data, {
+        cause: error,
+        outcome: "unknown",
+      })
+    : new CantonProviderError(
+        CODES.disconnected,
+        error.message,
+        { submitted: false, ...data },
+        { cause: error },
+      );
 }
 
 /**
  * A dapp-sdk `ProviderAdapter` over a Privy session. dapp-sdk calls `provider()` synchronously and then sends it
  * `connect`; the returned provider asks the session for the real one at that point. `restore()` hands dapp-sdk a
- * returning visit's provider. Requests other than `connect`, `isConnected` and `disconnect` are refused 4900 with
- * `data.submitted: false` until a provider is connected.
+ * returning visit's provider. A user who declines while connecting is 4001; any other failure is 4900, with `outcome`
+ * `unknown` and no `data.submitted` when a party creation may have run. Requests other than `connect`, `isConnected` and
+ * `disconnect` are refused 4900 with `data.submitted: false` until a provider is connected.
  */
 export function createCantonPrivyProviderAdapter(
   options: CantonPrivyProviderAdapterOptions,
@@ -149,6 +192,7 @@ export function createCantonPrivyProviderAdapter(
     const forwarders = new Map<string, Listener>();
     let bound: Cip103Provider | null = null;
     let closed = false;
+    const closing = new AbortController();
 
     const attach = (event: string) => {
       if (!bound || forwarders.has(event)) return;
@@ -175,6 +219,8 @@ export function createCantonPrivyProviderAdapter(
     const handle = {
       close() {
         closed = true;
+        // A connect still running ends with it: no approval opens for a provider nobody holds.
+        closing.abort();
         detachAll();
         bound = null;
         live.delete(handle);
@@ -195,11 +241,19 @@ export function createCantonPrivyProviderAdapter(
         if (closed) throw notConnected("connect");
         let provider: Cip103Provider;
         try {
-          provider = await session.connect();
+          provider = await session.connect({ signal: closing.signal });
         } catch (error) {
           throw connectFailed(error);
         }
-        if (closed) throw notConnected("connect");
+        if (closed) {
+          // The session finished anyway: it may have created a party.
+          throw new CantonProviderError(
+            CODES.disconnected,
+            "The Privy wallet adapter was torn down while it connected; connect again.",
+            undefined,
+            { outcome: "unknown" },
+          );
+        }
         bind(provider);
         return provider.request({ method: "connect" });
       }

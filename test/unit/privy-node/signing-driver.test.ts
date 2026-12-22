@@ -671,6 +671,30 @@ describe("privySigningDriverMethods", () => {
         ],
       }),
     ).resolves.toMatchObject({ txId: "more-149", status: "rejected" });
+    // A raw sign of `bytes`, opened by another tool with the app's secret, is left out and fails nothing.
+    s.api.state.transformIntent = (intent) =>
+      intent["intent_id"] === "more-7"
+        ? {
+            ...intent,
+            request_details: {
+              ...(intent["request_details"] as object),
+              body: {
+                params: {
+                  bytes: "0x00",
+                  encoding: "hex",
+                  hash_function: "sha256",
+                },
+              },
+            },
+          }
+        : intent;
+    const mixed = await s.alice.getTransactions({ publicKeys: [publicKey] });
+    expect(mixed).toHaveProperty("transactions");
+    const ids = (
+      mixed as { transactions: PrivyDriverTransaction[] }
+    ).transactions.map((t) => t.txId);
+    expect(ids).toHaveLength(149);
+    expect(ids).not.toContain("more-7");
     // A listing whose cursor repeats is refused, not followed in a loop.
     s.api.state.replaceResponse = (request) =>
       request.method === "GET" && request.path === "/v1/intents"

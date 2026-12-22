@@ -149,6 +149,90 @@ export const CANTON_ERROR_FIXTURES: readonly {
     }),
     category: "ledger-rejected",
   },
+  // Final verdicts: the request was sequenced and refused, or never sequenced at all. Canton's defaults still mark them
+  // `definiteAnswer: false` (the mediator's own verdict carries no mark).
+  {
+    name: "a contract another transaction held",
+    body: jsCantonError("LOCAL_VERDICT_LOCKED_CONTRACTS", {
+      errorCategory: 2,
+      grpcCodeValue: 10,
+      definiteAnswer: false,
+      retryInfo: "1 second",
+    }),
+    category: "ledger-rejected",
+  },
+  {
+    name: "a contract another transaction used first",
+    body: jsCantonError("LOCAL_VERDICT_INACTIVE_CONTRACTS", {
+      errorCategory: 11,
+      grpcCodeValue: 5,
+      definiteAnswer: false,
+    }),
+    category: "ledger-rejected",
+  },
+  {
+    name: "a ledger time too far from the record time",
+    body: jsCantonError("LOCAL_VERDICT_LEDGER_TIME_OUT_OF_BOUND", {
+      errorCategory: 2,
+      grpcCodeValue: 10,
+      definiteAnswer: false,
+    }),
+    category: "ledger-rejected",
+  },
+  {
+    name: "a transaction prepared too long ago",
+    body: jsCantonError("LOCAL_VERDICT_PREPARATION_TIME_OUT_OF_BOUND", {
+      errorCategory: 2,
+      grpcCodeValue: 10,
+      definiteAnswer: false,
+    }),
+    category: "ledger-rejected",
+  },
+  {
+    name: "a transaction past its maxRecordTime",
+    body: jsCantonError("LOCAL_VERDICT_MAX_RECORD_TIME_EXCEEDED", {
+      errorCategory: 2,
+      grpcCodeValue: 10,
+      definiteAnswer: false,
+    }),
+    category: "ledger-rejected",
+  },
+  {
+    name: "a transaction whose decision time passed",
+    body: jsCantonError("LOCAL_VERDICT_TIMEOUT", {
+      errorCategory: 2,
+      grpcCodeValue: 10,
+      definiteAnswer: false,
+    }),
+    category: "ledger-rejected",
+  },
+  {
+    name: "a transaction the mediator timed out",
+    body: jsCantonError("MEDIATOR_SAYS_TX_TIMED_OUT", {
+      errorCategory: 2,
+      grpcCodeValue: 10,
+    }),
+    category: "ledger-rejected",
+  },
+  {
+    name: "a transaction that was not sequenced in time",
+    body: jsCantonError("NOT_SEQUENCED_TIMEOUT", {
+      errorCategory: 2,
+      grpcCodeValue: 10,
+      definiteAnswer: false,
+    }),
+    category: "ledger-rejected",
+  },
+  {
+    // One participant's own verdict on a malformed request: the mediator may have approved it elsewhere.
+    name: "a request this participant found malformed",
+    body: jsCantonError("LOCAL_VERDICT_MALFORMED_REQUEST", {
+      errorCategory: 5,
+      grpcCodeValue: 3,
+      definiteAnswer: false,
+    }),
+    category: "unknown",
+  },
   {
     name: "a Daml error that is not a definite answer",
     body: jsCantonError("DAML_INTERPRETATION_ERROR", {

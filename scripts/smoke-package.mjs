@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { STUBBED_PEERS, stubSource } from "./api-snapshot.mjs";
 import {
   ALLOWED_CORE_DEPENDENCIES,
+  CORE_ENTRIES,
   OPTIONAL_ENTRY_PEERS,
   STRUCTURAL_PEERS,
   TYPE_ONLY_PEER_ENTRIES,
@@ -72,7 +73,7 @@ const OPTIONAL_ENTRY_CHECKS = {
 function snapshotRuntimeExports() {
   const result = {};
   for (const [subpath, target] of Object.entries(pkg.exports)) {
-    if (typeof target === "string" || !target.import) continue;
+    if (typeof target === "string" || !target.default) continue;
     const entry = subpath === "." ? "index" : subpath.replace(/^\.\//, "");
     const file = join(packageRoot, "api", `${entry}.api.md`);
     if (!existsSync(file)) {
@@ -99,6 +100,17 @@ const EXACT_EXPORTS_CHECK = [
   "  }",
   "}",
 ];
+/** Source of a CommonJS script that `require()`s each entry and checks its exports. */
+function requireSmokeSource(entries) {
+  return [
+    ...EXACT_EXPORTS_CHECK,
+    ...entries.map((entry) => {
+      const specifier = entry === "index" ? pkg.name : `${pkg.name}/${entry}`;
+      return `assertExactExports(${JSON.stringify(entry)}, require(${JSON.stringify(specifier)}), ${JSON.stringify(SNAPSHOT_EXPORTS[entry])});`;
+    }),
+    "",
+  ].join("\n");
+}
 const packOutput = execFileSync("npm", ["pack", "--json", "--silent"], {
   cwd: packageRoot,
   encoding: "utf8",
@@ -405,6 +417,23 @@ try {
   );
   execFileSync("node", ["smoke.mjs"], { cwd: smokeDir, stdio: "inherit" });
 
+  // A CommonJS server loads the same ES modules with require() (Node 22.12 or later). It needs the `default` export
+  // condition, and no top-level await anywhere in the entry's graph.
+  writeFileSync(
+    join(smokeDir, "smoke.cjs"),
+    requireSmokeSource([...CORE_ENTRIES, ...TYPE_ONLY_PEER_ENTRIES]),
+  );
+  execFileSync("node", ["smoke.cjs"], { cwd: smokeDir, stdio: "inherit" });
+
+  // A React Server Components bundler reads the directive from the built entry: it must be the first statement.
+  const reactEntry = readFileSync(
+    join(smokeDir, "node_modules", ...pkg.name.split("/"), "dist", "react.js"),
+    "utf8",
+  );
+  if (!/^(?:\s|\/\*[\s\S]*?\*\/|\/\/.*\n)*"use client";/.test(reactEntry)) {
+    throw new Error('dist/react.js does not start with "use client".');
+  }
+
   // With its peer installed (at the devDependency pin), each optional entry loads and exports its API.
   for (const [entry, peers] of Object.entries(OPTIONAL_ENTRY_PEERS)) {
     execFileSync(
@@ -439,6 +468,9 @@ try {
     );
     // A fresh process: the failed import above is cached in the first one.
     execFileSync("node", [script], { cwd: smokeDir, stdio: "inherit" });
+    const requireScript = `smoke-${entry}.cjs`;
+    writeFileSync(join(smokeDir, requireScript), requireSmokeSource([entry]));
+    execFileSync("node", [requireScript], { cwd: smokeDir, stdio: "inherit" });
   }
   console.log(`Package smoke passed for ${filename}`);
 } finally {
