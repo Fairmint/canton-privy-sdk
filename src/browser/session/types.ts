@@ -161,6 +161,12 @@ export interface CantonPrivySessionOptions {
   /** The base of `listParties`' suggested hint. Defaults to `wallet`. Public and permanent: never personal data. */
   readonly hintBase?: string;
   /**
+   * The longest prepared-operation lifetime accepted, for a new party and every transaction. Defaults to 5 minutes; 1 ms
+   * to 24 hours, anything else is refused when the session is created. Must be at least the server's `ttlMs`, or every
+   * new party and transaction is refused before the user is asked.
+   */
+  readonly maxPreparedTtlMs?: number;
+  /**
    * Where the hint last used per wallet address is remembered: one entry per wallet, key
    * `${storageKey}.party-prefix:${address}`, value the hint as a plain string (public data). Recovery only preselects a
    * listed, hosted party of the wallet's own key with that hint. Defaults to `globalThis.localStorage`; null disables
@@ -409,7 +415,11 @@ export interface CantonPrivySessionLike {
    * topology), then the provider. Rejects with a `CantonPrivyError` when a step fails or is refused. While Privy's
    * list still shows only another login's wallet (it lags a logout or a user switch), the user's wallet is created
    * when nothing holds the create, else the list is waited for; a wallet that does not arrive within 30 seconds
-   * rejects `NO_CANTON_WALLET`. The login's wait is bounded too (see the hook state's `login`).
+   * rejects `NO_CANTON_WALLET`. The login's wait is bounded too (see the hook state's `login`). Privy not `ready` within
+   * 30 seconds rejects `PRIVY_UNAVAILABLE` (retryable); while Privy is ready and the app passes `walletsReady: false`,
+   * the wait has no bound. A step another `connect()` or latch holder got ahead of (`busy`) waits for it and runs again.
+   * A logout or another user ends it (often `SIGNING_ABORTED`): nothing is set up for a user who did not ask. A
+   * provider that was disconnected (CIP-0103 `disconnect`) is connected again.
    */
   connect(options?: CantonPrivySessionConnectOptions): Promise<Cip103Provider>;
   /**

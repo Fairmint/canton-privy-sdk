@@ -311,6 +311,20 @@ describe("toCantonPrivyError", () => {
           retryable: false,
         },
       ],
+      // Whatever a backend says beside it: the ledger may have executed the operation.
+      [
+        new CantonProviderError(-32002, "Unknown.", {
+          category: "unavailable",
+        }),
+        { code: "LEDGER_OUTCOME_UNKNOWN", retryable: false },
+      ],
+      [
+        new CantonProviderError(-32002, "Unknown.", {
+          backendCode: "SIGNING_TIMEOUT",
+          retryable: true,
+        }),
+        { code: "LEDGER_OUTCOME_UNKNOWN", retryable: false },
+      ],
       // A named category still wins over the transport's; the code stays TRANSPORT_FAILED.
       [
         new CantonProviderError(-32603, "Lost.", {

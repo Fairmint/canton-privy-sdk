@@ -13,9 +13,14 @@ import {
   type PrivyHookInputs,
   type UseCantonPrivyOptions,
 } from "../../../src/browser/session/hooks.js";
+import type { CantonChoiceDescriber } from "../../../src/index.js";
 import { connectCantonPrivy } from "../../../src/browser/connection.js";
 import { userWallet } from "../../../src/browser/user-wallet.js";
-import { CONNECT_LOGIN_WAIT_MS } from "../../../src/browser/session/helpers.js";
+import {
+  CONNECT_LOGIN_WAIT_MS,
+  CONNECT_PRIVY_WAIT_MS,
+} from "../../../src/browser/session/helpers.js";
+import type { CantonPrivyStorageLike } from "../../../src/internal/observable.js";
 import {
   createEd25519Key,
   createTestBackend,
@@ -25,13 +30,45 @@ import {
   type TestKey,
 } from "../../support/index.js";
 
+const MINT_OFFER: CantonChoiceDescriber["templateId"] =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
+
+/** One exercise a user approves. */
+function mintOfferCommand() {
+  return {
+    ExerciseCommand: {
+      templateId: MINT_OFFER,
+      contractId: `00d1${"00".repeat(32)}`,
+      choice: "MintOffer_Accept",
+      choiceArgument: {
+        extraArgs: { context: { values: {} }, meta: { values: {} } },
+      },
+    },
+  };
+}
+
 async function harness(
   key: TestKey,
   state: Partial<PrivyHookInputs["state"]> = {},
-  { appFetch = true }: { readonly appFetch?: boolean } = {},
+  {
+    appFetch = true,
+    partyLedger = createTestPartyLedger(),
+    ttlMs,
+    sharedQueue = false,
+    options: extra = {},
+  }: {
+    readonly appFetch?: boolean;
+    readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
+    /** The server's `ttlMs`. */
+    readonly ttlMs?: number;
+    /** Leaves `confirm` out, so `useConfirmQueue`'s queue asks. */
+    readonly sharedQueue?: boolean;
+    readonly options?: Partial<UseCantonPrivyOptions>;
+  } = {},
 ) {
   const { server } = await createTestBackend({
-    partyLedger: createTestPartyLedger(),
+    partyLedger,
+    ...(ttlMs !== undefined ? { ttlMs } : {}),
   });
   const headers: Record<string, string | null>[] = [];
   const fetch = vi.fn(
@@ -69,15 +106,41 @@ async function harness(
       url: "https://app.example/api/canton",
       ...(appFetch ? { fetch: fetch as never } : {}),
       storage: null,
-      confirm,
+      ...(sharedQueue ? {} : { confirm }),
+      ...extra,
     },
   };
   const controller = createCantonPrivyHookController(
     () => options.current,
     () => inputs.current,
   );
-  controller.session.update(inputs.current.state);
-  return { controller, headers, confirm, inputs, options, fetch };
+  /** A render: the options and Privy state changed, then the hook's effect. */
+  const render = (
+    next: {
+      readonly state?: Partial<PrivyHookInputs["state"]>;
+      readonly options?: Partial<UseCantonPrivyOptions>;
+    } = {},
+  ) => {
+    inputs.current = {
+      ...inputs.current,
+      state: { ...inputs.current.state, ...next.state },
+    };
+    options.current = { ...options.current, ...next.options };
+    controller.session.update(
+      hookSessionState(options.current, inputs.current),
+    );
+  };
+  render();
+  return {
+    controller,
+    headers,
+    confirm,
+    inputs,
+    options,
+    fetch,
+    partyLedger,
+    render,
+  };
 }
 
 /**
@@ -452,5 +515,553 @@ describe("hookSessionState (useCantonPrivy's excludedWalletAddresses)", () => {
         inputs,
       ),
     ).toEqual({ ...inputs.state, excludedWalletAddresses: excluded });
+  });
+});
+
+/** Shows that a promise is still pending after a few turns of the event loop. */
+async function pending(promise: Promise<unknown>): Promise<boolean> {
+  let settled = false;
+  void promise.finally(() => (settled = true)).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return !settled;
+}
+
+const LOGGED_OUT = { authenticated: false, user: null };
+function loggedIn(key: TestKey, id = "did:privy:alice") {
+  return {
+    authenticated: true,
+    user: { id, linkedAccounts: [privyCantonWallet(key)] },
+  };
+}
+
+describe("useCantonPrivy's maxPreparedTtlMs", () => {
+  const ttlMs = 15 * 60_000;
+  const transaction = {
+    method: "prepareExecuteAndWait",
+    params: { commands: [mintOfferCommand()] },
+  } as const;
+
+  it("creates a party and transacts with a server ttlMs above 5 minutes", async () => {
+    const key = await createEd25519Key();
+    const { controller } = await harness(
+      key,
+      {},
+      { ttlMs, options: { maxPreparedTtlMs: ttlMs } },
+    );
+    await controller.connect();
+    const { error, snapshot } = controller.getState();
+    expect(error).toBeNull();
+    await expect(
+      snapshot.provider!.request(transaction),
+    ).resolves.toBeDefined();
+    controller.dispose();
+  });
+
+  it("refuses both by default, before the user is asked, and names the option", async () => {
+    const key = await createEd25519Key();
+    const { controller, confirm } = await harness(key, {}, { ttlMs });
+    await controller.connect();
+    expect(controller.getState().error).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("maxPreparedTtlMs"),
+    });
+    controller.dispose();
+    const existing = await harness(
+      key,
+      {},
+      {
+        ttlMs,
+        partyLedger: createTestPartyLedger({
+          existing: [`wallet::${key.fingerprint}`],
+        }),
+      },
+    );
+    await existing.controller.connect();
+    await expect(
+      existing.controller.getState().snapshot.provider!.request(transaction),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("maxPreparedTtlMs"),
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(existing.confirm).not.toHaveBeenCalled();
+    existing.controller.dispose();
+  });
+
+  it.each([0, 1.5, Number.NaN, 24 * 60 * 60_000 + 1])(
+    "refuses %s when the session starts",
+    async (maxPreparedTtlMs) => {
+      const key = await createEd25519Key();
+      await expect(
+        harness(key, {}, { options: { maxPreparedTtlMs } }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    },
+  );
+});
+
+describe("useCantonPrivy's describers, knownContracts and hintBase", () => {
+  const command = mintOfferCommand();
+  const describer: CantonChoiceDescriber = {
+    templateId: MINT_OFFER,
+    choice: command.ExerciseCommand.choice,
+    describe: () => ({
+      title: "Accept your grant",
+      description: "Accept the shares you were granted.",
+      buttonText: "Accept",
+    }),
+  };
+
+  it("shows the app's prompt in the shared queue, read at each request, for its own hook only", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({
+      existing: [`wallet::${key.fingerprint}`],
+    });
+    const shared = { partyLedger, sharedQueue: true };
+    const { controller, render } = await harness(key, {}, shared);
+    const other = await harness(key, {}, shared);
+    const knownContracts = vi.fn(() => ({}));
+    await controller.connect();
+    await other.controller.connect();
+    const queue = sharedConfirmQueue();
+    const titleOf = async (from: typeof controller) => {
+      const answer = from.getState().snapshot.provider!.request({
+        method: "prepareExecuteAndWait",
+        params: { commands: [command] },
+      });
+      answer.catch(() => {});
+      await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+      const open = queue.getSnapshot()!;
+      expect(open.intent?.kind).toBe("transaction");
+      queue.settle(open.id, false);
+      await expect(answer).rejects.toMatchObject({ code: 4001 });
+      return open.title;
+    };
+    expect(await titleOf(controller)).not.toBe("Accept your grant");
+    render({ options: { describers: [describer], knownContracts } });
+    expect(await titleOf(controller)).toBe("Accept your grant");
+    expect(knownContracts).toHaveBeenCalled();
+    expect(await titleOf(other.controller)).not.toBe("Accept your grant");
+    controller.dispose();
+    other.controller.dispose();
+  });
+
+  it.each(["describers", "knownContracts"] as const)(
+    "refuses %s together with confirm",
+    async (name) => {
+      const key = await createEd25519Key();
+      const value = name === "describers" ? [describer] : () => ({});
+      await expect(
+        harness(key, {}, { options: { [name]: value } }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringContaining(name),
+      });
+      const { controller, render } = await harness(key);
+      expect(() => render({ options: { [name]: value } })).toThrow(name);
+      controller.dispose();
+    },
+  );
+
+  it("creates a party under hintBase", async () => {
+    const key = await createEd25519Key();
+    const { controller } = await harness(
+      key,
+      {},
+      { options: { hintBase: "acme" } },
+    );
+    await controller.connect();
+    expect(controller.getState().snapshot.partyId).toBe(
+      `acme::${key.fingerprint}`,
+    );
+    controller.dispose();
+  });
+});
+
+describe("useCantonPrivy's partyPolicy", () => {
+  /** A participant too large to list: it answers no parties and `complete: false`. */
+  async function cutShort(key: TestKey, existing: string) {
+    const partyLedger = createTestPartyLedger({
+      existing: [`${existing}::${key.fingerprint}`],
+    });
+    partyLedger.listPartiesMock.mockImplementation(async () => ({
+      parties: [],
+      complete: false,
+    }));
+    return partyLedger;
+  }
+
+  it("recovers the app's stored party when the participant's list is cut short", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = await cutShort(key, "savings");
+    const storedPartyId = `savings::${key.fingerprint}`;
+    const { controller, confirm, render } = await harness(
+      key,
+      {},
+      { partyLedger },
+    );
+    // The app's server answers after the mount.
+    await controller.session.restore();
+    render({ options: { partyPolicy: { storedPartyId } } });
+    await controller.connect();
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().snapshot.partyId).toBe(storedPartyId);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("still recovers a party made by connect itself without it", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = await cutShort(key, "wallet");
+    const { controller, confirm } = await harness(key, {}, { partyLedger });
+    await controller.connect();
+    expect(controller.getState().snapshot.partyId).toBe(
+      `wallet::${key.fingerprint}`,
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});
+
+describe("useCantonPrivy while excludedWalletAddresses is null", () => {
+  it("selects, restores and creates nothing, and connect waits for the list", async () => {
+    const organization = await createEd25519Key();
+    const own = await createEd25519Key();
+    const createWallet = vi.fn(async () => ({}));
+    const partyLedger = createTestPartyLedger({
+      existing: [`wallet::${organization.fingerprint}`],
+    });
+    const { controller, fetch, render } = await harness(
+      own,
+      {
+        createWallet,
+        user: {
+          id: "did:privy:alice",
+          linkedAccounts: [privyCantonWallet(organization)],
+        },
+      },
+      { partyLedger, options: { excludedWalletAddresses: null } },
+    );
+    void controller.session.restore();
+    const connected = controller.connect();
+    expect(await pending(connected)).toBe(true);
+    expect(controller.getState().snapshot).toMatchObject({
+      phase: "wallet",
+      walletStep: "loading",
+      wallets: [],
+      wallet: null,
+    });
+    // An unchanged render publishes nothing.
+    const { snapshot } = controller.getState();
+    render();
+    expect(controller.getState().snapshot).toBe(snapshot);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(createWallet).not.toHaveBeenCalled();
+    render({
+      options: { excludedWalletAddresses: [organization.address] },
+      state: {
+        user: {
+          id: "did:privy:alice",
+          linkedAccounts: [
+            privyCantonWallet(organization),
+            privyCantonWallet(own),
+          ],
+        },
+      },
+    });
+    await connected;
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().snapshot.partyId).toBe(
+      `wallet::${own.fingerprint}`,
+    );
+    controller.dispose();
+  });
+
+  it("keeps a connected wallet but signs nothing once the list is unknown again", async () => {
+    const key = await createEd25519Key();
+    const { controller, render } = await harness(key);
+    await controller.connect();
+    const { provider } = controller.getState().snapshot;
+    render({ options: { excludedWalletAddresses: null } });
+    expect(controller.getState().snapshot.provider).toBe(provider);
+    const send = () =>
+      provider!.request({
+        method: "prepareExecuteAndWait",
+        params: { commands: [mintOfferCommand()] },
+      });
+    await expect(send()).rejects.toMatchObject({ data: { submitted: false } });
+    render({ options: { excludedWalletAddresses: [] } });
+    expect(controller.getState().snapshot.provider).toBe(provider);
+    await expect(send()).resolves.toBeDefined();
+    controller.dispose();
+  });
+
+  it("starts the login once Privy is ready, before the list is known", async () => {
+    const key = await createEd25519Key();
+    const login = vi.fn(() => undefined);
+    const { controller, render } = await harness(
+      key,
+      { ready: false, ...LOGGED_OUT, login },
+      { options: { excludedWalletAddresses: null } },
+    );
+    void controller.connect();
+    render({ state: { ready: true } });
+    await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(1));
+    controller.dispose();
+  });
+});
+
+describe("useCantonPrivy's error", () => {
+  it("clears after the login and the restore recover the party", async () => {
+    const key = await createEd25519Key();
+    const { controller, render } = await harness(key, LOGGED_OUT, {
+      partyLedger: createTestPartyLedger({
+        existing: [`savings::${key.fingerprint}`],
+      }),
+      options: {
+        partyPolicy: { storedPartyId: `savings::${key.fingerprint}` },
+      },
+    });
+    const restored = controller.session.restore();
+    await controller.connect();
+    expect(controller.getState().error?.code).toBe("PRIVY_IDENTITY_REQUIRED");
+    // An ordinary render keeps it.
+    render();
+    expect(controller.getState().error?.code).toBe("PRIVY_IDENTITY_REQUIRED");
+    render({ state: loggedIn(key) });
+    expect(controller.getState().error).toBeNull();
+    await restored;
+    await controller.session.restore();
+    expect(controller.getState().snapshot.phase).toBe("ready");
+    expect(controller.getState().error).toBeNull();
+    controller.dispose();
+  });
+
+  it("clears when another call built a provider, not while the same one stays", async () => {
+    const key = await createEd25519Key();
+    const { controller, confirm } = await harness(key);
+    confirm.mockResolvedValueOnce(false);
+    await controller.connect();
+    expect(controller.getState().error?.code).toBe("USER_REJECTED");
+    await controller.session.connect();
+    expect(controller.getState().error).toBeNull();
+    confirm.mockResolvedValueOnce(false);
+    await controller.onboard({ partyHint: "savings" });
+    expect(controller.getState().snapshot.provider).not.toBeNull();
+    expect(controller.getState().error?.code).toBe("USER_REJECTED");
+    controller.dispose();
+  });
+
+  it("never shows one user's failure to the next, by a logout or a switch", async () => {
+    const alice = await createEd25519Key();
+    const bob = await createEd25519Key();
+    const { controller, confirm, render } = await harness(alice);
+    confirm.mockResolvedValueOnce(false);
+    await controller.connect();
+    expect(controller.getState().error?.code).toBe("USER_REJECTED");
+    render({ state: LOGGED_OUT });
+    expect(controller.getState().error).toBeNull();
+    render({ state: loggedIn(bob, "did:privy:bob") });
+    expect(controller.getState().error).toBeNull();
+    confirm.mockResolvedValueOnce(false);
+    await controller.connect();
+    expect(controller.getState().error?.code).toBe("USER_REJECTED");
+    render({ state: loggedIn(alice) });
+    expect(controller.getState().error).toBeNull();
+    controller.dispose();
+  });
+
+  it("drops the failure of a connect whose user logged out while it ran", async () => {
+    const key = await createEd25519Key();
+    const { controller, confirm, render } = await harness(key);
+    confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+    const connected = controller.connect();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    render({ state: LOGGED_OUT });
+    await connected;
+    expect(controller.getState().error).toBeNull();
+    controller.dispose();
+  });
+
+  it("keeps a failure when the same login's id arrives late", async () => {
+    const key = await createEd25519Key();
+    const { controller, confirm, render } = await harness(key, {
+      user: { linkedAccounts: [privyCantonWallet(key)] },
+    });
+    confirm.mockResolvedValueOnce(false);
+    await controller.connect();
+    render({ state: loggedIn(key) });
+    expect(controller.getState().error?.code).toBe("USER_REJECTED");
+    controller.dispose();
+  });
+});
+
+describe("useCantonPrivy's connect", () => {
+  it("connects a disconnected provider again; a restore does not", async () => {
+    const key = await createEd25519Key();
+    const { controller } = await harness(key);
+    await controller.connect();
+    const provider = controller.getState().snapshot.provider!;
+    await provider.request({ method: "disconnect" });
+    await controller.session.restore();
+    await expect(
+      provider.request({ method: "isConnected" }),
+    ).resolves.toMatchObject({ isConnected: false });
+    await controller.connect();
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().snapshot.provider).toBe(provider);
+    await expect(
+      provider.request({
+        method: "prepareExecuteAndWait",
+        params: { commands: [mintOfferCommand()] },
+      }),
+    ).resolves.toBeDefined();
+    controller.dispose();
+  });
+
+  it("runs two calls of one tick one after the other, with one approval and no busy error", async () => {
+    const key = await createEd25519Key();
+    const { controller, confirm, fetch } = await harness(key);
+    await Promise.all([controller.connect(), controller.connect()]);
+    // The config, a list for each call, then one party creation: neither call starts over when the other is busy.
+    expect(fetch.mock.calls.length).toBeLessThan(10);
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().snapshot.phase).toBe("ready");
+    expect(confirm).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("ends a call that never answers at timeoutMs, and the next one works", async () => {
+    const key = await createEd25519Key();
+    const { controller, fetch, options, render } = await harness(
+      key,
+      {},
+      { options: { timeoutMs: 250 } },
+    );
+    render({ options: { fetch: () => new Promise<Response>(() => {}) } });
+    await controller.connect();
+    expect(controller.getState().error).toMatchObject({
+      code: "TRANSPORT_FAILED",
+      category: "timeout",
+      retryable: true,
+    });
+    options.current = { ...options.current, fetch: fetch as never };
+    await controller.connect();
+    expect(controller.getState().error).toBeNull();
+    controller.dispose();
+  });
+
+  it("refuses an invalid timeoutMs when the session starts", async () => {
+    const key = await createEd25519Key();
+    await expect(
+      harness(key, {}, { options: { timeoutMs: 0 } }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+  });
+
+  it("ends with a retryable error when Privy is never ready, and recovers", async () => {
+    const key = await createEd25519Key();
+    const { controller, render } = await harness(key, { ready: false });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let settled = false;
+      void controller.connect().then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(CONNECT_PRIVY_WAIT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect(controller.getState().error).toMatchObject({
+        code: "PRIVY_UNAVAILABLE",
+        retryable: true,
+        outcome: "not-submitted",
+        message: expect.stringContaining("PrivyProvider"),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    render({ state: { ready: true } });
+    await controller.connect();
+    expect(controller.getState().error).toBeNull();
+    controller.dispose();
+  });
+
+  it("does not run that bound while the app holds the wallet list", async () => {
+    const key = await createEd25519Key();
+    const { controller, render } = await harness(
+      key,
+      {},
+      { options: { excludedWalletAddresses: null } },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let connected: Promise<void>;
+    try {
+      let settled = false;
+      connected = controller.connect().then(() => void (settled = true));
+      await vi.advanceTimersByTimeAsync(10 * CONNECT_PRIVY_WAIT_MS);
+      expect(settled).toBe(false);
+      // Privy itself drops out of ready while the app holds the list: its own bound runs from then on, and stops again.
+      render({ state: { ready: false } });
+      await vi.advanceTimersByTimeAsync(CONNECT_PRIVY_WAIT_MS - 1);
+      render({ state: { ready: true } });
+      await vi.advanceTimersByTimeAsync(CONNECT_PRIVY_WAIT_MS);
+      expect(settled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    render({ options: { excludedWalletAddresses: [] } });
+    await connected;
+    expect(controller.getState().error).toBeNull();
+    controller.dispose();
+  });
+});
+
+describe("useCantonPrivy's storage", () => {
+  function memoryStorage() {
+    const data = new Map<string, string>();
+    const storage = (): CantonPrivyStorageLike => ({
+      getItem: async (key) => data.get(key) ?? null,
+      setItem: async (key, value) => void data.set(key, value),
+      removeItem: async (key) => void data.delete(key),
+    });
+    return { data, storage };
+  }
+
+  it("is read at each use, so a new object at every render works", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger();
+    const { data, storage } = memoryStorage();
+    const { controller, render } = await harness(key, {}, { partyLedger });
+    render({ options: { storage: storage() } });
+    await controller.onboard({ partyHint: "savings" });
+    expect([...data]).toEqual([
+      [`canton-privy.party-prefix:${key.address}`, "savings"],
+    ]);
+    controller.dispose();
+    const later = await harness(
+      key,
+      {},
+      { partyLedger, options: { storage: storage() } },
+    );
+    await later.controller.session.restore();
+    expect(later.controller.getState().snapshot.partyId).toBe(
+      `savings::${key.fingerprint}`,
+    );
+    later.controller.dispose();
+  });
+
+  it("defaults to localStorage, and null keeps nothing", async () => {
+    const key = await createEd25519Key();
+    const { data, storage } = memoryStorage();
+    vi.stubGlobal("localStorage", storage());
+    try {
+      const { controller, options } = await harness(key);
+      await controller.onboard({ partyHint: "savings" });
+      expect(data.size).toBe(0);
+      const { storage: _dropped, ...rest } = options.current;
+      options.current = rest;
+      await controller.onboard({ partyHint: "spending" });
+      expect([...data.values()]).toEqual(["spending"]);
+      controller.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

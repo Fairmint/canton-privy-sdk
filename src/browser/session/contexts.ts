@@ -255,6 +255,9 @@ export function syncProvider<TWallet extends PrivyCantonBrowserWallet>(
         purpose: "provider",
         signal: scope.signal,
       }),
+      ...(session.input.maxPreparedTtlMs !== undefined
+        ? { maxPreparedTtlMs: session.input.maxPreparedTtlMs }
+        : {}),
     });
   } catch (caught) {
     started = Promise.reject(caught);

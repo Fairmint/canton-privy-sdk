@@ -65,8 +65,8 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
   /** The sequence number of this session's last `rememberHint`. */
   hintWrites: number;
   /**
-   * `connect()`'s and `restore()`'s waiters, called each time a restore's load settles (see `syncRestore`) and once at
-   * `dispose()`.
+   * `connect()`'s and `restore()`'s waiters, called each time a restore's load settles (see `syncRestore`), after every
+   * `update()` and once at `dispose()`.
    */
   readonly restoreSettled: Set<() => void>;
   disposed: boolean;

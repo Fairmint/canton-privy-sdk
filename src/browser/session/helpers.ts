@@ -38,6 +38,15 @@ export const CONNECT_LOGIN_WAIT_MS = 300_000;
 export const CONNECT_LOGIN_SETTLE_MS = 10_000;
 
 /**
+ * How long `connect()` waits for Privy to be `ready`. Past it, `connect()` rejects `PRIVY_UNAVAILABLE` (retryable): a
+ * wrong app id, an origin Privy does not allow or a missing `PrivyProvider` never becomes ready and reports nothing.
+ */
+export const CONNECT_PRIVY_WAIT_MS = 30_000;
+
+/** How long `connect()` pauses before it asks a busy shared latch that does not show its holder again. */
+export const CONNECT_BUSY_RETRY_MS = 100;
+
+/**
  * How long `connect()` waits for Privy's wallet list to give the user a wallet it can select: after a logout or a user
  * switch while the list still shows only the previous user's wallet (and no create can run), or while a wallet this
  * login created is not listed yet. Past it, `connect()` rejects `NO_CANTON_WALLET`.

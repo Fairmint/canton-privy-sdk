@@ -148,6 +148,8 @@ function readRetryAfterMs(value: unknown): number | undefined {
  *   `CantonPrivyPartyRefusedError` with a `reason`): a non-empty single-line string of at most 300 characters, else
  *   left out. It is the app's value (a code or a sentence), shown or mapped by the app; the SDK never writes one.
  * - `retryAfterMs`: how long to wait before retrying (`data.retryAfterMs`, for example on a rate limit).
+ * - `cause`: what threw behind the failure in this process (the app's `confirm`, Privy, `getHeaders`), for the app's own
+ *   logs. Not enumerable, never sent on the wire and never in a provider event.
  */
 export class CantonProviderError extends Error {
   readonly code: number;
@@ -157,17 +159,26 @@ export class CantonProviderError extends Error {
   declare readonly cantonErrorId?: string;
   declare readonly reason?: string;
   declare readonly retryAfterMs?: number;
+  declare readonly cause?: unknown;
 
   constructor(
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
+    options: { readonly cause?: unknown } = {},
   ) {
     super(message);
     this.name = "CantonProviderError";
     this.code = code;
     this.outcome = rpcOutcome(code, data);
     this.category = rpcCategory(code, data);
+    if (options.cause !== undefined) {
+      Object.defineProperty(this, "cause", {
+        configurable: true,
+        enumerable: false,
+        value: options.cause,
+      });
+    }
     if (data === undefined) return;
     const frozen = Object.freeze({ ...data });
     const cantonErrorId = frozen["cantonErrorId"];
@@ -215,10 +226,8 @@ function codeForRpc(error: CantonProviderError): CantonPrivyErrorCode {
   }
   const backendCode = error.data?.["backendCode"];
   if (backendCode === "MANAGED_POLICY_DENIED") return "MANAGED_POLICY_DENIED";
-  if (backendCode === "PRIVY_POLICY_DENIED") return "PRIVY_POLICY_DENIED";
-  if (backendCode === "PRIVY_MFA_REQUIRED") return "PRIVY_MFA_REQUIRED";
-  if (backendCode === "PRIVY_MFA_FAILED") return "PRIVY_MFA_FAILED";
-  if (backendCode === "PRIVY_RATE_LIMITED") return "PRIVY_RATE_LIMITED";
+  const signingCode = PRIVY_BACKEND_CODES.find((code) => code === backendCode);
+  if (signingCode !== undefined) return signingCode;
   switch (error.category) {
     case "not-allowed":
       return "POLICY_DENIED";
@@ -250,24 +259,34 @@ function safeData(
   return context;
 }
 
-/** Privy's named signing failures, which carry their own `retryable` on the wire (see the provider's `signingError`). */
-const PRIVY_BACKEND_CODES: ReadonlySet<unknown> = new Set([
+/**
+ * The named failures of approving and signing, before anything reached the backend, which carry their own `retryable`
+ * in `data` (see the provider's `signingError`).
+ */
+const PRIVY_BACKEND_CODES: readonly CantonPrivyErrorCode[] = [
   "PRIVY_MFA_REQUIRED",
   "PRIVY_MFA_FAILED",
   "PRIVY_POLICY_DENIED",
   "PRIVY_RATE_LIMITED",
-]);
+  "PRIVY_SIGNING_FAILED",
+  "PRIVY_SIGNATURE_INVALID",
+  "SIGNING_REQUEST_EXPIRED",
+  "SIGNING_TIMEOUT",
+];
 
 /**
- * Whether a wrapped backend failure may be retried: a Privy signing failure says so itself (`data.retryable`, true only
+ * Whether a wrapped backend failure may be retried: a signing failure says so itself (`data.retryable`, true only
  * when exactly true); a transport failure only when nothing was submitted (a read, or a call never sent), since a sent
  * write's outcome is unknown; anything else is retryable when its category is a rate limit, a timeout or an outage.
+ * -32002 never is, whatever its `data` says: the ledger may have executed the operation.
  */
 function rpcRetryable(error: CantonProviderError): boolean {
+  if (error.code === CODES.resourceUnavailable) return false;
   if (transportFailure(error.code, error.data) !== undefined) {
     return error.outcome === "not-submitted";
   }
-  if (PRIVY_BACKEND_CODES.has(error.data?.["backendCode"])) {
+  const backendCode = error.data?.["backendCode"];
+  if (PRIVY_BACKEND_CODES.some((code) => code === backendCode)) {
     return (
       error.data?.["retryable"] === true || error.category === "rate-limited"
     );

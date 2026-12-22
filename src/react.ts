@@ -4,6 +4,8 @@
  * `@privy-io/react-auth`.
  */
 
+"use client";
+
 // ---- developer experience ----
 export { useCantonPrivy, useConfirmQueue } from "./react/hooks.js";
 export type {

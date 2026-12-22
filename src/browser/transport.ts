@@ -20,6 +20,9 @@ import {
 type HeaderSource = () =>
   Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
 
+/** A call that failed in the app's own `getHeaders`: not the backend's or the network's fault. */
+export const GET_HEADERS_FAILED = "getHeaders failed; nothing was sent.";
+
 /** The longest delay `setTimeout` honours; a longer one fires after 1 ms. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
@@ -55,7 +58,10 @@ export interface CantonPrivyFetchTransportOptions {
   readonly url: string;
   readonly getHeaders?: HeaderSource;
   readonly fetch?: typeof fetch;
-  /** Per-call deadline in milliseconds, from dispatch to the answer read. Unbounded by default. */
+  /**
+   * Per-call deadline in milliseconds, from the call's start (`getHeaders` included) to the answer read: 1 to
+   * 2147483647. Unbounded by default.
+   */
   readonly timeoutMs?: number;
   /** Aborts every call of this client. */
   readonly signal?: AbortSignal;
@@ -66,8 +72,11 @@ export interface CantonPrivyFetchTransportOptions {
  * one route. Errors are `CantonProviderError`s: the code in the response body when there is one, else -32005 for
  * HTTP 429 and -32603 otherwise. A refusal's app reason (`error.data.reason`) is the error's `reason`.
  *
- * - `timeoutMs` bounds each call from the moment it is sent until its answer is read. A call that runs out is aborted
- *   and rejects with -32603 and `data: { transport: "timeout" }`: it was sent, so a write's outcome is unknown.
+ * - `timeoutMs` bounds each call, `getHeaders` included, until its answer is read. A call that runs out is aborted
+ *   and rejects with -32603 and `data: { transport: "timeout" }`: it was sent, so a write's outcome is unknown. One that
+ *   runs out while it still waits for `getHeaders` was not sent, so its `data` adds `submitted: false`.
+ * - A `getHeaders` that fails rejects the call with `data: { transport: "network", submitted: false }`, its error as the
+ *   (local) `cause`.
  * - `signal` aborts every call of this client (for example when the app rebuilds its wallet), on top of each call's own
  *   signal. An abort before a call is sent rejects it as not submitted, like a call's own signal.
  */
@@ -98,17 +107,28 @@ export function createCantonPrivyFetchTransport(
       const unlinkClient = linkAbortSignal(clientSignal, controller);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
-      const timeoutError = () =>
+      const timeoutError = (data?: { readonly submitted: false }) =>
         new CantonProviderError(
           CODES.internalError,
           "The Canton backend did not answer in time.",
-          { transport: "timeout" },
+          { transport: "timeout", ...data },
         );
+      /** Ends a call that is not sent yet: its own deadline or an abort, both not submitted. */
+      const throwIfEndedBeforeDispatch = () => {
+        if (timedOut) throw timeoutError({ submitted: false });
+        throwIfAbortedBeforeDispatch(controller.signal);
+      };
+      if (timeoutMs !== undefined && !controller.signal.aborted) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+      }
       try {
         let headers: Record<string, string>;
         try {
           // Nothing was sent yet: a client or call already aborted does not even ask for headers.
-          throwIfAbortedBeforeDispatch(controller.signal);
+          throwIfEndedBeforeDispatch();
           const acquired = options.getHeaders?.();
           headers = {
             "content-type": "application/json",
@@ -116,23 +136,18 @@ export function createCantonPrivyFetchTransport(
               ? undefined
               : await raceAbort(acquired, controller.signal)) ?? {}),
           };
-        } catch {
+        } catch (cause) {
           // fetch was never called, so nothing was sent: a disconnect is 4900 and any other failure is not submitted.
-          throwIfAbortedBeforeDispatch(controller.signal);
+          throwIfEndedBeforeDispatch();
           throw new CantonProviderError(
             CODES.internalError,
-            "The Canton backend could not be reached.",
+            GET_HEADERS_FAILED,
             { transport: "network", submitted: false },
+            { cause },
           );
         }
         // Until fetch is called nothing was sent, so an abort here is not submitted.
-        throwIfAbortedBeforeDispatch(controller.signal);
-        if (timeoutMs !== undefined) {
-          timer = setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-          }, timeoutMs);
-        }
+        throwIfEndedBeforeDispatch();
         let response: Response;
         try {
           response = await raceAbort(
@@ -156,12 +171,13 @@ export function createCantonPrivyFetchTransport(
             }),
             controller.signal,
           );
-        } catch {
+        } catch (cause) {
           if (timedOut) throw timeoutError();
           throw new CantonProviderError(
             CODES.internalError,
             "The Canton backend could not be reached.",
             { transport: "network" },
+            { cause },
           );
         }
         let json: unknown;

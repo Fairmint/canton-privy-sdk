@@ -13,9 +13,13 @@ export const ERROR_MEANINGS = {
       "A request, an option, a prepared operation or a binding token is malformed or out of range. Also a Privy HTTP 415 (category `schema`: a request shape Privy does not accept) and a Privy HTTP 400 on intent creation (for example an expiry beyond 72 hours). Never transient.",
   },
   SIGNING_REQUEST_EXPIRED: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "SIGNING_REQUEST_EXPIRED" },
+    },
     retryable: "no: prepare a new operation",
     meaning:
-      "The prepared operation expired before it was signed. A backend answers an expired binding token at `execute` with -32002, not with this code: the operation may have executed earlier.",
+      "The prepared operation expired before the user approved it or before it was signed. A provider rejects with -32000 and `data.backendCode`. A backend answers an expired binding token at `execute` with -32002, not with this code: the operation may have executed earlier.",
   },
   SIGNER_PARTY_MISMATCH: {
     retryable: "no",
@@ -45,19 +49,31 @@ export const ERROR_MEANINGS = {
       "The caller cancelled (its signal aborted) or the provider disconnected.",
   },
   SIGNING_TIMEOUT: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "SIGNING_TIMEOUT" },
+    },
     retryable: "yes",
     meaning:
-      "Privy did not sign within the signing timeout (120 seconds by default).",
+      "Privy did not sign within the signing timeout (120 seconds by default). A provider rejects a transaction with -32000 and a message with -32603, both with `data.backendCode`.",
   },
   PRIVY_SIGNING_FAILED: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "PRIVY_SIGNING_FAILED" },
+    },
     retryable: "per throw site (`retryable` says)",
     meaning:
-      "Privy did not sign: a raw-sign request failed, or a raw-sign intent ended `failed` or `dismissed` for another reason than Privy's policy.",
+      "Privy did not sign: a raw-sign request failed, or a raw-sign intent ended `failed` or `dismissed` for another reason than Privy's policy. Also the app's `confirm` failing (it threw, or resolved something other than a boolean). `cause` holds what threw. A provider rejects a transaction with -32000 and a message with -32603, both with `data.backendCode`.",
   },
   PRIVY_SIGNATURE_INVALID: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "PRIVY_SIGNATURE_INVALID" },
+    },
     retryable: "no",
     meaning:
-      "The signature does not verify against the party's key and the prepared payload. A backend answers it with -32602.",
+      "The signature does not verify against the party's key and the prepared payload. A provider rejects a transaction with -32000 and a message with -32603, both with `data.backendCode`; a backend answers a submitted signature that does not verify with -32602.",
   },
   MANAGED_POLICY_DENIED: {
     rpc: {
@@ -102,9 +118,12 @@ export const ERROR_MEANINGS = {
       "The state changed under the operation: already claimed, closed or superseded, or a party list that came back incomplete.",
   },
   PRIVY_UNAVAILABLE: {
-    retryable: "yes for a connection failure, 408, 429 and 5xx; no otherwise",
+    outcome:
+      "`unknown` for a request to Privy; `not-submitted` when Privy's SDK was not ready",
+    retryable:
+      "yes for a connection failure, 408, 429, 5xx and a Privy SDK not ready; no otherwise",
     meaning:
-      "A Privy request failed. Privy may have acted, so the outcome is `unknown`. `safeContext.privyStatus` holds the HTTP status.",
+      "A Privy request failed. Privy may have acted, so the outcome is `unknown`. `safeContext.privyStatus` holds the HTTP status. Also a browser `connect()` whose Privy SDK was not ready within 30 seconds (outcome `not-submitted`, category `timeout`): check `PrivyProvider`, its app id and the origins the Privy app allows.",
   },
   PRIVY_INVALID_RESPONSE: {
     retryable: "per throw site (`retryable` says)",

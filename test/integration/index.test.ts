@@ -25,6 +25,7 @@ import {
 import { parseCantonPrivyPreparedOperation } from "../../src/internal/operation.js";
 import { validatePreparedOperation } from "../../src/internal/cip103.js";
 import {
+  createCantonPrivyConfirmQueue,
   createCantonPrivyFetchTransport,
   onboardCantonPrivyParty as onboardUserParty,
   type CantonPrivyAppConfirm,
@@ -1003,6 +1004,33 @@ describe("user onboarding", () => {
       code: "SIGNING_REQUEST_EXPIRED",
     });
     expect(signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("ends an approval nobody answers at the topology's expiry, closing the dialog and allocating nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const queue = createCantonPrivyConfirmQueue();
+      const { signRawHash, partyLedger, onboard } = await userSetup({
+        confirm: queue.confirm,
+      });
+      const pending = onboard().catch((error: unknown) => error);
+      await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+      const dialog = queue.getSnapshot()!;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      const error = await pending;
+      expect(error).toMatchObject({
+        code: "SIGNING_REQUEST_EXPIRED",
+        outcome: "not-submitted",
+      });
+      expect(isCantonPrivyUserRejection(error)).toBe(false);
+      expect(queue.getSnapshot()).toBeNull();
+      queue.settle(dialog.id, true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(signRawHash).not.toHaveBeenCalled();
+      expect(partyLedger.allocate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rechecks expiry after browser signature verification", async () => {

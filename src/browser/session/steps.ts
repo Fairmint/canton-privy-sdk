@@ -234,6 +234,9 @@ export async function onboardHint<TWallet extends PrivyCantonBrowserWallet>(
         signal: scope.signal,
       }),
       partyHint: hint,
+      ...(session.input.maxPreparedTtlMs !== undefined
+        ? { maxPreparedTtlMs: session.input.maxPreparedTtlMs }
+        : {}),
       signal: scope.signal,
     }),
   );

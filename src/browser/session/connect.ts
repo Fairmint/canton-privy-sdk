@@ -15,9 +15,12 @@ import {
 } from "./derived.js";
 import { sync } from "./contexts.js";
 import {
+  CONNECT_BUSY_RETRY_MS,
   CONNECT_LOGIN_SETTLE_MS,
   CONNECT_LOGIN_WAIT_MS,
+  CONNECT_PRIVY_WAIT_MS,
   CONNECT_WALLET_WAIT_MS,
+  DONE,
 } from "./helpers.js";
 import { walletCreateBlocker } from "./wallet-create.js";
 import type {
@@ -77,19 +80,42 @@ interface WaitTimeout {
   readonly error: () => CantonPrivyError;
 }
 
+/** Who one `connect()` runs for: every wait and step of it ends once either no longer asks. */
+interface ConnectCaller {
+  readonly signal?: AbortSignal | undefined;
+  /** `session.userEpoch` once the user is logged in: a logout or another user moves it on. */
+  readonly userEpoch?: number;
+}
+
+/** Throws when the session is disposed, the caller's signal aborted, or its user left (the next user never asked). */
+function checkCaller<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+  caller: ConnectCaller,
+): void {
+  if (session.disposed) throw aborted("The session was disposed.");
+  if (caller.signal?.aborted) throw aborted("connect was aborted.");
+  if (
+    caller.userEpoch !== undefined &&
+    caller.userEpoch !== session.userEpoch
+  ) {
+    throw aborted("The user who asked to connect logged out.");
+  }
+}
+
 /**
  * Resolves with `read()`'s first answer other than `undefined`, read now and after every snapshot the session
- * publishes (and every settled restore, and `wake` settling). Rejects when `read` throws, the session is disposed,
- * `signal` aborts or `timeout` passes.
+ * publishes (and every `update()`, every settled restore, and `wake` settling). Rejects when `read` throws, the session is disposed,
+ * the caller no longer asks ({@link checkCaller}) or `timeout` passes.
  */
 function waitFor<TWallet extends PrivyCantonBrowserWallet, T>(
   session: SessionContext<TWallet>,
   controller: CantonPrivySession<TWallet>,
   read: () => T | undefined,
-  signal?: AbortSignal,
+  caller: ConnectCaller = {},
   timeout?: WaitTimeout,
   wake?: PromiseLike<unknown>,
 ): Promise<T> {
+  const { signal } = caller;
   return new Promise<T>((resolve, reject) => {
     let done = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -103,8 +129,7 @@ function waitFor<TWallet extends PrivyCantonBrowserWallet, T>(
     const check = () => {
       if (done) return;
       try {
-        if (session.disposed) throw aborted("The session was disposed.");
-        if (signal?.aborted) throw aborted("connect was aborted.");
+        checkCaller(session, caller);
         const value = read();
         if (value === undefined) return;
         finish();
@@ -164,6 +189,21 @@ function loginTimedOut(settled: boolean): CantonPrivyError {
   );
 }
 
+/** Privy was not ready within its bound: the usual cause is its setup, so the message names what to check. */
+function privyNotReady(): CantonPrivyError {
+  return new CantonPrivyError(
+    "PRIVY_UNAVAILABLE",
+    "identity",
+    `Privy was not ready within ${String(CONNECT_PRIVY_WAIT_MS / 1_000)} seconds: check that PrivyProvider is mounted above this component, its app id, and that the Privy app allows this origin or app.`,
+    {
+      retryable: true,
+      outcome: "not-submitted",
+      category: "timeout",
+      safeContext: { waitedMs: CONNECT_PRIVY_WAIT_MS },
+    },
+  );
+}
+
 function noCantonWallet(): CantonPrivyError {
   return new CantonPrivyError(
     "NO_CANTON_WALLET",
@@ -172,15 +212,9 @@ function noCantonWallet(): CantonPrivyError {
   );
 }
 
-/** Throws the session's refusal or failure as a `CantonPrivyError`; returns on `done`. */
-function expectDone<TWallet extends PrivyCantonBrowserWallet>(
-  controller: CantonPrivySession<TWallet>,
-  result: CantonPrivySessionResult,
-): void {
+/** Throws a step's refusal as a `CantonPrivyError`; returns on `done`. {@link runWhenFree} throws the failures. */
+function expectDone(result: CantonPrivySessionResult): void {
   if (result.status === "done") return;
-  if (result.status === "failed") {
-    throw sessionFailure(controller.getSnapshot().error);
-  }
   const reason = result.status === "refused" ? result.reason : "superseded";
   throw new CantonPrivyError(
     "STATE_CONFLICT",
@@ -197,7 +231,7 @@ function expectDone<TWallet extends PrivyCantonBrowserWallet>(
 function idle<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   controller: CantonPrivySession<TWallet>,
-  signal?: AbortSignal,
+  caller: ConnectCaller,
 ): Promise<true> {
   return waitFor(
     session,
@@ -206,8 +240,85 @@ function idle<TWallet extends PrivyCantonBrowserWallet>(
       !controller.getSnapshot().busy && !session.restoreInFlight
         ? true
         : undefined,
-    signal,
+    caller,
   );
+}
+
+/**
+ * Runs `step` once the session is free, and again when it was refused `busy`: another `connect()` or the page's other
+ * writer started first, and the state this call wants is often there once it ends (`step` reads the snapshot itself).
+ * Ends with its caller or `dispose()`, like every wait here. Throws the step's failure; resolves with any other result.
+ */
+async function runWhenFree<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+  controller: CantonPrivySession<TWallet>,
+  step: () => Promise<CantonPrivySessionResult>,
+  caller: ConnectCaller,
+): Promise<CantonPrivySessionResult> {
+  for (;;) {
+    await idle(session, controller, caller);
+    // The wait resumes a moment after its own check: the user may have left in between.
+    checkCaller(session, caller);
+    // Kept as the step publishes it: the next call waiting for the session may clear the snapshot's error first.
+    let failure: CantonPrivySessionSnapshot["error"] = null;
+    const unsubscribe = controller.subscribe(() => {
+      failure = controller.getSnapshot().error ?? failure;
+    });
+    let result: CantonPrivySessionResult;
+    try {
+      result = await step();
+    } finally {
+      unsubscribe();
+    }
+    if (result.status === "failed") throw sessionFailure(failure);
+    if (result.status !== "refused" || result.reason !== "busy") return result;
+    if (controller.getSnapshot().busy) continue;
+    // A shared latch that does not show its holder: ask again after a pause, never in a tight loop.
+    let paused = true;
+    await waitFor(
+      session,
+      controller,
+      () => (paused ? undefined : true),
+      caller,
+      undefined,
+      new Promise<void>((resolve) => {
+        setTimeout(() => {
+          paused = false;
+          resolve();
+        }, CONNECT_BUSY_RETRY_MS);
+      }),
+    );
+  }
+}
+
+/**
+ * Waits while the wallet list is not ready. Privy's own part (`ready`) is bounded by {@link CONNECT_PRIVY_WAIT_MS}.
+ * While Privy is ready and the app itself holds the list (`walletsReady: false`, for example until its backend has
+ * answered `excludedWalletAddresses`), the wait is the app's to end, so no bound runs.
+ */
+async function walletListReady<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+  controller: CantonPrivySession<TWallet>,
+  caller: ConnectCaller,
+): Promise<void> {
+  const loading = () => controller.getSnapshot().walletStep === "loading";
+  while (loading()) {
+    const held = heldByApp(session);
+    await waitFor(
+      session,
+      controller,
+      () => (!loading() || heldByApp(session) !== held ? true : undefined),
+      caller,
+      held ? undefined : { ms: CONNECT_PRIVY_WAIT_MS, error: privyNotReady },
+    );
+  }
+}
+
+/** Privy is ready, and the app says its wallet list is not. */
+function heldByApp<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+): boolean {
+  return session.hook?.ready === true && !session.hook.walletsReady;
 }
 
 /** See {@link CantonPrivySession.connect}. */
@@ -216,7 +327,7 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
   controller: CantonPrivySession<TWallet>,
   options: CantonPrivySessionConnectOptions = {},
 ): Promise<Cip103Provider> {
-  const signal = options.signal;
+  const { signal } = options;
   const snapshot = () => controller.getSnapshot();
 
   // 1. Privy is ready, and the user is logged in.
@@ -224,7 +335,8 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
     session,
     controller,
     () => (session.hook?.ready === true ? true : undefined),
-    signal,
+    { signal },
+    { ms: CONNECT_PRIVY_WAIT_MS, error: privyNotReady },
   );
   if (!authenticated(session)) {
     const login = session.hook?.login;
@@ -268,7 +380,7 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
         if (loginState === "settled") return "settled" as const;
         return undefined;
       },
-      signal,
+      { signal },
       { ms: CONNECT_LOGIN_WAIT_MS, error: () => loginTimedOut(false) },
       wake,
     );
@@ -277,21 +389,19 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
         session,
         controller,
         () => (authenticated(session) ? true : undefined),
-        signal,
+        { signal },
         { ms: CONNECT_LOGIN_SETTLE_MS, error: () => loginTimedOut(true) },
       );
     }
   }
 
+  // From here on it is this user's request: a wallet or party is never set up for the user who logs in next.
+  const caller: ConnectCaller = { signal, userEpoch: session.userEpoch };
+
   // 2. The user's canton wallet: selected, or created when the user has none. After a logout or a user switch,
   // Privy's list may still show only the previous user's wallet (excluded, so nothing is selected): the new user's
   // wallet is created when nothing holds the create, else the list is waited for, within a bound.
-  await waitFor(
-    session,
-    controller,
-    () => (snapshot().walletStep !== "loading" ? true : undefined),
-    signal,
-  );
+  await walletListReady(session, controller, caller);
   let createRan = false;
   const canCreate = (): boolean => {
     const current = snapshot();
@@ -314,15 +424,19 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
   while (snapshot().wallet === null) {
     if (canCreate()) {
       createRan = true;
-      await idle(session, controller, signal);
-      const created = await controller.createWallet();
+      const created = await runWhenFree(
+        session,
+        controller,
+        () => controller.createWallet(),
+        caller,
+      );
       if (created.status === "refused" && created.reason === "not-ready") {
         // The list went back to loading: nothing ran, so a create may still be offered once it is ready.
         createRan = false;
       } else if (!(
         created.status === "refused" && created.reason === "wallet-exists"
       )) {
-        expectDone(controller, created);
+        expectDone(created);
       }
     }
     const next = await waitFor(
@@ -331,74 +445,88 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
       () => {
         const current = snapshot();
         if (current.wallet !== null) return "wallet" as const;
-        if (current.walletStep === "loading") return undefined;
+        if (current.walletStep === "loading") {
+          return heldByApp(session) ? ("held" as const) : undefined;
+        }
         if (canCreate()) return "create" as const;
         if (current.walletStep === "select" && !listMayCatchUp()) {
           throw noCantonWallet();
         }
         return undefined;
       },
-      signal,
+      caller,
       { ms: CONNECT_WALLET_WAIT_MS, error: noCantonWallet },
     );
     if (next === "wallet") break;
+    if (next === "held") await walletListReady(session, controller, caller);
   }
 
   // 3. The key's party: the hinted one (chosen when hosted here, else created), or recovered, chosen or created.
   const hint = options.partyHint?.trim();
   if (hint !== undefined) {
-    await idle(session, controller, signal);
-    if (snapshot().parties === null) {
-      expectDone(controller, await controller.load());
-    }
-    const current = snapshot();
-    const hosted = current.parties?.find(
-      (row) => row.partyHint === hint && row.hostedHere && !row.missing,
-    );
-    if (current.partyId === null || hosted?.partyId !== current.partyId) {
-      expectDone(
-        controller,
-        hosted ? await controller.choose(hint) : await controller.create(hint),
+    const useHint = async (): Promise<CantonPrivySessionResult> => {
+      if (snapshot().parties === null) {
+        const loaded = await controller.load();
+        if (loaded.status !== "done") return loaded;
+      }
+      const current = snapshot();
+      const hosted = current.parties?.find(
+        (row) => row.partyHint === hint && row.hostedHere && !row.missing,
       );
-    }
+      if (current.partyId !== null && hosted?.partyId === current.partyId) {
+        return DONE;
+      }
+      return hosted ? controller.choose(hint) : controller.create(hint);
+    };
+    expectDone(await runWhenFree(session, controller, useHint, caller));
   } else if (snapshot().partyId === null) {
-    await idle(session, controller, signal);
-    if (snapshot().partyId === null) {
-      expectDone(controller, await controller.load({ recoverPreferred: true }));
-    }
-    if (snapshot().partyId === null) {
+    // Loaded once: two calls that each load again before they create would keep refusing each other `busy` for ever.
+    let recovered = false;
+    const useAny = async (): Promise<CantonPrivySessionResult> => {
+      if (snapshot().partyId !== null) return DONE;
+      if (!recovered || snapshot().parties === null) {
+        const loaded = await controller.load({ recoverPreferred: true });
+        if (loaded.status !== "done") return loaded;
+        recovered = true;
+        if (snapshot().partyId !== null) return DONE;
+      }
       const hosted = snapshot().parties?.find(
         (row) => row.hostedHere && !row.missing,
       );
-      expectDone(
-        controller,
-        hosted
-          ? await controller.choose(hosted.partyHint)
-          : await controller.create(snapshot().suggestedHint),
-      );
-    }
+      return hosted
+        ? controller.choose(hosted.partyHint)
+        : controller.create(snapshot().suggestedHint);
+    };
+    expectDone(await runWhenFree(session, controller, useAny, caller));
   }
 
-  // 4. The provider.
-  return waitFor(
-    session,
-    controller,
-    () => {
-      const current = snapshot();
-      if (current.provider !== null) return current.provider;
-      if (current.buildFailed) throw sessionFailure(current.error);
-      if (current.partyId === null) {
-        throw new CantonPrivyError(
-          "STATE_CONFLICT",
-          "state",
-          "The party changed while the provider was building.",
-          { retryable: true },
-        );
-      }
-      return undefined;
-    },
-    signal,
-  );
+  // 4. The provider, connected: one the page or a wallet connector disconnected is connected again (CIP-0103 `connect`,
+  // which does nothing on a connected provider). Only while it is still the session's: a logout in between disconnected
+  // it for good.
+  for (;;) {
+    const provider = await waitFor(
+      session,
+      controller,
+      () => {
+        const current = snapshot();
+        if (current.provider !== null) return current.provider;
+        if (current.buildFailed) throw sessionFailure(current.error);
+        if (current.partyId === null) {
+          throw new CantonPrivyError(
+            "STATE_CONFLICT",
+            "state",
+            "The party changed while the provider was building.",
+            { retryable: true },
+          );
+        }
+        return undefined;
+      },
+      caller,
+    );
+    if (snapshot().provider !== provider) continue;
+    await provider.request({ method: "connect" });
+    if (snapshot().provider === provider) return provider;
+  }
 }
 
 /** See {@link CantonPrivySession.restore}. */

@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CantonProviderError,
   type CantonPrivyTransport,
+  type Cip103Provider,
 } from "../../../src/index.js";
 import {
   createCantonPrivyFetchTransport,
@@ -4335,5 +4336,210 @@ describe("excludedWalletAddresses: holds a later exclusion drops", () => {
     );
     expect(t.session.getSnapshot()).toBe(before);
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe("two connect() calls at once", () => {
+  it("run one after the other in one tick, and share one provider and one approval", async () => {
+    const t = await setup();
+    t.session.update(t.hook());
+    const [first, second] = await Promise.all([
+      t.session.connect(),
+      t.session.connect(),
+    ]);
+    expect(second).toBe(first);
+    expect(t.confirm).toHaveBeenCalledTimes(1);
+    t.session.dispose();
+  });
+
+  it("each use their own hint", async () => {
+    const t = await setup();
+    t.session.update(t.hook());
+    await Promise.all([
+      t.session.connect({ partyHint: "savings" }),
+      t.session.connect({ partyHint: "spending" }),
+    ]);
+    expect([...t.partyLedger.parties].sort()).toEqual([
+      `savings::${t.key.fingerprint}`,
+      `spending::${t.key.fingerprint}`,
+    ]);
+    t.session.dispose();
+  });
+
+  it("tell the declined one that the user declined, though the other one starts at once", async () => {
+    const t = await setup();
+    t.confirm.mockResolvedValueOnce(false);
+    t.session.update(t.hook());
+    const [first, second] = await Promise.allSettled([
+      t.session.connect(),
+      t.session.connect(),
+    ]);
+    expect(first).toMatchObject({
+      status: "rejected",
+      reason: { code: "USER_REJECTED" },
+    });
+    expect(second.status).toBe("fulfilled");
+    t.session.dispose();
+  });
+
+  it("ask a shared latch that does not show its holder again after a pause, until the signal aborts", async () => {
+    let refusals = 3;
+    const latch: CantonPrivyWriteLatch = {
+      run: vi.fn(async (_label, fn) => {
+        if (refusals > 0) {
+          refusals -= 1;
+          return { status: "refused", reason: "busy" };
+        }
+        await fn({ signal: new AbortController().signal });
+        return { status: "done" };
+      }),
+    };
+    const t = await setup({ session: { latch } });
+    t.session.update(t.hook());
+    await expect(t.session.connect()).resolves.toBeDefined();
+    t.session.dispose();
+
+    refusals = Number.POSITIVE_INFINITY;
+    const held = await setup({ session: { latch } });
+    held.session.update(held.hook());
+    const abort = new AbortController();
+    vi.mocked(latch.run).mockClear();
+    const connected = held.session.connect({ signal: abort.signal });
+    setTimeout(() => abort.abort(), 150);
+    await expect(connected).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(vi.mocked(latch.run).mock.calls.length).toBeLessThan(5);
+    held.session.dispose();
+  });
+});
+
+describe("connect() of a user who left", () => {
+  const leave = async (t: Awaited<ReturnType<typeof setup>>, how: string) => {
+    const [, bob] = t.keys;
+    if (how === "a logout") {
+      t.session.update(t.hook({ authenticated: false }));
+      await flush();
+    }
+    t.session.update(
+      t.hook({
+        user: linkedUser("did:privy:bob", bob!),
+        wallets: [embedded(bob!)],
+      }),
+    );
+  };
+  const alone = async () => {
+    const t = await setup({
+      keys: [await createEd25519Key(), await createEd25519Key()],
+    });
+    const [alice] = t.keys;
+    const user = linkedUser("did:privy:alice", alice!);
+    return { ...t, user, wallets: [embedded(alice!)] };
+  };
+
+  it.each(["a logout", "a switch"])(
+    "never creates a party for the next user after %s, while it waited for the wallet list",
+    async (how) => {
+      const t = await alone();
+      const { user, wallets } = t;
+      t.session.update(t.hook({ user, wallets, walletsReady: false }));
+      const connected = t.session.connect();
+      await flush();
+      const refused = expect(connected).rejects.toMatchObject({
+        code: "SIGNING_ABORTED",
+      });
+      await leave(t, how);
+      await refused;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(t.confirm).not.toHaveBeenCalled();
+      expect(t.partyLedger.parties.size).toBe(0);
+      // The next user's own call works.
+      await t.session.connect();
+      expect(t.confirm).toHaveBeenCalledTimes(1);
+      t.session.dispose();
+    },
+  );
+
+  it.each(["a logout", "a switch"])(
+    "never creates a party for the next user after %s, while it waited for another call",
+    async (how) => {
+      const t = await alone();
+      const { user, wallets } = t;
+      t.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+      t.session.update(t.hook({ user, wallets }));
+      const calls = Promise.allSettled([
+        t.session.connect(),
+        t.session.connect(),
+      ]);
+      await vi.waitFor(() => expect(t.confirm).toHaveBeenCalledTimes(1));
+      await leave(t, how);
+      expect((await calls).map((call) => call.status)).toEqual([
+        "rejected",
+        "rejected",
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(t.confirm).toHaveBeenCalledTimes(1);
+      expect(t.partyLedger.parties.size).toBe(0);
+      t.session.dispose();
+    },
+  );
+});
+
+describe("connect() and a disconnected provider", () => {
+  it("never reconnects a provider the session already dropped", async () => {
+    const built = deferred<Cip103Provider>();
+    let provider: Cip103Provider | undefined;
+    const t = await setup({
+      existing: (key) => [`wallet::${key.fingerprint}`],
+      deps: {
+        buildProvider: async (options) => {
+          provider = await createCantonPrivyProvider(options);
+          return built.promise;
+        },
+      },
+    });
+    t.session.update(t.hook());
+    const connected = t.session.connect();
+    connected.catch(() => {});
+    await vi.waitFor(() => expect(provider).toBeDefined());
+    await flush();
+    // Heard after connect() took the provider, in the same tick: the user logs out before connect() goes on.
+    t.session.subscribe(() => {
+      if (t.session.getSnapshot().provider !== null) {
+        t.session.update(t.hook({ authenticated: false }));
+      }
+    });
+    built.resolve(provider!);
+    await expect(connected).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    await expect(
+      provider!.request({ method: "isConnected" }),
+    ).resolves.toMatchObject({ isConnected: false });
+    t.session.dispose();
+  });
+});
+
+describe("maxPreparedTtlMs", () => {
+  it.each([0, 0.5, Number.NaN, 24 * 60 * 60_000 + 1])(
+    "refuses %s when the session is created",
+    async (maxPreparedTtlMs) => {
+      await expect(
+        setup({ session: { maxPreparedTtlMs } }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    },
+  );
+
+  it("bounds both the new party and the provider", async () => {
+    const onboard = vi.fn(onboardCantonPrivyParty);
+    const buildProvider = vi.fn(createCantonPrivyProvider);
+    const t = await setup({
+      session: { maxPreparedTtlMs: 600_000 },
+      deps: { onboard, buildProvider },
+    });
+    t.session.update(t.hook());
+    await t.session.connect();
+    for (const call of [onboard, buildProvider]) {
+      expect(call).toHaveBeenCalledWith(
+        expect.objectContaining({ maxPreparedTtlMs: 600_000 }),
+      );
+    }
+    t.session.dispose();
   });
 });

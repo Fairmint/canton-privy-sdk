@@ -171,7 +171,13 @@ async function confirmInApp(
       abortPromise(controller.signal),
     ]);
   } catch (error) {
-    if (error instanceof CantonPrivyError && error.code === "SIGNING_ABORTED") {
+    // The abort, a request the queue cannot show in full, and the queue's own failure say what happened: kept as is.
+    if (
+      error instanceof CantonPrivyError &&
+      (error.code === "SIGNING_ABORTED" ||
+        error.code === "INVALID_SIGNING_REQUEST" ||
+        error.code === "PRIVY_SIGNING_FAILED")
+    ) {
       throw error;
     }
     // An app bug, not the user declining: reported as a failure, never as 4001.
