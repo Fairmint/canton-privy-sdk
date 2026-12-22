@@ -118,6 +118,129 @@ describe("backend handle", () => {
   });
 });
 
+describe("the caller's signal", () => {
+  it("reaches every read and prepare, and never an execute or an allocation", async () => {
+    const key = await createEd25519Key();
+    const { signal } = new AbortController();
+    let policyReads = 0;
+    const connectedSynchronizers = vi.fn(async () => ["s1"]);
+    const ledger = { ...createTestLedger(), connectedSynchronizers };
+    const { backend, partyLedger } = await backendWith({
+      ledger,
+      policy: {
+        commands: {
+          check: async ({ ledger: reader }) => {
+            policyReads += 1;
+            await reader.read({
+              requestMethod: "get",
+              resource: "/v2/state/ledger-end",
+            });
+            return { allow: true };
+          },
+        },
+      },
+    });
+    const send = async (op: string, params: unknown) => {
+      const { body } = await backend.handle(
+        envelope(op, accountOf(key), params),
+        "session",
+        { signal },
+      );
+      expect(body).toHaveProperty("result");
+      return (body as { result: unknown }).result;
+    };
+    const signed = async (operation: CantonPrivyPreparedOperation) => ({
+      operationId: operation.operationId,
+      requestId: operation.requestId,
+      bindingToken: operation.bindingToken,
+      publicKeyDer: key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(operation.payloadHex)),
+      ),
+    });
+
+    await send("ledgerApi", {
+      requestMethod: "get",
+      resource: "/v2/state/ledger-end",
+    });
+    expect(ledger.read.mock.calls[0]?.[1]).toEqual({ signal });
+    const prepared = await send("prepare", {
+      commandId: "cmd-1",
+      commands: [mintAccept()],
+    });
+    expect(policyReads).toBe(1);
+    expect(ledger.read.mock.calls[1]?.[1]).toEqual({ signal });
+    expect(connectedSynchronizers.mock.calls[0]).toEqual([
+      { partyId: key.partyId, signal },
+    ]);
+    expect(ledger.prepareSubmission.mock.calls[0]?.[0].signal).toBe(signal);
+
+    const partyHint = key.partyId.split("::")[0];
+    await send("findParty", { partyHint });
+    expect(partyLedger.findParty.mock.calls[0]?.[0].signal).toBe(signal);
+    const topology = await send("prepareParty", {
+      requestId: "party-1",
+      partyHint,
+    });
+    expect(partyLedger.generateTopology.mock.calls[0]?.[0].signal).toBe(signal);
+
+    // Execute asks the policy again, and its reads run to their end too.
+    await send(
+      "execute",
+      await signed(prepared as CantonPrivyPreparedOperation),
+    );
+    expect(policyReads).toBe(2);
+    expect(ledger.read.mock.calls[2]).toHaveLength(1);
+    expect(ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    expect(ledger.executeSubmissionAndWait.mock.calls[0]).toHaveLength(1);
+    expect(
+      ledger.executeSubmissionAndWait.mock.calls[0]?.[0],
+    ).not.toHaveProperty("signal");
+    await send(
+      "allocateParty",
+      await signed(topology as CantonPrivyPreparedOperation),
+    );
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+    expect(partyLedger.allocate.mock.calls[0]?.[0]).not.toHaveProperty(
+      "signal",
+    );
+    expect(partyLedger.participantId.mock.calls[0]).toEqual([]);
+  });
+
+  it("answers category aborted when the ledger stopped because the caller went away", async () => {
+    const key = await createEd25519Key();
+    const controller = new AbortController();
+    const aborted = new DOMException("aborted", "AbortError");
+    const events: CantonPrivyServerErrorEvent[] = [];
+    const { backend, ledger } = await backendWith({
+      synchronizerId: "s1",
+      onError: (event) => events.push(event),
+    });
+    ledger.prepareSubmission.mockImplementationOnce(async () => {
+      controller.abort();
+      throw aborted;
+    });
+    await expect(
+      backend.handle(
+        envelope("prepare", accountOf(key), {
+          commandId: "cmd-1",
+          commands: [mintAccept()],
+        }),
+        "session",
+        { signal: controller.signal },
+      ),
+    ).resolves.toMatchObject({
+      body: {
+        error: {
+          code: -32603,
+          data: { category: "aborted", submitted: false },
+        },
+      },
+    });
+    expect(events[0]?.cause).toBe(aborted);
+  });
+});
+
 describe("binding secrets", () => {
   it("names the options object and the secret when they are missing", async () => {
     for (const options of [undefined, null, "secret"]) {

@@ -4177,6 +4177,7 @@ describe("server provider", () => {
         requestMethod: "post",
         resource: "/v2/state/active-contracts",
       }),
+      { signal: expect.any(AbortSignal) as AbortSignal },
     );
     expect(setup.resolveAccount).toHaveBeenCalledWith(
       { type: "managed", publicKeyDer: setup.key.publicKeyDer },

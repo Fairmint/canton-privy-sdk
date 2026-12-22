@@ -190,6 +190,7 @@ export async function dispatch<TAuth>(
         await authenticate(ctx, body["account"], auth, op),
         params,
         auth,
+        signal,
       );
     } catch (error) {
       // A lookup submits nothing.
@@ -209,7 +210,14 @@ export async function dispatch<TAuth>(
           op,
         );
         requireOrganizationMark(ctx, organizationAccount, op, params);
-        return await prepareParty(ctx, onboarding, account, params, auth);
+        return await prepareParty(
+          ctx,
+          onboarding,
+          account,
+          params,
+          auth,
+          signal,
+        );
       } catch (error) {
         // Preparing a party submits nothing.
         throw notSubmitted(ctx, error);
@@ -238,6 +246,7 @@ export async function dispatch<TAuth>(
     }
   }
   if (op === "execute") {
+    // Never the request's signal: a signed operation is not abandoned halfway because the caller went away.
     const progress = { handedToLedger: false };
     try {
       const { account, organizationAccount } = await authenticateAccount(
@@ -267,7 +276,7 @@ export async function dispatch<TAuth>(
         op,
       );
       requireOrganizationMark(ctx, organizationAccount, op, params);
-      return await prepare(ctx, account, params, auth);
+      return await prepare(ctx, account, params, auth, signal);
     } catch (error) {
       // Preparing submits nothing.
       throw notSubmitted(ctx, error);
@@ -277,5 +286,6 @@ export async function dispatch<TAuth>(
     ctx,
     await authenticate(ctx, body["account"], auth, op),
     params,
+    signal,
   );
 }

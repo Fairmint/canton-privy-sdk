@@ -40,6 +40,8 @@ export interface CantonLedgerPort {
       readonly disclosedContracts: readonly Cip103DisclosedContract[];
       readonly synchronizerId: string;
       readonly packageIdSelectionPreference?: readonly string[];
+      /** The caller's request: once it aborts, the answer is no longer read. Never given to an execute. */
+      readonly signal?: AbortSignal;
     } & (
       | {
           /** The hashing scheme to prepare under (the backend's `hashingSchemeVersion`); the answer must name the same. */
@@ -99,12 +101,17 @@ export interface CantonLedgerPort {
    * -32005; 404, 405 and 501 become 4200, so the provider's caller falls back to the unpaged read) or `{ code }` with a
    * CIP-0103 code. The unpaged `/v2/state/active-contracts` read always names `activeAtOffset` and is bounded by the
    * participant's `http-list-max-elements-limit`; do not raise that limit for the participant user this relays to.
+   * `options.signal` is the caller's request: once it aborts, the answer is no longer read.
    */
-  read(input: CantonLedgerRead): Promise<unknown>;
+  read(
+    input: CantonLedgerRead,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<unknown>;
   /**
    * The synchronizer IDs the participant is connected to for `partyId` (`/v2/state/connected-synchronizers`; without a
    * party, the participant's own), for a backend given no `synchronizerId`: the backend accepts exactly one unique ID,
-   * and refuses none or several. Optional; the built-in port implements it.
+   * and refuses none or several. `signal` is the caller's request, as for `read`. Optional; the built-in port
+   * implements it.
    */
   connectedSynchronizers?(input?: {
     readonly partyId?: string;
@@ -119,19 +126,22 @@ export interface CantonLedgerPort {
 export interface CantonPartyPort {
   /**
    * This participant's unique identifier, `name::1220…` (the Ledger API's `GET /v2/parties/participant-id`, without a
-   * `PAR::` prefix). The backend refuses a topology that hosts the party anywhere else.
+   * `PAR::` prefix). The backend refuses a topology that hosts the party anywhere else. It takes no signal: a port
+   * that keeps the answer must bound the read itself, as the built-in one does (10 seconds).
    */
   participantId(): Promise<string>;
   /**
    * Generate the external party's topology for `publicKeyDer` (DER) and its multi-hash. The backend never signs the
    * participant's word for either: it reads the transactions, refuses anything but this party on this participant with
    * this key alone, recomputes the multi-hash from their bytes and refuses a mismatch, all before anything is signed.
+   * `signal` is the caller's request: once it aborts, the answer is no longer read.
    */
   generateTopology(input: {
     readonly partyHint: string;
     readonly publicKeyDer: string;
     readonly publicKeyFingerprint: string;
     readonly synchronizerId: string;
+    readonly signal?: AbortSignal;
   }): Promise<{
     readonly partyId: string;
     readonly multiHashHex: string;
@@ -160,12 +170,14 @@ export interface CantonPartyPort {
   /**
    * Exact lookup of `partyId` on this participant, for onboarding's recovery and `listParties`' exact lookups of the
    * requested hints. `exists` is whether the party exists; `hostedHere: false` says it exists but this participant does
-   * not host it (the backend then refuses it); omitted counts as hosted.
+   * not host it (the backend then refuses it); omitted counts as hosted. `signal` is the caller's request: once it
+   * aborts, the answer is no longer read.
    */
   findParty(input: {
     readonly partyId: string;
     readonly publicKeyDer: string;
     readonly publicKeyFingerprint: string;
+    readonly signal?: AbortSignal;
   }): Promise<ExternalPartyLookupAnswer>;
   /**
    * Every party on this participant whose namespace is `publicKeyFingerprint` (the key's parties), for `listParties`.

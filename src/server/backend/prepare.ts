@@ -70,6 +70,8 @@ export async function prepare<TAuth>(
   account: Cip103Account,
   params: unknown,
   auth: TAuth,
+  /** The caller's request: it stops the reads and the prepare. Nothing is submitted here. */
+  signal: AbortSignal | undefined,
 ): Promise<CantonPrivyRpcOps["prepare"]["result"]> {
   const {
     hashingSchemeVersion,
@@ -205,6 +207,7 @@ export async function prepare<TAuth>(
     commands,
     disclosedContracts,
     ...synchronizerAndPreference,
+    ...(signal !== undefined ? { signal } : {}),
   });
   // What the ledger is handed: the policy's replacement when it gave one. The binding token keeps the caller's list,
   // which execute asks the policy about again.
@@ -215,6 +218,7 @@ export async function prepare<TAuth>(
     requested,
     forwardedContracts,
     account.partyId,
+    signal,
   );
   // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
   // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 or V4 the
@@ -285,6 +289,7 @@ export async function prepare<TAuth>(
       ...(preference !== undefined
         ? { packageIdSelectionPreference: [...preference] }
         : {}),
+      ...(signal !== undefined ? { signal } : {}),
     };
     // maxRecordTime exactly under V3 and V4, whose hash covers it.
     prepared = await ledger.prepareSubmission(
@@ -304,6 +309,8 @@ export async function prepare<TAuth>(
       {
         submitted: false,
       },
+      false,
+      signal,
     );
   }
   if (
@@ -539,6 +546,7 @@ export interface CommandCheck<TAuth> {
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
   readonly synchronizerId?: string;
   readonly packageIdSelectionPreference?: readonly string[];
+  /** The caller's request, at `prepare` only: a check at execute runs to its end. */
   readonly signal?: AbortSignal;
 }
 
@@ -570,10 +578,13 @@ export async function assertCommandAllowed<TAuth>(
     }),
     commands: Object.freeze([...check.commands]),
     disclosedContracts: check.disclosedContracts,
-    // Read-only: the policy reaches the ledger port's reads only.
+    // Read-only: the policy reaches the ledger port's reads only, stopped with the request it is asked for.
     ledger: Object.freeze({
       read: (request: Parameters<CantonLedgerPort["read"]>[0]) =>
-        ledger.read(request),
+        ledger.read(
+          request,
+          ...(check.signal !== undefined ? [{ signal: check.signal }] : []),
+        ),
     }),
     ...(check.synchronizerId !== undefined
       ? { synchronizerId: check.synchronizerId }
@@ -671,6 +682,7 @@ export async function resolveSynchronizer<TAuth>(
   requested: string | undefined,
   disclosed: readonly Cip103DisclosedContract[],
   partyId?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const { badParams } = ctx;
   if (requested !== undefined) return requested;
@@ -686,7 +698,7 @@ export async function resolveSynchronizer<TAuth>(
   }
   const [shared] = named;
   if (shared !== undefined) return shared;
-  return defaultSynchronizer(ctx, partyId);
+  return defaultSynchronizer(ctx, partyId, signal);
 }
 
 /** Most parties whose connected synchronizer one backend keeps; past it, the cache starts over. */
@@ -699,6 +711,7 @@ const SYNCHRONIZER_CACHE_ENTRIES = 1_000;
 export async function defaultSynchronizer<TAuth>(
   ctx: BackendContext<TAuth>,
   partyId?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const { ledger, now, fail, options, synchronizerCache } = ctx;
   const notConfigured = (cause: unknown) =>
@@ -731,9 +744,10 @@ export async function defaultSynchronizer<TAuth>(
   }
   let ids: unknown;
   try {
-    ids = await ledger.connectedSynchronizers?.(
-      partyId !== undefined ? { partyId } : {},
-    );
+    ids = await ledger.connectedSynchronizers?.({
+      ...(partyId !== undefined ? { partyId } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
   } catch (error) {
     throw notConfigured(error);
   }

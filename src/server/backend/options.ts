@@ -50,8 +50,9 @@ export interface CantonPrivyRpcResponse {
  */
 export interface CantonPrivyBackend<TAuth> {
   /**
-   * Handle one JSON body for the caller `auth`. `signal` (optional) is the caller's request: the party listing stops
-   * waiting on the ledger once it aborts, and the `allocate` hook receives it.
+   * Handle one JSON body for the caller `auth`. `signal` (optional) is the caller's request: the ledger ports get it for
+   * reads, `prepare`, `prepareParty`, `findParty` and the party listing, so they can stop once it aborts. `execute`
+   * never gets it, and `allocateParty` hands it to the `allocate` hook alone.
    */
   readonly handle: (
     body: unknown,

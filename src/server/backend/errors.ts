@@ -314,7 +314,8 @@ export function verificationFailure<TAuth>(
  * A prepare or read the ledger port failed: `{ code }` with a CIP-0103 code is kept; otherwise the error is
  * classified, and the response says why in `data` (never the port's message, which may name contracts or parties).
  * For a prepare, an invalid command is -32602 and a ledger refusal -32003 (nothing was submitted); a rate limit is
- * -32005; anything else -32603.
+ * -32005; anything else -32603. `signal` is the caller's request, when the port was given it: a failure after it aborted
+ * is category `aborted`.
  */
 export function ledgerFailure<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -322,9 +323,15 @@ export function ledgerFailure<TAuth>(
   message: string,
   extra?: Readonly<Record<string, unknown>>,
   read = false,
+  signal?: AbortSignal,
 ): CantonProviderError {
   const { fail } = ctx;
-  const cause = classifyLedgerFailure(error);
+  const classified = classifyLedgerFailure(error);
+  // The caller went away: a failure that says nothing else is that, not the ledger's.
+  const cause =
+    signal?.aborted === true && classified.category === "unknown"
+      ? { ...classified, category: "aborted" as const }
+      : classified;
   const data = { ...causeData(cause), ...extra };
   if (isRecord(error) && isCip103ErrorCode(error["code"])) {
     return fail(

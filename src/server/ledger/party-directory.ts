@@ -50,6 +50,12 @@ export const PARTY_LISTING_BOUNDS = Object.freeze({
   cacheMs: { fallback: 30_000, min: 0, max: 600_000 },
 });
 
+/**
+ * How long one participant-ID read may take: every caller of the port shares it, so a request that never settles would
+ * otherwise block each later onboarding. No caller's signal stops it.
+ */
+const PARTICIPANT_ID_TIMEOUT_MS = 10_000;
+
 /** One read of the participant's party store: every `hint::namespace` party (hosted here or not), by namespace. */
 interface PartyScan {
   readonly startedAt: number;
@@ -60,8 +66,8 @@ interface PartyScan {
 /**
  * The backend's {@link CantonPartyPort} over the transport:
  *
- * - `participantId` reads `GET /v2/parties/participant-id` once (a failure is asked again on the next call) and checks
- *   it is a participant's unique identifier, `name::1220…`.
+ * - `participantId` reads `GET /v2/parties/participant-id` once and checks it is a participant's unique identifier,
+ *   `name::1220…`. A failure, or no answer within {@link PARTICIPANT_ID_TIMEOUT_MS}, is asked again on the next call.
  * - `generateTopology` posts `/v2/parties/external/generate-topology` for the party's Ed25519 key (DER SPKI), as a read,
  *   and checks the participant answered for the same party and key. The backend then reads the transactions and
  *   recomputes the multi-hash itself.
@@ -235,25 +241,49 @@ export function createBuiltInPartyPort(
     return scanInFlight;
   }
 
+  async function readParticipantId(): Promise<string> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new CantonPrivyError(
+            "TRANSPORT_FAILED",
+            "transport",
+            "The participant did not answer its id in time.",
+          ),
+        );
+        controller.abort();
+      }, PARTICIPANT_ID_TIMEOUT_MS);
+    });
+    try {
+      // Raced, not only aborted: a transport may ignore the signal.
+      const request = ledgerRequest(
+        ledgerApi,
+        { requestMethod: "get", resource: "/v2/parties/participant-id" },
+        "read",
+        controller.signal,
+      );
+      request.catch(() => undefined);
+      const response = await Promise.race([request, expired]);
+      const participantId = isRecord(response)
+        ? response["participantId"]
+        : undefined;
+      if (!isParticipantUid(participantId)) {
+        throw invalidResponse(
+          "The participant returned an invalid participant id.",
+        );
+      }
+      return participantId;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   let participant: Promise<string> | undefined;
   const port: Required<CantonPartyPort> = {
     participantId() {
-      participant ??= (async () => {
-        const response = await ledgerRequest(
-          ledgerApi,
-          { requestMethod: "get", resource: "/v2/parties/participant-id" },
-          "read",
-        );
-        const participantId = isRecord(response)
-          ? response["participantId"]
-          : undefined;
-        if (!isParticipantUid(participantId)) {
-          throw invalidResponse(
-            "The participant returned an invalid participant id.",
-          );
-        }
-        return participantId;
-      })();
+      participant ??= readParticipantId();
       const pending = participant;
       // A failure is not kept: the next call asks again.
       pending.catch(() => {
@@ -281,6 +311,7 @@ export function createBuiltInPartyPort(
           },
         },
         "read",
+        input.signal,
       );
       const topology = isRecord(response) ? response : {};
       const partyId = topology["partyId"];
@@ -386,6 +417,7 @@ export function createBuiltInPartyPort(
             query: identityQuery,
           },
           "read",
+          input.signal,
         );
       } catch (error) {
         // 404, or Canton's PARTY_NOT_FOUND from a transport that gives no status (DA's `LedgerProvider`).
