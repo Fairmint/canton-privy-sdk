@@ -1633,7 +1633,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       authenticateBefore,
     );
     expect(s.authorizationContext).toHaveBeenCalledTimes(1);
-    expect(s.authorizationContext).toHaveBeenCalledWith("stage");
+    expect(s.authorizationContext).toHaveBeenCalledWith("stage", "approval");
     expect(s.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
 
     await expect(approve(s, ticket, alice)).resolves.toMatchObject({

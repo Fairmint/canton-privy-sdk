@@ -80,7 +80,7 @@ async function setup(
   const client = new PrivyClient(options);
   const app = await generateP256KeyPair();
   const authorizationKey = await privyNodeAuthorizationKey({
-    keyRef: "stage",
+    keyRef: "app",
     privateKey: app.privateKey,
   });
   const privy = privyServerWallets(client, {
@@ -115,7 +115,7 @@ async function setup(
       params: { commands: [mintOfferAccept], commandId: "cmd-1" },
     });
   };
-  return { key, api, app, privy, ledger, onboard, submit };
+  return { key, api, client, app, privy, ledger, onboard, submit };
 }
 
 /** A Privy error answer with a code in its JSON body (Privy's `{ error, code }`) and optional headers. */
@@ -223,6 +223,134 @@ describe("privyServerWallets", () => {
   });
 });
 
+describe("privyServerWallets: previousAuthorizationKeys", () => {
+  const client = new PrivyClient({ appId: APP_ID, appSecret: APP_SECRET });
+  const newKey = async () => (await generateP256KeyPair()).privateKey;
+  const unavailable = { code: "AUTHORIZATION_KEY_UNAVAILABLE" };
+  /** A KMS key over a private key, naming `publicKeyDer` (its own by default). */
+  const kms = async (privateKey: string, publicKeyDer?: string) => {
+    const key = createPrivateKey({
+      key: Buffer.from(privateKey, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    const own = await privyNodeAuthorizationKey({ keyRef: "k", privateKey });
+    return {
+      sign: vi.fn(async (payload: Uint8Array) =>
+        sign("sha256", payload, key).toString("base64"),
+      ),
+      publicKeyDer: publicKeyDer ?? own.publicKeyDer,
+    };
+  };
+
+  it("names the current key app and the previous ones app-previous-1 to app-previous-3, in order", async () => {
+    const [current, ...previous] = await Promise.all([1, 2, 3, 4].map(newKey));
+    const privy = privyServerWallets(client, {
+      authorizationKey: current as string,
+      previousAuthorizationKeys: previous,
+    });
+    await expect(privy.appAuthorizationKey?.({})).resolves.toEqual(
+      await privyNodeAuthorizationKey({
+        keyRef: "app",
+        privateKey: current as string,
+      }),
+    );
+    await expect(privy.previousAuthorizationKeys?.({})).resolves.toEqual(
+      await Promise.all(
+        previous.map((privateKey, index) =>
+          privyNodeAuthorizationKey({
+            keyRef: `app-previous-${String(index + 1)}`,
+            privateKey,
+          }),
+        ),
+      ),
+    );
+  });
+
+  it("refuses more than 3, a malformed key and a KMS key without its publicKeyDer when built", async () => {
+    const keys = await Promise.all([1, 2, 3, 4].map(newKey));
+    for (const previousAuthorizationKeys of [
+      keys,
+      ["AAAA"],
+      [null],
+      [{ sign: async () => "" }],
+      keys[0],
+      null,
+    ]) {
+      expect(() =>
+        privyServerWallets(client, {
+          authorizationKey: keys[0] as string,
+          previousAuthorizationKeys: previousAuthorizationKeys as never,
+        }),
+      ).toThrow(expect.objectContaining(unavailable) as Error);
+    }
+  });
+
+  it("refuses a key given twice, in whichever form, before any Privy request", async () => {
+    const [a, b] = await Promise.all([newKey(), newKey()]);
+    for (const [authorizationKey, previousAuthorizationKeys] of [
+      [a, [a]],
+      [a, [`wallet-auth:${a}`]],
+      [a, [await kms(a)]],
+      [a, [b, await kms(b)]],
+    ] as const) {
+      await expect(
+        privyServerWallets(client, {
+          authorizationKey,
+          previousAuthorizationKeys,
+        }).appAuthorizationKey?.({}),
+      ).rejects.toMatchObject(unavailable);
+    }
+  });
+
+  it("proves a previous KMS key once, and refuses one that does not sign for its publicKeyDer", async () => {
+    const [a, b, c] = await Promise.all([newKey(), newKey(), newKey()]);
+    const good = await kms(b);
+    const privy = privyServerWallets(client, {
+      authorizationKey: a,
+      previousAuthorizationKeys: [good],
+    });
+    await privy.appAuthorizationKey?.({});
+    expect(good.sign).not.toHaveBeenCalled();
+    await privy.previousAuthorizationKeys?.({});
+    await privy.previousAuthorizationKeys?.({});
+    expect(good.sign).toHaveBeenCalledTimes(1);
+    await expect(
+      privyServerWallets(client, {
+        authorizationKey: a,
+        previousAuthorizationKeys: [await kms(b, (await kms(c)).publicKeyDer)],
+      }).previousAuthorizationKeys?.({}),
+    ).rejects.toMatchObject(unavailable);
+  });
+
+  it("refuses an unknown key reference, and any approval by a previous key, before any Privy request", async () => {
+    const s = await setup();
+    const privy = privyServerWallets(s.client, {
+      authorizationKey: s.app.privateKey,
+      previousAuthorizationKeys: [await newKey()],
+    });
+    const before = s.api.requests.length;
+    const raw = {
+      walletId: "wallet-1",
+      payloadHex: "ab".repeat(32),
+      idempotencyKey: "idem-1",
+      expiresAtMs: Date.now() + 60_000,
+    };
+    for (const authorizationKeyRef of ["stage", "app-previous-2", ""]) {
+      await expect(
+        privy.rawSign({ ...raw, authorizationKeyRef }),
+      ).rejects.toMatchObject(unavailable);
+    }
+    await expect(
+      privy.authorizeIntent?.({
+        intentId: "intent-1",
+        authorizationKeyRef: "app-previous-1",
+      }),
+    ).rejects.toMatchObject(unavailable);
+    expect(s.api.requests).toHaveLength(before);
+  });
+});
+
 describe("Privy failures as error codes (only Privy's status, bounded code and Retry-After)", () => {
   const cases = [
     [400, "mfa_required", "PRIVY_MFA_REQUIRED", false],
@@ -253,7 +381,7 @@ describe("Privy failures as error codes (only Privy's status, bounded code and R
       const direct = await s.privy
         .rawSign({
           walletId: s.api.wallets[0]!.id,
-          authorizationKeyRef: "stage",
+          authorizationKeyRef: "app",
           payloadHex: "ab".repeat(32),
           idempotencyKey: "idem-1",
           expiresAtMs: Date.now() + 60_000,

@@ -340,15 +340,65 @@ export async function resolveAppAuthorizationKey(
 }
 
 /**
+ * The key that owns a found single-key wallet: the app's current key, or one of the previous keys the adapter lists
+ * (`previousAuthorizationKeys`) while wallets move to a new one. The current key when it is neither, so the caller's
+ * exact owner check refuses the wallet.
+ */
+async function resolveOwnerKey(
+  privy: CantonPrivyServerWalletAdapter,
+  wallet: PrivyServerWalletRecord,
+  current: PrivyAuthorizationKeyRef,
+  signal: AbortSignal | undefined,
+): Promise<PrivyAuthorizationKeyRef> {
+  const owner = canonicalP256Spki(wallet.ownerAuthorizationPublicKeyDer);
+  const read = privy.previousAuthorizationKeys;
+  if (
+    owner === null ||
+    owner === current.publicKeyDer ||
+    typeof read !== "function"
+  ) {
+    return current;
+  }
+  let listed: unknown;
+  try {
+    listed = await raceAbortSignal(
+      () => read.call(privy, signal ? { signal } : {}),
+      signal,
+      "authorization-key",
+    );
+  } catch (cause) {
+    throwIfAborted(signal, "authorization-key");
+    if (cause instanceof CantonPrivyError) throw cause;
+    // Never quoted: the failure may name a key handle.
+    listed = undefined;
+  }
+  if (!Array.isArray(listed)) {
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "The app's previous authorization keys could not be read.",
+    );
+  }
+  const previous = await Promise.all(
+    (listed as PrivyAuthorizationKeyRef[]).map(validateAuthorizationKey),
+  );
+  return previous.find((key) => key.publicKeyDer === owner) ?? current;
+}
+
+/**
  * Finds the managed wallet by its external ID, or creates it when `allowCreate` is true, and checks it exactly: key,
- * address, external ID, owner key and policy set.
+ * address, external ID, owner key and policy set. A single-key wallet may be owned by a previous key the app lists
+ * ({@link resolveOwnerKey}), which then signs for it; a new wallet, and a key quorum's, know the current key only.
  */
 export async function resolveManagedWallet(
   spec: ManagedSpec,
   options: { readonly allowCreate: boolean; readonly signal?: AbortSignal },
 ): Promise<{
   readonly wallet: PrivyServerWalletRecord;
-  /** The validated (trimmed) key reference, read once: the seam raw-signs under it, never re-reading the config. */
+  /**
+   * The validated (trimmed) reference of the key that owns the wallet (for a key quorum's, the app's current key), read
+   * once: the seam raw-signs under it, never re-reading the config.
+   */
   readonly authorizationKeyRef: string;
   /** Whether the validated authorization key is a member of the wallet's key quorum (false without `keyQuorum`). */
   readonly appKeyIsQuorumMember: boolean;
@@ -357,6 +407,10 @@ export async function resolveManagedWallet(
   const found = await findManagedWallet(spec, signal);
   const { authorizationKey, externalId } = found;
   let { wallet } = found;
+  const ownerKey =
+    wallet && spec.keyQuorum === undefined
+      ? await resolveOwnerKey(spec.privy, wallet, authorizationKey, signal)
+      : authorizationKey;
 
   if (!wallet) {
     if (!options.allowCreate) {
@@ -432,14 +486,14 @@ export async function resolveManagedWallet(
 
   assertManagedWallet(wallet, {
     externalId,
-    authorizationKey,
+    authorizationKey: ownerKey,
     policyIds: spec.policyIds,
     ...(spec.keyQuorum !== undefined ? { keyQuorum: spec.keyQuorum } : {}),
     additionalSignerIds: spec.additionalSignerIds,
   });
   return {
     wallet,
-    authorizationKeyRef: authorizationKey.keyRef,
+    authorizationKeyRef: ownerKey.keyRef,
     appKeyIsQuorumMember:
       spec.keyQuorum !== undefined &&
       spec.keyQuorum.authorizationPublicKeysDer.includes(

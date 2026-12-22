@@ -172,10 +172,11 @@ one user, and answers `{ subject, identity }`, where `identity` holds the user's
 
 <!-- options: PrivyServerWalletsOptions -->
 
-| Option             | Type                          | Default  | What it does, and when to change it                                        |
-| ------------------ | ----------------------------- | -------- | -------------------------------------------------------------------------- |
-| `authorizationKey` | `CantonPrivyAuthorizationKey` | required | Your app's P-256 authorization key ([privy-setup.md](privy-setup.md)).     |
-| `appId`            | `string`                      | none     | Your Privy app ID. Needed only for `organization(spec).approvalRequest()`. |
+| Option                      | Type                                             | Default  | What it does, and when to change it                                                                                                                      |
+| --------------------------- | ------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `authorizationKey`          | `CantonPrivyAuthorizationKey`                    | required | Your app's P-256 authorization key ([privy-setup.md](privy-setup.md)).                                                                                   |
+| `previousAuthorizationKeys` | list of `CantonPrivyAuthorizationKey`, at most 3 | none     | Earlier keys that may still own server wallets while you [move to a new one](privy-setup.md#rotate-the-secrets). Remove each once its wallets are moved. |
+| `appId`                     | `string`                                         | none     | Your Privy app ID. Needed only for `organization(spec).approvalRequest()`.                                                                               |
 
 ## useCantonPrivy
 
