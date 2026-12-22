@@ -71,7 +71,7 @@
     "docs:vectors": "npm run build && node --experimental-strip-types scripts/docs-vectors.mjs write",
     "docs:vectors:check": "npm run build && node --experimental-strip-types scripts/docs-vectors.mjs check",
     "docs:sizes": "npm run build && node scripts/docs-sizes.mjs",
-    "examples:typecheck": "npm run build && npm --prefix examples/react-user-wallet install --package-lock=false --silent && tsc -p examples/react-user-wallet/tsconfig.json && tsc -p examples/organization-approvals/tsconfig.browser.json",
+    "examples:typecheck": "npm run build && npm --prefix examples/react-user-wallet install --package-lock=false --silent && tsc -p examples/react-user-wallet/tsconfig.json && tsc -p examples/organization-approvals/tsconfig.browser.json && tsc -p examples/outcome-lookup/tsconfig.json",
     "fixtures:token-standard": "node scripts/generate-token-standard-fixtures.mjs",
     "live:pregenerate-wallet": "npm run build && node scripts/pregenerate-test-canton-wallet.mjs",
     "live:privy-browser": "npm run build && node scripts/live-privy-browser-checks.mjs",

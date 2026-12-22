@@ -47,18 +47,19 @@ Then pick the page for your task.
 
 ## Examples
 
-Each TypeScript example is a private package in [`examples/`](../examples/), checked against the built package by
-CI. The examples in this repository build the SDK from source. In your own app, install the published package.
+The TypeScript examples are in [`examples/`](../examples/), and CI typechecks each one. The examples in this repository
+build the SDK from source. In your own app, install the published package.
 
-| Example                                                             | What it shows                                                              |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| [`react-user-wallet`](../examples/react-user-wallet/)               | A user wallet in React with `useCantonPrivy` and `useConfirmQueue`.        |
-| [`devnet-reference`](../examples/devnet-reference/)                 | The DevNet reference backend, wired to DA's `LedgerProvider` or node-sdk.  |
-| [`wallet-sdk-server-wallet`](../examples/wallet-sdk-server-wallet/) | A server wallet with `@canton-network/wallet-sdk`.                         |
-| [`daml`](../examples/daml/)                                         | A small Daml package, and the rules that let a wallet sign its commands.   |
-| [`organization-approvals`](../examples/organization-approvals/)     | An organization: the backend proposes, each member checks and approves.    |
-| [`dapp-sdk-browser`](../examples/dapp-sdk-browser/)                 | The SDK's provider behind `@canton-network/dapp-sdk`.                      |
-| [`conformance-python`](../examples/conformance-python/)             | A Python server written from the wire spec alone, which passes the runner. |
+| Example                                                             | What it shows                                                                      |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| [`react-user-wallet`](../examples/react-user-wallet/)               | A user wallet in React with `useCantonPrivy` and `useConfirmQueue`.                |
+| [`devnet-reference`](../examples/devnet-reference/)                 | The DevNet reference backend, wired to DA's `LedgerProvider` or node-sdk.          |
+| [`wallet-sdk-server-wallet`](../examples/wallet-sdk-server-wallet/) | A server wallet with `@canton-network/wallet-sdk`.                                 |
+| [`outcome-lookup`](../examples/outcome-lookup/)                     | Never pay twice: record each payment before it is signed, and look its outcome up. |
+| [`daml`](../examples/daml/)                                         | A small Daml package, and the rules that let a wallet sign its commands.           |
+| [`organization-approvals`](../examples/organization-approvals/)     | An organization: the backend proposes, each member checks and approves.            |
+| [`dapp-sdk-browser`](../examples/dapp-sdk-browser/)                 | The SDK's provider behind `@canton-network/dapp-sdk`.                              |
+| [`conformance-python`](../examples/conformance-python/)             | A Python server written from the wire spec alone, which passes the runner.         |
 
 The [playground](../demo/) is a simulation over an in-memory participant, not evidence of a live integration. The
 [live checks](../CONTRIBUTING.md#live-checks) run against Privy and a LocalNet participant.

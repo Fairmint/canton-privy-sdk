@@ -32,7 +32,7 @@ export type CantonPrivyErrorPhase = (typeof CANTON_PRIVY_ERROR_PHASES)[number];
  * - `HASH_MISMATCH`: a prepared transaction's or topology's hash or content is not what was requested (category
  *   `integrity`).
  * - `LEDGER_OUTCOME_UNKNOWN`: the ledger may have executed the operation: never resubmit automatically.
- * - `LEDGER_REJECTED`: the ledger refused the operation; nothing executed.
+ * - `LEDGER_REJECTED`: the ledger refused this submission; it did not execute.
  * - `POLICY_DENIED`: a backend policy (writes, account, command, party, organization actor) refused the call.
  * - `RATE_LIMITED`: the backend refused the call for now; retry after `retryAfterMs` when given.
  * - `BACKEND_REFUSED`: any other backend refusal; `rpcCode` and `category` say which.
@@ -134,9 +134,11 @@ export type CantonPrivyErrorCategory =
 /**
  * What happened to the operation:
  *
- * - `not-submitted`: nothing reached the ledger; it is safe to prepare again.
+ * - `not-submitted`: this call submitted nothing. It is safe to prepare again, unless the outcome of an earlier send of
+ *   the same payment is unknown: look that one up first.
  * - `unknown`: the ledger may have executed it; never resubmit automatically (look the outcome up instead).
- * - `rejected`: the ledger refused it; nothing executed.
+ * - `rejected`: the ledger refused this submission; it did not execute. The same exception applies: an earlier send that
+ *   did execute may be the cause, having spent the contracts.
  */
 export const CANTON_PRIVY_ERROR_OUTCOMES = [
   "not-submitted",

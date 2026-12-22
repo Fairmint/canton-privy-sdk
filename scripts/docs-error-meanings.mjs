@@ -224,7 +224,7 @@ export const ERROR_MEANINGS = {
     rpc: { code: -32003 },
     retryable: "no",
     meaning:
-      "The ledger refused the operation; nothing executed. `cantonErrorId` names Canton's error when known. A contract another transaction took first (`LOCAL_VERDICT_LOCKED_CONTRACTS`, `LOCAL_VERDICT_INACTIVE_CONTRACTS`) and a time bound that passed are here too: prepare again.",
+      "The ledger refused this submission; it did not execute. `cantonErrorId` names Canton's error when known. A contract another transaction took first (`LOCAL_VERDICT_LOCKED_CONTRACTS`, `LOCAL_VERDICT_INACTIVE_CONTRACTS`) and a time bound that passed are here too: prepare again, unless the outcome of an earlier send of the same payment is unknown. It may have executed and spent the contracts: look it up first.",
   },
   RATE_LIMITED: {
     rpc: {

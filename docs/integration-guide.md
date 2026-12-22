@@ -663,7 +663,7 @@ try {
     error instanceof CantonProviderError &&
     error.outcome !== "unknown"
   ) {
-    throw error; // Nothing executed: show it, and let the user try again.
+    throw error; // This send did not execute: show it, and let the user try again.
   } else {
     showPending(paymentId); // Your server finds out (below). Offer no "try again" yet.
   }
@@ -674,199 +674,98 @@ try {
 
 An execute whose answer was lost, or that the participant could not settle in time, ends as -32002: the transaction may
 have executed. The same is true when the page closes after the user approved. Sending the payment again then can pay
-twice. Do this instead:
+twice, and nothing in the SDK stops it: preparing the same `commandId` again makes a new operation, and the ledger
+refuses a repeated `commandId` for a short time only (10 minutes with the default `ttlMs`).
 
-1. Give each payment its own `commandId`, and never a second one.
-2. Record every prepared transaction on your server, before the user can sign it.
-3. Look the `commandId` up on the ledger.
-4. Send again only when the ledger can no longer accept the first one, and only with the same `commandId`.
+So keep one row per payment, saved before anyone can sign, and let the ledger close it. Give each payment its own
+`commandId`, stored with your order, and never a second one. The row then says what you may do:
 
-Nothing else protects you. Preparing the same `commandId` again makes a new operation, so the server's replay store does
-not refuse it. The ledger refuses a repeated `commandId` for a short time only (10 minutes with the default `ttlMs`), so
-it does not replace the lookup.
+| The payment's row | Means                              | What to do                                                                        |
+| ----------------- | ---------------------------------- | --------------------------------------------------------------------------------- |
+| Has an `updateId` | It executed.                       | Check what the transaction did (below), then deliver.                             |
+| Open              | Unknown.                           | Send nothing, look again. Alert when it stays open minutes past `expiresAt`.      |
+| None              | Nothing sent under it can execute. | It may be sent, or sent again: the same `commandId` and the same input contracts. |
 
-**Record.** Mount `handleCantonRecorded` instead of `handleCanton`. The page has nothing to sign until the record is
-saved:
+**The code** is [`examples/outcome-lookup`](../examples/outcome-lookup/): copy `attempts.ts` and `postgres.ts`, and create
+the table. Then connect them:
 
 <!-- docs-typecheck: prelude
-import type { CantonLedgerApi } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+import type { CantonLedgerApi, CantonPrivyOrganization, CantonPrivyOrganizationTicket, PrivyServerWalletPolicy } from "@fairmint/canton-privy-sdk/server";
+import { recordAttempt, recordPrepared, settleAttempt } from "../../examples/outcome-lookup/attempts.js";
+import { postgresAttempts, type PostgresQueryable } from "../../examples/outcome-lookup/postgres.js";
+declare const pool: PostgresQueryable, org: CantonPrivyOrganization;
+declare const proposal: Extract<Parameters<CantonPrivyOrganization["propose"]>[0], { kind: "transaction" }>;
 declare function handleCanton(request: Request): Promise<Response>;
 declare function ledgerApi(): CantonLedgerApi;
-declare const attempts: { record(attempt: Attempt): Promise<void> };
+declare function isTreasuryPayout(intent: CantonPrivySigningIntent): boolean;
+declare function saveTicket(ticket: CantonPrivyOrganizationTicket): Promise<void>;
 -->
 
 ```ts
-// server/recorded.ts
-import type { CantonPrivyPreparedOperation } from "@fairmint/canton-privy-sdk";
+const attempts = postgresAttempts(pool);
 
-export interface Attempt {
-  partyId: string;
-  commandId: string;
-  /** The ledger's end before the transaction could be signed: where the lookup starts. */
-  beginExclusive: number;
-  /** After this time the ledger refuses the transaction. */
-  expiresAt: string;
+// User wallets: mount this instead of handleCanton. Without a saved row, the page gets nothing to sign.
+export async function handleCantonRecorded(request: Request) {
+  return recordPrepared(await handleCanton(request), ledgerApi(), attempts);
 }
 
-export async function ledgerEnd(ledger: CantonLedgerApi): Promise<number> {
-  const answer = (await ledger.request(
-    {
-      method: "ledgerApi",
-      params: { requestMethod: "get", resource: "/v2/state/ledger-end" },
-    },
-    { semantics: "read" },
-  )) as { offset?: number };
-  if (!Number.isSafeInteger(answer.offset)) throw new Error("No ledger end.");
-  return answer.offset!;
-}
-
-export async function handleCantonRecorded(
-  request: Request,
-): Promise<Response> {
-  const response = await handleCanton(request);
-  if (!response.ok) return response;
-  const { result } = (await response.clone().json()) as {
-    result?: CantonPrivyPreparedOperation;
-  };
-  if (result?.purpose === "interactive-submission") {
-    await attempts.record({
-      partyId: result.partyId,
-      commandId: String(result.context?.["commandId"]),
-      beginExclusive: await ledgerEnd(ledgerApi()),
-      expiresAt: result.expiresAt,
-    });
+// Server wallets: in the wallet's policy. A throw refuses the signature.
+export const authorize: PrivyServerWalletPolicy["authorize"] = async (
+  intent,
+) => {
+  if (intent.kind !== "party" && !isTreasuryPayout(intent)) {
+    return { allow: false, reason: "Not a treasury payout." };
   }
-  return response;
-}
-```
-
-`attempts` is a table in your database with one row per `(partyId, commandId)`, and `update_id` null until the lookup
-finds the payment. When the row exists (the user declined and tried again), `record` keeps the lower `beginExclusive`
-and the later `expiresAt`. When the payment already executed, the statement writes no row: `record` must then throw, so
-that the user cannot sign it again.
-
-```sql
-INSERT INTO attempts (party_id, command_id, begin_exclusive, expires_at) VALUES ($1, $2, $3, $4)
-ON CONFLICT (party_id, command_id) DO UPDATE SET
-  begin_exclusive = LEAST(attempts.begin_exclusive, EXCLUDED.begin_exclusive),
-  expires_at = GREATEST(attempts.expires_at, EXCLUDED.expires_at)
-WHERE attempts.update_id IS NULL;
-```
-
-Read `begin_exclusive` back as a number: some database drivers answer a `bigint` as a string.
-
-A server wallet does not go through the route: record its attempts in its `policy.authorize`, from `intent.partyId`,
-`intent.commandId` and `intent.prepared.expiresAt`.
-
-For an organization, store the ledger's end with each transaction ticket, before you show it to a member. The attempt is
-then `ticket.prepared.partyId`, `ticket.prepared.requestId` (its command ID) and `ticket.prepared.expiresAt`. Every
-`org.propose` makes a new command ID, so the ledger never sees that a second proposal repeats the first: propose again
-only after `not-executed`, with the same input contracts.
-
-**Look up.** Read the party's transactions from that offset to the ledger's end, and match `commandId`:
-
-<!-- docs-typecheck: prelude
-import type { CantonLedgerApi } from "@fairmint/canton-privy-sdk/server";
-interface Attempt { partyId: string; commandId: string; beginExclusive: number; expiresAt: string }
-declare function ledgerEnd(ledger: CantonLedgerApi): Promise<number>;
--->
-
-```ts
-// server/find-outcome.ts
-export type Outcome =
-  | { status: "executed"; updateId: string }
-  | { status: "not-executed" } // final: it can never execute
-  | { status: "unknown" }; // not found yet: ask again later
-
-/** Clocks differ: the ledger's time may be behind this server's. */
-const CLOCK_MARGIN_MS = 5 * 60_000;
-
-export async function findOutcome(
-  ledger: CantonLedgerApi,
-  attempt: Attempt,
-): Promise<Outcome> {
-  // The clock first, then the ledger: what executed before the expiry is then in the range read below.
-  const expired = Date.now() > Date.parse(attempt.expiresAt) + CLOCK_MARGIN_MS;
-  const end = await ledgerEnd(ledger);
-  let begin = attempt.beginExclusive;
-  while (begin < end) {
-    const page = (await ledger.request(
-      {
-        method: "ledgerApi",
-        params: {
-          requestMethod: "post",
-          resource: "/v2/updates",
-          query: { limit: 100 },
-          body: {
-            beginExclusive: begin,
-            endInclusive: end,
-            updateFormat: {
-              includeTransactions: {
-                eventFormat: {
-                  filtersByParty: { [attempt.partyId]: { cumulative: [] } },
-                  verbose: false,
-                },
-                transactionShape: "TRANSACTION_SHAPE_LEDGER_EFFECTS",
-              },
-            },
-          },
-        },
-      },
-      { semantics: "read" },
-    )) as {
-      update: Record<
-        string,
-        { value: { offset?: number; commandId?: string; updateId?: string } }
-      >;
-    }[];
-    if (!Array.isArray(page)) throw new Error("/v2/updates answered no list.");
-    if (page.length === 0) break; // only an empty page is the end of the range
-    let last = begin;
-    for (const { update } of page) {
-      const transaction = update["Transaction"]?.value;
-      if (transaction?.commandId === attempt.commandId) {
-        return { status: "executed", updateId: transaction.updateId! };
-      }
-      for (const { value } of Object.values(update)) {
-        last = Math.max(last, value.offset ?? 0);
-      }
-    }
-    if (last === begin) throw new Error("/v2/updates did not advance.");
-    begin = last;
+  if (intent.kind === "transaction") {
+    await recordAttempt(ledgerApi(), attempts, intent.prepared);
   }
-  return { status: expired ? "not-executed" : "unknown" };
+  return { allow: true, decisionId: crypto.randomUUID() };
+};
+
+// Organizations: before you save the ticket or show it to a member.
+const ticket = await org.propose(proposal);
+if (ticket.kind === "transaction") {
+  await recordAttempt(ledgerApi(), attempts, ticket.prepared);
+}
+await saveTicket(ticket);
+
+// A job, every minute, and when the page asks. One lookup that fails never stops the others: its row stays open.
+export async function settleOpenAttempts() {
+  for (const attempt of await attempts.open()) {
+    await settleAttempt(ledgerApi(), attempts, attempt).catch(console.error);
+  }
 }
 ```
 
-**Act on it.** Run it for every row without an `update_id`: when the page asks, and from a job every minute or so.
+How it decides:
 
-| `findOutcome`           | What to do                                                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `executed`              | Set `update_id`. Check what the transaction did (below) before you deliver anything for it.                                                |
-| `not-executed`          | Delete the row, if its `expires_at` is still the one you looked up. The payment may be sent again: same `commandId`, same input contracts. |
-| `unknown`, or it throws | Send nothing. Ask again. It settles within `ttlMs` plus 5 minutes. Alert when it takes longer.                                             |
+- **It executed** when the party's transactions since the row was saved include its `commandId`.
+- **It never will** when it is not among them and the participant has processed its synchronizer past `expiresAt`. The
+  participant says so in an `OffsetCheckpoint`. Your server's clock does not count: the participant may be behind.
+- **Anything else is unknown**, and the row stays open.
+- **When the user asks to sign again**, the row is looked up first. A user who declined may sign again at once: until
+  `expiresAt` the ledger refuses a duplicate. After it, only a final answer allows a new signature.
 
-- The page chooses both the `commandId` and the commands. `executed` therefore proves that a transaction ran, not that
-  you were paid: a user can run another one under the payment's `commandId`. Check the amount and the receiver in the
-  ledger's own data: read the transaction by its `updateId`, or what your own party received. Never trust the page for
-  either.
-- "Not found" means nothing before the expiry: the first transaction may still arrive. It is final only after
-  `expiresAt` plus the clock margin, because the transaction carries its expiry (`maxRecordTime`) and the ledger refuses
-  it later. That holds under hashing schemes V3 (the default) and V4. V2 signs no expiry: there, treat `not-executed` as
-  `unknown`, however late it is.
-- Reusing the input contracts (a transfer's `inputHoldingCids`) is a second guard: if the first transaction did execute,
-  they are spent and the ledger refuses the second.
-- A new `commandId` is a new payment. The ledger cannot tell it repeats the first.
-- To cancel a payment instead of sending it again, first make `record` throw for its `commandId`, then look it up.
-  Otherwise a page left open can still send it.
-- `DUPLICATE_COMMAND` as `cantonErrorId` means an earlier one was accepted: look it up.
-  `SUBMISSION_ALREADY_IN_FLIGHT` means wait, then look it up.
-- Read from the participant that executed: offsets are its own. If it was down or disconnected from the synchronizer,
-  wait until it has caught up. If it pruned past `beginExclusive`, the read fails: settle that payment by hand.
-- Do not add `stream_idle_timeout_ms`. It can cut an answer short, which looks like "not found".
+These rules follow Canton's documentation and source. The checkpoint read was not tried on a live participant: before
+you rely on it, check on yours that the row of a declined payment goes away soon after its `expiresAt`.
 
-A page without its own backend job can run the same reads through `provider.request({ method: "ledgerApi", params })`.
-The provider does not serve `/v2/commands/completions`.
+What it cannot do for you:
+
+- **`executed` proves that a transaction ran, not that you were paid.** The page chooses the `commandId` and the commands.
+  Check the amount and the receiver in the ledger's own data: the transaction by its `updateId`, or what your own party
+  received.
+- **A new `commandId` is a new payment.** The ledger cannot tell that it repeats the first. Every `org.propose` makes a
+  new one: propose the same action again only when the first ticket's row is gone, or `org.status` answered `rejected`,
+  `expired` or `failed`. Reusing the input contracts (a transfer's `inputHoldingCids`) is a second guard: the first
+  transaction spent them if it executed.
+- **Read from the participant that executed.** Offsets are its own. Before you replace it or restore it from a backup,
+  settle every open row, and settle by hand what stays open. The same goes for a row older than what it pruned: the
+  lookup fails.
+- **To cancel a payment**, first make your server refuse its `commandId`, then wait until its row is gone. A page left
+  open can still send it.
+- **`DUPLICATE_COMMAND`** as `cantonErrorId` means an earlier one was accepted, and `SUBMISSION_ALREADY_IN_FLIGHT` that one
+  is on its way: the job finds it.
 
 Creating a party is safe to repeat: the same key and hint give the same party, so call `connect` or `onboard` again.
 
@@ -966,7 +865,8 @@ await provider.request({
 });
 ```
 
-A payout is not safe to repeat. Give each its own `commandId`, and record and look it up as for a user
+A payout is not safe to repeat. Pass a stored `commandId`, the same on every run: without one, a job that runs again
+after a crash pays twice. Record it in `authorize`, and after any failure read its row, not the error
 ([when the outcome is unknown](#when-the-outcome-is-unknown)).
 
 - `resourceKey` is your stable name for the wallet. The SDK derives the Privy wallet's external ID from it, so the

@@ -249,8 +249,9 @@ answer quotes the call.
 - **The network's record-time tolerance bounds the lifetime.** The 24-hour ceiling assumes the synchronizer accepts a
   transaction executed up to 24 hours after its preparation (`preparationTimeRecordTimeTolerance`, which Splice sets
   to 24 hours by default). On a network with a shorter tolerance, keep lifetimes under it. The SDK reports both
-  refusals below as `-32003` (rejected: nothing executed, prepare again). The LocalNet
-  record-time check (`demo/scripts/localnet-record-time.ts`, [CONTRIBUTING.md](../CONTRIBUTING.md#live-checks))
+  refusals below as `-32003` (rejected: this submission did not execute, so prepare again unless an earlier send of the
+  same payment is still unknown). The LocalNet record-time check (`demo/scripts/localnet-record-time.ts`,
+  [CONTRIBUTING.md](../CONTRIBUTING.md#live-checks))
   lowers the tolerance to 180 seconds to show the mechanism, not what a given network runs:
   - a late approval executes inside the tolerance, and the ledger refuses it outside
     (`LOCAL_VERDICT_PREPARATION_TIME_OUT_OF_BOUND`);

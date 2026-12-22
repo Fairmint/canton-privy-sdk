@@ -135,6 +135,9 @@ Act on each line that names something your app does. Everything else in this sec
 
 ### Examples
 
+- `examples/outcome-lookup`: records each payment before it is signed and looks its outcome up on the ledger, so a lost
+  answer does not lead to a second payment
+  ([when the outcome is unknown](docs/integration-guide.md#when-the-outcome-is-unknown)).
 - `examples/devnet-reference`: the Postgres and Redis replay stores take `shared: true`, off by default. Set it only when
   every condition in [replay stores](docs/replay-stores.md#when-to-set-shared-true) holds.
 - `examples/devnet-reference`: the page's development proxy follows a `PORT` set in `.env`, not only an exported one.

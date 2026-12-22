@@ -100,11 +100,11 @@ second party ([what to do](integration-guide.md#a-participant-with-many-parties)
 
 <!-- options: CantonPrivyServerOrganizationOptions -->
 
-| Option          | Type                                                 | Default  | What it does, and when to change it                                                                                     |
-| --------------- | ---------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `keyQuorum`     | `({ caller, account, kind }) => PrivyKeyQuorumOwner` | required | Your current record of the organization's signers, from your database. Asked when proposing and again before executing. |
-| `maxTtlMs`      | `number`                                             | 24 hours | The longest a transaction proposal may wait for approvals: 15 minutes to 24 hours.                                      |
-| `maxPartyTtlMs` | `number`                                             | 72 hours | The same for a party proposal: 15 minutes to 72 hours.                                                                  |
+| Option          | Type                                                 | Default  | What it does, and when to change it                                                                                                                                                                                                                         |
+| --------------- | ---------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keyQuorum`     | `({ caller, account, kind }) => PrivyKeyQuorumOwner` | required | Your current record of the organization's signers, from your database. Asked when proposing and again before executing. When it cannot ask Privy, let it throw `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED`: the call is answered 503 and may be sent again. |
+| `maxTtlMs`      | `number`                                             | 24 hours | The longest a transaction proposal may wait for approvals: 15 minutes to 24 hours.                                                                                                                                                                          |
+| `maxPartyTtlMs` | `number`                                             | 72 hours | The same for a party proposal: 15 minutes to 72 hours.                                                                                                                                                                                                      |
 
 See [organizations.md](organizations.md).
 

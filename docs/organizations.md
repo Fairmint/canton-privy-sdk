@@ -589,10 +589,10 @@ ticket. When a change is `executed`, it also stores, in the same database transa
 
 Three cases to expect:
 
-- A transaction that keeps answering `claimed` was executed or closed by a call that stopped before it stored the
-  answer. Look its command ID (`ticket.prepared.requestId`) up on the participant
-  ([how](integration-guide.md#when-the-outcome-is-unknown)). A new proposal gets a new command ID, which the ledger does
-  not deduplicate against the first: propose again only when the first can no longer execute.
+- A transaction that keeps answering `claimed` was executed or closed by another call, which may still be running or may
+  have stopped before it stored the answer. Read the row you recorded when you proposed it
+  ([how](integration-guide.md#when-the-outcome-is-unknown)). Propose it again only when that row is gone: "not found"
+  before the expiry is not final, and a new proposal has a new command ID, so the ledger cannot refuse it as a duplicate.
 - When two changes executed before either was adopted, one ticket may answer `WALLET_OWNERSHIP_MISMATCH` until the
   other is adopted. Keep it open: the next run adopts it.
 - A ticket whose action you removed from `actions` answers `POLICY_DENIED` on every run until you call

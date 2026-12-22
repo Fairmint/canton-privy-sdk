@@ -98,7 +98,7 @@ jobs:
         run: npm install --package-lock=false
 
       # Builds the package, installs react-user-wallet (it links the repository root through dist/) and typechecks it
-      # and the organization-approvals browser page, which has no package.json of its own.
+      # and the two that have no package.json of their own: the organization-approvals browser page and outcome-lookup.
       - name: Typecheck the examples against the built package
         run: npm run examples:typecheck
 
