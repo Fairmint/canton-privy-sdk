@@ -321,10 +321,7 @@ export async function allocateParty<TAuth>(
   const outcome = isRecord(result) ? result["outcome"] : undefined;
   if (outcome === "pending") {
     // Submitted, but not a party yet: `onAllocated` runs once `findParty` finds it.
-    throw outcomeUnknown(ctx, undefined, PARTY_PENDING_MESSAGE, {
-      partyPending: true,
-      partyId: operation.partyId,
-    });
+    throw partyPending(ctx, operation.partyId);
   }
   if (outcome !== "created" && outcome !== "already-existed") {
     throw outcomeUnknown(
@@ -361,6 +358,20 @@ export async function allocateParty<TAuth>(
   };
 }
 
+function partyPending<TAuth>(
+  ctx: BackendContext<TAuth>,
+  partyId: string,
+  cause?: unknown,
+): CantonProviderError {
+  return outcomeUnknown(
+    ctx,
+    undefined,
+    PARTY_PENDING_MESSAGE,
+    { partyPending: true, partyId },
+    cause,
+  );
+}
+
 /**
  * Runs the app's `allocate` hook around the ledger allocation. Before the hook calls `allocate()`, nothing reached the
  * ledger: a {@link CantonPrivyPartyRefusedError} is "Party not allowed.", a Privy outage 503 and anything else -32603,
@@ -384,6 +395,7 @@ export async function allocateThroughHook<TAuth>(
 ): Promise<unknown> {
   const { fail } = ctx;
   let allocation: Promise<unknown> | undefined;
+  let pending = false;
   let open = true;
   const allocate = () => {
     if (!open) {
@@ -407,6 +419,7 @@ export async function allocateThroughHook<TAuth>(
           ) {
             throw new Error("The ledger returned an invalid allocation.");
           }
+          pending = outcome === "pending";
           return Object.freeze({ outcome });
         });
       // The hook may not await it; its rejection is read below.
@@ -452,7 +465,8 @@ export async function allocateThroughHook<TAuth>(
         )
       );
     }
-    throw error;
+    // The hook gave up on a party that waits for its other hosts: the user still has to know what to do next.
+    throw pending ? partyPending(ctx, input.partyId, error) : error;
   } finally {
     open = false;
   }

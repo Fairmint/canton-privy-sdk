@@ -324,7 +324,11 @@ describe("a party prepared under partyHosting", () => {
 });
 
 describe("a party that waits for its other hosts", () => {
-  it.each(["the built-in step", "the allocate hook"])(
+  it.each([
+    "the built-in step",
+    "the allocate hook",
+    "an allocate hook that throws once it sees pending",
+  ])(
     "answers outcome unknown with partyPending and no onAllocated, then recovers it (%s)",
     async (step) => {
       const key = await createEd25519Key();
@@ -335,10 +339,11 @@ describe("a party that waits for its other hosts", () => {
         policy: {
           party: {
             onAllocated,
-            ...(step === "the allocate hook"
+            ...(step !== "the built-in step"
               ? {
                   allocate: async ({ allocate: run }) => {
                     seen.push((await run()).outcome);
+                    if (step !== "the allocate hook") throw new Error("no row");
                   },
                 }
               : {}),
@@ -356,7 +361,7 @@ describe("a party that waits for its other hosts", () => {
         },
       });
       expect(partyLedger.allocate.mock.calls[0]![0].hosting).toEqual(HOSTING);
-      expect(seen).toEqual(step === "the allocate hook" ? ["pending"] : []);
+      expect(seen).toEqual(step === "the built-in step" ? [] : ["pending"]);
       expect(onAllocated).not.toHaveBeenCalled();
 
       partyLedger.parties.add(key.partyId);
