@@ -1415,7 +1415,8 @@ describe("CIP-0103 provider", () => {
   it("reads a timed-out prepare or read as TRANSPORT_FAILED, retryable, and a timed-out execute as outcome unknown", async () => {
     const hang = (on: string) =>
       setup({
-        timeoutMs: 20,
+        // Long enough for the real prepare before a hung execute, on a loaded machine too.
+        timeoutMs: 250,
         hook: (op, _body, forward) =>
           op === on ? new Promise<Response>(() => undefined) : forward(),
       });
