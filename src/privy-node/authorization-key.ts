@@ -78,10 +78,9 @@ export async function privyNodeAuthorizationKey(
  * The app's Privy authorization key (P-256), passed once: the base64 PKCS#8 private key as Privy's dashboard and
  * `generateP256KeyPair` give it (whitespace and a `wallet-auth:` prefix are ignored), or a signer that keeps the key
  * elsewhere (a KMS): `sign(payload)` returns the base64 ECDSA P-256 signature over `payload`, as Privy's `sign_fns` do.
- * A KMS key names its public key (`publicKeyDer`, SPKI DER base64) for server, organization and delegated wallets, whose
- * owner or signer it is; the SDK derives it from a private key itself. Its `sign()` must return the DER form, not the raw
- * 64 bytes. A server serves one network, so there is one key, never a
- * per-network map.
+ * A KMS key names its public key (`publicKeyDer`, SPKI DER base64) for server, organization and delegated wallets,
+ * whose owner or signer it is; the SDK derives it from a private key itself. Its `sign()` must return the DER form, not
+ * the raw 64 bytes. A server serves one network, so there is one key, never a per-network map.
  */
 export type CantonPrivyAuthorizationKey =
   | string

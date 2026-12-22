@@ -19,7 +19,7 @@ import type {
 } from "./types.js";
 import { canonicalP256Spki } from "./wallet.js";
 
-/** An approved change Privy already applied, and the app has not adopted, is the usual cause of an organization's mismatch. */
+/** The usual cause of an organization's mismatch: an approved change Privy applied and the app has not adopted yet. */
 const ADOPT_CHANGE =
   "if a change was just approved, resume its ticket to adopt it.";
 

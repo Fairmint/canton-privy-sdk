@@ -201,12 +201,12 @@ export type CantonChoiceDescriber = {
 export interface DescribeCantonPrivySigningIntentOptions {
   readonly knownContracts?: CantonKnownContracts;
   /**
-   * The app's describers (see {@link CantonChoiceDescriber}). They apply to any exercise or create command, Splice, Amulet,
-   * the token standard and the DA Utility Registry included, and take precedence: a command an app describer describes
-   * shows the app's words. The first describer whose template and choice (or `create: true`) match is used. One that
-   * throws or returns anything but a valid prompt is not used: the SDK's own description applies (a token-wallet
-   * action), else the raw JSON. The SDK always adds its own lines after the app's (template, choice and contract of an
-   * exercise, external calls, the submission, party and expiry). Default: none.
+   * The app's describers (see {@link CantonChoiceDescriber}). They apply to any exercise or create command, Splice,
+   * Amulet, the token standard and the DA Utility Registry included, and take precedence: a command an app describer
+   * describes shows the app's words. The first describer whose template and choice (or `create: true`) match is used.
+   * One that throws or returns anything but a valid prompt is not used: the SDK's own description applies (a
+   * token-wallet action), else the raw JSON. The SDK always adds its own lines after the app's (the template, an
+   * exercise's choice and contract, external calls, the submission, party and expiry). Default: none.
    */
   readonly describers?: readonly CantonChoiceDescriber[];
 }
@@ -410,9 +410,9 @@ function describeCommand(
   show: Show,
   marks: Marks,
 ): CommandSection {
-  // The app's own words come first, for any exercise or create command (Splice, Amulet, the token standard and the DA Utility
-  // Registry included): an app describes its commands however it likes. Without a prompt from the app, the SDK's own
-  // description of a token-wallet action applies, else the raw JSON.
+  // The app's own words come first, for any exercise or create command (Splice, Amulet, the token standard and the DA
+  // Utility Registry included): an app describes its commands however it likes. Without a prompt from the app, the
+  // SDK's own description of a token-wallet action applies, else the raw JSON.
   const app = describeAppChoice(command, options.describers, marks);
   if (app) return { kind: "described", ...app };
   const builtIn = describeTokenWalletCommand(

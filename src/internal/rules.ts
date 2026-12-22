@@ -949,9 +949,10 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
    * are allowed, with the caller's disclosed contracts, the commands and the default check (`defaults.expected`, the
    * rules' templates, and `defaults.accepts(list)`), it returns the list to submit, which becomes the decision's
    * `replaceDisclosedContracts`. Returning `contracts` unchanged forwards the caller's list unchecked; to keep the
-   * default check (with the templates of `disclosed`), throw unless `defaults.accepts(contracts)`, or return a replacement fetched from the registry yourself. A throw, anything but an array, or
-   * an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`. Without it, each disclosed contract must be of a
-   * template a rule that allowed one of the commands names in its `disclosed` (see {@link CantonRule.disclosed}).
+   * default check (with the templates of `disclosed`), throw unless `defaults.accepts(contracts)`, or return a
+   * replacement fetched from the registry yourself. A throw, anything but an array, or an invalid list refuses with
+   * `DISCLOSED_CONTRACT_REFUSED`. Without it, each disclosed contract must be of a template a rule that allowed one of
+   * the commands names in its `disclosed` (see {@link CantonRule.disclosed}).
    */
   readonly disclosedContracts?: CantonDisclosedContractsHook;
   readonly now?: () => number;
@@ -975,8 +976,8 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
  *   flag); a command is allowed only when it resolves true.
  * - Disclosed contracts: each must be of a template the rules of the submission's commands expect (a registry's choice
  *   context: Canton Coin's or the DA Utility Registry's, plus the templates of `disclosed` for another registry), else
- *   the submission is refused with `DISCLOSED_CONTRACT_REFUSED`; `disclosedContracts` puts the app's own decision in its place (it gets the default
- *   check to build on, and turns it off unless it calls it).
+ *   the submission is refused with `DISCLOSED_CONTRACT_REFUSED`; `disclosedContracts` puts the app's own decision in
+ *   its place (it gets the default check to build on, and turns it off unless it calls it).
  */
 export function tokenStandardPolicy<TCaller = unknown>(
   options: TokenStandardPolicyOptions<TCaller> = {},
