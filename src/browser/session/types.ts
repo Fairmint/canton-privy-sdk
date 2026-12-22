@@ -418,7 +418,8 @@ export interface CantonPrivySessionLike {
    * rejects `NO_CANTON_WALLET`. The login's wait is bounded too (see the hook state's `login`). Privy not `ready` within
    * 30 seconds rejects `PRIVY_UNAVAILABLE` (retryable); while Privy is ready and the app passes `walletsReady: false`,
    * the wait has no bound. A step another `connect()` or latch holder got ahead of (`busy`) waits for it and runs again.
-   * A provider that was disconnected (CIP-0103 `disconnect`) is connected again.
+   * A logout or another user ends it (often `SIGNING_ABORTED`): nothing is set up for a user who did not ask. A
+   * provider that was disconnected (CIP-0103 `disconnect`) is connected again.
    */
   connect(options?: CantonPrivySessionConnectOptions): Promise<Cip103Provider>;
   /**

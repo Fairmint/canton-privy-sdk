@@ -4412,6 +4412,77 @@ describe("two connect() calls at once", () => {
   });
 });
 
+describe("connect() of a user who left", () => {
+  const leave = async (t: Awaited<ReturnType<typeof setup>>, how: string) => {
+    const [, bob] = t.keys;
+    if (how === "a logout") {
+      t.session.update(t.hook({ authenticated: false }));
+      await flush();
+    }
+    t.session.update(
+      t.hook({
+        user: linkedUser("did:privy:bob", bob!),
+        wallets: [embedded(bob!)],
+      }),
+    );
+  };
+  const alone = async () => {
+    const t = await setup({
+      keys: [await createEd25519Key(), await createEd25519Key()],
+    });
+    const [alice] = t.keys;
+    const user = linkedUser("did:privy:alice", alice!);
+    return { ...t, user, wallets: [embedded(alice!)] };
+  };
+
+  it.each(["a logout", "a switch"])(
+    "never creates a party for the next user after %s, while it waited for the wallet list",
+    async (how) => {
+      const t = await alone();
+      const { user, wallets } = t;
+      t.session.update(t.hook({ user, wallets, walletsReady: false }));
+      const connected = t.session.connect();
+      await flush();
+      const refused = expect(connected).rejects.toMatchObject({
+        code: "SIGNING_ABORTED",
+      });
+      await leave(t, how);
+      await refused;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(t.confirm).not.toHaveBeenCalled();
+      expect(t.partyLedger.parties.size).toBe(0);
+      // The next user's own call works.
+      await t.session.connect();
+      expect(t.confirm).toHaveBeenCalledTimes(1);
+      t.session.dispose();
+    },
+  );
+
+  it.each(["a logout", "a switch"])(
+    "never creates a party for the next user after %s, while it waited for another call",
+    async (how) => {
+      const t = await alone();
+      const { user, wallets } = t;
+      t.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+      t.session.update(t.hook({ user, wallets }));
+      const calls = Promise.allSettled([
+        t.session.connect(),
+        t.session.connect(),
+      ]);
+      await vi.waitFor(() => expect(t.confirm).toHaveBeenCalledTimes(1));
+      await leave(t, how);
+      expect((await calls).map((call) => call.status)).toEqual([
+        "rejected",
+        "rejected",
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(t.confirm).toHaveBeenCalledTimes(1);
+      expect(t.partyLedger.parties.size).toBe(0);
+      t.session.dispose();
+    },
+  );
+});
+
 describe("connect() and a disconnected provider", () => {
   it("never reconnects a provider the session already dropped", async () => {
     const built = deferred<Cip103Provider>();
@@ -4437,7 +4508,7 @@ describe("connect() and a disconnected provider", () => {
       }
     });
     built.resolve(provider!);
-    await expect(connected).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    await expect(connected).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
     await expect(
       provider!.request({ method: "isConnected" }),
     ).resolves.toMatchObject({ isConnected: false });
