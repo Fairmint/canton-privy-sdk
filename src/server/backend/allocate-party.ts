@@ -16,7 +16,6 @@ import { checkPartyTopology } from "../party-topology.js";
 import { readSubmission } from "./authenticate.js";
 import type { BackendContext } from "./context.js";
 import { recordDecision, tracedStep } from "./decisions.js";
-import { mayBeClaimed } from "./execute.js";
 import {
   CantonPrivyPartyRefusedError,
   causeData,
@@ -214,13 +213,16 @@ export async function allocateParty<TAuth>(
   if (!includesOwn || !sameHosting(operation.hosting ?? single, hosting)) {
     const message =
       "The party was prepared for other hosts than the server's partyHosting names now.";
-    // Under its earlier setting the server may have submitted it: only an organization's proposal is claimed, and only a
-    // store that can look the claim up knows.
-    if (
-      !isOrganization ||
-      ctx.replayStore.isClaimed === undefined ||
-      (await mayBeClaimed(ctx, organizationPartyIssuer.claimKeyOf(operation)))
-    ) {
+    // An instance with the earlier setting may have submitted it, or be about to. Only an organization's proposal is
+    // claimed: taking its claim in a store every instance shares proves that none did, and that none will.
+    const closed =
+      claimBeforeDispatch !== undefined &&
+      ctx.replayStore.shared === true &&
+      (await claimBeforeDispatch().then(
+        () => true,
+        () => false,
+      ));
+    if (!closed) {
       throw outcomeUnknown(
         ctx,
         undefined,

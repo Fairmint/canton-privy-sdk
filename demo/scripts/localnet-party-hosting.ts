@@ -111,9 +111,8 @@ async function main(): Promise<void> {
     policy: {
       writes: () => true,
       account: async (_auth, claimed) =>
-        claimed.partyId === partyId && claimed.publicKeyDer === publicKeyDer
-          ? claimed
-          : null,
+        // The server already checked that the claimed key is the party's.
+        claimed.partyId === partyId ? claimed : null,
       commands: { check: async () => ({ allow: true }) },
       party: {
         allow: () => true,

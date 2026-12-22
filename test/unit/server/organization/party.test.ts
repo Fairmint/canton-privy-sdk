@@ -1008,16 +1008,17 @@ describe("organization party under the backend's topology checks", () => {
     expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ["not submitted while unclaimed", true, false, -32000],
+  it.each<[string, boolean, boolean, number]>([
+    ["closed as not submitted, in a shared store", true, false, -32000],
     ["unknown once claimed", true, true, -32002],
-    ["unknown when the store cannot tell", false, false, -32002],
+    ["unknown when another instance may claim it", false, false, -32002],
   ])(
     "refuses a proposal made under another partyHosting: %s",
-    async (_name, canTell, claimed, code) => {
-      const replayStore = canTell
-        ? createInMemoryCantonPrivyReplayStore()
-        : claimOnlyStore();
+    async (_name, shared, claimed, code) => {
+      const replayStore = {
+        ...createInMemoryCantonPrivyReplayStore(),
+        ...(shared ? { shared: true as const } : {}),
+      };
       const env = await setup({
         appKeyMember: false,
         partyHosting: HOSTING,
@@ -1043,6 +1044,13 @@ describe("organization party under the backend's topology checks", () => {
       };
       expect(error.code).toBe(code);
       expect(error.data?.submitted).toBe(code === -32000 ? false : undefined);
+      expect(env.partyLedger.allocate).toHaveBeenCalledTimes(sent);
+      if (code !== -32000) return;
+      // An instance still on the earlier setting cannot submit it any more.
+      await resumeCantonPrivyOrganizationParty({
+        ...env.partyBase("job"),
+        ticket,
+      }).catch(() => undefined);
       expect(env.partyLedger.allocate).toHaveBeenCalledTimes(sent);
     },
   );

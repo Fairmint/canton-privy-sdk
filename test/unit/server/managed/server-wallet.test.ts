@@ -874,6 +874,31 @@ describe("moving to a new authorization key (previousAuthorizationKeys)", () => 
     ).rejects.toMatchObject({ code: "WALLET_OWNERSHIP_MISMATCH" });
   });
 
+  it("takes the wallet an instance with a previous key created at the same time", async () => {
+    const s = await setup();
+    const { privy } = await rotated(s);
+    // The first lookup finds nothing; the create then answers the wallet the other instance made meanwhile.
+    const server = await s.deploy({
+      ...privy,
+      createWallet: async (input) => {
+        await s.server.serverWallet(spec()).onboard({
+          partyHint: "treasury",
+          create: true,
+        });
+        const made = await privy.findWalletByExternalId({
+          externalId: input.externalId,
+        });
+        if (!made) throw new Error("no wallet");
+        return made;
+      },
+    });
+    await expect(
+      server
+        .serverWallet(spec())
+        .onboard({ partyHint: "treasury", create: true }),
+    ).resolves.toMatchObject({ partyId: expect.any(String) as string });
+  });
+
   it("refuses an owner that is not listed, before anything is signed", async () => {
     const s = await setup();
     const { partyId } = await s.server

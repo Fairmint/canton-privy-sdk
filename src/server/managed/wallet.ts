@@ -407,10 +407,6 @@ export async function resolveManagedWallet(
   const found = await findManagedWallet(spec, signal);
   const { authorizationKey, externalId } = found;
   let { wallet } = found;
-  const ownerKey =
-    wallet && spec.keyQuorum === undefined
-      ? await resolveOwnerKey(spec.privy, wallet, authorizationKey, signal)
-      : authorizationKey;
 
   if (!wallet) {
     if (!options.allowCreate) {
@@ -484,6 +480,11 @@ export async function resolveManagedWallet(
     }
   }
 
+  // After a create too: it can answer the wallet an instance with a listed previous key made first.
+  const ownerKey =
+    spec.keyQuorum === undefined
+      ? await resolveOwnerKey(spec.privy, wallet, authorizationKey, signal)
+      : authorizationKey;
   assertManagedWallet(wallet, {
     externalId,
     authorizationKey: ownerKey,

@@ -169,8 +169,9 @@ const approval = await signCantonPrivyOrganizationApproval({
 
 ### Approving with another quorum key
 
-`{ authorizationKey: true }` uses the app's own key. The holder of any other P-256 key in the quorum approves with
-Privy's client, on their own machine. The app then runs the proposal with `org.status(ticket)`:
+`{ authorizationKey: true }` uses the app's own key. For any other P-256 key in the quorum, your server asks its holder to
+sign the request, so the key never leaves them and your app secret never leaves the server. The app then runs the
+proposal with `org.status(ticket)`:
 
 <!-- docs-typecheck: prelude
 import type { PrivyClient } from "@privy-io/node";
@@ -178,18 +179,18 @@ import type { CantonPrivyOrganization, CantonPrivyOrganizationTicket } from "@fa
 declare const privy: PrivyClient;
 declare const org: CantonPrivyOrganization;
 declare const ticket: CantonPrivyOrganizationTicket;
-declare const memberPrivateKey: string; -->
+/** Asks the key's holder: a base64 ECDSA P-256 signature over exactly these bytes. */
+declare function askKeyHolder(payload: Uint8Array): Promise<string>; -->
 
 ```ts
-// Where the key is held:
 await privy.intents().authorize(ticket.intentId, {
-  authorization_context: { authorization_private_keys: [memberPrivateKey] },
+  // The holder checks the ticket, then signs these bytes (ECDSA P-256 over SHA-256, base64) with their own key.
+  authorization_context: { sign_fns: [askKeyHolder] },
 });
-// In the app:
 const status = await org.status(ticket); // executes once the threshold is met
 ```
 
-Check a transaction or party ticket with `verifyCantonPrivyOrganizationTicket` before approving. The actor hook is not
+The holder checks a transaction or party ticket with `verifyCantonPrivyOrganizationTicket` before signing. The actor hook is not
 asked about this approval, only about the calls your app makes, such as the `status` that executes.
 
 ### What the actor hook sees
