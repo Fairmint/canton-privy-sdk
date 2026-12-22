@@ -35,16 +35,19 @@ export type CantonPrivyWalletKind = "user" | "server" | "delegated";
 export type CantonPrivyPartyResult =
   | {
       readonly walletKind: CantonPrivyWalletKind;
+      /** The created party's ID: store it. */
       readonly partyId: string;
       /** The party's key, base64 DER. */
       readonly publicKeyDer: string;
       /** `created` is reported at most once per party, as the backend observed it; a repeat is `already-existed`. */
       readonly outcome: "created" | "already-existed";
       readonly recovered: false;
+      /** The server's receipt for the allocation. */
       readonly receipt: CantonPrivyOperationReceipt;
     }
   | {
       readonly walletKind: CantonPrivyWalletKind;
+      /** The recovered party's ID: store it. */
       readonly partyId: string;
       /** The party's key, base64 DER. */
       readonly publicKeyDer: string;
@@ -63,7 +66,12 @@ export interface CantonPrivyPartyDiscovery extends CantonPrivyPartyList {
 
 /** The options of {@link suggestCantonPrivyPartyHint}. */
 export interface SuggestCantonPrivyPartyHintOptions {
+  /**
+   * What the hint starts from, reduced to lowercase letters, digits and dashes. Defaults to `wallet`. Never personal
+   * data.
+   */
   readonly base?: string;
+  /** The hints the key already uses, which the answer avoids. */
   readonly taken?: Iterable<string>;
 }
 

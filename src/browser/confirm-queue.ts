@@ -34,6 +34,7 @@ export interface CantonPrivyConfirmRequest {
    * for every new request, even one from a queue created after another (per session, per component, after a logout).
    */
   readonly id: number;
+  /** The dialog's title: what the user is about to approve. */
   readonly title: string;
   /**
    * Every value in full: never shorten one (this dialog is the only consent). A label may repeat (a
@@ -61,6 +62,7 @@ interface QueuedRequest {
  * click cannot answer it unread. A request made while none is open and none waits opens at once.
  */
 export interface CantonPrivyConfirmQueue {
+  /** Calls `listener` when the open request changes; returns the unsubscribe function. */
   subscribe(listener: () => void): () => void;
   /** The open request, or null. The same object until the request changes. */
   getSnapshot(): CantonPrivyConfirmRequest | null;
@@ -96,6 +98,7 @@ export interface CantonPrivyConfirmQueue {
 
 /** The options of {@link createCantonPrivyConfirmQueue}. */
 export interface CantonPrivyConfirmQueueOptions {
+  /** The contracts the app already read, so an approval that only names a contract can say what it is. */
   readonly knownContracts?: () => CantonKnownContracts | null | undefined;
   /**
    * The app's describers, as `describeCantonPrivySigningIntent` takes them: the dialog shows a command a describer

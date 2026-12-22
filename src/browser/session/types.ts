@@ -123,6 +123,7 @@ export type CantonPrivyTransportPurpose =
  * refusal, or a `run` that rejects, is reported as `latch-unavailable`.
  */
 export interface CantonPrivyWriteLatch {
+  /** Runs `fn` alone, or refuses. Its answer says how the run ended, never what `fn` returned. */
   run<T>(
     label: string,
     fn: (context: {
@@ -131,7 +132,9 @@ export interface CantonPrivyWriteLatch {
       markSubmitted?(): void;
     }) => Promise<T>,
   ): Promise<{ readonly status: string; readonly reason?: string }>;
+  /** Who holds the latch, or null when it is free. */
   getSnapshot?(): { readonly holder: object | null };
+  /** Calls `listener` when the holder changes; returns the unsubscribe function. */
   subscribe?(listener: () => void): () => void;
 }
 
@@ -268,6 +271,7 @@ export type CantonPrivyWalletStep =
 
 /** The last party chosen or created through the session. */
 export interface CantonPrivySessionChoice {
+  /** The party in use. */
   readonly partyId: string;
   /** True when an existing party was recovered (nothing signed); false when it was created. */
   readonly recovered: boolean;
@@ -282,12 +286,15 @@ export interface CantonPrivySessionChoice {
 export interface CantonPrivySessionSnapshot<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
+  /** What the setup waits for. */
   readonly phase: CantonPrivySessionPhase;
   /** The step in flight, or null. */
   readonly operation: CantonPrivySessionStep | null;
   /** True while `operation` is set or anyone holds the shared latch: the setup controls wait. */
   readonly busy: boolean;
+  /** Whether the user selects, creates or waits for a wallet. */
   readonly walletStep: CantonPrivyWalletStep;
+  /** The user's own `canton` wallets, without the excluded ones. */
   readonly wallets: readonly TWallet[];
   /** The selected wallet when Privy lists it, else null. */
   readonly wallet: TWallet | null;
@@ -319,6 +326,7 @@ export interface CantonPrivySessionSnapshot<
    */
   readonly error: {
     readonly phase: CantonPrivySessionErrorPhase;
+    /** What was thrown, usually a `CantonPrivyError`. */
     readonly error: unknown;
   } | null;
 }
@@ -386,8 +394,11 @@ export type CantonPrivySessionResult =
  * `getRetainKey` is `snapshot.partyId`, so a provider rebuilt for the same party keeps the page's connection.
  */
 export interface CantonPrivyLiveProvider {
+  /** Calls `listener` at every change; returns the unsubscribe function. */
   subscribe(listener: () => void): () => void;
+  /** The connected provider, or null when there is none. */
   getProvider(): Cip103Provider | null;
+  /** The party in use, or null: the same key means the same connection. */
   getRetainKey(): string | null;
 }
 
@@ -430,6 +441,7 @@ export interface CantonPrivySessionLike {
   restore(): Promise<Cip103Provider | null>;
   /** Aborts every call and disconnects the built provider (cancelling its pending approvals). Idempotent. */
   dispose(): void;
+  /** The live provider, for a wallet connector or an app's own store. */
   readonly live: CantonPrivyLiveProvider;
 }
 
@@ -437,7 +449,9 @@ export interface CantonPrivySessionLike {
 export interface CantonPrivySession<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > extends CantonPrivySessionLike {
+  /** Calls `listener` at every change; returns the unsubscribe function. */
   subscribe(listener: () => void): () => void;
+  /** The current state: frozen, and the same object until something it holds changes. */
   getSnapshot(): CantonPrivySessionSnapshot<TWallet>;
   /** Pushes Privy's hook outputs. Cheap and idempotent: it publishes only when something it uses changed. */
   update(state: CantonPrivyHookState<TWallet>): void;
@@ -488,6 +502,7 @@ export interface CantonPrivySession<
   create(hint: string): Promise<CantonPrivySessionResult>;
   /** Builds the provider again after a `build-provider` failure; otherwise refused `nothing-to-retry`. */
   retry(): CantonPrivySessionResult;
+  /** Clears a step's failure; a failed provider build stays until `retry()`. */
   clearError(): void;
   /**
    * Why `create(hint)` would be refused, for the button: `policy`, a hint code, or null. A `missing` row's hint is not

@@ -65,6 +65,7 @@ const MIN_MESSAGE_TTL_MS = 60_000;
 export interface CantonPrivyOrganizationMessageTicket {
   readonly version: 1;
   readonly kind: "message";
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's raw-sign intent over the message's UTF-8 bytes. */
   readonly intentId: string;

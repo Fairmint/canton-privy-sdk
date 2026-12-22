@@ -34,9 +34,13 @@ export type PrivyJsonValue =
  * to Privy as given. Privy decides what a condition means; the SDK only checks it is plain JSON of bounded size.
  */
 export interface PrivyPolicyRule {
+  /** The rule's name at Privy. */
   readonly name: string;
+  /** The Privy method it covers; `*` for all of them. */
   readonly method: string;
+  /** What Privy does when the rule matches. */
   readonly action: "ALLOW" | "DENY";
+  /** Privy's condition objects, unchanged. */
   readonly conditions: readonly {
     readonly [key: string]: PrivyJsonValue;
   }[];
@@ -72,39 +76,54 @@ export interface PrivyPolicyRule {
 export type CantonPrivyOrganizationChange =
   | {
       readonly type: "owner";
+      /** The key quorum that owns the wallet afterwards. */
       readonly to: PrivyKeyQuorumOwner;
+      /** Must be true: once applied, `to` alone approves every signature. */
       readonly confirmOwnerChange: true;
     }
   | {
       readonly type: "policyOwner";
+      /** Privy's policy ID. */
       readonly policyId: string;
+      /** The key quorum that owns the policy afterwards. */
       readonly to: PrivyKeyQuorumOwner;
+      /** Must be true: once applied, `to` alone approves the policy's changes. */
       readonly confirmOwnerChange: true;
     }
   | {
       readonly type: "additionalSigners";
+      /** The wallet's additional signers afterwards, exactly; empty removes them all. */
       readonly signers: readonly PrivyKeyQuorumOwner[];
     }
   | {
       readonly type: "policy";
+      /** Privy's policy ID. */
       readonly policyId: string;
+      /** The policy's new name, when it changes. */
       readonly name?: string;
+      /** The policy's whole rule set afterwards, when it changes. */
       readonly rules?: readonly PrivyPolicyRule[];
     }
   | {
       readonly type: "rule.create";
+      /** Privy's policy ID. */
       readonly policyId: string;
       readonly rule: PrivyPolicyRule;
     }
   | {
       readonly type: "rule.update";
+      /** Privy's policy ID. */
       readonly policyId: string;
+      /** Privy's rule ID. */
       readonly ruleId: string;
+      /** The rule afterwards, whole. */
       readonly rule: PrivyPolicyRule;
     }
   | {
       readonly type: "rule.delete";
+      /** Privy's policy ID. */
       readonly policyId: string;
+      /** Privy's rule ID. */
       readonly ruleId: string;
     };
 
@@ -125,7 +144,9 @@ export type CantonPrivyOrganizationApprover =
    */
   | {
       readonly kind: "user";
+      /** The member's Privy user ID, canonical (without `did:privy:`). */
       readonly userId: string;
+      /** How the member approves: an access token, or a signature made in their browser. */
       readonly credential: "token" | "signature";
     };
 
@@ -136,7 +157,10 @@ export type CantonPrivyOrganizationApprover =
  * `caller`'s user ID before comparing it with them.
  */
 export interface CantonPrivyOrganizationSignerSet {
+  /** The member users' Privy user IDs. */
   readonly userIds: readonly string[];
+  /** The member authorization keys, P-256 SPKI DER base64. */
   readonly publicKeysDer: readonly string[];
+  /** How many members must approve. */
   readonly threshold: number;
 }

@@ -32,11 +32,14 @@ import type { CantonPrivyReplayStore } from "./replay-store.js";
 
 /** One answer of the server's RPC: the HTTP status and the JSON body (`handle` sends exactly these). */
 export interface CantonPrivyRpcResponse {
+  /** The HTTP status to answer with. */
   readonly status: number;
+  /** The JSON body: `{ result }`, or `{ error }` with a CIP-0103 code. */
   readonly body:
     | { readonly result: unknown }
     | {
         readonly error: {
+          /** The CIP-0103 (or JSON-RPC) numeric code. */
           readonly code: number;
           readonly message: string;
           readonly data?: unknown;
@@ -84,10 +87,13 @@ export interface CantonPrivyServerErrorEvent {
   readonly partyId?: string;
   /** The CIP-0103 code and message the response carries. */
   readonly code: number;
+  /** The message the response carries: safe to show. */
   readonly message: string;
   /** The HTTP status `handle` answers with (`call` answers the same `status`). */
   readonly status: number;
+  /** What kind of failure it was, across codes, when the response carries one. */
   readonly category?: CantonPrivyErrorCategory;
+  /** The Canton error ID the ledger answered, when it named one. */
   readonly cantonErrorId?: string;
   /** The caller, as `subjectOf` names it, when it names one. */
   readonly subject?: string;
@@ -135,7 +141,7 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
   }) => PrivyKeyQuorumOwner | Promise<PrivyKeyQuorumOwner>;
   /**
    * The longest lifetime an organization `prepare` may ask for, so that several people can approve one prepared
-   * operation. Defaults to and at most {@link ORGANIZATION_MAX_TTL_MS} (24 hours); at least 15 minutes. A token-wallet
+   * operation. Defaults to and at most 24 hours; at least 15 minutes. A token-wallet
    * command's own `executeBefore` and (under hashing scheme V3 or V4) the prepared transaction's `maxRecordTime` shorten it.
    * Every execute deduplicates for the operation's whole lifetime, so the participant's maximum deduplication duration
    * (7 days by default) must stay above it plus 5 minutes.
@@ -143,7 +149,7 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
   readonly maxTtlMs?: number;
   /**
    * The longest lifetime an organization's party proposal may ask for. Defaults to and at most
-   * {@link ORGANIZATION_PARTY_MAX_TTL_MS} (72 hours, Privy's longest verified intent expiry); at least 15 minutes. A party proposal needs `parties` too.
+   * 72 hours (Privy's longest verified intent expiry); at least 15 minutes. A party proposal needs `parties` too.
    */
   readonly maxPartyTtlMs?: number;
 }
@@ -321,7 +327,7 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    * at least 1 second and at most 24 hours (`MAX_PREPARED_TTL_MS`). A transaction's expiry is clamped to a transfer's or
    * burn request's `executeBefore` and to the `maxRecordTime` the prepared transaction carries. Every execute asks the
    * ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime, plus
-   * {@link DEDUPLICATION_MARGIN_MS}.
+   * 5 minutes.
    *
    * A browser refuses an operation that lives longer than its own `maxPreparedTtlMs`, also 5 minutes by default: when
    * you raise `ttlMs`, set `maxPreparedTtlMs` there to at least the same. `server.serverWallet` follows `ttlMs`.
@@ -363,18 +369,25 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
  * - `serverWallet(spec)`, `organization(spec)`: server wallets and organization wallets, acting in process.
  */
 export interface CantonPrivyServer<TCaller> {
+  /**
+   * Serves one HTTP request of the app's route: `GET` answers the public config, `POST` one RPC call. A refused request
+   * resolves with the refusal; only something that is not a Fetch `Request` rejects (`INVALID_SIGNING_REQUEST`).
+   */
   handle(
     request: Request,
     options?: { readonly caller?: TCaller },
   ): Promise<Response>;
+  /** Runs one RPC call for `caller` in process. `signal` stops reads and prepares, never an `execute`. */
   call(
     body: CantonPrivyRpcRequest,
     caller: TCaller,
     options?: { readonly signal?: AbortSignal },
   ): Promise<CantonPrivyRpcResponse>;
+  /** The server wallet `spec` names. Nothing is asked of Privy until a method of it is called. */
   serverWallet(
     spec: CantonPrivyServerWalletSpec<TCaller>,
   ): CantonPrivyServerWallet<TCaller>;
+  /** The organization `spec` names. Nothing is asked of Privy until a method of it is called. */
   organization(
     spec: CantonPrivyOrganizationSpec<TCaller>,
   ): CantonPrivyOrganization<TCaller>;

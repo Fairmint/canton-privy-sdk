@@ -26,10 +26,11 @@
 - `validateCantonPrivyPartyHint` (function)
 - `verifyCantonPrivyOrganizationTicket` (function)
 
-## Type exports (81)
+## Type exports (82)
 
 - `CantonEd25519PayloadRequest`
 - `CantonExternalSigner`
+- `CantonHashingScheme`
 - `CantonPrivyAdapterSession`
 - `CantonPrivyAppConfirm`
 - `CantonPrivyConfigOptions`

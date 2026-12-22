@@ -30,6 +30,7 @@ export type CantonPrivyWebhookEvent =
       readonly type: CantonPrivyIntentWebhookType;
       /** Privy's `event_id`, stable across repeat deliveries: deduplicate on it. */
       readonly eventId: string;
+      /** Privy's `intent_id`: pass it to the organization's `resumeByIntent`. */
       readonly intentId: string;
       /** Privy's `intent_type` (`RAW_SIGN`, `KEY_QUORUM`, ...). */
       readonly intentType: string;
@@ -46,8 +47,11 @@ export type CantonPrivyWebhookEvent =
         CantonPrivyWalletWebhookType,
         "user.wallet_created"
       >;
+      /** Privy's `event_id`, stable across repeat deliveries: deduplicate on it. */
       readonly eventId: string;
+      /** Privy's wallet ID. */
       readonly walletId: string;
+      /** Privy's `address`: the key's Canton fingerprint for a `canton` wallet. */
       readonly address: string;
       /** Privy's chain type when the event names it (`canton` for the SDK's wallets). */
       readonly chainType?: string;
@@ -56,12 +60,14 @@ export type CantonPrivyWebhookEvent =
     }
   | {
       readonly type: "user.wallet_created";
+      /** Privy's `event_id`, stable across repeat deliveries: deduplicate on it. */
       readonly eventId: string;
       /**
        * Privy's wallet ID, when the event carries one. Privy types this event's wallet as a linked account, whose `id`
        * may be null or absent (an external wallet has none): look the wallet up by address then.
        */
       readonly walletId?: string;
+      /** Privy's `address`: the key's Canton fingerprint for a `canton` wallet. */
       readonly address: string;
       /** Privy's chain type when the event names it (`canton` for the SDK's wallets). */
       readonly chainType?: string;

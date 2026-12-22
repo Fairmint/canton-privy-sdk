@@ -17,9 +17,6 @@ import {
   validateIdentifier,
 } from "../provider/seam.js";
 
-type HeaderSource = () =>
-  Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
-
 /** A call that failed in the app's own `getHeaders`: not the backend's or the network's fault. */
 export const GET_HEADERS_FAILED = "getHeaders failed; nothing was sent.";
 
@@ -55,8 +52,13 @@ export function raceAbort<T>(
 
 /** The options of {@link createCantonPrivyFetchTransport}. */
 export interface CantonPrivyFetchTransportOptions {
+  /** The app's route: where `server.handle` is mounted. */
   readonly url: string;
-  readonly getHeaders?: HeaderSource;
+  /** The headers of every request, read at each call, so a refreshed token is used at once. */
+  readonly getHeaders?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
+  /** Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof fetch;
   /**
    * Per-call deadline in milliseconds, from the call's start (`getHeaders` included) to the answer read: 1 to

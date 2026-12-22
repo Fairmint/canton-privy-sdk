@@ -56,6 +56,7 @@ export interface CreatePrivyCantonSignerOptions {
   readonly client: PrivyNodeClient;
   /** The app's authorization key (as for `privyServerWallets`): it owns the wallet, or is a member of its quorum. */
   readonly authorizationKey: CantonPrivyAuthorizationKey;
+  /** Which wallet it signs with. */
   readonly wallet: CantonPrivySignerWallet;
   /** Asked with the intent read from the bytes before every signature (or quorum intent). */
   readonly policy: CantonPrivySignerPolicy;
@@ -64,7 +65,9 @@ export interface CreatePrivyCantonSignerOptions {
    * `expected.participants` must be hosted there alone with `CONFIRMATION`. Absent: such a topology is refused.
    */
   readonly participantId?: string;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
+  /** Aborts the wallet's lookup or creation; each signature takes its own. */
   readonly signal?: AbortSignal;
 }
 

@@ -79,9 +79,11 @@ export type CantonLedgerRead =
 export interface CantonRuleInput {
   /** The account the command acts as (the backend confirmed the caller owns it). */
   readonly account: Cip103Account;
+  /** The one command judged; a submission's commands are judged one by one. */
   readonly command: Cip103Command;
   /** The command's argument: `createArguments` of a `CreateCommand`, `choiceArgument` otherwise. */
   readonly argument: unknown;
+  /** Every contract the submission discloses. */
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
   /** The policy's clock, in milliseconds. */
   readonly now: number;
@@ -139,9 +141,11 @@ const REQUESTED_AT_SKEW_MS = 5 * 60_000;
 const MAX_EXECUTE_BEFORE_MS = 366 * 24 * 60 * 60_000;
 
 /** An action with a published rule: every action of {@link DEFAULT_TOKEN_ACTIONS}. */
-type DefaultTokenAction = (typeof DEFAULT_TOKEN_ACTIONS)[number];
+export type CantonDefaultTokenAction = (typeof DEFAULT_TOKEN_ACTIONS)[number];
 
-function isDefaultTokenAction(action: unknown): action is DefaultTokenAction {
+function isDefaultTokenAction(
+  action: unknown,
+): action is CantonDefaultTokenAction {
   return (DEFAULT_TOKEN_ACTIONS as readonly unknown[]).includes(action);
 }
 
@@ -201,7 +205,7 @@ const REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] = Object.freeze([
  * policy), next to these.
  */
 export const TOKEN_WALLET_ACTIONS: Readonly<
-  Record<DefaultTokenAction, CantonRule>
+  Record<CantonDefaultTokenAction, CantonRule>
 > = Object.freeze({
   // The sender is the caller, and it names its own inputs, so a replayed transfer fails on archived holdings instead
   // of the registry picking fresh ones.
@@ -296,7 +300,7 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
     choice: AMULET_OWNER_EXPIRE_LOCK_CHOICE,
     allows: (input: CantonRuleInput) => parsed(input, "lock.release") !== null,
   }),
-} satisfies Record<DefaultTokenAction, CantonRule>);
+} satisfies Record<CantonDefaultTokenAction, CantonRule>);
 
 /** Whether `actors` is exactly the caller: the only party a submission signed by the caller alone can act as. */
 function onlyCaller(
@@ -366,7 +370,7 @@ type AllocationAction =
   "allocation.allocate" | "allocation.withdraw" | "allocation.execute";
 
 /** An action with a published rule: the default actions and the allocations. */
-type PublishedTokenAction = DefaultTokenAction | AllocationAction;
+type PublishedTokenAction = CantonDefaultTokenAction | AllocationAction;
 
 /**
  * `requestedAt` fresh and not in the future: Splice refuses one over 24 hours old (the margin leaves an approval window
@@ -535,7 +539,9 @@ declare const cantonRulePackBrand: unique symbol;
  */
 export interface CantonRulePack {
   readonly [cantonRulePackBrand]: true;
+  /** The pack's name, for logs. */
   readonly name: string;
+  /** The token actions it allows. */
   readonly actions: readonly CantonTokenAction[];
   /**
    * Each action's published rules, in the order of `actions`: `TOKEN_WALLET_ACTIONS[action]` (V1), then the action's
@@ -678,6 +684,7 @@ function assertNoLooseDuplicates(rules: readonly CantonRule[]): void {
 
 /** The options of {@link allowChoices}. */
 export interface AllowChoicesOptions {
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -907,6 +914,7 @@ function burnPolicyCheck(
 
 /** A ledger port's read, as the token-wallet policy's preapproval coverage check uses it. */
 export interface CantonLedgerReader {
+  /** Runs one read, filtered to the caller's party. */
   read(input: CantonLedgerRead): Promise<unknown>;
 }
 
@@ -924,7 +932,9 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
    * (`packs: [tokenStandardPack]` means transfers only); with both, their union; with neither, `DEFAULT_TOKEN_ACTIONS`.
    */
   readonly packs?: readonly CantonRulePack[];
+  /** The app's own rules, added to the actions'. */
   readonly rules?: readonly CantonRule[];
+  /** Narrows burn requests. Defaults to no limit beyond the published rule's. */
   readonly burn?: CantonBurnPolicy;
   /**
    * More templates (`#pkg:Module:Entity`) a registry-backed token action may disclose: the choice-context contracts of
@@ -955,6 +965,7 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
    * the commands names in its `disclosed` (see {@link CantonRule.disclosed}).
    */
   readonly disclosedContracts?: CantonDisclosedContractsHook;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 

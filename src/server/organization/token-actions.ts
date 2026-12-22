@@ -32,7 +32,7 @@ import {
   type CantonTokenCommandOf,
 } from "../../core/token-actions.js";
 import type {
-  NonEmptyStrings,
+  PrivyPolicyIds,
   PrivyServerWalletPolicy,
 } from "../managed/types.js";
 
@@ -79,7 +79,7 @@ export interface CantonPrivyOrganizationTokenActions<
    */
   walletPolicy(input: {
     readonly id: string;
-    readonly privyPolicyIds: NonEmptyStrings;
+    readonly privyPolicyIds: PrivyPolicyIds;
     /** The organization party's hint (`partyHint::fingerprint`). */
     readonly partyHint: string;
     /** The organization's party, or null before it was allocated (every transaction and message is then denied). */

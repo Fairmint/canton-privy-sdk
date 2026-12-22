@@ -50,14 +50,22 @@ export interface CantonLedgerApi {
  * into this; it never carries a token, a request or response body, or a message from the participant.
  */
 export interface CantonLedgerPortError {
+  /** The participant's HTTP status, when it answered. */
   readonly status?: number;
+  /** The fields of the participant's error body, when it sent one. */
   readonly cantonError?: {
+    /** The Canton error ID, for example `CONTRACT_NOT_FOUND`. */
     code: string;
+    /** Canton's error category number. */
     errorCategory?: number;
+    /** The gRPC status code number. */
     grpcCodeValue?: number;
+    /** False when the submission may still execute. */
     definiteAnswer?: boolean;
+    /** Canton's hint for when to retry. */
     retryInfo?: string;
   };
+  /** Set when a write may have reached the participant: the backend answers -32002. */
   readonly outcomeUnknown?: true;
 }
 

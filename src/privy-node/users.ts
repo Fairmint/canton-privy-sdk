@@ -40,6 +40,7 @@ export interface PrivyDelegatedSignerRequest {
 
 /** The options of {@link pregenerateCantonPrivyUserWallet}. */
 export interface PregenerateCantonPrivyUserWalletOptions {
+  /** The app's `PrivyClient`: `users()` and `wallets()`. */
   readonly client: Pick<PrivyNodeClient, "users" | "wallets">;
   /** The user: an existing one by ID, or by email (created, with that email linked, when Privy has none). */
   readonly user: PrivyUserReference;
@@ -51,6 +52,7 @@ export interface PregenerateCantonPrivyUserWalletOptions {
 export interface PrivyUserCantonWallet {
   /** The canonical Privy user ID (without `did:privy:`). */
   readonly userId: string;
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's `canton` address: the key's Canton fingerprint (checked). */
   readonly address: string;
@@ -237,6 +239,7 @@ export async function pregenerateCantonPrivyUserWallet(
 
 /** The options of {@link resolvePrivyUserIds}. */
 export interface ResolvePrivyUserIdsOptions {
+  /** The app's `PrivyClient` (only `users()` is called). */
   readonly client: Pick<PrivyNodeClient, "users">;
   /** Email addresses, distinct, at most 100. */
   readonly emails: readonly string[];
@@ -303,6 +306,7 @@ export async function resolvePrivyUserIds(
 
 /** The options of {@link listPrivyCantonWallets}. */
 export interface ListPrivyCantonWalletsOptions {
+  /** The app's `PrivyClient` (only `wallets()` is called). */
   readonly client: Pick<PrivyNodeClient, "wallets">;
   /** Whose wallets: a user's (by ID), or those an authorization key owns (its P-256 public key, base64 DER SPKI). */
   readonly owner:
@@ -315,10 +319,13 @@ export interface ListPrivyCantonWalletsOptions {
 
 /** One `canton` wallet of {@link listPrivyCantonWallets}. */
 export interface PrivyCantonWalletSummary {
+  /** Privy's wallet ID. */
   readonly walletId: string;
+  /** Privy's `address`: the key's Canton fingerprint. */
   readonly address: string;
   /** The wallet's Ed25519 public key, canonical DER base64 (checked against `address`). */
   readonly publicKeyDer: string;
+  /** Whether Privy archived it: an archived wallet signs nothing. */
   readonly archived: boolean;
   /** The app's external ID, when the wallet has one (server wallets). */
   readonly externalId?: string;

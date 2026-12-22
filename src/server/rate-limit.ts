@@ -10,6 +10,7 @@ import { CantonPrivyError } from "../core/errors.js";
  * `execute` and a U+001F separator, so the two are counted apart. Use it whole: do not trim, split or normalize it.
  */
 export interface CantonPrivyRateLimiter {
+  /** Records one request; true while the key is within `limit`, false once it is over. */
   consume(input: {
     readonly key: string;
     readonly kind: "read" | "write";
@@ -22,7 +23,9 @@ const DEFAULT_MAX_TRACKED_KEYS = 10_000;
 
 /** The options of {@link createInMemoryCantonPrivyRateLimiter}. */
 export interface InMemoryCantonPrivyRateLimiterOptions {
+  /** How many keys are kept before the least recently used is forgotten. Defaults to 10,000. */
   readonly maxTrackedKeys?: number;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 

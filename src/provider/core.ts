@@ -60,6 +60,7 @@ import {
  * (-32005 limit exceeded, `submitted: false`). A disconnect refuses everything in line (4900, `submitted: false`).
  */
 export interface Cip103Provider {
+  /** Sends one request; rejects only with a `CantonProviderError`. */
   request<M extends keyof Cip103RpcMethods>(
     args: Cip103RequestArgs<M>,
   ): Promise<Cip103RpcMethods[M]["result"]>;
@@ -71,12 +72,14 @@ export interface Cip103Provider {
     readonly method: string;
     readonly params?: unknown;
   }): Promise<unknown>;
+  /** Subscribes to an event; returns the provider. */
   on<E extends keyof Cip103ProviderEvents>(
     event: E,
     listener: (event: Cip103ProviderEvents[E]) => void,
   ): Cip103Provider;
   /** Any other event name: this provider emits only {@link Cip103ProviderEvents}. */
   on(event: string, listener: (...args: never[]) => void): Cip103Provider;
+  /** Removes a listener added with `on`; returns the provider. */
   removeListener<E extends keyof Cip103ProviderEvents>(
     event: E,
     listener: (event: Cip103ProviderEvents[E]) => void,
@@ -85,6 +88,7 @@ export interface Cip103Provider {
     event: string,
     listener: (...args: never[]) => void,
   ): Cip103Provider;
+  /** Calls the event's listeners; true when there was one. For the provider itself: an app has no reason to call it. */
   emit<E extends keyof Cip103ProviderEvents>(
     event: E,
     payload: Cip103ProviderEvents[E],

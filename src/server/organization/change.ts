@@ -83,10 +83,13 @@ export type { CantonPrivyOrganizationChange } from "../../core/organization-type
 export interface CantonPrivyOrganizationChangeTicket {
   readonly version: 1;
   readonly kind: "change";
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's wallet, policy or rule intent. */
   readonly intentId: string;
+  /** The signers that approve the change: the organization's when it was proposed. */
   readonly from: PrivyKeyQuorumOwner;
+  /** The change, whole. */
   readonly change: CantonPrivyOrganizationChange;
   /**
    * Set on the tickets `recoverChanges` returns: Privy listed the intent, and nothing shows the app proposed it (anyone

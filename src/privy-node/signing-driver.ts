@@ -40,7 +40,7 @@ import {
 } from "../server/managed/signer.js";
 import type {
   CantonPrivyServerWalletAdapter,
-  NonEmptyStrings,
+  PrivyPolicyIds,
   PrivyAuthorizationKeyRef,
   PrivyServerWalletRecord,
 } from "../server/managed/types.js";
@@ -53,14 +53,17 @@ import { privyServerWallets } from "./wallet-adapter.js";
 
 /** A driver's policy: a signer policy whose `privyPolicyIds` every key it creates gets (and every key must carry). */
 export interface PrivySigningDriverPolicy extends CantonPrivySignerPolicy {
-  readonly privyPolicyIds: NonEmptyStrings;
+  /** The Privy policy IDs, exactly: at least one. */
+  readonly privyPolicyIds: PrivyPolicyIds;
 }
 
 /** {@link privySigningDriverMethods}'s options. */
 export interface PrivySigningDriverOptions {
+  /** The gateway's `PrivyClient`. */
   readonly client: PrivyNodeClient;
   /** The gateway's authorization key: it owns every key the driver creates. */
   readonly authorizationKey: CantonPrivyAuthorizationKey;
+  /** Asked before every signature the gateway requests. */
   readonly policy: PrivySigningDriverPolicy;
   /** The participant the gateway's parties are hosted on (`name::1220…`): every topology must be hosted there alone. */
   readonly participantId: string;
@@ -69,6 +72,7 @@ export interface PrivySigningDriverOptions {
    * pass an ID derived from the exact subject when the gateway's subjects are not all Privy user IDs.
    */
   readonly userId: string;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -84,6 +88,7 @@ export interface PrivyDriverError {
   error_description: string;
 }
 
+/** Where a signature stands; `pending` waits for a key quorum's members. */
 export type PrivyDriverSigningStatus =
   "pending" | "signed" | "rejected" | "failed";
 

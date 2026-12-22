@@ -33,7 +33,7 @@ import { signedMembers } from "../organization/status.js";
 import { authorizeManagedIntent, signatureHexToBytes } from "./seam.js";
 import type {
   CantonPrivyServerWalletAdapter,
-  NonEmptyStrings,
+  PrivyPolicyIds,
   PrivyIntentRecord,
   PrivyRawSignIntentRecord,
   PrivyServerWalletPolicyDecision,
@@ -47,6 +47,7 @@ import {
 
 /** What a standalone signer's policy is asked with, besides the intent. */
 export interface CantonPrivySignerPolicyOptions {
+  /** The call's own signal: once it aborts, the decision is no longer used. */
   readonly signal?: AbortSignal;
   /** The registry contracts the transaction consumes, read from its bytes: for `describeCantonPrivySigningIntent`. */
   readonly knownContracts?: CantonKnownContracts;
@@ -60,6 +61,7 @@ export interface CantonPrivySignerPolicyOptions {
 export interface CantonPrivySignerPolicy {
   /** The policy's stable ID, in every signature's idempotency key. */
   readonly id: string;
+  /** Allows or denies one signature. A throw refuses it (`MANAGED_POLICY_INVALID`). */
   readonly authorize: (
     intent: CantonPrivySigningIntent,
     options: CantonPrivySignerPolicyOptions,
@@ -68,7 +70,7 @@ export interface CantonPrivySignerPolicy {
    * The Privy policy IDs a wallet must carry, exactly, and a wallet the signer creates gets. When absent, the wallet's
    * Privy policies are not checked and the signer creates no wallet.
    */
-  readonly privyPolicyIds?: NonEmptyStrings;
+  readonly privyPolicyIds?: PrivyPolicyIds;
   /** Required to sign any message: true for the messages it allows. Absent, the signer signs none. */
   readonly allowMessage?: (message: string) => boolean;
 }
@@ -138,7 +140,7 @@ async function askPolicy(
 export function signerWalletKind(
   wallet: PrivyServerWalletRecord,
   appKeyDer: string,
-  privyPolicyIds: NonEmptyStrings | undefined,
+  privyPolicyIds: PrivyPolicyIds | undefined,
 ): { readonly kind: "key" | "quorum"; readonly publicKey: CantonPublicKey } {
   let publicKey: CantonPublicKey;
   try {

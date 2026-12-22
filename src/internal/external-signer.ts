@@ -43,7 +43,7 @@ import {
 
 import {
   isPrivyHashingScheme,
-  type PrivyHashingScheme,
+  type CantonHashingScheme,
 } from "./hashing-schemes.js";
 
 import { base64ToBytes, bytesToBase64 } from "../core/encoding.js";
@@ -85,6 +85,7 @@ export type {
 
 /** The options every sign method takes. */
 export interface CantonSignOptions {
+  /** Aborts the call (`SIGNING_ABORTED`): no signature is returned. */
   readonly signal?: AbortSignal;
 }
 
@@ -94,16 +95,20 @@ export interface CantonSignOptions {
  * app passes the bytes in `context` (see {@link CantonPrivySigner.signCantonPayload}).
  */
 export interface CantonEd25519PayloadRequest {
+  /** What the payload is the hash of. */
   readonly purpose: "external-party-topology" | "interactive-submission";
   readonly operationId: string;
+  /** The party the signature is for: one of the signer's key. */
   readonly partyId: string;
   readonly publicKeyBase64: string;
   readonly publicKeyFingerprint: string;
   readonly synchronizerId: string;
+  /** The hash to sign, hex; the signer recomputes it from `context` and refuses another. */
   readonly payloadHex: string;
   readonly payloadBase64: string;
   readonly issuedAt: string;
   readonly expiresAt: string;
+  /** Where the app passes the bytes the hash covers. */
   readonly context?: Readonly<Record<string, string | number | boolean | null>>;
 }
 
@@ -113,8 +118,11 @@ export interface CantonWalletSdkPrepareOptions {
   readonly partyId: string;
   /** The commands, as the wallet SDK takes them (its builders' output). */
   readonly commands: unknown;
+  /** Checked against the prepared transaction when given. DA's wallet SDK picks one when absent. */
   readonly commandId?: string;
+  /** Checked against the prepared transaction when given. */
   readonly synchronizerId?: string;
+  /** The contracts to disclose, as the wallet SDK takes them. */
   readonly disclosedContracts?: readonly unknown[];
   /**
    * The hashing scheme the participant must answer under (default `HASHING_SCHEME_VERSION_V2`, the participant's own
@@ -122,12 +130,14 @@ export interface CantonWalletSdkPrepareOptions {
    * participant's own choice must match it. An answer under another scheme is refused before anything is signed, so a
    * participant or wallet SDK in between cannot downgrade V3 or V4 (with a ledger-enforced `maxRecordTime`) to V2.
    */
-  readonly hashingSchemeVersion?: PrivyHashingScheme;
+  readonly hashingSchemeVersion?: CantonHashingScheme;
 }
 
 /** The participant's prepare answer, as DA's wallet SDK returns it. */
 export interface CantonWalletSdkPrepareResponse {
+  /** The prepared transaction, base64. */
   readonly preparedTransaction: string;
+  /** Its hash, as the participant encodes it; recomputed before anything is signed. */
   readonly preparedTransactionHash: string;
   readonly hashingSchemeVersion: string;
 }
@@ -188,6 +198,7 @@ export interface CantonPrivySigner extends CantonExternalSigner {
 /** A signature a key quorum's members still have to approve: Privy's intent. */
 export interface CantonPrivyPendingSignature {
   readonly status: "pending";
+  /** Privy's intent ID: pass it to {@link CantonPrivyQuorumSigner.signature}. */
   readonly intentId: string;
   /** What the members approve: the recomputed hash (or multi-hash), lowercase hex. */
   readonly hashHex: string;
@@ -201,6 +212,7 @@ export type CantonPrivyQuorumSignatureStatus =
   | {
       readonly status: "signed";
       readonly intentId: string;
+      /** What was signed, lowercase hex. */
       readonly hashHex: string;
       /** Standard base64. */
       readonly signature: string;
@@ -208,6 +220,7 @@ export type CantonPrivyQuorumSignatureStatus =
   | {
       readonly status: "rejected" | "expired" | "failed";
       readonly intentId: string;
+      /** Why there is no signature. */
       readonly code: CantonPrivyErrorCode;
     };
 
@@ -218,11 +231,14 @@ export type CantonPrivyQuorumSignatureStatus =
  */
 export interface CantonPrivyQuorumSigner {
   readonly kind: "quorum";
+  /** The wallet's Ed25519 key, in its three forms. */
   readonly publicKey: CantonPublicKey;
+  /** Checks the transaction as {@link CantonExternalSigner} does, then opens the intent. Nothing is signed yet. */
   signPreparedTransaction(
     input: SignPreparedTransactionRequest,
     options?: CantonSignOptions,
   ): Promise<CantonPrivyPendingSignature>;
+  /** Checks the topology as {@link CantonExternalSigner} does, then opens the intent. Nothing is signed yet. */
   signTopology(
     input: SignTopologyRequest,
     options?: CantonSignOptions,
@@ -297,7 +313,7 @@ export function cantonPublicKeyOf(publicKey: string): CantonPublicKey {
 }
 
 /** One of the SDK's hashing schemes (V2, V3 or V4; see `PRIVY_HASHING_SCHEMES`), each one canton-protocol hashes. */
-export function isHashingScheme(value: unknown): value is PrivyHashingScheme {
+export function isHashingScheme(value: unknown): value is CantonHashingScheme {
   return isPrivyHashingScheme(value);
 }
 

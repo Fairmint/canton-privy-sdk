@@ -234,11 +234,13 @@ export interface CantonPrivyOrganizationListIntentsOptions {
    * omitted, since they can never execute; a sweep passes true to close them.
    */
   readonly includeSuperseded?: boolean;
+  /** Aborts the read. */
   readonly signal?: AbortSignal;
 }
 
 /** One of an organization's Privy intents, as `server.organization(spec).listIntents()` reads it. */
 export interface CantonPrivyOrganizationIntentSummary {
+  /** Privy's intent ID: pass it to `resumeByIntent`. */
   readonly intentId: string;
   /**
    * `signature`: a transaction or the party (a raw-sign intent on the wallet); `signers`: a signers change; `change`: a
@@ -247,7 +249,9 @@ export interface CantonPrivyOrganizationIntentSummary {
   readonly kind: "signature" | "signers" | "change";
   /** Privy's status. */
   readonly status: PrivyIntentStatus;
+  /** When it was opened, in Unix milliseconds. */
   readonly createdAtMs: number;
+  /** When it expires, in Unix milliseconds. */
   readonly expiresAtMs: number;
   /** How many of the current signers approved it, counted canonically. */
   readonly approvals: number;
@@ -265,7 +269,9 @@ export interface CantonPrivyOrganizationIntentSummary {
 
 /** A page of {@link CantonPrivyOrganizationIntentSummary}; `next` is the cursor of the following page, absent on the last. */
 export interface CantonPrivyOrganizationIntentPage {
+  /** The page's intents, newest first within each listing. */
   readonly intents: readonly CantonPrivyOrganizationIntentSummary[];
+  /** The cursor of the following page, absent on the last. */
   readonly next?: string;
 }
 

@@ -27,7 +27,7 @@ import { validateRequiredString } from "../ledger-shared.js";
  *   `input.timestamp`, and Privy refuses it more than 5 minutes from its clock. The signature is by a key Privy holds
  *   for the member and never exposes, so nothing can tell whose it is before Privy counts it: the actor hook judges
  *   the named `userId` (`{ kind: "user", userId, credential: "signature" }`), and after Privy counted the approval the
- *   SDK requires Privy's intent to show exactly that member newly signed ({@link approvalAttribution}). Otherwise the
+ *   SDK requires Privy's intent to show exactly that member newly signed. Otherwise the
  *   proposal is refused (`APPROVAL_ATTRIBUTION_MISMATCH`): a pending intent is rejected at Privy, and a transaction or
  *   party, held in the backend's replay store before the signature was relayed, is never executed through the SDK. A
  *   signers or wallet/policy change Privy applies itself once its threshold is met, so a signature approval of one
@@ -36,21 +36,26 @@ import { validateRequiredString } from "../ledger-shared.js";
  *   before relay. When Privy's answer is lost, the intent is read again and attributed the same way; a signers or
  *   wallet change it could not read again is attributed before the next approval of it through this process. When the
  *   caller aborts while the signature's request is still at Privy, the abort is thrown at once, and the approval is
- *   attributed once the request settled; until then no other approval of the intent through this process starts
- *   ({@link serializeApproval}).
+ *   attributed once the request settled; until then no other approval of the intent through this process starts.
  *
  * Tokens and signatures go to Privy only, never into an error or the actor hook.
  */
 export type CantonPrivyOrganizationApproval =
   | { readonly authorizationKey: true }
   | {
+      /** The approving member's Privy user ID, from their verified session, never from the request body. */
       readonly userId: string;
+      /** The member's Privy access token. */
       readonly jwt: string;
+      /** The token of the member's completed MFA, when their account requires it. */
       readonly mfaToken?: string;
     }
   | {
+      /** The approving member's Privy user ID, from their verified session, never from the request body. */
       readonly userId: string;
+      /** The member's signature of `approvalRequest(ticket)`, from `signCantonPrivyOrganizationApproval`. */
       readonly signature: string;
+      /** The signed request's `input.timestamp`, in Unix milliseconds, unchanged. */
       readonly timestamp: number;
     };
 
