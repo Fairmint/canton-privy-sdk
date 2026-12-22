@@ -12,6 +12,8 @@ import type { CantonLedgerApi } from "@fairmint/canton-privy-sdk/server";
 export interface Attempt {
   readonly partyId: string;
   readonly commandId: string;
+  /** Names the prepared transaction: the same one always has the same ID. */
+  readonly operationId: string;
   readonly synchronizerId: string;
   /** The participant's ledger end before anyone could sign: where the lookup starts. */
   readonly beginExclusive: number;
@@ -30,11 +32,11 @@ export interface Attempt {
 export interface AttemptStore {
   find(partyId: string, commandId: string): Promise<Attempt | undefined>;
   /**
-   * Inserts the row. When an open one exists, keeps the lower `beginExclusive` and the later `expiresAt`. Rejects when
-   * the row has an `updateId`, names another synchronizer, or either attempt is not `deduplicated`. All in one
-   * statement: two of these can run at once.
+   * Inserts the row. When an open one exists, keeps the lower `beginExclusive` and the later `expiresAt`. Saves
+   * nothing and answers false when the row has an `updateId`, names another synchronizer, or either attempt is not
+   * `deduplicated`. All in one statement: two of these can run at once.
    */
-  save(attempt: Attempt): Promise<void>;
+  save(attempt: Attempt): Promise<boolean>;
   setExecuted(attempt: Attempt, updateId: string): Promise<void>;
   /** Deletes the row if it is open and its `expiresAt` is still this one. */
   remove(attempt: Attempt): Promise<void>;
@@ -66,21 +68,22 @@ export async function recordAttempt(
   attempts: AttemptStore,
   prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">,
 ): Promise<void> {
-  const { partyId, requestId: commandId } = prepared;
+  const { partyId, requestId: commandId, operationId } = prepared;
   // `name::fingerprint`, as checkpoints name it. A standalone signer's may end in `::<protocol version>-<serial>`.
   const synchronizerId = prepared.synchronizerId
     .split("::")
     .slice(0, 2)
     .join("::");
-  // A standalone signer names no scheme. Its `expiresAt` is the signed expiry, or empty when none is signed.
+  // The SDK's server names the scheme. A standalone signer does not: its `expiresAt` is the signed expiry, or empty when
+  // none is signed.
   const scheme = prepared.context?.["hashingSchemeVersion"];
-  // The SDK's server sends every execute with a deduplication period longer than the transaction can live. Under V2 a
-  // transaction can outlive it, and what a standalone signer signs is sent by your code, with a period of its own.
-  const deduplicated =
-    scheme === "HASHING_SCHEME_VERSION_V3" ||
-    scheme === "HASHING_SCHEME_VERSION_V4";
   const signsExpiry =
-    deduplicated || (scheme === undefined && prepared.expiresAt !== "");
+    scheme === "HASHING_SCHEME_VERSION_V3" ||
+    scheme === "HASHING_SCHEME_VERSION_V4" ||
+    (scheme === undefined && prepared.expiresAt !== "");
+  // The server sends every execute with a deduplication period longer than a transaction with an expiry can live. What a
+  // standalone signer signs is sent by your code, with a period of its own.
+  const deduplicated = signsExpiry && scheme !== undefined;
   const earlier = await attempts.find(partyId, commandId);
   if (earlier !== undefined) {
     const { status } = await settleAttempt(ledger, attempts, earlier);
@@ -91,23 +94,30 @@ export async function recordAttempt(
     // executes second is refused. One that executed before the lookup is refused by the lookup. Past the expiry, or
     // without that deduplication, only the ledger's own answer will do.
     const waiting = Date.now() <= Date.parse(earlier.expiresAt);
+    // The same transaction, asked about twice (a wallet policy that ran again): the server executes it once.
+    const same = scheme !== undefined && earlier.operationId === operationId;
+    if (status === "unknown" && waiting && same) return;
     const maySignAgain = waiting && earlier.deduplicated && deduplicated;
-    if (status === "unknown" && !maySignAgain) {
-      throw new AttemptRefused(
-        "An earlier attempt may still go through. Try again later.",
-      );
-    }
+    if (status === "unknown" && !maySignAgain) throw stillOpen();
   }
   const expiry = Date.parse(prepared.expiresAt || prepared.issuedAt);
-  await attempts.save({
+  const saved = await attempts.save({
     partyId,
     commandId,
+    operationId,
     synchronizerId,
     beginExclusive: await ledgerEnd(ledger),
     expiresAt: new Date(expiry + (signsExpiry ? 0 : V2_EXTRA_MS)).toISOString(),
     deduplicated,
   });
+  // Another attempt was saved since the lookup.
+  if (!saved) throw stillOpen();
 }
+
+const stillOpen = () =>
+  new AttemptRefused(
+    "An earlier attempt may still go through. Try again later.",
+  );
 
 /**
  * For the SDK's route: pass its answer through this. The page gets no transaction to sign before its row is saved, and
