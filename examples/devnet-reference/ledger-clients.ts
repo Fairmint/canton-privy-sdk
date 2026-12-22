@@ -1,6 +1,6 @@
 /**
- * Each wiring's Ledger JSON API client for the scripts (the evidence recorder and the LocalNet smoke), built exactly as
- * server.ts builds it. server.ts keeps its own `ledgerApi` lines inline, so the two wirings read side by side there.
+ * Each wiring's Ledger JSON API client for the scripts. Keep it the same as server.ts, which holds its own `ledgerApi`
+ * lines inline so the two wirings read side by side there.
  */
 import { AuthTokenProvider } from "@canton-network/core-wallet-auth";
 import { LedgerProvider } from "@canton-network/wallet-sdk";

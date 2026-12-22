@@ -27,8 +27,7 @@ export interface AppConfirm {
   readonly pendingConfirm: PendingConfirm | null;
   /**
    * The dialog's answer for the confirmation it rendered, by that confirmation's `id`. An id that is not the open
-   * confirmation's (one already answered, aborted or cancelled) does nothing, so a late click on a closed request never
-   * answers the next one.
+   * confirmation's does nothing, so a late click on a closed request never answers the next one.
    */
   readonly answerConfirm: (id: number, confirmed: boolean) => void;
   /** Closes the open dialog: it answers false. */
@@ -36,10 +35,9 @@ export interface AppConfirm {
 }
 
 /**
- * The app's own approval dialog, the only consent to every signature: Privy shows no UI for a `canton` raw-hash
- * signature, live or simulated. One request at a time: a second one while one is open is declined. It resolves false
- * (4001) on Cancel, abort or unmount and never throws, which would be reported as a signing failure rather than the user
- * declining.
+ * The app's own approval dialog, the only consent to every signature. One request at a time: a second one while one is
+ * open is declined. It resolves false (4001) on Cancel, abort or unmount and never throws, which would be reported as a
+ * signing failure rather than the user declining.
  */
 export function useAppConfirm(): AppConfirm {
   const [pendingConfirm, setPendingConfirm] =

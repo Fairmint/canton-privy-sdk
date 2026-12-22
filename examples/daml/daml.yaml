@@ -1,4 +1,4 @@
-# A tiny public Daml package for the non-Canton-Coin example (grant M1): one template, one consuming choice.
+# A tiny public Daml package for the non-Canton-Coin example: one template, one consuming choice.
 # SDK and LF target match Splice's own packages (sdk-version 3.4.11, --target=2.1); Canton 3.x participants
 # (LocalNet, DevNet) accept LF 2.1.
 sdk-version: 3.4.11

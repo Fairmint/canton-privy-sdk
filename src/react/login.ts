@@ -1,8 +1,7 @@
 /**
- * Turns Privy's modal login (`useLogin().login`, which returns at once) into a promise the session can wait on:
- * it resolves on `onComplete` and rejects on `onError`, which Privy calls when the user closes the modal
- * (`exited_auth_flow`) or the login fails. So `connect()` ends at once with `PRIVY_IDENTITY_REQUIRED` instead of
- * waiting out its login bound.
+ * Turns Privy's modal login (`useLogin().login`, which returns at once) into a promise the session can wait on.
+ * `onError` also fires when the user closes the modal (`exited_auth_flow`), so `connect()` ends at once with
+ * `PRIVY_IDENTITY_REQUIRED` instead of waiting out its login bound.
  */
 export interface ModalLoginBridge {
   /** Opens the modal and returns a promise that settles with the next `complete()` or `fail()`. */

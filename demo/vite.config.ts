@@ -18,8 +18,7 @@ function privyAppId(mode: string): string {
 }
 
 export default defineConfig(({ command, mode }) => ({
-  // Static builds run the simulation in-browser (no `/api` server). The dev
-  // server (`command === "serve"`) keeps talking to the Node simulation.
+  // Static builds run the simulation in the page; the dev server talks to the Node simulation.
   base: env.DEMO_BASE_PATH || "/",
   define: {
     __DEMO_SIMULATED__: JSON.stringify(String(command === "build")),

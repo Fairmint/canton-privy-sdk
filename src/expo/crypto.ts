@@ -1,8 +1,6 @@
 /**
  * The WebCrypto piece React Native lacks for the SDK's own checks: SHA-256 `crypto.subtle.digest`, which DA's
- * prepared-transaction hashing (`@canton-network/core-tx-hashing`, through `@fairmint/canton-protocol/transaction`)
- * calls itself. Ed25519 signature verification needs nothing from `crypto.subtle`: `@fairmint/canton-protocol` 0.8
- * verifies with WebCrypto where the platform has Ed25519 and with `@noble/curves` everywhere else.
+ * prepared-transaction hashing (`@canton-network/core-tx-hashing`) calls itself.
  *
  * Minimum React Native setup, once, at the top of the app's entry file, before anything signs or verifies:
  *
@@ -10,8 +8,6 @@
  *    such as `fast-text-encoding` first.
  * 2. `crypto.getRandomValues`: load `react-native-get-random-values` first (Privy's Expo SDK needs it too).
  * 3. Call `installCantonPrivyExpoCrypto()` from `@fairmint/canton-privy-sdk/expo`.
- *
- * The SDK then needs `TextEncoder`, `TextDecoder`, `fetch` and `crypto.getRandomValues` from the platform.
  */
 
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -53,7 +49,6 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return Uint8Array.from(bytes).buffer;
 }
 
-/** `crypto.subtle.digest`, SHA-256 only, from `@noble/hashes`. */
 async function digest(algorithm: unknown, data: unknown): Promise<ArrayBuffer> {
   if (algorithmName(algorithm).toUpperCase() !== "SHA-256") {
     throw notSupported(
@@ -79,11 +74,10 @@ function define(target: object, name: string, value: unknown): boolean {
 }
 
 /**
- * Fills what React Native's `globalThis.crypto.subtle` lacks for this SDK: `digest` (SHA-256 only, from
- * `@noble/hashes`), which prepared-transaction hashing needs. Ed25519 verification needs nothing here (canton-protocol
- * verifies without WebCrypto), so it no longer adds `importKey` or `verify`. It never replaces anything the platform
- * (or another polyfill) already has, so call it whenever: it is idempotent, and a browser or Node is left untouched.
- * Call it explicitly, once, before the SDK hashes anything; importing the entry changes nothing.
+ * Fills what React Native's `globalThis.crypto.subtle` lacks for this SDK: `digest` (SHA-256 only), which
+ * prepared-transaction hashing needs. Call it once, before the SDK hashes anything; importing the entry changes nothing.
+ * It is idempotent and never replaces what the platform or another polyfill already has. Ed25519 verification needs
+ * nothing here.
  *
  * Throws `TypeError` when `globalThis.crypto` exists but cannot be extended (frozen).
  */

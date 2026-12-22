@@ -1,9 +1,7 @@
 /**
- * node-sdk's token wallet for an organization: a read-only CIP-0103 provider for the organization's party, node-sdk's
- * `createWallet` over it (`loadState` reads, `prepare` builds a command without signing), and the mapping from
- * node-sdk's `WalletPrepareAction` to the SDK's `CantonTokenActionRequest`. The members never sign through this wallet:
- * every write is an organization proposal (`proposeTokenAction`), which the SDK binds to exactly that action before
- * Privy is asked.
+ * node-sdk's token wallet for an organization: a read-only CIP-0103 provider for its party, node-sdk's `createWallet`
+ * over it, and the mapping from node-sdk's `WalletPrepareAction` to the SDK's `CantonTokenActionRequest`. The members
+ * never sign through this wallet: every write is an organization proposal (`proposeTokenAction`).
  */
 import {
   createWallet,
@@ -26,8 +24,8 @@ import { SIM_REGISTRY_URL } from "../../server/simulatedRegistry.js";
 
 /**
  * A CIP-0103 provider that reads the organization's ledger as `auth` (a member, or the app's job) and signs nothing:
- * `ledgerApi` goes to the app's own server in process (`server.call`, the same policy as its HTTP route, which pins the
- * read to the party), and every other method is refused (4200).
+ * `ledgerApi` goes to the app's own server in process, whose policy pins the read to the party, and every other method
+ * is refused (4200).
  */
 export function organizationReadProvider(
   app: OrganizationApp,
@@ -78,8 +76,8 @@ export function organizationTokenWallet(
 
 /**
  * What a node-sdk action means, as the SDK's organization proposal names it: the SDK then checks the one command
- * node-sdk built is exactly this, for the organization's party. A transfer's and a burn's `executeBefore` must be the
- * one the command was built with (`org.deadline()`'s).
+ * node-sdk built is exactly this. A transfer's and a burn's `executeBefore` must be the one the command was built with
+ * (`org.deadline()`'s).
  */
 export function tokenActionRequest(
   action: WalletPrepareAction,
@@ -135,9 +133,8 @@ export function tokenActionRequest(
 }
 
 /**
- * Proposes one token action for the organization: node-sdk builds the command over the read-only provider (fresh reads
- * and registry calls, nothing signed), and `propose` checks it is exactly the action before it prepares it and opens
- * the Privy intent the members approve.
+ * Proposes one token action for the organization: node-sdk builds the command (fresh reads and registry calls, nothing
+ * signed), and `propose` checks it is exactly the action before it opens the Privy intent the members approve.
  */
 export async function proposeTokenAction(input: {
   readonly app: OrganizationApp;

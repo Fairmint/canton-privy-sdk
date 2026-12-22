@@ -1,7 +1,6 @@
 /**
- * `exportCantonPrivyKey`: the user's key export goes through the app's `confirm` with an `export` intent before Privy's
- * `useExportWallet().exportWallet` opens its modal. The key itself never reaches the SDK. Structural over react-auth's
- * extended-chains hook (its published `UseExportWalletInterface` is assignable).
+ * `exportCantonPrivyKey`: the app's `confirm` is asked with an `export` intent before Privy's
+ * `useExportWallet().exportWallet` opens its modal. The key itself never reaches the SDK.
  */
 import type { useExportWallet } from "@privy-io/react-auth/extended-chains";
 import { describe, expect, it, vi } from "vitest";

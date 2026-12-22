@@ -1,9 +1,8 @@
 /**
- * An organization takes every CNTN answer and housekeeping action through one path: node-sdk builds the command over
- * a read-only provider (`wallet.prepare`), a member proposes it as its action, and two of three members approve it.
- * Accepting and rejecting mint offers, rejecting an incoming transfer offer, withdrawing an outgoing one, and creating
- * and removing a transfer preapproval. Nothing names a template: the SDK checks each command is exactly the action
- * asked for, for the organization's own party, and the app's declared actions (`app.actions`) allow it.
+ * An organization takes every CNTN answer and housekeeping action through one path: node-sdk builds the command over a
+ * read-only provider, a member proposes it as its action, and two of three members approve it. The SDK checks each
+ * command is exactly the action asked for, for the organization's own party, and the app's declared actions
+ * (`app.actions`) allow it.
  *
  * Run it with `npm run org:token-actions`.
  */

@@ -1,11 +1,10 @@
 /**
- * The page `scripts/live-privy-browser-checks.mjs` drives with Playwright: the member's browser half of an
- * organization approval, against Privy's real React SDK. It exposes `window.liveCheck` instead of buttons and runs
- * the same code as the member's page (`../main.tsx`): `readPrivyIntent` and `checkApprovalRequest` from
- * `../privy-intent.ts`, and `signCantonPrivyOrganizationApproval` with Privy's `useAuthorizationSignature`.
+ * The page `scripts/live-privy-browser-checks.mjs` drives with Playwright: the member's browser half of an organization
+ * approval, against Privy's real React SDK. It exposes `window.liveCheck` instead of buttons and runs the same code as
+ * the member's page (`../main.tsx`).
  *
- * It returns findings only (statuses, booleans, IDs); no token leaves the page. The signature it returns is relayed
- * by the script to Privy, as the example's server would.
+ * It returns findings only (statuses, booleans, IDs); no token leaves the page. The script relays the signature it
+ * returns to Privy, as the example's server would.
  *
  * Open `/?appId=<Privy app id>`; the Privy app must allow the page's origin (`http://127.0.0.1:5173`).
  */
@@ -50,7 +49,7 @@ export interface IntentRead {
   readonly corsBlocked: boolean;
   readonly walletId?: string;
   readonly hashHex?: string;
-  /** The error's name and message when `readPrivyIntent` refused (it never quotes a token). */
+  /** The refusal's name and message (it never quotes a token). */
   readonly error?: string;
 }
 
@@ -257,8 +256,7 @@ function Harness() {
 createRoot(document.getElementById("root")!).render(
   <PrivyProvider
     appId={APP_ID}
-    // The checks only log in and sign with the user's key: no embedded wallet is created on login (the outsider test
-    // account is shared, and its login must not change it).
+    // No embedded wallet is created on login: the outsider test account is shared, and its login must not change it.
     config={{
       embeddedWallets: {
         ethereum: { createOnLogin: "off" },

@@ -74,7 +74,6 @@ describe("user wallet through the simulated backend", () => {
       requestId: "browser-party-1",
       partyHint: "browser-party",
     });
-    // The party is on the simulated participant now, so the replay recovers it rather than allocating again.
     expect(replay).toMatchObject({ outcome: "recovered", recovered: true });
 
     const provider = await createCantonPrivyProvider({
@@ -100,7 +99,6 @@ describe("user wallet through the simulated backend", () => {
       notes: [{ text: "Signed in the browser.", controlMode: "browser" }],
     });
 
-    // A command outside the rules is refused before anything is prepared.
     await expect(
       provider.request({
         method: "prepareExecuteAndWait",
@@ -142,7 +140,7 @@ describe("user wallet through the simulated backend", () => {
     const signedToCreate = signatures;
     expect(signedToCreate).toBeGreaterThan(0);
 
-    // A new request (another tab, a reload): the lookup finds the party, so nothing is prepared or signed.
+    // A new request (another tab, a reload).
     const again = await onboardCantonPrivyParty({
       wallet: counted,
       audience: SIMULATION_AUDIENCE,
@@ -157,7 +155,6 @@ describe("user wallet through the simulated backend", () => {
     });
     expect(signatures).toBe(signedToCreate);
     expect(runtime.getState().parties).toHaveLength(1);
-    // The allocation port still answers a repeat allocation as already-existed.
     await expect(
       runtime.ledger.parties.allocate({
         partyId: created.partyId,
@@ -254,19 +251,7 @@ describe("InMemoryPrivyAdapter", () => {
 });
 
 describe("SimulationRuntime", () => {
-  it("uses the injected clock for managed onboarding", async () => {
-    const now = Date.parse("2031-04-05T06:07:08.000Z");
-    const runtime = new SimulationRuntime({ now: () => now });
-    await runtime.createManagedParty({
-      requestId: "managed-fixed-clock",
-      partyHint: "managed-party",
-    });
-    expect(runtime.getState().parties[0]?.createdAt).toBe(
-      "2031-04-05T06:07:08.000Z",
-    );
-  });
-
-  it("prepares on the injected clock, so the backend accepts the transaction's preparation time", async () => {
+  it("onboards and prepares on the injected clock, so the backend accepts the transaction's preparation time", async () => {
     // Years from the real clock: a participant preparing on Date.now() would be refused outside the prepare call.
     const now = Date.parse("2031-04-05T06:07:08.000Z");
     const runtime = new SimulationRuntime({ now: () => now });
@@ -279,6 +264,9 @@ describe("SimulationRuntime", () => {
       partyId: created.operation.partyId,
       note: "Prepared on the runtime's clock.",
     });
+    expect(runtime.getState().parties[0]?.createdAt).toBe(
+      "2031-04-05T06:07:08.000Z",
+    );
     expect(noted.operation).toMatchObject({
       kind: "transaction",
       outcome: "executed",
@@ -551,7 +539,6 @@ describe("SimulationLedger", () => {
     ]);
     expect(offers).toHaveLength(1);
     expect(offers[0]?.interfaceViews).toStrictEqual([]);
-    // Another package with the same Module:Entity matches nothing.
     expect(
       await activeContracts(a.provider, a.partyId, [
         template("#look-alike:Utility.Registry.App.V0.Model.Mint:MintOffer"),
@@ -567,7 +554,6 @@ describe("SimulationLedger", () => {
     expect(instructions[0]?.createArgument["transfer"]).toMatchObject({
       receiver: a.partyId,
     });
-    // Another package with the same Module:Interface matches nothing.
     expect(
       await activeContracts(a.provider, a.partyId, [
         iface(

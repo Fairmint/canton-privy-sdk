@@ -1,7 +1,4 @@
-/**
- * The public `hashingSchemeVersion` option takes only the schemes the SDK accepts at runtime (V2, V3 and V4): a scheme
- * canton-protocol does not hash must not type-check either. `tsc -p tsconfig.test.json` is the check.
- */
+/** `hashingSchemeVersion` takes only the schemes the SDK accepts at runtime. Checked by `tsc -p tsconfig.test.json`. */
 import { describe, expect, it } from "vitest";
 
 import type { CantonWalletSdkPrepareOptions as BrowserOptions } from "../../src/browser.js";

@@ -1,7 +1,6 @@
 /**
- * `grantCantonPrivyServerSigner` and `revokeCantonPrivyServerSigner`: the user's grant goes through the app's `confirm`
- * with a `delegation` intent before Privy's `useSigners().addSigners` is called; revoking calls `removeSigners`.
- * Structural over react-auth's hook (its published `UseSignersInterface` is assignable).
+ * The user's grant goes through the app's `confirm` with a `delegation` intent before Privy's
+ * `useSigners().addSigners`; revoking calls `removeSigners` without asking.
  */
 import type { useSigners } from "@privy-io/react-auth";
 import { describe, expect, it, vi } from "vitest";

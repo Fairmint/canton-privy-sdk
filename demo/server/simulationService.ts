@@ -1,14 +1,12 @@
 /**
  * An in-memory stand-in for the Canton participant the app server hosts its parties on: the ledger ports the SDK's
- * CIP-0103 backend calls (`CantonLedgerPort` and `CantonPartyPort`). Browser-safe (WebCrypto only), so
- * the static build runs the same simulation in the page.
+ * CIP-0103 backend calls (`CantonLedgerPort` and `CantonPartyPort`). Browser-safe (WebCrypto only), so the static build
+ * runs the same simulation in the page.
  *
- * It keeps active contracts with explicit stakeholders, so a party reads only what it is a stakeholder of, and it
- * runs the commands the demo's command rules allow: the note `CreateCommand`, and the token-wallet choices both
- * SDK paths send (`MintOffer_Accept` and `_Reject`, `TransferFactory_Transfer`, `TransferInstruction_Accept`, `_Reject`
- * and `_Withdraw`, `AllocationFactory_RequestBurn`, `BurnRequest_Cancel`, and the DA `TransferPreapproval` create and
- * `_Withdraw`). It is not Canton: no locks (an offer or burn request keeps its amount itself), no authorization model
- * beyond "the acting party is the controller", no topology beyond what onboarding generates (`partyTopology.ts`).
+ * It keeps active contracts with explicit stakeholders, so a party reads only what it is a stakeholder of, and it runs
+ * the commands the demo's command rules allow: the note create and the token-wallet actions both SDK paths send. It is
+ * not Canton: no locks (an offer or burn request keeps its amount itself), no authorization model beyond "the acting
+ * party is the controller", no topology beyond what onboarding generates (`partyTopology.ts`).
  */
 import {
   type Cip103Command,
@@ -235,7 +233,6 @@ export class SimulationLedger {
 
   readonly transactions: CantonLedgerPort = {
     prepareSubmission: async (input) => {
-      // The simulation runs one command per submission.
       const [command] = input.commands;
       if (command === undefined || input.commands.length !== 1) {
         throw {
@@ -334,8 +331,7 @@ export class SimulationLedger {
       });
       return { outcome: "created" };
     },
-    // Onboarding's recovery lookup: a party allocated here exists and is hosted here, so a repeat onboarding finds it
-    // and signs nothing. The simulation hosts every party it knows, so there is no "exists elsewhere" case.
+    // The simulation hosts every party it knows, so there is no "exists elsewhere" case.
     findParty: async (input) =>
       this.#parties.has(input.partyId)
         ? { exists: true, hostedHere: true }
@@ -351,10 +347,7 @@ export class SimulationLedger {
     }),
   };
 
-  /**
-   * The simulated registrar offers `partyId` a mint of `amount` DEMO. Not CIP-0103 and not the backend: the registrar
-   * acts here, as DA's registrar does through its own registry service.
-   */
+  /** The simulated registrar offers `partyId` a mint of `amount` DEMO, outside CIP-0103 and the backend. */
   faucetMintOffer(partyId: string, amount: number): { contractId: string } {
     const units = this.#faucetUnits(partyId, amount);
     const now = this.#now();

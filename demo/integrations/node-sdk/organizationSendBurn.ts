@@ -1,9 +1,8 @@
 /**
- * An organization sends tokens and files a burn (redemption) request. A send waits for the members' approval and then
- * for the receiver to accept, so its deadline must cover both: `org.deadline({ type: "transfer" })` gives the
- * `executeBefore` to build with and the approval window (`ttlMs`) that still leaves an hour to settle after it. node-sdk
- * builds the command with that deadline, and the SDK checks the proposal names it. Whom to pay and how much is the
- * members' decision: the app adds no rule of its own. The burn request is then cancelled.
+ * An organization sends tokens, files a burn (redemption) request and cancels it. A send waits for the members'
+ * approval and then for the receiver to accept, so its deadline must cover both: `org.deadline({ type: "transfer" })`
+ * gives the `executeBefore` to build with and the approval window (`ttlMs`) that still leaves an hour to settle after
+ * it.
  *
  * Run it with `npm run org:send-burn`.
  */

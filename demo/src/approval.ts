@@ -14,7 +14,6 @@ export interface IntentSummary {
   readonly rows: readonly (readonly [label: string, value: string])[];
 }
 
-/** What the app's own confirmation dialog shows for an intent. */
 export function intentSummary(intent: CantonPrivySigningIntent): IntentSummary {
   if (intent.kind === "party") {
     return {

@@ -1,4 +1,4 @@
-/** The page's settings, from `.env` (see `.env.example`). All public: no secret belongs in a Vite page. */
+/** The page's settings, from `.env`. All public: no secret belongs in a Vite page. */
 function required(name: string, value: string | undefined): string {
   if (!value) throw new Error(`Set ${name} in .env (see .env.example).`);
   return value;

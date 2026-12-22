@@ -1,7 +1,6 @@
 /**
- * The local server's `/api` routes, Fetch API in and out (`index.ts` adapts Node's HTTP server to it; tests call it
- * directly). Shared simulation routes, plus each SDK path's routes mounted as they are: `integrations/node-sdk/server.ts`
- * and `integrations/wallet-sdk/routes.ts`. Neither SDK is imported here.
+ * The local server's `/api` routes, Fetch API in and out (`index.ts` adapts Node's HTTP server to it): the shared
+ * simulation routes, plus each SDK path's own (`integrations/node-sdk/server.ts`, `integrations/wallet-sdk/routes.ts`).
  */
 import {
   isCantonPrivyError,
@@ -31,14 +30,13 @@ export const SIMULATION_SUBJECT = "simulated-user";
 export function createLocalApi(
   runtime: SimulationRuntime,
 ): (request: Request) => Promise<Response> {
-  // The node-sdk path's app server: node-sdk's challenger, with a fresh secret per reset so old challenges stop working.
+  // A fresh challenger secret per reset, so old challenges stop working.
   const nodeSdkRoutes = () =>
     createNodeSdkRoutes({
       secret: globalThis.crypto.getRandomValues(new Uint8Array(32)),
       subject: () => SIMULATION_SUBJECT,
     });
   let nodeSdk = nodeSdkRoutes();
-  // The wallet-sdk path's app server: DA's wallet-sdk reads the participant and builds commands; the page submits them.
   const walletSdk = createWalletSdkRoutes(
     createWalletSdkAppServer({
       participantUrl: SIM_PARTICIPANT_URL,
@@ -64,7 +62,7 @@ export function createLocalApi(
       return Response.json(runtime.reset());
     }
 
-    // The simulated registry, for the page (node-sdk's wallet calls it from the browser): the network stand-in.
+    // The simulated registry, for the page: node-sdk's wallet calls it from the browser.
     if (url.pathname.startsWith(`${SIM_REGISTRY_PROXY_PATH}/`)) {
       return handleSimulatedRegistry(
         new Request(
@@ -82,7 +80,7 @@ export function createLocalApi(
       const reply = await runtime.handleCanton(body);
       return Response.json(reply.body, { status: reply.status });
     }
-    // Simulation-only faucets: the simulated registrar or alice acts, outside CIP-0103 and outside the backend.
+    // Simulation-only faucets, outside CIP-0103: the simulated registrar or alice acts.
     if (method === "POST" && url.pathname === "/api/faucet/mint-offer") {
       return Response.json(
         runtime.faucetMintOffer(

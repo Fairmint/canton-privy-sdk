@@ -16,10 +16,9 @@ import { BrowserSimulation } from "./browserSimulation";
 import type { ManagedOperationResult, SimulationState } from "./types";
 
 /**
- * Abstracts where the simulation runs, so the page never branches on it. The local `npm run dev` server exposes the
- * backend route, the faucets, each SDK path's app server routes and the managed-wallet routes
+ * Where the simulation runs, so the page never branches on it. The local `npm run dev` server serves it over HTTP
  * (`server` mode); the static Pages build runs the same backend in the page (`simulated` mode), where the server-only
- * managed wallet kind is unavailable.
+ * managed wallet is unavailable.
  */
 export interface DemoBackend {
   readonly simulated: boolean;
@@ -47,17 +46,12 @@ export interface DemoBackend {
   faucetIncomingTransfer(partyId: string, amount: number): Promise<void>;
   /**
    * How an SDK path's page reaches that path's app server routes (`integrations/<sdk>/`): the global `fetch` on the
-   * local server, which mounts them; in the static build, the same routes answered in the page.
+   * local server; in the static build, the same routes answered in the page.
    */
   appFetch(sdk: SdkId): AppFetch;
 }
 
-/**
- * `__DEMO_SIMULATED__` is inlined by Vite `define` at build time: `"true"` for
- * static builds (GitHub Pages) so the app runs the in-browser simulation, and
- * unset for the dev server, where the `typeof` guard falls back to the `/api`
- * backend.
- */
+/** Vite `define` inlines `__DEMO_SIMULATED__` at build time: `"true"` for static builds, unset for the dev server. */
 const simulated =
   typeof __DEMO_SIMULATED__ !== "undefined" && __DEMO_SIMULATED__ === "true";
 
@@ -85,7 +79,6 @@ export function createDemoBackend(): DemoBackend {
     };
   }
 
-  // node-sdk's wallet calls the registry from the page: the local server answers it (a real app installs nothing).
   installSimulatedRegistryProxy(window.location.origin);
   return {
     simulated: false,

@@ -1,6 +1,6 @@
 /**
- * The onboarding check fails closed whatever `@fairmint/canton-protocol/topology` answers: every rejection is a refusal
- * with a reason, nothing it rejects with escapes, and a hash it did not verify is never accepted.
+ * The onboarding check fails closed whatever `@fairmint/canton-protocol/topology` answers: a rejection is a refusal
+ * with a reason, nothing escapes, and an unverified hash is never accepted.
  */
 import { CantonProtocolError } from "@fairmint/canton-protocol/topology";
 import { beforeEach, describe, expect, it, vi } from "vitest";

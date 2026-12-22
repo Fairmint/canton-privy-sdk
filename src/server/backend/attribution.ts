@@ -1,14 +1,13 @@
 /**
  * The durable attribution of an organization proposal's signature approvals, kept in the backend's replay store.
  *
- * A member's browser signature is made with a key Privy holds for them and never exposes, so whose approval Privy
- * counts is known only after the SDK relayed it. Before relaying a signature approval of a transaction or party
- * proposal, the SDK holds the operation (`organizationAction` `hold`): the hold is a one-shot claim of its own key, per
- * member and attempt, so it survives a crash, a lost answer, an abort and every other instance. `execute` and
- * `allocateParty` refuse the operation while any of its members' holds is undecided, and for good once a mismatch was
- * recorded. The SDK decides each hold after Privy answered: `release` (Privy counted exactly the named member, or
- * nobody) or `close` with `reason: "attribution-mismatch"` (Privy counted someone else), which records the mismatch
- * and closes the operation. A hold the SDK never decides keeps the operation from executing until it expires.
+ * A member's browser signature is made with a key Privy holds and never exposes, so whose approval Privy counts is
+ * known only after the SDK relayed it. Before relaying one for a transaction or party proposal, the SDK holds the
+ * operation (`organizationAction` `hold`): a one-shot claim of its own key, per member and attempt, so it survives a
+ * crash, a lost answer, an abort and every other instance. `execute` and `allocateParty` refuse the operation while any
+ * hold is undecided, and for good once a mismatch was recorded. The SDK decides each hold after Privy answered:
+ * `release` (Privy counted exactly the named member, or nobody) or `close` with `reason: "attribution-mismatch"` (Privy
+ * counted someone else). An undecided hold keeps the operation from executing until it expires.
  */
 
 import { canonicalPrivyUserId } from "../../core/privy-keys.js";
@@ -56,11 +55,11 @@ export async function isClaimedStrict<TAuth>(
 }
 
 /**
- * Why the operation may not execute (or its party be allocated) now, from its signature approvals' attribution:
- * a recorded mismatch (`attribution: "mismatch"`, for good), or a member's hold the SDK has not decided yet
- * (`attribution: "pending"`, for now). Both are -32602 with `submitted: false`, before the claim, so the operation stays
- * unclaimed. Undefined when nothing holds it. A store without `isClaimed` holds nothing (`hold` refuses it), and a store
- * that fails to answer refuses the operation (`submitted: false`): it is never executed unchecked.
+ * Why the operation may not execute (or its party be allocated) now: a recorded mismatch (`attribution: "mismatch"`,
+ * for good), or a hold the SDK has not decided yet (`attribution: "pending"`). Both are -32602 with `submitted: false`,
+ * before the claim, so the operation stays unclaimed. Undefined when nothing holds it. A store without `isClaimed`
+ * holds nothing (`hold` refuses it); a store that fails to answer refuses the operation, so it is never executed
+ * unchecked.
  */
 export async function attributionRefusal<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -124,10 +123,10 @@ export async function attributionRefusal<TAuth>(
 }
 
 /**
- * Holds the operation for one signature approval by `userId` (a member of `members`), before the SDK relays it: the
- * attempt's number, the first not yet held. Refused (`submitted: false`, nothing relayed) without `isClaimed`, once a
- * mismatch was recorded, while an earlier attempt by the member is undecided (in flight, or its answer lost), and once
- * the member's attempts are exhausted. -32002 when the operation is already claimed (closed or submitted).
+ * Holds the operation for one signature approval by `userId` (a member of `members`), before the SDK relays it, and
+ * returns the attempt's number. Refused (`submitted: false`, nothing relayed) without `isClaimed`, once a mismatch was
+ * recorded, while an earlier attempt by the member is undecided, and once the member's attempts are exhausted. -32002
+ * when the operation is already claimed (closed or submitted).
  */
 export async function holdSignatureApproval<TAuth>(
   ctx: BackendContext<TAuth>,

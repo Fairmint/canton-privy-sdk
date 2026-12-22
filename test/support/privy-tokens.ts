@@ -1,7 +1,7 @@
 /**
- * Privy's access and identity tokens (ES256 JWTs, issuer `privy.io`, audience the app ID) and its svix-signed webhooks,
- * made locally so a real `PrivyClient` verifies them: give it `jwtVerificationKey: tokens.verificationKey` and
- * `webhookSigningSecret: WEBHOOK_SECRET`. The identity token carries `linked_accounts` as a JSON string, as Privy's does.
+ * Privy's access and identity tokens (ES256 JWTs, issuer `privy.io`, audience the app ID) and svix-signed webhooks,
+ * made locally so a real `PrivyClient` verifies them with `jwtVerificationKey: tokens.verificationKey` and
+ * `webhookSigningSecret: WEBHOOK_SECRET`.
  */
 import {
   createHmac,
@@ -27,7 +27,6 @@ export interface IdentityTokenAccount {
   readonly id?: string;
 }
 
-/** An ES256 signer standing in for Privy's token keys. */
 export function createPrivyTokens() {
   const { privateKey, publicKey } = generateKeyPairSync("ec", {
     namedCurve: "P-256",
@@ -94,8 +93,5 @@ export function signWebhook(
   };
 }
 
-/**
- * One token signer the fake Privy API's users share: `addUser`'s `jwt` is a real access token from it, so a
- * `PrivyClient` built with `jwtVerificationKey: PRIVY_TOKENS.verificationKey` verifies it as Privy's own.
- */
+/** The token signer the fake Privy API's users share: `addUser`'s `jwt` verifies under its `verificationKey`. */
 export const PRIVY_TOKENS = createPrivyTokens();

@@ -1,10 +1,10 @@
 /**
- * The disclosed-contracts policy of the command rules: each rule names the templates a submission of
- * its command may disclose, and anything else is refused before the ledger. Pure; not a package entry point.
+ * The disclosed-contracts policy of the command rules: each rule names the templates a submission of its command may
+ * disclose, and anything else is refused before the ledger.
  *
- * Disclosure grants no authority: the participant authenticates each `createdEventBlob` (its contract id commits to the
- * template and the arguments), and a disclosed contract is only read, or acted on through its own signatories' choices.
- * The check keeps a submission to the contracts its commands are expected to need (a registry's choice context).
+ * Disclosure grants no authority: the participant authenticates each `createdEventBlob`, and a disclosed contract is
+ * only read, or acted on through its own signatories' choices. The check keeps a submission to the contracts its
+ * commands are expected to need (a registry's choice context).
  */
 import { parseTemplateId } from "@fairmint/canton-protocol/daml";
 import type {
@@ -19,9 +19,7 @@ export type CantonTemplateReference = `#${string}:${string}:${string}`;
 
 /**
  * The contracts Canton Coin's registry (Splice Scan's token-standard API, `ChoiceContextBuilder`) discloses for a
- * transfer factory and a transfer instruction's accept, reject and withdraw: the rules, the open round, the external
- * party rules and their config state, the receiver's preapproval and its provider's featured app right, and the
- * instruction's locked holding.
+ * transfer factory and a transfer instruction's accept, reject and withdraw.
  */
 export const AMULET_REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] =
   Object.freeze([
@@ -34,11 +32,7 @@ export const AMULET_REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] =
     "#splice-amulet:Splice.Amulet:LockedAmulet",
   ]);
 
-/**
- * The contracts the DA Utility Registry's API (CNTN) discloses in a choice context: the factory it names (transfer
- * rule, allocation factory or the receiver's preapproval), the instrument configuration, the parties' credentials, the
- * provider configuration, the holdings a party cannot see, and the offer or request the choice acts on.
- */
+/** The contracts the DA Utility Registry's API (CNTN) discloses in a choice context. */
 export const DA_UTILITY_REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] =
   Object.freeze([
     "#utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule",
@@ -60,10 +54,8 @@ function qualifiedNameOf(reference: string): string {
 
 /**
  * Whether a disclosed contract's `templateId` is one of `expected`: the same reference in package-name form, or the
- * same `Module:Entity` under a package id (64 lowercase hex characters, canton-protocol's `parseTemplateId`). Only the
- * package-name form pins the package; the package-id form pins neither the package name nor the package, so any
- * package that reuses an expected module and entity name passes (the participant still authenticates the blob against
- * that id). Anything else (no `templateId`, a short or uppercase package id, another shape) is not.
+ * same `Module:Entity` under a package id. The package-id form does not pin the package: any package that reuses an
+ * expected module and entity name passes (the participant still authenticates the blob against that id).
  */
 export function expectedDisclosure(
   templateId: unknown,
@@ -80,7 +72,6 @@ export function expectedDisclosure(
   return false;
 }
 
-/** The denial of a disclosure no rule expects. */
 export function disclosedContractsRefusal(
   reason: string,
 ): CantonPrivyCommandDecision {
@@ -92,8 +83,8 @@ export function disclosedContractsRefusal(
 }
 
 /**
- * Null when every disclosed contract is of a template in `expected`; otherwise the denial. Each contract must carry its
- * `templateId`: one without it is refused, since nothing could be checked.
+ * Null when every disclosed contract is of a template in `expected`; otherwise the denial. A contract without a
+ * `templateId` is refused.
  */
 export function checkDisclosedContracts(
   contracts: readonly Cip103DisclosedContract[],
@@ -118,8 +109,8 @@ export function checkDisclosedContracts(
 }
 
 /**
- * The default check, handed to the app's disclosure hook as its third argument so the hook can build on the rules'
- * templates (for example: accept what the default accepts, plus one more registry's) instead of rebuilding them.
+ * The default check, handed to the app's disclosure hook as its third argument so the hook can extend it (for example:
+ * accept what the default accepts, plus one more registry's templates).
  */
 export interface CantonDisclosedContractsDefaults {
   /** The templates the rules that allowed the submission's commands expect disclosed. */
@@ -129,10 +120,10 @@ export interface CantonDisclosedContractsDefaults {
 }
 
 /**
- * The app's disclosure hook (`tokenStandardPolicy({ disclosedContracts })`). It replaces the rule-level template check:
- * the list it returns is what the ledger gets, so returning `contracts` unchanged forwards the caller's list unchecked.
+ * The app's disclosure hook (`tokenStandardPolicy({ disclosedContracts })`). It replaces the default template check: the
+ * list it returns is what the ledger gets, so returning `contracts` unchanged forwards the caller's list unchecked.
  * Call `defaults.accepts` to keep the default check. Asked at `prepare` only: at `execute` the prepared transaction
- * already holds the contracts it chose, so the policy decides the commands again without it.
+ * already holds its contracts.
  */
 export type CantonDisclosedContractsHook = (
   contracts: readonly Cip103DisclosedContract[],
@@ -142,7 +133,6 @@ export type CantonDisclosedContractsHook = (
   | readonly Cip103DisclosedContract[]
   | Promise<readonly Cip103DisclosedContract[]>;
 
-/** The default check over `expected`, as the hook gets it. */
 export function disclosedContractsDefaults(
   expected: ReadonlySet<string>,
 ): CantonDisclosedContractsDefaults {
@@ -156,8 +146,7 @@ export function disclosedContractsDefaults(
 }
 
 /**
- * The app's own disclosure decision (`tokenStandardPolicy({ disclosedContracts })`): the list it returns, checked as a
- * submission's disclosed contracts (`parseCip103DisclosedContracts`) and frozen, is what the ledger gets; a throw,
+ * The disclosure hook's decision: the list it returns, checked by `parseCip103DisclosedContracts` and frozen. A throw,
  * anything but an array, or an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`.
  */
 export async function replacedDisclosedContracts(

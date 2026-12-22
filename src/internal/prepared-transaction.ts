@@ -1,10 +1,9 @@
 /**
  * The prepared-transaction check the backend runs at prepare and the browser's organization-ticket check runs before a
- * member approves: this package's policy over `@fairmint/canton-protocol/transaction`'s `verifyPreparedTransaction`.
- * Not a package entry point. It loads canton-protocol's `/transaction` entry (and its hashing library), so only the
- * server and browser entries reach it, never the root (`scripts/check-entry-boundaries.mjs`).
+ * member approves. It loads canton-protocol's `/transaction` entry (and its hashing library), so only the server and
+ * browser entries may reach it, never the root (`scripts/check-entry-boundaries.mjs`).
  *
- * See `src/server/prepared-hash.ts` for what a matching hash proves and what the backend checks besides.
+ * See `src/server/prepared-hash.ts` for what a matching hash proves.
  */
 import {
   decodePreparedTransaction,
@@ -44,8 +43,8 @@ export type PreparedTransactionCheck =
       readonly ok: false;
       readonly reason: "too-large" | "mismatch" | "unverifiable";
       /**
-       * This package's own `Error`, canton-protocol's `CantonProtocolError` naming the refused `field`, or, for a
-       * transaction the hashing library refuses, that library's `TxHashingError` (with its `code`); never a value.
+       * This package's own `Error`, canton-protocol's `CantonProtocolError` naming the refused `field`, or the hashing
+       * library's `TxHashingError` (with its `code`); never a value.
        */
       readonly cause: Error;
     }
@@ -58,8 +57,8 @@ export type PreparedTransactionCheck =
     };
 
 /**
- * canton-protocol's refusal as this check's result. Fails closed: anything it does not recognise is `unverifiable`, and
- * an error that is not canton-protocol's is replaced (its message could hold a value).
+ * canton-protocol's refusal as this check's result. Anything it does not recognise is `unverifiable`, and an error that
+ * is not canton-protocol's is replaced (its message could hold a value).
  */
 function refusalOf(error: unknown): PreparedTransactionCheck {
   if (!isCantonProtocolError(error)) {
@@ -82,8 +81,8 @@ function refusalOf(error: unknown): PreparedTransactionCheck {
       if (error.field === "hash") {
         return { ok: false, reason: "mismatch", cause: error };
       }
-      // The expectation is the request (or, at execute, the operation's token): one that is not a party ID, an empty
-      // command or synchronizer ID, is a subject that cannot match.
+      // The expectation is the request (or, at execute, the operation's token): a malformed one is a subject that
+      // cannot match.
       const field = error.field?.startsWith("expected.")
         ? subjectField(error.field.slice("expected.".length))
         : undefined;
@@ -92,14 +91,12 @@ function refusalOf(error: unknown): PreparedTransactionCheck {
         : { ok: false, reason: "subject", field, cause: error };
     }
     case "UNDECODABLE":
-      // The hashing library's `TxHashingError` (with its `code`) for every refusal it documents.
       return {
         ok: false,
         reason: "unverifiable",
         cause: error.cause instanceof Error ? error.cause : error,
       };
     default:
-      // UNSUPPORTED and any other code.
       return { ok: false, reason: "unverifiable", cause: error };
   }
 }
@@ -117,19 +114,14 @@ function subjectField(
 
 /**
  * Checks the participant's prepared transaction (the JSON API's base64) against the request: recomputes its hash under
- * `scheme` (the scheme the backend asked for, never the one the answer names) and compares it with
- * `participantHashHex`, then binds its metadata to `expected`. Never rejects. In order:
+ * `scheme` (the scheme the backend asked for, never the one the answer names), compares it with `participantHashHex`,
+ * then binds its metadata to `expected`. Never rejects.
  *
- * 1. Longer than the binding-token cap: `too-large`, without decoding (decoding is not bounded by the hashing library's
- *    limits, and such a transaction could not fit in the operation's binding token anyway).
- * 2. canton-protocol's `verifyPreparedTransaction`, expecting `actAs` exactly `[expected.partyId]`, the command ID and
- *    the synchronizer (or its physical form): a request that cannot match (not a party ID, an empty command or
- *    synchronizer ID) is `subject`; a transaction the hashing library refuses (undecodable, an unsupported node or
- *    Daml-LF version for the scheme, over its traversal limits), or a platform that cannot hash, is `unverifiable`; a
- *    hash that is not the transaction's, or not 64 hex characters, is `mismatch`; metadata naming another party (or
- *    more), command or synchronizer is `subject` with that field, checked in that order.
- *
- * Anything else that goes wrong is `unverifiable`.
+ * - `too-large`: longer than the binding-token cap, refused without decoding (decoding is not bounded by the hashing
+ *   library's limits, and it could not fit in the operation's binding token anyway).
+ * - `mismatch`: the hash is not the transaction's, or not 64 hex characters.
+ * - `subject`: the metadata names another party (or more), command or synchronizer, or the request itself is malformed.
+ * - `unverifiable`: the hashing library refuses the transaction, the platform cannot hash, or anything else goes wrong.
  */
 export async function checkPreparedTransaction(
   preparedTransaction: string,
@@ -157,8 +149,7 @@ export async function checkPreparedTransaction(
     verified = await verifyPreparedTransaction({
       preparedTransaction,
       hashingScheme: scheme,
-      // A malformed hash is left out, so the transaction is still read and bound to the request before the hash is
-      // refused below.
+      // A malformed hash is left out so the subject is still checked first; the hash is refused below.
       ...(wellFormedHash ? { hash: trimmedHash } : {}),
       expected: {
         actAs: [expected.partyId],
@@ -183,8 +174,8 @@ export async function checkPreparedTransaction(
 }
 
 /**
- * canton-protocol's external calls as the SDK carries and shows them (frozen copies), or null when they cannot all be
- * shown in full: more than `MAX_EXTERNAL_CALLS`, or an ID or byte string longer than its bound. None is an empty list.
+ * canton-protocol's external calls as frozen copies, or null when they cannot all be shown in full: more than
+ * `MAX_EXTERNAL_CALLS`, or an ID or byte string longer than its bound.
  */
 export function externalCallsToShow(
   calls: readonly PreparedExternalCall[],
@@ -212,9 +203,8 @@ export type PreparedExternalCallsRead =
     };
 
 /**
- * Every external call a prepared transaction makes (any exercise node, in node order), for the approval. Call it only
- * on a transaction whose hash was recomputed and matched (`checkPreparedTransaction`), so what it reads is what the
- * party signs. Never throws.
+ * Every external call a prepared transaction makes, for the approval. Call it only on a transaction whose hash was
+ * recomputed and matched (`checkPreparedTransaction`), so what it reads is what the party signs. Never throws.
  */
 export function readPreparedExternalCalls(
   preparedTransaction: string,

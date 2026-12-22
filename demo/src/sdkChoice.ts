@@ -15,7 +15,7 @@ export function sdkChoiceHref(sdk: SdkId): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-/** The active SDK path: read from `?sdk=` (default `node-sdk`) and written back to it, so a link opens the same path. */
+/** The active SDK path, kept in `?sdk=` so a link opens the same path. */
 export function useSdkChoice(): [SdkId, (sdk: SdkId) => void] {
   const [sdk, setSdk] = useState<SdkId>(() => readSdkChoice());
   const choose = useCallback((next: SdkId) => {

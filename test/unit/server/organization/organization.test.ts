@@ -1,8 +1,4 @@
-/**
- * Organization wallets: a Privy `canton` wallet owned by a key quorum. Privy is a fake here (no live credentials): it
- * runs raw-sign intents through pending, executed (with the wallet's signature), rejected and expired, counting the
- * members' approvals as its API does.
- */
+/** Organization wallets: a Privy `canton` wallet owned by a key quorum, over the fake Privy in `test/support`. */
 import type {
   ManagedWalletConfig,
   ServerWalletConfig,
@@ -95,7 +91,6 @@ function mintOfferCommand(
   };
 }
 
-/** The wallet checks every organization call runs before anything else: the spec, then Privy's wallet. */
 async function resolveWallet(wallet: ManagedWalletConfig) {
   return resolveManagedWallet(validateManagedSpec(wallet), {
     allowCreate: false,
@@ -299,7 +294,6 @@ describe("organization wallet creation", () => {
 
   it("finds the wallet on a repeat, and creates with the same idempotency key after a lost answer", async () => {
     const env = await setup();
-    // A repeat after the wallet exists finds it: nothing is created.
     await expect(create(env)).resolves.toMatchObject({
       walletId: "org-wallet",
     });
@@ -729,9 +723,9 @@ describe("approval over time (Privy intents)", () => {
   it("refuses the concurrent race: two approvals naming Alice, the second with Bob's token, count only Alice", async () => {
     const env = await setup({ appKeyMember: false });
     const ticket = await propose(env);
-    // Both read the intent with Alice unsigned before either is counted (the race the unsigned check cannot close):
-    // Alice's authorize waits for Bob's to arrive (or 50 ms, when it never does), and Bob's waits for Alice's to finish.
-    // Without the token's binding, Bob's answer then shows Alice's signed_at and the 2-of-3 threshold is met.
+    // Both read the intent with Alice unsigned before either is counted: Alice's authorize waits for Bob's to arrive
+    // (at most 50 ms), and Bob's waits for Alice's to finish. Without the token's binding, Bob's approval would count
+    // as Alice's and meet the 2-of-3 threshold.
     const original = env.privy.adapter.authorizeIntent.getMockImplementation()!;
     let bobArrived!: () => void;
     const bobArrives = new Promise<void>((resolve) => (bobArrived = resolve));
@@ -773,7 +767,6 @@ describe("approval over time (Privy intents)", () => {
       status: "rejected",
       reason: { code: "INVALID_SIGNING_REQUEST", outcome: "not-submitted" },
     });
-    // Bob's token never reached Privy: only Alice's approval was counted, and the 2-of-3 threshold is not met.
     expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
     expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledWith(
       expect.objectContaining({ userJwt: JWTS[ALICE] }),
@@ -798,7 +791,6 @@ describe("approval over time (Privy intents)", () => {
         approval: { userId: "alice", jwt: JWTS[ALICE] as string },
       }),
     ).resolves.toMatchObject({ status: "pending" });
-    // The hook sees her ID without did:privy:, though the app declares it with the prefix.
     expect(env.authorizeActor).toHaveBeenLastCalledWith(
       expect.objectContaining({
         action: "approve",
@@ -1065,12 +1057,11 @@ describe("approval over time (Privy intents)", () => {
       ticket,
       approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
     });
-    // A job's read starts while the intent is still pending...
+    // A job's read starts while the intent is still pending.
     const stale = await env.privy.adapter.getIntent({
       intentId: ticket.intentId,
     });
     expect(stale.status).toBe("pending");
-    // ...BOB's final approval executes it before expiry...
     await expect(
       approveCantonPrivyOrganizationTransaction({
         ...env.base(BOB),
@@ -1078,7 +1069,7 @@ describe("approval over time (Privy intents)", () => {
         approval: { userId: BOB, jwt: JWTS[BOB] as string },
       }),
     ).resolves.toMatchObject({ status: "executed" });
-    // ...and the job's pending answer arrives after expiry.
+    // The job's pending answer arrives after expiry.
     env.advance(HOUR);
     env.privy.adapter.getIntent.mockResolvedValueOnce(stale);
     const error = (await resumeCantonPrivyOrganizationTransaction({
@@ -1172,8 +1163,8 @@ describe("approval over time (Privy intents)", () => {
     await expect(
       resumeCantonPrivyOrganizationTransaction({ ...env.base("job"), ticket }),
     ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
-    // The backend refuses a late approval of the expired operation before Privy is asked. An expired token cannot show
-    // that the operation never executed, so it is outcome unknown, never "not submitted".
+    // An expired token cannot show that the operation never executed, so a late approval is outcome unknown, never "not
+    // submitted".
     const late = (await approveCantonPrivyOrganizationTransaction({
       ...env.base(BOB),
       ticket,
@@ -1516,8 +1507,7 @@ describe("approval over time (Privy intents)", () => {
         ticket,
       });
       const other = { ...ticket, intentId: duplicate.intentId };
-      // Both run at once, and both are settled before anything is asserted: a rejection of either is always handled,
-      // whichever finishes first.
+      // Settle both before asserting, so a rejection of either is always handled.
       const [resumed, approved] = await Promise.allSettled([
         resumeCantonPrivyOrganizationTransaction({
           ...env.base("job"),
@@ -1830,7 +1820,7 @@ describe("approval over time (Privy intents)", () => {
     }
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
 
-    // A second operation: once it has expired by the backend's clock, nobody can execute it, so its close asks no one.
+    // Once an operation has expired by the backend's clock nobody can execute it, so its close asks no one.
     const { ticket: later } = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
@@ -2349,20 +2339,19 @@ describe("organization backend", () => {
         },
       });
     for (const organization of [
-      // The app's declaration of the signers is required: the backend's own check of whose approval executes.
+      // The app's declaration of the signers is required.
       {},
       { keyQuorum: env.quorum },
       { keyQuorum: env.keyQuorum, maxTtlMs: 25 * HOUR },
       { keyQuorum: env.keyQuorum, maxTtlMs: 60_000 },
       { keyQuorum: env.keyQuorum, extra: true },
-      // Who may act moved to the policy: the organization option no longer takes it.
+      // Who may act belongs to policy.organization.actor.
       { keyQuorum: env.keyQuorum, authorizeActor: () => true },
     ]) {
       await expect(server(organization)).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
       });
     }
-    // policy.organization.actor is required with organization.
     for (const organizationPolicy of [{}, { actor: "yes" }]) {
       await expect(
         server({ keyQuorum: env.keyQuorum }, organizationPolicy),
@@ -3173,8 +3162,7 @@ describe("server.organization(spec)", () => {
       org.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
     ).resolves.toEqual({ state: "failed", code: "LEDGER_REJECTED" });
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
-    // The operation is claimed: a later status cannot tell what became of it (as after a rejection) and never runs
-    // the ledger again.
+    // The operation is claimed, so a later status cannot tell what became of it and never runs the ledger again.
     await expect(orgFor(env, "job").status(ticket)).rejects.toMatchObject({
       code: "LEDGER_OUTCOME_UNKNOWN",
     });
@@ -3285,7 +3273,7 @@ describe("server.organization(spec)", () => {
     const { org, ticket } = await proposedWithOneApproval(env);
     const authorize = env.privy.adapter.authorizeIntent.getMockImplementation();
     if (authorize === undefined) throw new Error("no fake authorizeIntent");
-    // Privy counts the approval (the threshold is met, so it signs), and the answer is lost on the way back.
+    // Privy counts the approval and signs, and the answer is lost on the way back.
     env.privy.adapter.authorizeIntent.mockImplementationOnce(async (input) => {
       await authorize(input);
       throw new Error("socket hang up");
@@ -3299,7 +3287,7 @@ describe("server.organization(spec)", () => {
       outcome: "unknown",
     });
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
-    // The intent was signed: a status call runs it once; proposing again would have made a second executable operation.
+    // The intent is signed: a status call runs it once, where proposing again would make a second executable operation.
     await expect(orgFor(env, "job").status(ticket)).resolves.toMatchObject({
       state: "executed",
     });
@@ -3596,8 +3584,7 @@ describe("server.organization(spec)", () => {
       }
     }
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
-    // A ticket whose binding token carries such a command (an older SDK proposed it) is refused at status and approve,
-    // before the backend or Privy is asked.
+    // A stored ticket whose binding token carries such a command is refused before the backend or Privy is asked.
     const ticket = (await orgFor(env, ALICE).propose({
       kind: "transaction",
       submission: {

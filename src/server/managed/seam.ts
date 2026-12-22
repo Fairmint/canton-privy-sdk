@@ -1,5 +1,3 @@
-/** The managed signing seam: the app's policy, then Privy's raw signing with the authorization key. */
-
 import { CantonPrivyError } from "../../core/errors.js";
 import type { CantonPrivySigningIntent } from "../../core/intent.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
@@ -80,7 +78,8 @@ export function createManagedSeam(
           expiresAtMs: requestExpiresAtMs,
           signal,
         });
-        // Started before the race: if the abort wins (even one raised inside rawSign), its later failure is handled.
+        // Handled before the race: if the abort wins (even one raised inside rawSign), its later failure must not be an
+        // unhandled rejection.
         Promise.resolve(pending).catch(() => undefined);
         response = parseRawSignResponse(
           await raceAbortSignal(() => pending, signal, "raw-sign"),
@@ -117,7 +116,6 @@ export async function authorizeManagedIntent(
   throwIfAborted(signal, "policy");
   let decision: unknown;
   try {
-    // If the abort wins the race, the policy's later failure is handled and the abort listener is removed.
     decision = await raceAbortSignal(
       () => spec.policy.authorize(intent, { signal }),
       signal,

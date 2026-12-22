@@ -1,7 +1,7 @@
 /**
  * The reference backend's policy: who may write, which account a caller is, and the commands it may submit. Deny by
- * default: the default token-standard policy (CC transfer and accept, V1) plus explicit rules for what this page adds:
- * the DevNet tap, token standard V2, and examples/daml's Note rules (the non-CC example).
+ * default: the default token-standard policy (CC transfer and accept, V1) plus rules for the DevNet tap, token standard
+ * V2 and examples/daml's Note.
  */
 import {
   assertPrivyIdentityLinkedCantonKey,
@@ -29,8 +29,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The contracts a tap needs disclosed: an external party sees neither the DSO's AmuletRules it exercises nor the
- * OpenMiningRound it names. wallet-sdk's `sdk.amulet.tap` discloses the registry's whole transfer-factory choice
- * context; the command builder keeps only these (commands.ts).
+ * OpenMiningRound it names.
  */
 export const DEVNET_TAP_DISCLOSURES: readonly CantonTemplateReference[] = [
   "#splice-amulet:Splice.AmuletRules:AmuletRules",
@@ -38,10 +37,9 @@ export const DEVNET_TAP_DISCLOSURES: readonly CantonTemplateReference[] = [
 ];
 
 /**
- * Receive CC on DevNet: Splice's `AmuletRules_DevNet_Tap` (what wallet-sdk's `sdk.amulet.tap` builds), which the default
- * policy refuses. Only to the caller's own party, a positive amount up to `MAX_TAP_AMOUNT`, and an open round named;
- * the submission may disclose the AmuletRules and the open round only (`DEVNET_TAP_DISCLOSURES`). DevNet and LocalNet
- * only: the choice does not exist on MainNet's AmuletRules.
+ * Receive CC on DevNet: Splice's `AmuletRules_DevNet_Tap`, which the default policy refuses. Only to the caller's own
+ * party, a positive amount up to `MAX_TAP_AMOUNT`, and an open round named. DevNet and LocalNet only: the choice does
+ * not exist on MainNet's AmuletRules.
  */
 export function devnetTapRule(maxAmount: number): CantonRule {
   return {
@@ -60,8 +58,8 @@ export function devnetTapRule(maxAmount: number): CantonRule {
 }
 
 /**
- * Token standard V2: explicit rules that allow V2's transfer from the caller's own account and V2's accept (the ledger
- * lets only the instruction's receiver exercise it). Drop them once the SDK's token standard policy covers V2.
+ * Token standard V2: transfer from the caller's own account, and accept (the ledger lets only the instruction's
+ * receiver exercise it). Drop these once the SDK's token standard policy covers V2.
  */
 export const TOKEN_STANDARD_V2_RULES: readonly CantonRule[] = [
   {
@@ -111,8 +109,8 @@ export function callerOwnsParty(
 
 /**
  * The server's policy. Every signed-in user may write; `account` holds every call to a key the verified Privy identity
- * links, and every call but onboarding to a party under that key (a party's namespace is its key's fingerprint, so a
- * party of the user's key is the user's: this reference keeps no party records).
+ * links, and every call but onboarding to a party under that key. A party's namespace is its key's fingerprint, so this
+ * reference keeps no party records.
  */
 export function referencePolicy(
   env: ReferenceEnv,

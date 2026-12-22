@@ -6,16 +6,9 @@
  *   npm run fixtures:token-standard -- --check # fail when the committed fixtures differ from a fresh run
  *
  * The builders are installed at exact pins into a fresh directory under `os.tmpdir()` and run there: neither package
- * becomes a dependency of this SDK (node-sdk must not become a dependency of any kind for these tests). Nothing reaches
- * a ledger or a registry: the registry client each builder calls is stubbed with canned answers, the ledger provider
- * throws if anything touches it, and the clock is pinned. Every party id, contract id, blob and amount is fake.
- *
- * The DA fixtures include one Canton Coin (Amulet) transfer: wallet-sdk 1.7.0 sends Canton Coin through its token
- * namespace (`token.v1.transfer.create` with the instrument `Amulet`, whose admin is the DSO party and whose registry is
- * Scan), which lands on the same service method as any other V1 transfer. Its canned registry answer is shaped like
- * Scan's token-standard transfer factory for an offer: the `ExternalPartyAmuletRules` factory, and a choice context
- * naming the DSO's `AmuletRules`, the open mining round and the external-party config state, each disclosed. Scan
- * answers with package-id template ids; the fixture writes the package-name form (`#splice-amulet:...`).
+ * may become a dependency of this SDK. Nothing reaches a ledger or a registry: the registry client is stubbed with
+ * canned answers, the ledger provider throws if anything touches it, and the clock is pinned. Every party id, contract
+ * id, blob and amount is fake.
  *
  * Needs network access to the npm registry. Not run in CI; the committed JSON is what the tests read.
  */
@@ -36,10 +29,10 @@ const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const fixturesDir = join(packageRoot, "test", "fixtures", "token-standard");
 const check = process.argv.includes("--check");
 
-/** Exact pins. Bump them here (and regenerate) to move the parity target. */
+/** Bump these (and regenerate) to move the parity target. */
 const PINS = Object.freeze({
   "@canton-network/wallet-sdk": "1.7.0",
-  // The service wallet-sdk 1.7.0 builds every token-standard command through (its own exact dependency).
+  // The service wallet-sdk builds every token-standard command through.
   "@canton-network/core-token-standard-service": "2.4.0",
   "@fairmint/canton-node-sdk": "0.0.301",
 });
@@ -50,7 +43,7 @@ const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const iso = (offsetMs) => new Date(NOW + offsetMs).toISOString();
 
-// ---- Fake data. Obviously fake: repeated hex digits, never a real party, contract or amount. ----
+// Obviously fake: repeated hex digits, never a real party, contract or amount.
 const party = (hint, digit) => `${hint}::1220${digit.repeat(64)}`;
 const ADMIN = party("registrar", "1");
 const OPERATOR = party("operator", "2");
@@ -134,8 +127,6 @@ async function atFixtureClock(fn) {
 
 const json = (value) => JSON.parse(JSON.stringify(value));
 
-// ---- DA wallet-sdk 1.7.0 (through core-token-standard-service 2.4.0) ----
-
 /** Canned registry answers, keyed by the token-standard registry path the service posts to. */
 function daRegistry() {
   const factoryAnswer = (name, factoryId, templateId, extra = {}) => ({
@@ -213,9 +204,8 @@ function daRegistry() {
 }
 
 /**
- * Scan's canned answer to a Canton Coin transfer factory request (an offer: the receiver has no preapproval). The
- * factory is the DSO's `ExternalPartyAmuletRules`; the context names the rules, the open round and the external-party
- * config state under Splice's context keys, and each named contract, and the factory, is disclosed.
+ * Scan's canned answer to a Canton Coin transfer factory request (an offer: the receiver has no preapproval). Scan
+ * answers with package-id template ids; the fixture writes the package-name form (`#splice-amulet:...`).
  */
 function scanRegistry() {
   const amulet = (module, entity) => `#splice-amulet:${module}:${entity}`;
@@ -387,8 +377,8 @@ async function generateDa(dir) {
         ),
     },
     {
-      // Canton Coin, as wallet-sdk's `token.v1.transfer.create({ instrumentId: "Amulet", registryUrl: <Scan> })` sends
-      // it: the namespace resolves the instrument's admin (the DSO) and registry, then calls this method.
+      // wallet-sdk sends Canton Coin (`token.v1.transfer.create` with the instrument `Amulet`) through the same method
+      // as any other V1 transfer.
       id: "v1.transfer.amulet",
       standard: "cip56-v1",
       action: "transfer",
@@ -619,8 +609,6 @@ async function generateDa(dir) {
   return json(fixtures);
 }
 
-// ---- Fairmint node-sdk 0.0.301 ----
-
 async function generateNodeSdk(dir) {
   const require = createRequire(join(dir, "package.json"));
   const root = join(
@@ -632,8 +620,7 @@ async function generateNodeSdk(dir) {
     "src",
     "wallets",
   );
-  // `wallets/commands.js` and `wallets/da-utilities/client.js` are not in node-sdk's export map; they are the pure
-  // builders and the registry client `createWallet` runs, reached by file path.
+  // These modules are not in node-sdk's export map, so they are reached by file path.
   const commands = require(join(root, "commands.js"));
   const { createDaUtilitiesClient } = require(
     join(root, "da-utilities", "client.js"),
@@ -896,8 +883,6 @@ async function generateNodeSdk(dir) {
   return json(fixtures);
 }
 
-// ---- Main ----
-
 function header(dir, packages, builtWith) {
   return {
     generatedBy: "scripts/generate-token-standard-fixtures.mjs",
@@ -989,7 +974,7 @@ async function main() {
         try {
           current = readFileSync(path, "utf8");
         } catch {
-          // Missing counts as drift.
+          // A missing file counts as drift.
         }
         if (current !== text) drift.push(name);
       } else {

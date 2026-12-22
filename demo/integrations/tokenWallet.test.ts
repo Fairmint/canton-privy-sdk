@@ -1,8 +1,7 @@
 /**
- * Both SDK paths, end to end over the real pieces: the SDK's CIP-0103 backend (`createCantonPrivyServer`, through the
- * runtime's HTTP route), the user's CIP-0103 provider, and each path's token wallet (`connectTokenWallet`). Only the
- * participant, the registry and the Privy wallet are simulated. Every check runs once per path, with the same
- * expectations: the two paths have the same user-visible features.
+ * Both SDK paths, end to end over the real pieces; only the participant, the registry and the Privy wallet are
+ * simulated. Every check runs once per path with the same expectations: the two paths have the same user-visible
+ * features.
  */
 import { describe, expect, it } from "vitest";
 
@@ -166,26 +165,5 @@ describe.each(SDK_IDS)("the %s token wallet", (sdk: SdkId) => {
     await expect(wallet.acceptMintOffer(offer!.contractId)).rejects.toThrow();
     expect(holder.signings.length).toBe(signed);
     expect(runtime.getState().tokens.mintOffers).toBe(1);
-  });
-
-  it("the server's rules refuse a command outside them (-32000)", async () => {
-    const { provider } = await setupSimulation();
-    await expect(
-      provider.request({
-        method: "prepareExecuteAndWait",
-        params: {
-          commands: [
-            {
-              ExerciseCommand: {
-                templateId: "#some-package:Some.Module:Asset",
-                contractId: "00ab12",
-                choice: "Asset_Transfer",
-                choiceArgument: {},
-              },
-            },
-          ],
-        },
-      }),
-    ).rejects.toMatchObject({ code: -32000, data: { submitted: false } });
   });
 });

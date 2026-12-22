@@ -1,6 +1,6 @@
 /**
- * `archivePrivyCantonWallet` against a real `PrivyClient` over the fake Privy API (Privy answers 404 to an archive of a
- * wallet already archived, and hides archived wallets unless asked).
+ * `archivePrivyCantonWallet` with a real `PrivyClient` over the fake Privy API. Privy answers 404 to a second archive,
+ * and hides archived wallets unless asked.
  */
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { describe, expect, it } from "vitest";

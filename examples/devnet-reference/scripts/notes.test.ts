@@ -1,9 +1,3 @@
-/**
- * `readActiveNotes` against a fake `CantonLedgerApi`: the paged read's cap and truncation, the unpaged fallback where
- * the paged endpoint is unserved (Canton 3.5), and the unpaged list-limit refusal (413) as a clear error.
- *
- *   npm test
- */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 

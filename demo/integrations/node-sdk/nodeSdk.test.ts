@@ -1,8 +1,4 @@
-/**
- * What only the node-sdk path has, or does differently: typed submit errors, its read pattern through the provider,
- * calls with no wallet-sdk counterpart (a preapproval create), node-sdk's own ownership challenger on the server, and
- * the stand-in the static build answers its routes with (the challenger is Node-only by design).
- */
+/** What only the node-sdk path has, or does differently. */
 import { describe, expect, it } from "vitest";
 
 import {
@@ -171,7 +167,6 @@ describe("the node-sdk path", () => {
         fetch: inPage,
       }),
     ).resolves.toMatchObject({ verified: true, partyId });
-    // A signed text that is not exactly the issued challenge does not verify.
     const tampered: AppFetch = async (url, init) => {
       if (url !== NODE_SDK_OWNERSHIP_URLS.verifyUrl) return inPage(url, init);
       const body = JSON.parse(String(init.body)) as {
@@ -186,7 +181,6 @@ describe("the node-sdk path", () => {
         fetch: tampered,
       }),
     ).resolves.toMatchObject({ verified: false, reason: "malformed-message" });
-    // An expired challenge does not verify.
     const late: AppFetch = async (url, init) => {
       if (url === NODE_SDK_OWNERSHIP_URLS.verifyUrl) now += 10 * 60_000;
       return inPage(url, init);

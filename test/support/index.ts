@@ -1,6 +1,6 @@
 /**
  * Test fixtures shared by the provider, onboarding and managed-wallet suites. The ports over an in-memory Ledger JSON
- * API are in `./ledger.ts`. Frozen at Phase 0: helper names and signatures never change, only implementations.
+ * API are in `./ledger.ts`.
  */
 
 import { PreparedTransaction } from "@canton-network/core-ledger-proto";
@@ -153,9 +153,9 @@ export const TEST_EXTERNAL_CALL: TestExternalCall = Object.freeze({
 
 /**
  * A real prepared transaction (one create node acting as `partyId`), as the JSON API returns it, with its Canton hash
- * computed by `@canton-network/core-tx-hashing`. A different `note` or `commandId` gives a different hash, as Canton's
- * prepared transactions differ per prepare. With `externalCalls` (V4 only) a second root, a non-consuming exercise of
- * Daml-LF 3 (as Canton 3.6 records one), makes them; with `childExternalCalls` an exercise below that root makes those.
+ * computed by `@canton-network/core-tx-hashing`. With `externalCalls` (V4 only) a second root, a non-consuming exercise
+ * of Daml-LF 3 (as Canton 3.6 records one), makes them; with `childExternalCalls` an exercise below that root makes
+ * those.
  */
 export async function buildPreparedTransaction(input: {
   readonly partyId: string;
@@ -325,9 +325,9 @@ export async function buildPreparedTransaction(input: {
 }
 
 /**
- * A participant in memory, as a mocked {@link CantonLedgerPort}. Like a real ledger port, it prepares under the requested scheme (or `scheme`, a
- * participant answering another) and, under V3 or V4, writes the backend's required `maxRecordTime` into the transaction's
- * metadata. It prepares at `now()` (the backend's clock in tests with a fixed one).
+ * A participant in memory, as a mocked {@link CantonLedgerPort}. Like a real ledger port, it prepares under the
+ * requested scheme (or `scheme`, a participant answering another) and, under V3 or V4, writes the backend's required
+ * `maxRecordTime` into the transaction's metadata. It prepares at `now()`.
  */
 export function createTestLedger(
   options: {
@@ -378,11 +378,10 @@ export function createTestLedger(
 }
 
 /**
- * A participant's party onboarding in memory, as a mocked {@link CantonPartyPort}. `allocate` is idempotent. `generateTopology` returns the real topology a
- * Canton 3.7 participant generates for the key and hint (proto v31, or v30 with `protoVersion: 30`), hosted on
- * {@link TEST_PARTICIPANT_UID}, with the visualizer oracle's multi-hash: deterministic for a party, as Canton's is, so
- * a repeat onboarding signs the same hash. `findParty` looks a party up exactly and `listParties` lists every known
- * party in the key's namespace (complete unless `list.complete` is false).
+ * A participant's party onboarding in memory, as a mocked {@link CantonPartyPort}. `allocate` is idempotent.
+ * `generateTopology` returns the real topology a Canton 3.7 participant generates for the key and hint (proto v31, or
+ * v30 with `protoVersion: 30`), hosted on {@link TEST_PARTICIPANT_UID}, with the visualizer oracle's multi-hash:
+ * deterministic for a party, as Canton's is, so a repeat onboarding signs the same hash.
  */
 export function createTestPartyLedger(
   options: {
@@ -543,7 +542,6 @@ export async function createTestServer<TCaller>(
   return { server, backend: backendOf(server) };
 }
 
-/** {@link createTestServer}'s in-process backend alone. */
 export async function backendFor<TCaller>(
   options: CantonPrivyServerOptions<TCaller>,
 ): Promise<CantonPrivyBackend<TCaller>> {

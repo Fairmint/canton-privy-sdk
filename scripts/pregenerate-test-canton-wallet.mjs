@@ -1,23 +1,20 @@
 #!/usr/bin/env node
 /**
- * One-off: give the live-checks test member a Privy `canton` embedded wallet, so `live-privy-user` can log that
- * account in. That check never creates a user or a wallet. This script does not create a user either: the email must
- * already be a Privy user. It is idempotent: the member's own embedded `canton` wallet is returned, and a second is
- * never made. Organization `canton` wallets linked to the member (what `live-privy-user` and `live-privy-browser`
- * create) are not that wallet: they are ignored, so a later run still finds or creates the personal one. The create
- * uses the same owner and idempotency key as `pregenerateCantonPrivyUserWallet` with no delegated signer. Run it
- * against the SDK's Privy dev app only:
+ * Gives the live-checks test member a Privy `canton` embedded wallet, which `live-privy-user` needs and never creates.
+ * The email must already be a Privy user. Idempotent: the member's own embedded `canton` wallet is returned, and a
+ * second is never made. Organization `canton` wallets linked to the member are ignored. Run it against the SDK's Privy
+ * dev app only:
  *
  *   npm run build
  *   PRIVY_APP_SECRET=... PRIVY_TEST_EMAIL=... node scripts/pregenerate-test-canton-wallet.mjs
  *
  * Required: PRIVY_APP_SECRET. The user is `PRIVY_TEST_EMAIL` (resolved with Privy's server API), unless
- * `PRIVY_TEST_USER_ID` is set, in which case the email is not looked up. The app id is public and comes from
- * `test/live/config.json`; `PRIVY_APP_ID` overrides it. Optional: `PRIVY_API_URL`.
+ * `PRIVY_TEST_USER_ID` is set. The app id comes from `test/live/config.json`; `PRIVY_APP_ID` overrides it. Optional:
+ * `PRIVY_API_URL`.
  *
  * It never prints the app secret, the email, an OTP, a key or a Privy error body: only the app id, the user id, the
- * wallet id and the Canton address (the party fingerprint). Do not run two for the same user at once. Exit codes:
- * 0 done, 1 a Privy or SDK failure, 2 a missing setting or an email Privy has no user for.
+ * wallet id and the Canton address (the party fingerprint). Do not run two for the same user at once. Exit codes: 0
+ * done, 1 a Privy or SDK failure, 2 a missing setting or an email Privy has no user for.
  */
 import fs from "node:fs";
 
@@ -128,8 +125,8 @@ function stop(detail) {
 }
 
 /**
- * Canton wallets linked to the user or listed for them. A linked organization wallet is included here and dropped
- * later by {@link classifyPrivyCantonWallet}: `pregenerateCantonPrivyUserWallet` would treat it as the user's own.
+ * Canton wallets linked to the user or listed for them, organization wallets included:
+ * {@link classifyPrivyCantonWallet} drops those later.
  */
 async function cantonCandidates(client, userId) {
   const byAddress = new Map();

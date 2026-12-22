@@ -8,8 +8,7 @@
  * - `integrations/node-sdk/` imports no `@canton-network/*` package, and no file of `integrations/wallet-sdk/`;
  * - `integrations/wallet-sdk/` imports nothing of `@fairmint/canton-node-sdk`, and no file of `integrations/node-sdk/`.
  *
- * It also prints each path's line count (code lines only: no blank or comment lines, tests and the organization examples
- * left out). With `--ranges`
+ * It also prints each path's line count (code lines only, without tests and the organization examples). With `--ranges`
  * it prints the code lines of every line-range link in COMPARISON.md (`path#L10-L20`), the numbers its tables use.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -28,8 +27,8 @@ function files(dir) {
 
 /**
  * Every module specifier a file imports: `import`/`export ... from` statements that start a line, bare `import "x"`,
- * and `import("x")`. A line inside a template literal that starts with `import` counts too (none of ours names an
- * SDK), so the check errs on the strict side.
+ * and `import("x")`. A line inside a template literal that starts with `import` counts too, which errs on the strict
+ * side.
  */
 function imports(source) {
   const patterns = [

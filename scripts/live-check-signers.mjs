@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 /**
- * Live checks of Privy's key-quorum behaviour that organization signer changes rely on. Not run by CI: it needs Privy's
- * dev app secret and three test users' access tokens, and it creates key quorums, a `canton` wallet and intents on that
- * app (they cannot all be deleted). Run it against Privy's DEV app only.
+ * Live checks of Privy's key-quorum behaviour that organization signer changes rely on. Not run by CI: it needs three
+ * test users' access tokens, and it creates key quorums, a `canton` wallet and intents, not all of which can be
+ * deleted. Run it against Privy's DEV app only.
  *
+ *   npm run build
  *   PRIVY_APP_ID=... PRIVY_APP_SECRET=... \
  *   PRIVY_TEST_USER_JWT_1=... PRIVY_TEST_USER_JWT_2=... PRIVY_TEST_USER_JWT_3=... \
  *   node scripts/live-check-signers.mjs
  *
- * Optional: PRIVY_API_URL (Privy's default otherwise). Run `npm run build` first: check 6 reads the executed update
- * through this package's `/privy-node` adapter.
+ * Optional: PRIVY_API_URL (Privy's default otherwise).
  *
- * It never prints the app secret or a token: only Privy user IDs (the tokens' `sub`), resource IDs, statuses and HTTP
- * status codes. Privy's error bodies are not printed either (they can echo the request).
+ * It never prints the app secret, a token or a Privy error body (which can echo the request): only Privy user IDs,
+ * resource IDs, statuses and HTTP status codes.
  *
  * What it answers (each printed as a finding):
  *   1. The app secret alone cannot update a key quorum, change a quorum-owned wallet's owner, or raw-sign with it.

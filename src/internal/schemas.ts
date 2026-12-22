@@ -1,7 +1,4 @@
-/**
- * Zod schemas the root entry and the internal validators share. Not a package entry point.
- * Browser-safe: nothing here may import server code.
- */
+/** Zod schemas the root entry and the internal validators share. Browser-safe: nothing here may import server code. */
 import { isCantonHash } from "@fairmint/canton-protocol/party";
 import { z } from "zod";
 
@@ -14,13 +11,12 @@ import {
 import { isOnboardingHosting, isTopologyHosting } from "./party-hosting.js";
 
 /**
- * Upper bound for an opaque binding token. The backend may carry its own signed state (for example a prepared Canton
- * transaction) in the token, so the bound is generous.
+ * Upper bound for an opaque binding token. Generous, since the backend may carry a prepared Canton transaction in it.
  */
 export const MAX_BINDING_TOKEN_LENGTH = 1_048_576;
 /**
- * The binding token's first part: `cpb1.<base64url JSON of { operation, state }>.<HMAC>`. The issuer writes it; the
- * browser's organization-ticket check reads the body (it cannot check the HMAC, which only the backend can).
+ * The binding token's first part: `cpb1.<base64url JSON of { operation, state }>.<HMAC>`. The browser reads the body
+ * but cannot check the HMAC; only the backend can.
  */
 export const BINDING_TOKEN_PREFIX = "cpb1";
 

@@ -43,7 +43,6 @@ export interface PrivyNodePage<T> {
   readonly next_cursor?: string | null;
 }
 
-/** `client.wallets()`. */
 export interface PrivyNodeWallets {
   /** `GET /v1/wallets`: one page (`external_id`, `user_id` or `authorization_key`, `chain_type`, `cursor`, ...). */
   list(
@@ -58,7 +57,7 @@ export interface PrivyNodeWallets {
   ): PromiseLike<Wallet>;
   /**
    * `POST /v1/wallets/:id/archive` (404 for a wallet already archived). Privy answers 415 to a request without a JSON
-   * body (seen live on DevNet), which `@privy-io/node` 0.42 sends unless `options.body` is given; the SDK passes `{}`.
+   * body, which `@privy-io/node` 0.42 sends unless `options.body` is given: pass `{}`.
    */
   archive(
     walletId: string,
@@ -83,7 +82,6 @@ export interface PrivyNodeWallets {
   ): PromiseLike<WalletExportResponseBody>;
 }
 
-/** `client.keyQuorums()`. */
 export interface PrivyNodeKeyQuorums {
   get(
     keyQuorumId: string,
@@ -92,7 +90,6 @@ export interface PrivyNodeKeyQuorums {
   create(input: KeyQuorumCreateParams): PromiseLike<KeyQuorum>;
 }
 
-/** `client.policies()`. */
 export interface PrivyNodePolicies {
   create(input: PrivyPoliciesService.CreateInput): PromiseLike<Policy>;
   /** `GET /v1/policies/:id`: the policy with its rules. */
@@ -104,7 +101,6 @@ export interface PrivyNodePolicies {
   ): AsyncIterable<PolicyListItem>;
 }
 
-/** `client.intents()`. */
 export interface PrivyNodeIntents {
   rawSign(
     walletId: string,
@@ -126,8 +122,8 @@ export interface PrivyNodeIntents {
     options?: PrivyNodeRequestOptions,
   ): PromiseLike<IntentResponse>;
   /**
-   * `POST /v1/intents/:id/reject`. Privy answers 415 to a request without a JSON body (seen live on DevNet), which
-   * `@privy-io/node` 0.42 sends unless `options.body` is given; the adapter passes `{}`.
+   * `POST /v1/intents/:id/reject`. Privy answers 415 to a request without a JSON body, which `@privy-io/node` 0.42
+   * sends unless `options.body` is given: pass `{}`.
    */
   reject(
     intentId: string,
@@ -167,7 +163,6 @@ export interface PrivyNodeIntents {
   ): AsyncIterable<IntentResponse> & PromiseLike<PrivyNodePage<IntentResponse>>;
 }
 
-/** `client.users()`. */
 export interface PrivyNodeUsers {
   /** The user an identity token names, verified (its `linked_accounts` may be incomplete). */
   get(input: { id_token: string }): PromiseLike<User>;
@@ -206,7 +201,6 @@ export interface PrivyNodeRequestSigner {
   }): Promise<string[]>;
 }
 
-/** `client.utils()`. */
 export interface PrivyNodeUtils {
   auth(): PrivyNodeAuth;
   /** Used only to build approvals by signature (`intentAuthorizationRequest`). */

@@ -1,5 +1,3 @@
-/** A managed wallet's CIP-0103 provider, reaching the backend in process. */
-
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 import type { Cip103Account } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
@@ -60,15 +58,14 @@ export interface CantonPrivyServerProviderOptions<TAuth> {
 }
 
 /**
- * A CIP-0103 provider whose party's key is a Privy-managed wallet (`wallet.kind: "server"`). Server only. It
- * runs the same path as the user provider, calling `backend` in-process with `auth`: backend `prepare`, the
- * policy's approval of the prepared operation, Privy raw signing (verified here), backend `execute`.
+ * A CIP-0103 provider whose party's key is a Privy-managed wallet (`wallet.kind: "server"`). Server only. It calls
+ * `backend` in-process with `auth`: backend `prepare`, the policy's approval of the prepared operation, Privy raw
+ * signing (verified here), backend `execute`.
  *
  * It never creates a wallet (a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY`: onboard first), refuses a wallet
- * owned by a key quorum (an organization's, signed through `server.organization(spec)`), and `partyId`'s
- * namespace must be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH` otherwise). A policy denial is
- * -32000 with `data.category: "not-allowed"` and `data.backendCode: "MANAGED_POLICY_DENIED"`; a policy failure is
- * -32000 too.
+ * owned by a key quorum (an organization's, signed through `server.organization(spec)`), and `partyId`'s namespace must
+ * be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH` otherwise). A policy denial is -32000 with
+ * `data.category: "not-allowed"` and `data.backendCode: "MANAGED_POLICY_DENIED"`; a policy failure is -32000 too.
  */
 export async function createCantonPrivyProvider<TAuth>(
   options: CantonPrivyServerProviderOptions<TAuth>,
@@ -100,8 +97,8 @@ export async function createCantonPrivyProvider<TAuth>(
 }
 
 /**
- * The provider once the wallet is resolved and its seam built: `partyId`'s namespace must be the seam key's fingerprint
- * (`WALLET_PUBLIC_KEY_MISMATCH`), and the backend is reached in process with `auth`.
+ * The provider once the wallet is resolved and its seam built. `partyId`'s namespace must be the seam key's fingerprint
+ * (`WALLET_PUBLIC_KEY_MISMATCH`).
  */
 export function managedProvider<TAuth, TContext>(options: {
   readonly seam: Cip103SigningSeam<TContext>;
@@ -154,9 +151,9 @@ export function managedProvider<TAuth, TContext>(options: {
 }
 
 /**
- * A {@link CantonPrivyTransport} that calls the backend in this process with `auth`, so a managed provider runs the
- * same backend checks as a user one over HTTP. A call is raced against its signal: an abort before the
- * signature was handed over is 4900, and after it -32002 (the execute keeps running).
+ * A {@link CantonPrivyTransport} that calls the backend in this process, so a managed provider runs the same backend
+ * checks as a user one over HTTP. An abort before the signature was handed over is 4900, and after it -32002 (the
+ * execute keeps running).
  */
 export function createInProcessTransport<TAuth>(
   backend: CantonPrivyBackend<TAuth>,
@@ -186,8 +183,8 @@ export function createInProcessTransport<TAuth>(
         authFor(Object.freeze({ ...account })),
         signal ? { signal } : {},
       );
-      // Started before the race: if the abort wins (even one raised inside handle), the backend's later failure is
-      // handled; the abort listener never outlives the call.
+      // Handled before the race: if the abort wins (even one raised inside handle), the backend's later failure must
+      // not be an unhandled rejection.
       Promise.resolve(handled).catch(() => undefined);
       const response = await raceAbortSignal(
         () => handled,

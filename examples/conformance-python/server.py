@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-# ---- Ed25519 verification (RFC 8032) ----------------------------------------------------------------------------
+# Ed25519 verification (RFC 8032)
 P = 2**255 - 19
 L = 2**252 + 27742317777372353535851937790883648493
 D = -121665 * pow(121666, P - 2, P) % P
@@ -51,7 +51,6 @@ def ed25519_verify(public, message, signature):
     k = int.from_bytes(hashlib.sha512(signature[:32] + public + message).digest(), "little") % L
     return _same(_mul(s, BASE), _add(r, _mul(k, a)))
 
-# ---- Encodings, keys, parties ------------------------------------------------------------------------------------
 DER_PREFIX = bytes.fromhex("302a300506032b6570032100")
 CANTON_HASH = re.compile(r"^1220[0-9a-f]{64}$")
 COMMAND_ID = re.compile(r"^[A-Za-z0-9._:\-#/ ]{1,255}$")
@@ -88,7 +87,6 @@ def iso(ms): return datetime.fromtimestamp(ms // 1000, timezone.utc).strftime("%
 def ms_of(text): return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
 def bounded(value, limit=512): return isinstance(value, str) and 0 < len(value) <= limit and value == value.strip() and "\r" not in value and "\n" not in value
 
-# ---- Errors --------------------------------------------------------------------------------------------------------
 HTTP = {4100: 401, -32700: 400, -32600: 400, -32601: 404, -32602: 400, -32000: 400, -32005: 429}
 
 class Refusal(Exception):
@@ -101,7 +99,6 @@ def refuse(code, message, status=None, **data):
     """A refusal before the ledger was handed anything: submitted false (never with -32002)."""
     return Refusal(code, message, status, **data) if code == -32002 else Refusal(code, message, status, submitted=False, **data)
 
-# ---- The server ----------------------------------------------------------------------------------------------------
 class Backend:
     def __init__(self, vectors):
         load = lambda name: json.loads((vectors / name).read_text())

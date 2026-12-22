@@ -1085,8 +1085,7 @@ describe("checkPartyTopology", () => {
       ],
       keys,
     ]);
-    // canton-protocol reads Canton identifiers as printable ASCII and refuses anything else as undecodable (this check
-    // refused them as another party or participant before 0.1.0-rc.17).
+    // canton-protocol reads Canton identifiers as printable ASCII and refuses anything else as undecodable.
     for (const transaction of [
       bomParty,
       bomParticipant,

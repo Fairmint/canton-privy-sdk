@@ -1,35 +1,23 @@
 /**
- * The backend's own check of a prepared transaction: this package's policy over canton-protocol's
- * `verifyPreparedTransaction`. The hash and subject check lives in `src/internal/prepared-transaction.ts` (the browser's
- * organization-ticket check runs it too, and it loads `@fairmint/canton-protocol/transaction`, which the root never
- * does); the time policy below is the backend's alone.
+ * The backend's time policy for a prepared transaction, and what its checks prove. The hash and subject check lives in
+ * `src/internal/prepared-transaction.ts`, which the browser's organization-ticket check runs too.
  *
  * The participant returns a prepared transaction with its hash, and the party signs the hash. The backend never trusts
- * that hash: canton-protocol recomputes it from the transaction bytes under the scheme the backend asked for (with
- * `@canton-network/core-tx-hashing`, the hashing `@canton-network/wallet-sdk` ships), and the operation the backend
- * issues names that recomputed hash. A participant whose hash does not match its transaction is refused before anything
- * is signed.
+ * that hash: canton-protocol recomputes it from the transaction bytes under the scheme the backend asked for, and the
+ * operation the backend issues names the recomputed hash.
  *
- * A matching hash only proves the hash is the participant's hash of the bytes it returned. The backend also binds the
- * transaction's metadata ({@link PreparedTransactionMetadata}) to the request before anything is signed:
+ * A matching hash only proves the hash is that of the bytes returned. The backend also binds the transaction's metadata
+ * ({@link PreparedTransactionMetadata}) to the request: {@link checkPreparedTransaction} its party, command ID and
+ * synchronizer, {@link checkPreparedTransactionTimes} its times.
  *
- * - {@link checkPreparedTransaction}: acting as the party only, under the requested command ID, on the requested
- *   synchronizer (or its physical form), all checked by canton-protocol against this package's expectation.
- * - {@link checkPreparedTransactionTimes}: this package's policy: prepared during the prepare call (within the
- *   clock-skew allowance), and, under hashing scheme V3 or V4, carrying a `maxRecordTime` no later than the operation's
- *   expiry. The operation's expiry is clamped to that `maxRecordTime`.
+ * Not compared from the bytes, by design:
  *
- * The policy also caps a transaction at the binding-token length before anything decodes it, takes the participant's
- * hash only as 64 hex characters, and (in `server.ts`) refuses an answer under another scheme than the one requested.
- *
- * Two parts of the request are not compared from the bytes, by design. `readAs` is not in the prepared transaction at
- * all (only the prepare request carries it, and the backend always sends `readAs: []`); it only widens what
- * interpretation may read and is never part of what is confirmed or signed. Disclosed contracts appear as the
- * transaction's `inputContracts`, which both hashing schemes cover (each contract's `createdAt` and the hash of its
- * create node), and a contract ID authenticates its contents on the synchronizer, so a participant cannot alter one
- * undetected; their `eventBlob` is not hashed and its re-serialization is not guaranteed byte for byte, so it is not
- * compared. The transaction's nodes (its ledger effects), `mediatorGroup` and `transactionUuid` are not compared with
- * the command: the participant is trusted for them.
+ * - `readAs` is not in the prepared transaction (the backend always sends `readAs: []`); it only widens what
+ *   interpretation may read.
+ * - Disclosed contracts: the hash covers them as `inputContracts`, and a contract ID authenticates its contents, so a
+ *   participant cannot alter one undetected. Their `eventBlob` is not hashed.
+ * - The transaction's nodes (its ledger effects), `mediatorGroup` and `transactionUuid`: the participant is trusted for
+ *   them.
  */
 import type { PreparedTransactionMetadata } from "@fairmint/canton-protocol/transaction";
 
@@ -75,19 +63,16 @@ export type PreparedTimesCheck =
     };
 
 /**
- * Binds the transaction's times to the prepare call. Pure (no clock read), and checked in this order:
+ * Binds the transaction's times to the prepare call. Reads no clock. Checked in this order:
  *
  * 1. `preparationTime` lies in `[preparedAtMs - clockSkewMs, checkedAtMs + clockSkewMs]` (an absent or zero one is
- *    refused): the transaction was prepared for this call, not earlier or for later.
- * 2. Under hashing scheme V3 or V4, `maxRecordTime` is present: the backend always asks for one under them, and without
- *    it the signed transaction would carry no ledger-enforced bound.
+ *    refused): the transaction was prepared for this call.
+ * 2. Under hashing scheme V3 or V4, `maxRecordTime` is present: without it the signed transaction would carry no
+ *    ledger-enforced bound.
  * 3. A `maxRecordTime` is no later than requested.
  * 4. The expiry, the requested one clamped to `maxRecordTime`, leaves at least a second to sign from `checkedAtMs` (the
  *    participant's answer, not the request: a slow participant spends the operation's time).
  * 5. A `maxRecordTime` is after `preparationTime`.
- *
- * Millisecond inputs are floored to whole milliseconds first, so an injected clock with a fractional reading still
- * compares (in microseconds, as the proto carries them).
  */
 export function checkPreparedTransactionTimes(
   metadata: PreparedTransactionMetadata,
@@ -116,8 +101,8 @@ export function checkPreparedTransactionTimes(
   if (notAfterMs < Math.floor(times.checkedAtMs) + 1_000) {
     return { ok: false, field: "maxRecordTime", reason: "no-time" };
   }
-  // Within the skew allowance the participant's preparationTime may be ahead of the backend's clock: a bound that
-  // leaves the backend time to sign can still be at or before the transaction's own preparation.
+  // The participant's preparationTime may be ahead of the backend's clock within the skew allowance, so a bound that
+  // leaves time to sign can still be at or before the preparation.
   if (maxRecordTime <= preparation) {
     return {
       ok: false,

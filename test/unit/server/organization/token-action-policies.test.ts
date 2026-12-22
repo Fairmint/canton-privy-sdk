@@ -1,4 +1,4 @@
-/** `cantonPrivyOrganizationTokenActions`: one declared list of an organization's token actions, two policies built from it. */
+/** `cantonPrivyOrganizationTokenActions`: one declared list of token actions, and the two policies built from it. */
 import { describe, expect, it, vi } from "vitest";
 import { loadTokenStandardFixtures } from "../../../fixtures/token-standard/index.js";
 

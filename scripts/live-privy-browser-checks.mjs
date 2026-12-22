@@ -6,27 +6,21 @@
  *   npm run build && npm --prefix examples/react-user-wallet install --package-lock=false
  *   PRIVY_TEST_EMAIL=... PRIVY_TEST_OTP=... PRIVY_APP_SECRET=... npm run live:privy-browser
  *
- * It serves `examples/organization-approvals/browser/live-check/` with Vite on http://127.0.0.1:5173 (an origin the
- * dev app allows), logs the test account in with Privy's own `useLoginWithEmail` (email OTP), and checks:
+ * It serves `examples/organization-approvals/browser/live-check/` with Vite on http://127.0.0.1:5173 (an origin the dev
+ * app allows), logs the test account in by email OTP, and checks:
  *
- *   a) The member's browser reads `GET https://api.privy.io/v1/intents/<id>` with its own access token, through
- *      `readPrivyIntent` (`privy-intent.ts`): whether CORS lets the page read the answer, and its status. Without the
- *      app secret, for a made-up intent ID (the answer's status only); with it, for a pending raw-sign intent on a
- *      wallet a 1-of-1 key quorum of the test user owns (Privy must return it), and a second account outside the
- *      quorum must be refused it (404 or 403). The outsider is the account named by PRIVY_TEST_OUTSIDER_EMAIL
- *      and PRIVY_TEST_OUTSIDER_OTP (both required together; without them this check is skipped). It only logs in (the page creates no embedded wallet) and reads.
- *   b) `useAuthorizationSignature().generateAuthorizationSignature` as the source of the SDK browser helper's
- *      signature: without the app secret, `signCantonPrivyOrganizationApproval` over a request for a made-up intent
- *      (only that Privy's hook signs headless, and the shape of what it returns); with it, the server's approval
- *      request (`intentAuthorizationRequest`, as `server.organization(spec).approvalRequest` builds it) checked by
- *      `checkApprovalRequest` against the intent read from Privy, signed in the browser, relayed by the server
- *      (`authorizeIntent` with `{ signature, timestamp }`), and Privy executes the intent, its signature verifies under
- *      the wallet's key, and Privy counts the test user as the approver.
+ *   a) The member's browser reads its intent from Privy with its own access token (`readPrivyIntent`): whether CORS lets
+ *      the page read the answer, and its status. A second account outside the quorum must be refused it (404 or 403).
+ *   b) `useAuthorizationSignature().generateAuthorizationSignature` as the source of the SDK browser helper's signature:
+ *      the server's approval request, checked against the intent read from Privy, signed in the browser and relayed by the
+ *      server, makes Privy execute the intent, and its signature verifies under the wallet's key.
  *
- * Required: PRIVY_TEST_EMAIL, PRIVY_TEST_OTP. PRIVY_APP_SECRET adds the server side (the quorum wallet and its intent);
- * without it those checks are reported as skipped, and the run does not prove the two open items. The Privy app id is
- * public, from `test/live/config.json` (PRIVY_APP_ID overrides it). Like `live-privy-user-checks.mjs`, every run reuses
- * the fixed-name 1-of-1 quorum and policy `cpsdk-live-caller` of the test user and makes one wallet
+ * Required: PRIVY_TEST_EMAIL, PRIVY_TEST_OTP. Without PRIVY_APP_SECRET both checks run against a made-up intent only
+ * (CORS, statuses, the signature's shape) and the rest is reported as skipped. The outsider is
+ * PRIVY_TEST_OUTSIDER_EMAIL with PRIVY_TEST_OUTSIDER_OTP; without them that check is skipped. The Privy app id comes
+ * from `test/live/config.json` (PRIVY_APP_ID overrides it).
+ *
+ * Every run reuses the fixed-name 1-of-1 quorum and policy `cpsdk-live-caller` of the test user and makes one wallet
  * (`cpsdk-live-browser-<run id>`) and one intent. Privy rate-limits logins: do not run it while another live job logs
  * the same account in. Exit codes: 0 all passed, 1 a failure, 2 missing env.
  *
@@ -70,8 +64,7 @@ const APP_ID =
 const EMAIL = required("PRIVY_TEST_EMAIL");
 const OTP = required("PRIVY_TEST_OTP");
 const APP_SECRET = process.env.PRIVY_APP_SECRET?.trim();
-// The outsider account comes from PRIVY_TEST_OUTSIDER_EMAIL and PRIVY_TEST_OUTSIDER_OTP only, as a pair (an email or
-// OTP alone would mix two accounts).
+// Only as a pair: an email or OTP alone would mix two accounts.
 const OUTSIDER_EMAIL = process.env.PRIVY_TEST_OUTSIDER_EMAIL?.trim();
 const OUTSIDER_OTP = process.env.PRIVY_TEST_OUTSIDER_OTP?.trim();
 
@@ -104,7 +97,6 @@ function pageError(error) {
 const readDetail = (read) =>
   `status ${String(read.status)}, CORS blocked ${String(read.corsBlocked)}${read.ok ? "" : `, refused: ${read.error ?? "?"}`}`;
 
-// ---- The page: Vite (the react-user-wallet example's pinned install) on the dev app's allowed origin ----
 const viteEntry = createRequire(
   new URL("../examples/react-user-wallet/package.json", import.meta.url),
 ).resolve("vite");
@@ -178,7 +170,6 @@ async function login(email, code) {
 }
 
 try {
-  // ---- 1. The page and the member's login ----
   await openPage();
   result("page loads Privy's React SDK on the allowed origin", true, HOST);
   let memberId;
@@ -199,7 +190,6 @@ try {
   }
   const member = canonicalPrivyUserId(memberId);
 
-  // ---- a) Without a real intent: CORS and the token's acceptance on GET /v1/intents/<id> ----
   {
     const read = await page.evaluate(
       (id) => window.liveCheck.readIntent(id),
@@ -225,9 +215,7 @@ try {
     );
   }
 
-  // ---- b) Without a real intent: Privy's generateAuthorizationSignature through the SDK helper ----
-  // A PrivyClient with a dummy secret builds the request offline (utils().requestFormatter), as part d of
-  // live-privy-user-checks.mjs does.
+  // A PrivyClient with a dummy secret builds the request offline (utils().requestFormatter).
   {
     const offline = new PrivyClient({
       appId: APP_ID,
@@ -295,7 +283,6 @@ try {
     }
   }
 
-  // ---- With the app secret: a real quorum wallet and intent ----
   if (!APP_SECRET) {
     skip(
       "a. member reads its pending intent / b. Privy accepts the browser's approval",
@@ -403,8 +390,7 @@ try {
           `${readDetail(read)}, wallet matches ${String(read.walletId === wallet.walletId)}, hash matches ${String(read.hashHex === hashHex)}`,
         );
 
-        // a) A user outside the quorum is refused the same intent while it is still pending, then the member
-        // logs back in to approve it.
+        // The outsider reads while the intent is still pending; the member then logs back in to approve it.
         if (!OUTSIDER_EMAIL || !OUTSIDER_OTP) {
           skip(
             "a. a user outside the quorum is refused the pending intent",

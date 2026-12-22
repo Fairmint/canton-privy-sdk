@@ -1,8 +1,7 @@
 /**
- * A test-only encoder of external-party onboarding topology, byte for byte what a Canton 3.7 participant's
- * generate-topology returns (canonical proto3: fields ascending, defaults omitted, `usage` packed), with knobs to build
- * the variants the backend must refuse. The multi-hash comes from `@canton-network/core-tx-hashing` (the oracle), not from
- * the code under test.
+ * Encodes external-party onboarding topology byte for byte as a Canton 3.7 participant's generate-topology does
+ * (canonical proto3: fields ascending, defaults omitted, `usage` packed), with knobs for the variants the backend must
+ * refuse. The multi-hash comes from `@canton-network/core-tx-hashing` (the oracle), not from the code under test.
  */
 import {
   computeMultiHashForTopology,

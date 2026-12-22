@@ -1,8 +1,7 @@
 /**
  * The app server of the organization examples: what an app writes once, around the SDK. Its own record of each
  * organization (here a Map; a database in a real app), the CIP-0103 backend with `organization`, and the organization's
- * wallet. Only Privy (`InMemoryPrivyOrganizations`), the participant and the DA registry are simulated; every SDK call
- * is the real one.
+ * wallet. Only Privy, the participant and the DA registry are simulated.
  *
  * Server only.
  */
@@ -35,10 +34,9 @@ export interface OrgAuth {
 export const RESUME_JOB: OrgAuth = { userId: "app:resume-job" };
 
 /**
- * The token actions an organization may take, every one `true`: who receives what, and how much, is the organization's
- * decision, made by its members' approvals. One list builds both content checks (the wallet's policy and the server's
- * command policy), which check only that a command is exactly the action proposed, for the organization's party. The
- * app never names a template.
+ * The token actions an organization may take, every one `true`: who receives what, and how much, is decided by its
+ * members' approvals. This one list builds both content checks (the wallet's policy and the server's command policy),
+ * which check only that a command is exactly the action proposed, for the organization's party.
  */
 const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
   transfer: true,
@@ -73,7 +71,6 @@ export interface OrganizationRecord {
 
 export class OrganizationApp {
   readonly privy: InMemoryPrivyOrganizations;
-  /** The organization's declared token actions: the same list builds the wallet's and the server's policy. */
   readonly actions = ORG_ACTIONS;
   readonly ledger: SimulationLedger;
   readonly server: CantonPrivyServer<OrgAuth>;
@@ -115,9 +112,8 @@ export class OrganizationApp {
       ledger: ledger.transactions,
       parties: ledger.parties,
       synchronizerId: SIMULATION_SYNCHRONIZER_ID,
-      // Privy's server-wallet API (in memory here; a real app passes `privyServerWallets(client, { authorizationKey })`):
-      // `server.organization(...)` reaches it, and it names the app's authorization key. That key is not a member of
-      // these organizations' quorums, so it approves nothing.
+      // In memory here; a real app passes `privyServerWallets(client, { authorizationKey })`. The app's authorization
+      // key is not a member of these organizations' quorums, so it approves nothing.
       privy,
       policy: {
         // The demo serves its organizations in process only; no HTTP route writes.
@@ -137,7 +133,7 @@ export class OrganizationApp {
           }
           return { ...claimed, organization: true };
         },
-        // The command policy built from the declared actions. Asked at prepare and again at execute.
+        // Asked at prepare and again at execute.
         commands: ORG_ACTIONS.commandPolicy(),
         party: {
           allow: ({ account, partyHint }) =>
@@ -145,7 +141,7 @@ export class OrganizationApp {
         },
         organization: {
           // Deny by default. The members propose, approve and reject anything; the job only executes, closes and
-          // resumes. What the organization does is its members' decision, not the app's.
+          // resumes.
           actor: (input: CantonPrivyOrganizationActorInput<OrgAuth>) => {
             const { caller, action } = input;
             const org =
@@ -178,8 +174,7 @@ export class OrganizationApp {
 
   /**
    * Creates an organization: its Privy key quorum and the policy the quorum owns, then its wallet. Members and
-   * threshold come from the app's own decision, never from request input. A real app calls
-   * `createPrivyNodeOrganizationQuorum` (`@fairmint/canton-privy-sdk/privy-node`) for the first step.
+   * threshold come from the app's own decision, never from request input.
    */
   async createOrganization(input: {
     readonly organizationId: string;
@@ -210,14 +205,13 @@ export class OrganizationApp {
     return record;
   }
 
-  /** The organization's wallet, with the signers the app declares now. */
   wallet(org: OrganizationRecord): CantonPrivyOrganizationWalletSpec {
     return this.#wallet(org);
   }
 
   /**
-   * The organization, bound to the server for the caller acting now (`auth`, from the app's verified session, never
-   * from the request body): every organization call goes through it.
+   * The organization, bound to the server for the caller acting now (`auth`: from the app's verified session, never the
+   * request body).
    */
   organization(
     org: OrganizationRecord,
@@ -253,8 +247,7 @@ export class OrganizationApp {
       resourceKey: `demo/org/${org.organizationId}`,
       displayName: org.displayName,
       keyQuorum: org.keyQuorum,
-      // The content check: the organization's party topology, then the declared token actions and messages, for
-      // its party only.
+      // The organization's party topology, then the declared token actions and messages, for its party only.
       policy: ORG_ACTIONS.walletPolicy({
         id: `demo-org-policy:${org.organizationId}`,
         privyPolicyIds: [org.policyId],

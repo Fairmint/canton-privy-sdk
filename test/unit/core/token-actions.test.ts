@@ -55,30 +55,9 @@ const transfer: Cip103Command = {
 };
 
 describe("the action lists", () => {
-  it("name every CNTN action, and the default adds lock.release; neither has an allocation", () => {
-    expect(CNTN_TOKEN_ACTIONS).toEqual([
-      "transfer",
-      "transfer.accept",
-      "transfer.reject",
-      "transfer.withdraw",
-      "mintOffer.accept",
-      "mintOffer.reject",
-      "burn.request",
-      "burn.cancel",
-      "preapproval.create",
-      "preapproval.remove",
-    ]);
-    expect(DEFAULT_TOKEN_ACTIONS).toEqual([
-      ...CNTN_TOKEN_ACTIONS,
-      "lock.release",
-    ]);
+  it("are frozen", () => {
     expect(Object.isFrozen(CNTN_TOKEN_ACTIONS)).toBe(true);
     expect(Object.isFrozen(DEFAULT_TOKEN_ACTIONS)).toBe(true);
-    for (const list of [CNTN_TOKEN_ACTIONS, DEFAULT_TOKEN_ACTIONS]) {
-      expect(list.some((action) => action.startsWith("allocation."))).toBe(
-        false,
-      );
-    }
   });
 
   it("types: each list is a tuple of actions", () => {

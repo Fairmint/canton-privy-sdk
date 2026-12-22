@@ -15,13 +15,11 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
-# Build and deploy are separate jobs, as in GitHub's Pages starter workflow.
-# deploy-pages lists every artifact of the run, across attempts, and needs
-# exactly one with its name, and does not retry. In one job it listed under a
-# second after the upload and sometimes found none, and every re-run uploaded
-# another and found two. Re-running only the failed deploy job now reuses the
-# build's artifact, a full re-run uploads under a new name (the attempt
-# number), and deploy waits until the artifact is listed.
+# deploy-pages lists every artifact of the run, across attempts, needs exactly
+# one with its name, and does not retry; a new artifact may take a moment to be
+# listed. So build and deploy are separate jobs (re-running only deploy reuses
+# the build's artifact), the name carries the attempt number (a full re-run adds
+# no duplicate), and deploy waits until the artifact is listed.
 jobs:
   build:
     # No write scopes here: npm install runs third-party scripts.

@@ -49,17 +49,15 @@ export interface CantonPrivyOrganizationWalletOptions {
 
 /**
  * Finds or creates an organization's wallet: a Privy `canton` wallet owned by `wallet.keyQuorum`, with exactly
- * `additionalSignerIds` and the policy's Privy policies (the adapter's `createKeyQuorumWallet`). Server only. Call it
- * once the app decided to create the organization (its members, threshold, signers and policies come from the app's
- * server configuration, never from request input), then store the result and propose the party
+ * `additionalSignerIds` and the policy's Privy policies. Server only. Its members, threshold, signers and policies must
+ * come from the app's server configuration, never from request input. Store the result, then propose the party
  * (`server.organization(spec).propose({ kind: "party" })`), which never creates a wallet.
  *
- * Safe to repeat: the wallet is found by the external ID the SDK derives from `resourceKey` (never derive it yourself),
- * and a create carries an idempotency key derived from it, so a retry after a lost answer or a crash finds or gets the
- * same wallet. Whether found or created, the wallet is checked exactly (key and address, external ID, owner quorum,
- * signers, policies): a difference is `WALLET_OWNERSHIP_MISMATCH` or `WALLET_POLICY_MISMATCH`. It asks no backend, no
- * policy and no hook: there is no party yet, and nothing is signed. `INVALID_SIGNING_REQUEST` without `keyQuorum` or
- * without the adapter's `createKeyQuorumWallet`, before Privy is asked.
+ * Safe to repeat: the wallet's external ID and the create's idempotency key are derived from `resourceKey`, so a retry
+ * after a lost answer or a crash gets the same wallet. Whether found or created, the wallet is checked exactly: a
+ * difference is `WALLET_OWNERSHIP_MISMATCH` or `WALLET_POLICY_MISMATCH`. No backend, policy or hook is asked: nothing
+ * is signed. `INVALID_SIGNING_REQUEST` without `keyQuorum` or without the adapter's `createKeyQuorumWallet`, before
+ * Privy is asked.
  */
 export async function createCantonPrivyOrganizationWallet(
   options: CantonPrivyOrganizationWalletOptions,
@@ -98,7 +96,6 @@ export interface OrganizationContext {
   readonly wallet: PrivyServerWalletRecord;
   /** The app's validated (trimmed) authorization key reference. */
   readonly authorizationKeyRef: string;
-  /** Whether the app's validated authorization key is a member of the wallet's key quorum. */
   readonly appKeyIsQuorumMember: boolean;
   readonly audience: string;
   readonly account: Cip103Account;
@@ -119,9 +116,8 @@ interface OrganizationWallet<TAuth> {
 }
 
 /**
- * Checks the wallet (it must have `keyQuorum`) and the adapter, and finds and checks the wallet at Privy. It never
- * creates one: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` (`server.organization(spec).createWallet()`
- * creates it).
+ * Checks the adapter, and finds and checks the wallet at Privy. It never creates one: a missing wallet is
+ * `MANAGED_WALLET_REQUIRES_RECOVERY`.
  */
 export async function openOrganizationWallet<TAuth>(
   options: {

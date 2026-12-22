@@ -45,8 +45,8 @@ const CHOICE_TITLES: Readonly<Record<string, string>> = {
 };
 
 /**
- * The app's own confirmation, the only consent to every signature: what the user agrees to before Privy signs with no
- * UI of its own. Escape cancels; clicking outside does nothing.
+ * The app's own confirmation, the only consent to every signature: Privy signs with no UI of its own. Escape cancels;
+ * clicking outside does nothing.
  */
 export function AppConfirmDialog({
   answerConfirm,

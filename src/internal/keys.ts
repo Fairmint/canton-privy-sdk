@@ -1,8 +1,7 @@
 /**
- * Ed25519 public keys as this package reads them: `@fairmint/canton-protocol`'s decoding, fingerprint and DER encoding,
- * with its refusal (`CantonProtocolError` `INVALID_INPUT`) as this package's `INVALID_SIGNING_REQUEST`. The base64 is
- * read here first, so a malformed value keeps this package's message. Browser-safe. Internal: not part of the public
- * API (apps use `@fairmint/canton-protocol/party` directly).
+ * Ed25519 public keys: `@fairmint/canton-protocol`'s decoding, fingerprint and DER encoding, with its `INVALID_INPUT`
+ * refusal as this package's `INVALID_SIGNING_REQUEST`. The base64 is read here first, so a malformed value keeps this
+ * package's message.
  */
 import {
   decodeEd25519PublicKey,
@@ -35,7 +34,7 @@ export function canonicalCantonPublicKey(publicKeyDer: string): string {
   return withInputErrors(() => encodeCantonPublicKey(bytes));
 }
 
-/** `call()`, with a `CantonProtocolError` `INVALID_INPUT` as `INVALID_SIGNING_REQUEST`; anything else as it is. */
+/** `call()`, with its errors through {@link asInputError}. */
 export function withInputErrors<T>(call: () => T): T {
   try {
     return call();

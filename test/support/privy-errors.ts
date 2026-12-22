@@ -1,13 +1,13 @@
 /**
- * What `@privy-io/react-auth`'s `useSignRawHash().signRawHash` rejects with, built from Privy's own classes (the
- * pinned devDependencies) wherever Privy exports them.
+ * What `@privy-io/react-auth`'s `useSignRawHash().signRawHash` rejects with, built from Privy's own classes wherever
+ * Privy exports them.
  */
 import { PrivyApiError, PrivyClientError } from "@privy-io/js-sdk-core";
 import { PrivyErrorCode } from "@privy-io/api-base";
 
 /**
- * The user cancelling MFA verification. `@privy-io/react-auth`'s `useMfa().cancel()` rejects with its own client
- * error (`type: "client_error"`, message exactly "MFA canceled"), a class it does not export; this is that shape.
+ * The user cancelling MFA verification: `useMfa().cancel()` rejects with a class react-auth does not export; this is
+ * its shape.
  */
 export function reactAuthMfaCanceled(): Error {
   return Object.assign(new Error("MFA canceled"), {

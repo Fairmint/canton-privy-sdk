@@ -1,4 +1,3 @@
-/** Privy's identity token reader (`createPrivyIdentityTokenReader`). */
 import { describe, expect, it, vi } from "vitest";
 
 import { createPrivyIdentityTokenReader } from "../../../src/browser.js";
@@ -76,13 +75,11 @@ describe("createPrivyIdentityTokenReader", () => {
       userId: () => user,
     });
     const forA = read();
-    // The app switches to user B before A's fetch resolves: B gets a fetch of its own.
     user = "user-b";
     const forB = read();
     expect(fetch).toHaveBeenCalledTimes(2);
     answers[0]!("token-a");
     answers[1]!("token-b");
-    // A's answer is discarded (its user is gone); B gets B's token.
     await expect(forA).resolves.toBeNull();
     await expect(forB).resolves.toBe("token-b");
 
@@ -148,17 +145,15 @@ describe("createPrivyIdentityTokenReader", () => {
     const b1 = read();
     user = "user-a";
     const a2 = read();
-    // A's first fetch ran across the switch (it may have run under B's session): the new A read does not share it.
+    // A's first fetch may have run under B's session: the new A read does not share it.
     expect(fetch).toHaveBeenCalledTimes(3);
-    // The straddling fetch answers none (or another session's token) while A is current again: discarded, and A is
-    // not marked missing.
+    // The straddling fetch's answer is discarded, and A is not marked missing.
     answers[0]!(null);
     await expect(a1).resolves.toBeNull();
     answers[1]!("token-b");
     await expect(b1).resolves.toBeNull();
     answers[2]!("token-a");
     await expect(a2).resolves.toBe("token-a");
-    // A later uncached read for A asks again.
     const a3 = read();
     expect(fetch).toHaveBeenCalledTimes(4);
     answers[3]!("token-a2");
@@ -281,7 +276,6 @@ describe("createPrivyIdentityTokenReader", () => {
     });
     const a1 = read();
     user = "user-b";
-    // A's older fetch answers none while B is current: discarded and A is not marked.
     answers[0]!(null);
     await expect(a1).resolves.toBeNull();
     user = "user-a";
@@ -289,7 +283,6 @@ describe("createPrivyIdentityTokenReader", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     answers[1]!("token-a");
     await expect(a2).resolves.toBe("token-a");
-    // A later uncached read for A fetches again (it is not marked missing).
     const a3 = read();
     expect(fetch).toHaveBeenCalledTimes(3);
     answers[2]!("token-a2");
@@ -420,12 +413,11 @@ describe("createPrivyIdentityTokenReader", () => {
       fetch,
       userId: () => user,
     });
-    // Logged out: the push says null, but the app's ref still answers A, so this read samples A and fetches while
-    // Privy has no session.
+    // The push says logged out, but the app's ref still answers A, so this read fetches while Privy has no session.
     read.userChanged(null);
     const lagging = read();
     user = null;
-    // A logs in again: the push names the user that read sampled, and still drops its fetch.
+    // The push names the user that read sampled, and still drops its fetch.
     user = "user-a";
     read.userChanged("user-a");
     const a1 = read();

@@ -1,4 +1,3 @@
-/** The organization ownership proof example, end to end over the real SDK and node-sdk's verification. */
 import { describe, expect, it } from "vitest";
 
 import { runOrganizationOwnershipProof } from "./organizationOwnershipProof.js";

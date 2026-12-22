@@ -2,7 +2,7 @@
  * Privy's organization wallet API, in memory: key quorums of users, `canton` wallets those quorums own, and intents
  * (raw-sign and key-quorum updates) that execute once enough members approved them. It stands in for
  * `@fairmint/canton-privy-sdk/privy-node`'s adapter over `@privy-io/node`, so the organization examples run with no
- * Privy app. Nothing here is Privy's code; it only answers as Privy's API does.
+ * Privy app.
  *
  * Server only (node:crypto).
  */
@@ -27,7 +27,7 @@ import type {
 
 import { InMemoryAuthorizationKeyStore } from "../inMemoryPrivy.js";
 
-/** A non-empty list of strings (Privy policy IDs). */
+/** Privy policy IDs. */
 type NonEmptyStrings = readonly [string, ...string[]];
 
 interface StoredQuorum {
@@ -63,10 +63,7 @@ interface StoredIntent {
       };
 }
 
-/**
- * One in-memory Privy app. `signIn` stands in for a member signing in with Privy: it returns the access token the
- * member's approval carries. `createKeyQuorum` stands in for `createPrivyNodeOrganizationQuorum`.
- */
+/** One in-memory Privy app. */
 export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapter {
   readonly #now: () => number;
   readonly #quorums = new Map<string, StoredQuorum>();
@@ -74,14 +71,13 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
   readonly #intents = new Map<string, StoredIntent>();
   /** Access token to Privy user ID. */
   readonly #sessions = new Map<string, string>();
-  /** The app's authorization key, as `privyServerWallets(client, { authorizationKey })` holds it. */
   readonly #appKey = new InMemoryAuthorizationKeyStore().get();
 
   constructor(options: { readonly now?: () => number } = {}) {
     this.#now = options.now ?? Date.now;
   }
 
-  /** The app's authorization key, as `privyServerWallets` names it to the server. */
+  /** The app's authorization key, as `privyServerWallets(client, { authorizationKey })` names it to the server. */
   async appAuthorizationKey(): Promise<PrivyAuthorizationKeyRef> {
     return this.#appKey;
   }
@@ -94,8 +90,8 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
   }
 
   /**
-   * Creates a key quorum of users and the `canton` policy it owns. A real app calls
-   * `createPrivyNodeOrganizationQuorum` from `@fairmint/canton-privy-sdk/privy-node`, which answers the same shape.
+   * Creates a key quorum of users and the `canton` policy it owns, in the shape `createPrivyNodeOrganizationQuorum`
+   * (`@fairmint/canton-privy-sdk/privy-node`) answers.
    */
   createKeyQuorum(input: {
     readonly userIds: readonly string[];

@@ -1,9 +1,7 @@
 /**
- * The Expo smoke test in Node: with `crypto.subtle` removed (as in React Native), a Canton hash signature verifies
- * without anything installed (canton-protocol 0.8 falls back to `@noble/curves`), and `installCantonPrivyExpoCrypto()`
- * adds the SHA-256 `digest` a member's organization ticket check (`verifyCantonPrivyOrganizationTicket`, which hashes
- * the prepared transaction with DA's `core-tx-hashing`) needs. The ticket is a real one: a proposal of the
- * organization test environment, made while WebCrypto was still there.
+ * The Expo smoke test in Node, with `crypto.subtle` removed as in React Native: a Canton hash signature verifies with
+ * nothing installed (canton-protocol falls back to `@noble/curves`), and `installCantonPrivyExpoCrypto()` adds the
+ * SHA-256 `digest` that `verifyCantonPrivyOrganizationTicket` needs.
  */
 import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";

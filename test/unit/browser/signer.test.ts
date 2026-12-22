@@ -1,6 +1,6 @@
 /**
  * `createCantonPrivyBrowserSigner`: the user's Privy `canton` wallet as a standalone signer, with the app's
- * confirmation as its policy, under the external signer rule.
+ * confirmation as its policy.
  */
 import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
 import { describe, expect, it, vi } from "vitest";

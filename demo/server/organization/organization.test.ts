@@ -1,6 +1,6 @@
 /**
- * The organization examples, end to end over the real SDK (backend, organization functions, the token-wallet rules,
- * the browser ticket check), with only Privy, the participant and the DA registry simulated.
+ * The organization examples, end to end over the real SDK: only Privy, the participant and the DA registry are
+ * simulated.
  */
 import { describe, expect, it, vi } from "vitest";
 
