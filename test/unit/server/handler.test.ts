@@ -321,6 +321,59 @@ describe("createCantonPrivyServer request pipeline", () => {
     expect(authenticate).not.toHaveBeenCalled();
   });
 
+  it("answers a body that could not be read with 400, not submitted, and keeps why for onError", async () => {
+    const { server, events, authenticate } = await setup();
+    const reset = new Error("connection reset");
+    const response = await server.handle(
+      new Request(URL_, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(reset);
+          },
+        }),
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(response.status).toBe(400);
+    expect(await bodyOf(response)).toEqual({
+      error: {
+        code: -32600,
+        message: "The request body could not be read.",
+        data: { submitted: false },
+      },
+    });
+    expect(events).toEqual([
+      {
+        code: -32600,
+        message: "The request body could not be read.",
+        status: 400,
+        cause: reset,
+      },
+    ]);
+    expect(authenticate).not.toHaveBeenCalled();
+  });
+
+  it("rejects anything but a Fetch API Request by name", async () => {
+    const { server, events } = await setup();
+    // A Node or Express request: its headers are a plain object.
+    const nodeRequest = {
+      method: "POST",
+      url: "/api/canton",
+      headers: { "content-type": "application/json" },
+    };
+    for (const request of [nodeRequest, {}, undefined, null]) {
+      await expect(server.handle(request as never)).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(
+          /^handle takes a Fetch API Request/u,
+        ) as unknown,
+      });
+    }
+    expect(events).toEqual([]);
+  });
+
   it("refuses an unknown operation before authentication and budgets", async () => {
     const consume = vi.fn(() => true);
     const { server, authenticate, key } = await setup({

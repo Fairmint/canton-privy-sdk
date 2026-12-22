@@ -311,6 +311,12 @@ export function createServerRpc<TCaller>(
     request: Request,
     given?: { readonly caller?: TCaller },
   ): Promise<Response> {
+    // Checked for callers without types: a Node or Express request has plain headers, and no fetch body to read.
+    if (typeof (request as Partial<Request>)?.headers?.get !== "function") {
+      throw invalid(
+        "handle takes a Fetch API Request and answers a Response; convert a Node or Express request first.",
+      );
+    }
     const context: Context = {};
     let dispatched = false;
     try {
@@ -358,7 +364,21 @@ export function createServerRpc<TCaller>(
           ),
         );
       }
-      const text = await readText(request, maxBodyBytes);
+      let text: string | null;
+      try {
+        text = await readText(request, maxBodyBytes);
+      } catch (cause) {
+        // The client went away, or something read the body first: nothing of the request was used.
+        return json(
+          refuse(
+            context,
+            400,
+            CODES.invalidRequest,
+            "The request body could not be read.",
+            { cause },
+          ),
+        );
+      }
       if (text === null) return tooLarge();
       let body: unknown;
       try {
