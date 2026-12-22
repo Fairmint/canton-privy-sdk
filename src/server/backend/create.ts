@@ -22,7 +22,12 @@ import {
 } from "../../internal/issuer.js";
 import { DEFAULT_PREPARED_TTL_MS } from "../../internal/lifetime.js";
 import { tokenStandardPolicy } from "../../internal/rules.js";
-import { createBuiltInPartyPort } from "../ledger/party-directory.js";
+import {
+  type BuiltInPartyPortOptions,
+  PARTY_LISTING_BOUNDS,
+  boundedListing,
+  createBuiltInPartyPort,
+} from "../ledger/party-directory.js";
 import { createBuiltInLedgerPort } from "../ledger/ports.js";
 import { HASHING_SCHEMES, validateRequiredString } from "../ledger-shared.js";
 import { createServerWalletFacade } from "../managed/facade.js";
@@ -537,9 +542,12 @@ function resolvePorts<TCaller>(
   if (ledgerApi === undefined) {
     if (
       options.userId !== undefined ||
-      options.identityProviderId !== undefined
+      options.identityProviderId !== undefined ||
+      options.partyListing !== undefined
     ) {
-      throw invalidOption("userId and identityProviderId go with ledgerApi.");
+      throw invalidOption(
+        "userId, identityProviderId and partyListing go with ledgerApi.",
+      );
     }
     if (given === undefined) {
       throw invalidOption(
@@ -560,6 +568,15 @@ function resolvePorts<TCaller>(
       "ledgerApi is not used when both ledger and parties are given: leave it out.",
     );
   }
+  if (options.partyListing !== undefined && givenParties !== undefined) {
+    throw invalidOption(
+      "partyListing bounds the built-in party port: leave it out when parties is given.",
+    );
+  }
+  const partyListing = readPartyListingOption(
+    options.partyListing,
+    invalidOption,
+  );
   const userId = validateRequiredString(options.userId, "userId");
   const identityProviderId = options.identityProviderId ?? "";
   if (
@@ -586,7 +603,39 @@ function resolvePorts<TCaller>(
         ledgerApi,
         userId,
         ...(identityProviderId !== "" ? { identityProviderId } : {}),
+        ...partyListing,
       }),
+  };
+}
+
+/** `partyListing`, checked, as the built-in party port's own options. */
+function readPartyListingOption(
+  given: unknown,
+  invalidOption: (message: string) => CantonPrivyError,
+): Pick<
+  BuiltInPartyPortOptions,
+  "listPageSize" | "listMaxPages" | "listTimeoutMs" | "listCacheMs"
+> {
+  if (given === undefined) return {};
+  if (
+    !isRecord(given) ||
+    !hasOnlyKeys(given, ["pageSize", "maxPages", "timeoutMs", "cacheMs"])
+  ) {
+    throw invalidOption(
+      "partyListing takes { pageSize?, maxPages?, timeoutMs?, cacheMs? }.",
+    );
+  }
+  const bound = (key: keyof typeof PARTY_LISTING_BOUNDS) =>
+    boundedListing(
+      given[key] as number | undefined,
+      key,
+      `partyListing.${key}`,
+    );
+  return {
+    listPageSize: bound("pageSize"),
+    listMaxPages: bound("maxPages"),
+    listTimeoutMs: bound("timeoutMs"),
+    listCacheMs: bound("cacheMs"),
   };
 }
 

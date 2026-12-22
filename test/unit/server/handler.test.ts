@@ -23,6 +23,7 @@ import {
   tokenStandardPolicy,
   type CantonLedgerApi,
   type CantonPartyPort,
+  type CantonPrivyPartyListingOptions,
   type CantonPrivyPolicy,
   type CantonPrivyRateLimiter,
   type CantonPrivyServerErrorEvent,
@@ -115,7 +116,12 @@ async function setup(
   options: Partial<
     Omit<
       ServerOptions,
-      "policy" | "parties" | "ledgerApi" | "userId" | "identityProviderId"
+      | "policy"
+      | "parties"
+      | "ledgerApi"
+      | "userId"
+      | "identityProviderId"
+      | "partyListing"
     >
   > & {
     readonly keys?: TestKey[];
@@ -1324,6 +1330,7 @@ describe("createCantonPrivyServer construction", () => {
       { userId: "u" },
       { identityProviderId: "idp" },
       { ledger: createTestLedger(), userId: "u" },
+      { ledger: createTestLedger(), partyListing: { maxPages: 20 } },
     ]) {
       await expect(
         createCantonPrivyServer({ ...base, ...withoutLedgerApi } as never),
@@ -1396,6 +1403,118 @@ describe("createCantonPrivyServer construction", () => {
     expect(await (await off.handle(get())).json()).toMatchObject({
       onboarding: false,
     });
+  });
+
+  it("bounds the built-in party listing with partyListing", async () => {
+    const key = await createEd25519Key();
+    /** A participant with three parties, listed over as many pages as `pageSize` asks for. */
+    const listing = async (
+      partyListing?: CantonPrivyPartyListingOptions,
+      requests: unknown[] = [],
+    ) => {
+      const parties = ["a", "b", "c"].map((hint) => ({
+        party: `${hint}::${key.fingerprint}`,
+        isLocal: true,
+      }));
+      const server = await createCantonPrivyServer<{ subject: string }>({
+        ...base,
+        policy: {
+          ...base.policy,
+          account: async (_caller, claimed) => claimed,
+        },
+        userId: "app-user",
+        ledgerApi: {
+          request: async ({ params }) => {
+            const query = params.query as {
+              pageSize: number;
+              pageToken?: string;
+            };
+            requests.push(query);
+            const from = Number(query.pageToken ?? "0");
+            const next = from + query.pageSize;
+            return {
+              partyDetails: parties.slice(from, next),
+              nextPageToken: next < parties.length ? String(next) : "",
+            };
+          },
+        },
+        ...(partyListing !== undefined ? { partyListing } : {}),
+      });
+      const list = () =>
+        server.call(
+          envelope("listParties", accountOf(key), {}) as CantonPrivyRpcRequest,
+          { subject: "s" },
+        );
+      const { body } = await list();
+      await list();
+      return (body as { result: { parties: unknown[]; complete: boolean } })
+        .result;
+    };
+    const defaults: unknown[] = [];
+    await expect(listing(undefined, defaults)).resolves.toMatchObject({
+      complete: true,
+    });
+    // One page of 1,000, cached for the second listing.
+    expect(defaults).toEqual([{ pageSize: 1_000 }]);
+    const cut = await listing({ pageSize: 1, maxPages: 2 });
+    expect(cut.complete).toBe(false);
+    expect(cut.parties).toHaveLength(2);
+    const uncached: unknown[] = [];
+    await expect(
+      listing({ pageSize: 1, maxPages: 3, cacheMs: 0 }, uncached),
+    ).resolves.toMatchObject({ complete: true });
+    expect(uncached).toHaveLength(6);
+  });
+
+  it("refuses an invalid partyListing, and one the app's own party port would ignore", async () => {
+    const shape =
+      "partyListing takes { pageSize?, maxPages?, timeoutMs?, cacheMs? }.";
+    for (const [partyListing, message] of [
+      [null, shape],
+      [[], shape],
+      [20, shape],
+      [{ listMaxPages: 20 }, shape],
+      [
+        { pageSize: 0 },
+        "partyListing.pageSize must be an integer from 1 to 10000.",
+      ],
+      [
+        { maxPages: 1_001 },
+        "partyListing.maxPages must be an integer from 1 to 1000.",
+      ],
+      [
+        { timeoutMs: 99 },
+        "partyListing.timeoutMs must be an integer from 100 to 120000.",
+      ],
+      [
+        { cacheMs: 1.5 },
+        "partyListing.cacheMs must be an integer from 0 to 600000.",
+      ],
+    ] as const) {
+      await expect(
+        createCantonPrivyServer({
+          ...base,
+          ledgerApi,
+          userId: "u",
+          partyListing: partyListing as never,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST", message });
+    }
+    for (const parties of [createTestPartyLedger(), false] as const) {
+      await expect(
+        createCantonPrivyServer({
+          ...base,
+          ledgerApi,
+          userId: "u",
+          parties,
+          partyListing: { maxPages: 20 },
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          "partyListing bounds the built-in party port: leave it out when parties is given.",
+      });
+    }
   });
 
   it("refuses a hashingSchemeVersion other than V2, V3 or V4", async () => {

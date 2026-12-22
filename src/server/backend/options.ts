@@ -148,6 +148,22 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
 }
 
 /**
+ * The bounds of one party listing by the built-in party port. The participant cannot list one key's parties: a listing
+ * reads its whole party store, page by page, and keeps the key's own. When a bound stops it first, the listing is
+ * incomplete: it answers `complete: false` and is not cached.
+ */
+export interface CantonPrivyPartyListingOptions {
+  /** Parties per page. Defaults to 1000; 1 to 10000. The participant may cap it lower. */
+  readonly pageSize?: number;
+  /** Pages one listing reads at most. Defaults to 10; 1 to 1000. */
+  readonly maxPages?: number;
+  /** How long one listing may take, in milliseconds. Defaults to 10 seconds; 100 to 120000. The browser waits for it. */
+  readonly timeoutMs?: number;
+  /** How long one complete listing answers every caller, in milliseconds. Defaults to 30 seconds; 0 (none) to 600000. */
+  readonly cacheMs?: number;
+}
+
+/**
  * How {@link createCantonPrivyServer} reaches the participant, the first way: through `ledgerApi` as `userId`. The
  * server builds its ledger and party ports over the transport; one of them (not both) may be replaced by an app port.
  */
@@ -165,6 +181,12 @@ export type CantonPrivyServerLedgerApiOptions = {
   readonly userId: string;
   /** The identity provider parties are allocated and read under. Defaults to "" (the participant's). */
   readonly identityProviderId?: string;
+  /**
+   * The bounds of the built-in party listing. The defaults cover a participant with up to 10,000 parties that answers
+   * within 10 seconds. Past them a listing is incomplete, and an `onboard` that names no `partyHint` may refuse to
+   * create a party (one with a `partyHint` does not list): raise them for a larger participant. Refused with `parties`.
+   */
+  readonly partyListing?: CantonPrivyPartyListingOptions;
 } & (
   | {
       readonly ledger?: never;
@@ -196,6 +218,7 @@ export interface CantonPrivyServerLedgerPortOptions {
   readonly ledgerApi?: never;
   readonly userId?: never;
   readonly identityProviderId?: never;
+  readonly partyListing?: never;
 }
 
 /**

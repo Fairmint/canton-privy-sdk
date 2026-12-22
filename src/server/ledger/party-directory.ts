@@ -42,6 +42,14 @@ export interface BuiltInPartyPortOptions {
   readonly now?: () => number;
 }
 
+/** Each bound of a party listing: its default, and the least and most it may be. */
+export const PARTY_LISTING_BOUNDS = Object.freeze({
+  pageSize: { fallback: 1_000, min: 1, max: 10_000 },
+  maxPages: { fallback: 10, min: 1, max: 1_000 },
+  timeoutMs: { fallback: 10_000, min: 100, max: 120_000 },
+  cacheMs: { fallback: 30_000, min: 0, max: 600_000 },
+});
+
 /** One read of the participant's party store: every `hint::namespace` party (hosted here or not), by namespace. */
 interface PartyScan {
   readonly startedAt: number;
@@ -88,28 +96,22 @@ export function createBuiltInPartyPort(
   if (userId.length > 512 || /[\r\n]/u.test(userId)) {
     throw invalidInput("userId is invalid.");
   }
-  const pageSize = bounded(
+  const pageSize = boundedListing(
     options.listPageSize,
-    1_000,
-    1,
-    10_000,
+    "pageSize",
     "listPageSize",
   );
-  const maxPages = bounded(options.listMaxPages, 10, 1, 1_000, "listMaxPages");
-  const timeoutMs = bounded(
+  const maxPages = boundedListing(
+    options.listMaxPages,
+    "maxPages",
+    "listMaxPages",
+  );
+  const timeoutMs = boundedListing(
     options.listTimeoutMs,
-    10_000,
-    100,
-    120_000,
+    "timeoutMs",
     "listTimeoutMs",
   );
-  const cacheMs = bounded(
-    options.listCacheMs,
-    30_000,
-    0,
-    600_000,
-    "listCacheMs",
-  );
+  const cacheMs = boundedListing(options.listCacheMs, "cacheMs", "listCacheMs");
   const now = options.now ?? Date.now;
   const invalidResponse = (message: string) =>
     new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message);
@@ -498,13 +500,13 @@ function listablePartyId(value: unknown): ReturnType<typeof parsePartyId> {
   return parsePartyId(value);
 }
 
-function bounded(
+/** A party listing's bound: `value`, else its default. Out of range is refused, named as `label`. */
+export function boundedListing(
   value: number | undefined,
-  fallback: number,
-  min: number,
-  max: number,
+  bound: keyof typeof PARTY_LISTING_BOUNDS,
   label: string,
 ): number {
+  const { fallback, min, max } = PARTY_LISTING_BOUNDS[bound];
   const resolved = value ?? fallback;
   if (!Number.isSafeInteger(resolved) || resolved < min || resolved > max) {
     throw new CantonPrivyError(

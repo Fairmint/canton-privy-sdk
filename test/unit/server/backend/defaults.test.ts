@@ -67,7 +67,7 @@ async function backendWith(
   options: Partial<
     Omit<
       CantonPrivyServerOptions<string>,
-      "policy" | "ledgerApi" | "userId" | "identityProviderId"
+      "policy" | "ledgerApi" | "userId" | "identityProviderId" | "partyListing"
     >
   > & {
     readonly policy?: Partial<CantonPrivyPolicy<string>>;
