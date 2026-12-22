@@ -751,6 +751,61 @@ describe("a policy hook that could not ask Privy", () => {
     }
   });
 
+  it("leaves an organization's operation unclaimed when Privy is down at execute, so the same one runs later", async () => {
+    for (const step of ["actor", "commands"] as const) {
+      let down = false;
+      const s = await setup({
+        account: (claimed) => ({ ...claimed, organization: true }),
+        [step]: () => {
+          if (down) throw unavailable();
+          return step === "actor" ? true : { allow: true };
+        },
+      });
+      const executeBody = envelope("execute", accountOf(s.key), {
+        ...(await signed(s, "prepare", prepareParams(true))),
+        organization: true,
+      });
+      down = true;
+      const response = await s.handle(executeBody);
+      expect(response.status).toBe(503);
+      // Still live: it says to try again, never to prepare another one beside it.
+      await expect(response.json()).resolves.toMatchObject({
+        error: {
+          code: -32603,
+          message: "Privy is unavailable; try again.",
+          data: { submitted: false },
+        },
+      });
+      expect(s.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+      down = false;
+      expect((await s.handle(executeBody)).status).toBe(200);
+      expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("answers 503 with submitted: false when policy.account fails at execute, and claims nothing", async () => {
+    let down = false;
+    const s = await setup({
+      account: (claimed) => {
+        if (down) throw unavailable();
+        return claimed;
+      },
+    });
+    const executeBody = envelope(
+      "execute",
+      accountOf(s.key),
+      await signed(s, "prepare", prepareParams(false)),
+    );
+    down = true;
+    const response = await s.handle(executeBody);
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: -32603, data: { submitted: false } },
+    });
+    down = false;
+    expect((await s.handle(executeBody)).status).toBe(200);
+  });
+
   it("answers 503 in process too, without HTTP headers", async () => {
     const s = await setup({ account: throwing(limited) });
     await expect(

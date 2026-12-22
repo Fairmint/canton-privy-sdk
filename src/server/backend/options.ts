@@ -250,8 +250,9 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    * To rotate without refusing operations in flight: deploy the new secret here on every instance, then make it `secret`
    * and list the old one here, then remove the old one once the longest lifetime in use has passed (`ttlMs`, or
    * `organization.maxTtlMs` and `organization.maxPartyTtlMs`: up to 24 and 72 hours). Anyone holding a listed secret can
-   * forge a binding token, so never list a leaked one: drop it at once. Operations prepared under it are then refused,
-   * and one resent after it ran is refused too, so look its outcome up before preparing it again.
+   * forge a binding token, so never list a leaked one: drop it at once. Once a secret is gone, every operation prepared
+   * under it is refused with `submitted: false`, one that already ran included, so look its outcome up before preparing
+   * it again.
    */
   readonly previousSecrets?: readonly (string | Uint8Array)[];
   /**
