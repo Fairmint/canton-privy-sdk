@@ -26,13 +26,20 @@ import {
   mismatchKey,
   record,
 } from "./attribution.js";
-import { outcomeUnknown, verificationFailure } from "./errors.js";
+import {
+  outcomeUnknown,
+  privyOutageFailure,
+  verificationFailure,
+} from "./errors.js";
 import type {
   CantonPrivyOrganizationOperationActorInput,
   CantonPrivyOrganizationOperationKind,
 } from "../../core/policy-types.js";
 
-/** The `policy.organization.actor` hook: exactly true, or 4100 with `submitted: false`. */
+/**
+ * The `policy.organization.actor` hook: exactly true, or 4100 with `submitted: false` (503 when it could not ask
+ * Privy).
+ */
 export async function assertActor<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
@@ -43,11 +50,14 @@ export async function assertActor<TAuth>(
   try {
     allowed = await org.actor(Object.freeze({ ...input }));
   } catch (error) {
-    throw fail(
-      CODES.unauthorized,
-      "The caller may not act for this organization.",
-      { submitted: false },
-      error,
+    throw (
+      privyOutageFailure(ctx, error) ??
+      fail(
+        CODES.unauthorized,
+        "The caller may not act for this organization.",
+        { submitted: false },
+        error,
+      )
     );
   }
   if (allowed !== true) {

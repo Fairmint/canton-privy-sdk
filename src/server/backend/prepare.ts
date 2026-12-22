@@ -46,7 +46,7 @@ import {
   checkPreparedTransactionTimes,
 } from "../prepared-hash.js";
 import type { BackendContext, Cip103SubmissionState } from "./context.js";
-import { ledgerFailure } from "./errors.js";
+import { ledgerFailure, privyOutageFailure } from "./errors.js";
 import { CLOCK_SKEW_MS } from "./options.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
 import { recordDecision, tracedStep } from "./decisions.js";
@@ -545,8 +545,8 @@ type CommandDenialCode = "DISCLOSED_CONTRACT_REFUSED" | "POLICY_DENIED";
 
 /**
  * The command policy (`policy.commands`, else the default): only `{ allow: true }` allows. A denial is -32000
- * (`category: "not-allowed"`, with the policy's `code` as `backendCode` and its `reason`), a throw -32603, each with
- * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100), and gets the
+ * (`category: "not-allowed"`, with the policy's `code` as `backendCode` and its `reason`), a throw -32603 (503 when it
+ * could not ask Privy), each with `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100), and gets the
  * `backendCode` the denial carries, if any. Returns the disclosed contracts the policy put in place of the caller's,
  * checked, when it replaced them at `prepare`; at `execute` a replacement is ignored.
  */
@@ -586,11 +586,21 @@ export async function assertCommandAllowed<TAuth>(
     decision = await commandPolicy.check(input);
   } catch (error) {
     recordDecision(ctx, "commands", { code: "THREW" });
-    throw fail(
-      CODES.internalError,
-      "The command policy failed.",
-      { submitted: false },
-      error,
+    throw (
+      privyOutageFailure(
+        ctx,
+        error,
+        // An account's execute claims the operation before it refuses, so only a new one can be tried.
+        check.operation === "execute"
+          ? "Privy could not be asked; nothing was submitted. Prepare the operation again."
+          : undefined,
+      ) ??
+      fail(
+        CODES.internalError,
+        "The command policy failed.",
+        { submitted: false },
+        error,
+      )
     );
   }
   // Deny wins: anything but exactly `{ allow: true }` refuses.

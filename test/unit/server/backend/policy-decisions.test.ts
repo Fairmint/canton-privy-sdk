@@ -2,7 +2,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  CantonPrivyError,
   PROTOCOL_VERSION,
+  type CantonPrivyPreparedOperation,
   type CantonPrivyRpcRequest,
   type Cip103Account,
 } from "../../../../src/index.js";
@@ -17,14 +19,17 @@ import {
   type CantonPrivyCommandPolicy,
   type CantonPrivyPolicy,
   type CantonPrivyPolicyDecision,
+  type CantonPrivyReplayStore,
   type CantonPrivyServerErrorEvent,
 } from "../../../../src/server.js";
+import { bytesToBase64 } from "../../../../src/core/encoding.js";
 import { RPC_PROTOCOL } from "../../../../src/core/wire.js";
 import {
   AUDIENCE,
   SECRET,
   SYNCHRONIZER,
   createEd25519Key,
+  fromHex,
   createTestLedger,
   createTestPartyLedger,
   privyCantonWallet,
@@ -95,6 +100,7 @@ async function setup(
       CantonPrivyPolicy<Caller>["party"]
     >["allocate"];
     readonly commands?: () => unknown;
+    readonly replayStore?: CantonPrivyReplayStore;
   } = {},
 ) {
   const key = await createEd25519Key();
@@ -146,7 +152,7 @@ async function setup(
     networkId: "canton:devnet",
     secret: SECRET,
     synchronizerId: SYNCHRONIZER,
-    replayStore: createInMemoryCantonPrivyReplayStore(),
+    replayStore: answers.replayStore ?? createInMemoryCantonPrivyReplayStore(),
     ledger,
     parties: partyLedger,
     authenticate: async () => ({ subject: "user-1" }),
@@ -541,6 +547,224 @@ describe("policy evaluation order", () => {
       step: "party.allocate",
       allowed: false,
       code: "INVALID",
+    });
+  });
+});
+
+describe("a policy hook that could not ask Privy", () => {
+  const unavailable = () =>
+    new CantonPrivyError("PRIVY_UNAVAILABLE", "identity", `down ${LEAK}`);
+  const limited = () =>
+    new CantonPrivyError("PRIVY_RATE_LIMITED", "identity", `busy ${LEAK}`, {
+      retryAfterMs: 2_500,
+    });
+  const throwing = (error: () => Error) => () => {
+    throw error();
+  };
+
+  /** A signed submission of a personal operation, or of the party's topology. */
+  async function signed(
+    s: Awaited<ReturnType<typeof setup>>,
+    op: "prepare" | "prepareParty",
+    params: unknown,
+  ) {
+    const response = await s.handle(envelope(op, accountOf(s.key), params));
+    const { result } = (await response.json()) as {
+      result: CantonPrivyPreparedOperation;
+    };
+    return {
+      operationId: result.operationId,
+      requestId: result.requestId,
+      bindingToken: result.bindingToken,
+      publicKeyDer: s.key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await s.key.sign(fromHex(result.payloadHex)),
+      ),
+    };
+  }
+
+  const partyParams = { requestId: "req-1", partyHint: "alice" };
+  for (const { step, answers, op, params } of [
+    {
+      step: "writes",
+      answers: (error: () => Error) => ({ writes: throwing(error) }),
+      op: "prepare",
+      params: prepareParams(false),
+    },
+    {
+      step: "account",
+      answers: (error: () => Error) => ({ account: throwing(error) }),
+      op: "prepare",
+      params: prepareParams(false),
+    },
+    {
+      step: "account",
+      answers: (error: () => Error) => ({ account: throwing(error) }),
+      op: "ledgerApi",
+      params: { requestMethod: "get", resource: "/v2/state/ledger-end" },
+    },
+    {
+      step: "organization.actor",
+      answers: (error: () => Error) => ({ actor: throwing(error) }),
+      op: "prepare",
+      params: prepareParams(true),
+    },
+    {
+      step: "commands",
+      answers: (error: () => Error) => ({ commands: throwing(error) }),
+      op: "prepare",
+      params: prepareParams(false),
+    },
+    {
+      step: "party.allow",
+      answers: (error: () => Error) => ({ allow: throwing(error) }),
+      op: "prepareParty",
+      params: partyParams,
+    },
+  ] as const) {
+    it(`answers 503, never a refusal of the caller: ${step} at ${op}`, async () => {
+      for (const { error, code, category, message, headers, delay } of [
+        {
+          error: unavailable,
+          code: -32603,
+          category: "unavailable",
+          message: "Privy is unavailable; try again.",
+          headers: null,
+          delay: {},
+        },
+        {
+          error: limited,
+          code: -32005,
+          category: "rate-limited",
+          message: "Privy rate-limited the request; try again later.",
+          headers: "3",
+          delay: { retryAfterMs: 2_500 },
+        },
+      ]) {
+        const { key, events, handle, ledger } = await setup(answers(error));
+        const response = await handle(envelope(op, accountOf(key), params));
+        expect(response.status).toBe(503);
+        expect(response.headers.get("retry-after")).toBe(headers);
+        await expect(response.json()).resolves.toEqual({
+          error: {
+            code,
+            message,
+            data: {
+              category,
+              backendCode: error().code,
+              ...delay,
+              submitted: false,
+            },
+          },
+        });
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ status: 503, code, category });
+        expect(String(events[0]?.cause)).toContain(LEAK);
+        expect(events[0]?.decisions?.at(-1)).toEqual({
+          step,
+          allowed: false,
+          code: "THREW",
+        });
+        expect(ledger.prepareSubmission).not.toHaveBeenCalled();
+      }
+    });
+  }
+
+  it("answers 503 before allocate(), and outcome unknown after it", async () => {
+    let after = false;
+    const s = await setup({
+      allocate: async ({ allocate }) => {
+        if (after) await allocate();
+        throw unavailable();
+      },
+    });
+    const submission = await signed(s, "prepareParty", partyParams);
+    const allocateBody = envelope(
+      "allocateParty",
+      accountOf(s.key),
+      submission,
+    );
+    const before = await s.handle(allocateBody);
+    expect(before.status).toBe(503);
+    await expect(before.json()).resolves.toMatchObject({
+      error: { code: -32603, data: { submitted: false } },
+    });
+    expect(s.partyLedger.allocate).not.toHaveBeenCalled();
+    after = true;
+    const lost = await s.handle(allocateBody);
+    expect(lost.status).toBe(500);
+    const body = (await lost.json()) as { error: { data?: object } };
+    expect(body).toMatchObject({ error: { code: -32002 } });
+    expect(body.error.data).not.toHaveProperty("submitted");
+  });
+
+  it("at execute, answers 503 only once a shared store's claim closed the operation", async () => {
+    for (const shared of [true, false]) {
+      let down = false;
+      const memory = createInMemoryCantonPrivyReplayStore();
+      const s = await setup({
+        commands: () => {
+          if (down) throw limited();
+          return { allow: true };
+        },
+        ...(shared
+          ? { replayStore: { ...memory, shared: true as const } }
+          : {}),
+      });
+      const submission = await signed(s, "prepare", prepareParams(false));
+      const executeBody = envelope("execute", accountOf(s.key), submission);
+      down = true;
+      const response = await s.handle(executeBody);
+      const body = (await response.json()) as {
+        error: { message: string; data: Record<string, unknown> };
+      };
+      if (shared) {
+        expect(response.status).toBe(503);
+        expect(body).toMatchObject({
+          error: {
+            code: -32005,
+            message:
+              "Privy could not be asked; nothing was submitted. Prepare the operation again.",
+            data: { category: "rate-limited", submitted: false },
+          },
+        });
+      } else {
+        // Another instance may have executed it: nothing here may read as "try again".
+        expect(response.status).toBe(500);
+        expect(response.headers.get("retry-after")).toBeNull();
+        expect(body).toEqual({
+          error: {
+            code: -32002,
+            message:
+              "The transaction outcome is unknown; do not automatically resubmit.",
+            data: { commandId: "cmd-trace-1" },
+          },
+        });
+      }
+      expect(String(s.events.at(-1)?.cause)).toContain(LEAK);
+      // Claimed either way: the same submission never runs later.
+      down = false;
+      await expect(
+        s.handle(executeBody).then((again) => again.json()),
+      ).resolves.toMatchObject({ error: { code: -32002 } });
+      expect(s.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
+  });
+
+  it("answers 503 in process too, without HTTP headers", async () => {
+    const s = await setup({ account: throwing(limited) });
+    await expect(
+      s.server.call(
+        envelope(
+          "prepare",
+          accountOf(s.key),
+          prepareParams(false),
+        ) as CantonPrivyRpcRequest,
+        { subject: "user-1" },
+      ),
+    ).resolves.toMatchObject({
+      status: 503,
+      body: { error: { data: { retryAfterMs: 2_500 } } },
     });
   });
 });

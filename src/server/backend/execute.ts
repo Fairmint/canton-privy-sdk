@@ -26,6 +26,7 @@ import { readSubmission } from "./authenticate.js";
 import type { BackendContext, Cip103SubmissionState } from "./context.js";
 import {
   executeFailure,
+  isPrivyOutageFailure,
   outcomeUnknown,
   verificationFailure,
 } from "./errors.js";
@@ -414,9 +415,11 @@ export async function execute<TAuth>(
         // claims only: an operation another instance (or this one before a restart) executed is claimed afresh here,
         // so the refusal cannot say nothing was submitted. A
         // policy's denial keeps its message and reason, as outcome unknown; any other refusal (a token without commands,
-        // a policy that threw) gets the plain outcome-unknown message, never "prepare it again". The cause is kept for
-        // `onError`.
-        const { submitted: _submitted, ...data } = refusal.data ?? {};
+        // a policy that threw) gets the plain outcome-unknown message, never "prepare it again", and a Privy outage none
+        // of its "try again" data. The cause is kept for `onError`.
+        const { submitted: _submitted, ...data } = isPrivyOutageFailure(refusal)
+          ? {}
+          : (refusal.data ?? {});
         throw outcomeUnknown(
           ctx,
           state.commandId as string,

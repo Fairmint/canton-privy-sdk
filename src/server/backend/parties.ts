@@ -23,6 +23,7 @@ import {
   CantonPrivyPartyRefusedError,
   ledgerFailure,
   partyRefusalData,
+  privyOutageFailure,
 } from "./errors.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
 import { recordDecision, tracedStep } from "./decisions.js";
@@ -159,11 +160,9 @@ export async function prepareParty<TAuth>(
       );
     }
     recordDecision(ctx, "party.allow", { code: "THREW" });
-    throw fail(
-      CODES.internalError,
-      "The party policy failed.",
-      undefined,
-      error,
+    throw (
+      privyOutageFailure(ctx, error) ??
+      fail(CODES.internalError, "The party policy failed.", undefined, error)
     );
   }
   if (allowed !== true) {

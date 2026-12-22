@@ -236,7 +236,8 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    * reaches `onError` as `cause`, so it must never throw an error that quotes the token. A throw answers 401, except a
    * `CantonPrivyError` with code `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED` (Privy could not be asked, as
    * `verifyPrivyRequest` throws), which answers 503 with category `unavailable` or `rate-limited` (and `retry-after`
-   * when the error has `retryAfterMs`): a Privy outage is not a signed-out caller. Not asked when `handle` is given a
+   * when the error has `retryAfterMs`): a Privy outage is not a signed-out caller. The hooks of `policy` may throw the
+   * same. Not asked when `handle` is given a
    * `caller`; without it, `handle` answers 401 unless it is.
    */
   readonly authenticate?: (request: Request) => Promise<TCaller | null>;

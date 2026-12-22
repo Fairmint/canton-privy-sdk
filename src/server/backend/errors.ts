@@ -30,6 +30,83 @@ export function cantonPrivyRpcHttpStatus(code: number): number {
   }
 }
 
+/** How the server answers a hook that could not ask Privy: 503, a code and `data` without `submitted`. */
+interface PrivyOutage {
+  readonly code: number;
+  readonly message: string;
+  readonly data: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The outage behind what `authenticate` or a policy hook threw: a `CantonPrivyError` with code `PRIVY_UNAVAILABLE` or
+ * `PRIVY_RATE_LIMITED`. It says nothing about the caller, so it is never a refusal of them (a 401 would sign the user
+ * out during a Privy outage). Undefined for anything else.
+ */
+export function privyOutageOf(cause: unknown): PrivyOutage | undefined {
+  if (!(cause instanceof CantonPrivyError)) return undefined;
+  const { retryAfterMs } = cause;
+  const delay = retryAfterMs !== undefined ? { retryAfterMs } : {};
+  if (cause.code === "PRIVY_UNAVAILABLE") {
+    return {
+      code: CODES.internalError,
+      message: "Privy is unavailable; try again.",
+      data: {
+        category: "unavailable",
+        backendCode: "PRIVY_UNAVAILABLE",
+        ...delay,
+      },
+    };
+  }
+  if (cause.code === "PRIVY_RATE_LIMITED") {
+    return {
+      code: CODES.limitExceeded,
+      message: "Privy rate-limited the request; try again later.",
+      data: {
+        category: "rate-limited",
+        backendCode: "PRIVY_RATE_LIMITED",
+        ...delay,
+      },
+    };
+  }
+  return undefined;
+}
+
+/** The errors that answer a Privy outage, whose HTTP status (503) their code alone does not say. */
+const outageFailures = new WeakSet<CantonProviderError>();
+
+/**
+ * The answer when a policy hook threw because Privy could not be asked, or undefined for any other throw. `message`
+ * replaces "try again" where the same request cannot be sent again.
+ */
+export function privyOutageFailure<TAuth>(
+  ctx: BackendContext<TAuth>,
+  cause: unknown,
+  message?: string,
+): CantonProviderError | undefined {
+  const outage = privyOutageOf(cause);
+  if (outage === undefined) return undefined;
+  const failure = ctx.fail(
+    outage.code,
+    message ?? outage.message,
+    { ...outage.data, submitted: false },
+    cause,
+  );
+  outageFailures.add(failure);
+  return failure;
+}
+
+/** Whether `failure` answers a Privy outage ({@link privyOutageFailure}). */
+export function isPrivyOutageFailure(failure: CantonProviderError): boolean {
+  return outageFailures.has(failure);
+}
+
+/** The HTTP status `failure` is answered with. */
+export function failureHttpStatus(failure: CantonProviderError): number {
+  return isPrivyOutageFailure(failure)
+    ? 503
+    : cantonPrivyRpcHttpStatus(failure.code);
+}
+
 /**
  * Thrown by `policy.party.allow`, or by `policy.party.allocate` before it calls `allocate()`, to refuse
  * the party: the answer is -32000 "Party not allowed." with `submitted: false` and `data.category: "not-allowed"`.
@@ -79,7 +156,13 @@ export function notSubmitted<TAuth>(
     error instanceof CantonProviderError
       ? error
       : fail(CODES.internalError, "Internal error.", undefined, error);
-  if (failure.code === CODES.resourceUnavailable) return failure;
+  // An outage answer already says so, and keeps its HTTP status.
+  if (
+    failure.code === CODES.resourceUnavailable ||
+    isPrivyOutageFailure(failure)
+  ) {
+    return failure;
+  }
   return fail(
     failure.code,
     failure.message,

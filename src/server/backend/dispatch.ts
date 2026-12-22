@@ -20,7 +20,7 @@ import {
 import type { CantonPrivyPolicyDecision } from "../../core/policy-types.js";
 import type { BackendContext, Trace } from "./context.js";
 import { newTrace, refusedDecisions } from "./decisions.js";
-import { cantonPrivyRpcHttpStatus, notSubmitted } from "./errors.js";
+import { failureHttpStatus, notSubmitted } from "./errors.js";
 import { execute } from "./execute.js";
 import { ledgerApi } from "./ledger-api.js";
 import type { CantonPrivyRpcResponse } from "./options.js";
@@ -68,7 +68,7 @@ export function createHandle<TAuth>(ctx: BackendContext<TAuth>): (
           : fail(CODES.internalError, "Internal error.", undefined, error);
       report(ctx, failure, trace, auth);
       return {
-        status: cantonPrivyRpcHttpStatus(failure.code),
+        status: failureHttpStatus(failure),
         body: {
           error: {
             code: failure.code,
@@ -97,7 +97,7 @@ export function report<TAuth>(
     ...(trace.partyId !== undefined ? { partyId: trace.partyId } : {}),
     code: failure.code,
     message: failure.message,
-    status: cantonPrivyRpcHttpStatus(failure.code),
+    status: failureHttpStatus(failure),
     ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
     ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
     ...(subject !== undefined ? { subject } : {}),

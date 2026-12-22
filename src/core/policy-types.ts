@@ -284,6 +284,12 @@ export interface CantonPrivyCommandPolicy<TCaller = unknown> {
  * throw is never read as an allow; `writes`, `commands` and the party hooks answer it -32603, `account` and
  * `organization.actor` 4100).
  *
+ * A hook that could not ask Privy throws a `CantonPrivyError` with code `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED`, as
+ * the SDK's own Privy lookups do: `writes`, `account`, `organization.actor` (for a transaction or party), `party.allow`,
+ * `party.allocate` before `allocate()` and `commands` then answer HTTP 503 (-32603 or -32005, category `unavailable` or
+ * `rate-limited`, `submitted: false`, and `retryAfterMs` with a `retry-after` header when the error has it), so an
+ * outage never reads as a refusal of the caller. `commands` at an account's `execute` keeps the exception above.
+ *
  * The organization marker: an account `account` returns with `organization: true` writes only as an organization. Its
  * `prepare`, `prepareParty` and `allocateParty` without the request's `organization` flag are refused before step 3
  * (-32602), and its `execute` runs only an organization operation's token, so `organization.actor` is always asked for
