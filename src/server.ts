@@ -33,6 +33,7 @@ export type {
   CantonPrivyServerOptions,
   CantonPrivyServerOrganizationOptions,
   CantonPrivyServerErrorEvent,
+  CantonPrivyPartyListingOptions,
 } from "./server/backend/options.js";
 export type {
   CantonPrivyPolicy,

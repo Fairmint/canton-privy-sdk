@@ -30,6 +30,83 @@ export function cantonPrivyRpcHttpStatus(code: number): number {
   }
 }
 
+/** How the server answers a hook that could not ask Privy: 503, a code and `data` without `submitted`. */
+interface PrivyOutage {
+  readonly code: number;
+  readonly message: string;
+  readonly data: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The outage behind what `authenticate` or a policy hook threw: a `CantonPrivyError` with code `PRIVY_UNAVAILABLE` or
+ * `PRIVY_RATE_LIMITED`. It says nothing about the caller, so it is never a refusal of them (a 401 would sign the user
+ * out during a Privy outage). Undefined for anything else.
+ */
+export function privyOutageOf(cause: unknown): PrivyOutage | undefined {
+  if (!(cause instanceof CantonPrivyError)) return undefined;
+  const { retryAfterMs } = cause;
+  const delay = retryAfterMs !== undefined ? { retryAfterMs } : {};
+  if (cause.code === "PRIVY_UNAVAILABLE") {
+    return {
+      code: CODES.internalError,
+      message: "Privy is unavailable; try again.",
+      data: {
+        category: "unavailable",
+        backendCode: "PRIVY_UNAVAILABLE",
+        ...delay,
+      },
+    };
+  }
+  if (cause.code === "PRIVY_RATE_LIMITED") {
+    return {
+      code: CODES.limitExceeded,
+      message: "Privy rate-limited the request; try again later.",
+      data: {
+        category: "rate-limited",
+        backendCode: "PRIVY_RATE_LIMITED",
+        ...delay,
+      },
+    };
+  }
+  return undefined;
+}
+
+/** The errors that answer a Privy outage, whose HTTP status (503) their code alone does not say. */
+const outageFailures = new WeakSet<CantonProviderError>();
+
+/**
+ * The answer when a policy hook threw because Privy could not be asked, or undefined for any other throw. `message`
+ * replaces "try again" where the same request cannot be sent again.
+ */
+export function privyOutageFailure<TAuth>(
+  ctx: BackendContext<TAuth>,
+  cause: unknown,
+  message?: string,
+): CantonProviderError | undefined {
+  const outage = privyOutageOf(cause);
+  if (outage === undefined) return undefined;
+  const failure = ctx.fail(
+    outage.code,
+    message ?? outage.message,
+    { ...outage.data, submitted: false },
+    cause,
+  );
+  outageFailures.add(failure);
+  return failure;
+}
+
+/** Whether `failure` answers a Privy outage ({@link privyOutageFailure}). */
+export function isPrivyOutageFailure(failure: CantonProviderError): boolean {
+  return outageFailures.has(failure);
+}
+
+/** The HTTP status `failure` is answered with. */
+export function failureHttpStatus(failure: CantonProviderError): number {
+  return isPrivyOutageFailure(failure)
+    ? 503
+    : cantonPrivyRpcHttpStatus(failure.code);
+}
+
 /**
  * Thrown by `policy.party.allow`, or by `policy.party.allocate` before it calls `allocate()`, to refuse
  * the party: the answer is -32000 "Party not allowed." with `submitted: false` and `data.category: "not-allowed"`.
@@ -79,7 +156,13 @@ export function notSubmitted<TAuth>(
     error instanceof CantonProviderError
       ? error
       : fail(CODES.internalError, "Internal error.", undefined, error);
-  if (failure.code === CODES.resourceUnavailable) return failure;
+  // An outage answer already says so, and keeps its HTTP status.
+  if (
+    failure.code === CODES.resourceUnavailable ||
+    isPrivyOutageFailure(failure)
+  ) {
+    return failure;
+  }
   return fail(
     failure.code,
     failure.message,
@@ -110,7 +193,8 @@ export function outcomeUnknown<TAuth>(
 
 /**
  * An execute the ledger port failed. `{ code: -32003 }` is a rejection. Otherwise the error is classified: a definite
- * refusal (an invalid command, a contract not found, a Daml error) is -32003 too; a duplicate (`DUPLICATE_COMMAND`: a
+ * refusal (an invalid command, a contract not found, a Daml error, a final verdict on the sequenced transaction) is
+ * -32003 too; a duplicate (`DUPLICATE_COMMAND`: a
  * replay, or a retry of an operation that already ran, whose success the built-in port did not find in the
  * completions) and anything else is -32002, since the operation may have executed.
  */
@@ -165,14 +249,24 @@ export function causeData(cause: ReturnType<typeof classifyLedgerFailure>) {
   };
 }
 
+/**
+ * A submission that failed its checks or its claim. `error` is always kept as the cause, for `onError`: the answer alone
+ * does not tell a replayed operation from a replay store that is down (whose own error is the cause's cause). The
+ * issuer's errors name operation IDs, never a token, a signature or the secret.
+ */
 export function verificationFailure<TAuth>(
   ctx: BackendContext<TAuth>,
   error: unknown,
 ): CantonProviderError {
-  const { fail, badParams, unauthorized } = ctx;
-  if (!(error instanceof CantonPrivyError)) {
-    return fail(CODES.internalError, "The submission could not be verified.");
-  }
+  const { fail, unauthorized } = ctx;
+  const unverified = () =>
+    fail(
+      CODES.internalError,
+      "The submission could not be verified.",
+      undefined,
+      error,
+    );
+  if (!(error instanceof CantonPrivyError)) return unverified();
   switch (error.code) {
     // Already claimed, or the replay store could not answer the claim: it may have executed earlier.
     case "STATE_CONFLICT":
@@ -180,6 +274,8 @@ export function verificationFailure<TAuth>(
         ctx,
         undefined,
         "This operation may already have been submitted; its outcome is unknown.",
+        undefined,
+        error,
       );
     // Expiry is checked before the replay store, so an expired token cannot show that the operation was never
     // executed: a retry of an executed operation looks the same. Outcome unknown, never "not submitted".
@@ -188,16 +284,29 @@ export function verificationFailure<TAuth>(
         ctx,
         undefined,
         "The prepared operation expired and may already have been submitted; its outcome is unknown.",
+        undefined,
+        error,
       );
     case "PRIVY_SIGNATURE_INVALID":
-      return badParams("The signature does not cover the prepared operation.");
+      return fail(
+        CODES.invalidParams,
+        "The signature does not cover the prepared operation.",
+        undefined,
+        error,
+      );
     case "INVALID_SIGNING_REQUEST":
     case "TRANSPORT_INVALID_RESPONSE":
-      return unauthorized("The binding token is not valid for this account.");
+      return unauthorized(
+        "The binding token is not valid for this account.",
+        error,
+      );
     case "SIGNER_PARTY_MISMATCH":
-      return unauthorized("The prepared operation belongs to another account.");
+      return unauthorized(
+        "The prepared operation belongs to another account.",
+        error,
+      );
     default:
-      return fail(CODES.internalError, "The submission could not be verified.");
+      return unverified();
   }
 }
 
@@ -205,7 +314,8 @@ export function verificationFailure<TAuth>(
  * A prepare or read the ledger port failed: `{ code }` with a CIP-0103 code is kept; otherwise the error is
  * classified, and the response says why in `data` (never the port's message, which may name contracts or parties).
  * For a prepare, an invalid command is -32602 and a ledger refusal -32003 (nothing was submitted); a rate limit is
- * -32005; anything else -32603.
+ * -32005; anything else -32603. `signal` is the caller's request, when the port was given it: a failure after it aborted
+ * is category `aborted`.
  */
 export function ledgerFailure<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -213,9 +323,15 @@ export function ledgerFailure<TAuth>(
   message: string,
   extra?: Readonly<Record<string, unknown>>,
   read = false,
+  signal?: AbortSignal,
 ): CantonProviderError {
   const { fail } = ctx;
-  const cause = classifyLedgerFailure(error);
+  const classified = classifyLedgerFailure(error);
+  // The caller went away: a failure that says nothing else is that, not the ledger's.
+  const cause =
+    signal?.aborted === true && classified.category === "unknown"
+      ? { ...classified, category: "aborted" as const }
+      : classified;
   const data = { ...causeData(cause), ...extra };
   if (isRecord(error) && isCip103ErrorCode(error["code"])) {
     return fail(

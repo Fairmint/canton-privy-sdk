@@ -85,6 +85,7 @@ async function setup(
     privateKey: string,
     publicKeyDer: string,
   ) => CantonPrivyAuthorizationKey = (key) => key,
+  options: { readonly ttlMs?: number } = {},
 ) {
   const key = await createEd25519Key("treasury");
   const api = createFakePrivyApi(key);
@@ -118,6 +119,7 @@ async function setup(
     privy: privyServerWallets(client, {
       authorizationKey: keyOf(app.privateKey, appKey.publicKeyDer),
     }),
+    ...options,
   });
   const rawSigns = () => api.calls("POST", /\/raw_sign$/u);
   return { key, api, client, app, appKey, ledger, server, rawSigns };
@@ -153,6 +155,40 @@ describe("server.serverWallet(spec): a server wallet", () => {
       policy_ids: ["policy-1"],
     });
     expect(s.rawSigns()).toHaveLength(2);
+  });
+
+  it("accepts the server's own ttlMs by default, and a shorter maxPreparedTtlMs still refuses it", async () => {
+    const s = await setup(undefined, { ttlMs: 15 * 60_000 });
+    const treasury = s.server.serverWallet({
+      resourceKey: "devnet/treasury",
+      policy: allowPolicy(),
+      auth: caller,
+    });
+    await expect(
+      treasury.onboard({
+        partyHint: "treasury",
+        create: true,
+        maxPreparedTtlMs: 5 * 60_000,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    const { partyId } = await treasury.onboard({
+      partyHint: "treasury",
+      create: true,
+    });
+    const request = {
+      method: "prepareExecuteAndWait",
+      params: { commands: [mintOfferAccept], commandId: "cmd-1" },
+    };
+    const strict = await treasury.provider({
+      partyId,
+      maxPreparedTtlMs: 5 * 60_000,
+    });
+    await expect(strict.request(request)).rejects.toThrow();
+    expect(s.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    const provider = await treasury.provider({ partyId });
+    await expect(provider.request(request)).resolves.toMatchObject({
+      tx: { status: "executed" },
+    });
   });
 
   it("recovers the key's hosted party without a partyHint, and never creates a wallet by default", async () => {
@@ -371,9 +407,13 @@ async function delegatedSetup(
   options: {
     readonly signer?: false;
     readonly overridePolicyIds?: string[];
+    readonly ttlMs?: number;
   } = {},
 ) {
-  const s = await setup();
+  const s = await setup(
+    undefined,
+    options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {},
+  );
   const quorum = await createPrivyKeyQuorum({
     client: s.client,
     userIds: [],
@@ -454,6 +494,19 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
       outcome: "recovered",
     });
     expect(d.rawSigns()).toHaveLength(2);
+  });
+
+  it("accepts the server's own ttlMs by default", async () => {
+    const d = await delegatedSetup({ ttlMs: 15 * 60_000 });
+    const delegated = d.server.serverWallet(d.spec);
+    const { partyId } = await delegated.onboard({ partyHint: "ada" });
+    const provider = await delegated.provider({ partyId });
+    await expect(
+      provider.request({
+        method: "prepareExecuteAndWait",
+        params: { commands: [mintOfferAccept], commandId: "cmd-1" },
+      }),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
   });
 
   it("asks the policy before Privy: a denial signs nothing", async () => {

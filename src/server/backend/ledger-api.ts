@@ -34,6 +34,7 @@ export async function ledgerApi<TAuth>(
   ctx: BackendContext<TAuth>,
   account: Cip103Account,
   params: unknown,
+  signal: AbortSignal | undefined,
 ): Promise<unknown> {
   const { ledger, fail, badParams, maxPageSize } = ctx;
   const usage = "ledgerApi takes { requestMethod, resource, body?, query? }.";
@@ -100,7 +101,10 @@ export async function ledgerApi<TAuth>(
     throw fail(CODES.unsupportedMethod, "This ledger read is not offered.");
   }
   try {
-    return await ledger.read(read);
+    return await ledger.read(
+      read,
+      ...(signal !== undefined ? [{ signal }] : []),
+    );
   } catch (error) {
     // A participant that does not serve this endpoint (Canton 3.5 serves the paged read as GET only): 4200, so the
     // caller falls back to the unpaged read.
@@ -116,7 +120,14 @@ export async function ledgerApi<TAuth>(
         error,
       );
     }
-    throw ledgerFailure(ctx, error, "The ledger read failed.", undefined, true);
+    throw ledgerFailure(
+      ctx,
+      error,
+      "The ledger read failed.",
+      undefined,
+      true,
+      signal,
+    );
   }
 }
 

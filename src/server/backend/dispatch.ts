@@ -20,7 +20,7 @@ import {
 import type { CantonPrivyPolicyDecision } from "../../core/policy-types.js";
 import type { BackendContext, Trace } from "./context.js";
 import { newTrace, refusedDecisions } from "./decisions.js";
-import { cantonPrivyRpcHttpStatus, notSubmitted } from "./errors.js";
+import { failureHttpStatus, notSubmitted } from "./errors.js";
 import { execute } from "./execute.js";
 import { ledgerApi } from "./ledger-api.js";
 import type { CantonPrivyRpcResponse } from "./options.js";
@@ -68,7 +68,7 @@ export function createHandle<TAuth>(ctx: BackendContext<TAuth>): (
           : fail(CODES.internalError, "Internal error.", undefined, error);
       report(ctx, failure, trace, auth);
       return {
-        status: cantonPrivyRpcHttpStatus(failure.code),
+        status: failureHttpStatus(failure),
         body: {
           error: {
             code: failure.code,
@@ -97,7 +97,7 @@ export function report<TAuth>(
     ...(trace.partyId !== undefined ? { partyId: trace.partyId } : {}),
     code: failure.code,
     message: failure.message,
-    status: cantonPrivyRpcHttpStatus(failure.code),
+    status: failureHttpStatus(failure),
     ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
     ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
     ...(subject !== undefined ? { subject } : {}),
@@ -190,6 +190,7 @@ export async function dispatch<TAuth>(
         await authenticate(ctx, body["account"], auth, op),
         params,
         auth,
+        signal,
       );
     } catch (error) {
       // A lookup submits nothing.
@@ -209,7 +210,14 @@ export async function dispatch<TAuth>(
           op,
         );
         requireOrganizationMark(ctx, organizationAccount, op, params);
-        return await prepareParty(ctx, onboarding, account, params, auth);
+        return await prepareParty(
+          ctx,
+          onboarding,
+          account,
+          params,
+          auth,
+          signal,
+        );
       } catch (error) {
         // Preparing a party submits nothing.
         throw notSubmitted(ctx, error);
@@ -238,6 +246,7 @@ export async function dispatch<TAuth>(
     }
   }
   if (op === "execute") {
+    // Never the request's signal: a signed operation is not abandoned halfway because the caller went away.
     const progress = { handedToLedger: false };
     try {
       const { account, organizationAccount } = await authenticateAccount(
@@ -267,7 +276,7 @@ export async function dispatch<TAuth>(
         op,
       );
       requireOrganizationMark(ctx, organizationAccount, op, params);
-      return await prepare(ctx, account, params, auth);
+      return await prepare(ctx, account, params, auth, signal);
     } catch (error) {
       // Preparing submits nothing.
       throw notSubmitted(ctx, error);
@@ -277,5 +286,6 @@ export async function dispatch<TAuth>(
     ctx,
     await authenticate(ctx, body["account"], auth, op),
     params,
+    signal,
   );
 }

@@ -32,7 +32,7 @@ const CANTON_ERROR_ID_PATTERN = /^[A-Z][A-Z0-9_]{2,79}$/u;
 export const CANTON_ERROR_CATEGORY = {
   /** UNAVAILABLE: retryable; the participant or a service it needs is down. */
   transientServerFailure: 1,
-  /** ABORTED: retryable; contention or backpressure (`SEQUENCER_BACKPRESSURE`, locked contracts). */
+  /** ABORTED: retryable; contention or backpressure (`SEQUENCER_BACKPRESSURE`), and final verdicts ({@link FINAL_VERDICT_IDS}). */
   contentionOnSharedResources: 2,
   /** DEADLINE_EXCEEDED: the request's state is unknown; it may have been processed. */
   deadlineExceededRequestStateUnknown: 3,
@@ -79,13 +79,31 @@ const GRPC = {
 } as const;
 
 /**
- * Canton error IDs that mean this command was already submitted: the participant deduplicated it. The only decision
- * read from an ID, since `ALREADY_EXISTS` (category 10, HTTP 409) is also an existing party or an overload.
+ * Canton error IDs that mean this command was already submitted: the participant deduplicated it. Read from the ID,
+ * since `ALREADY_EXISTS` (category 10, HTTP 409) is also an existing party or an overload.
  */
 const DUPLICATE_IDS: ReadonlySet<string> = new Set([
   "DUPLICATE_COMMAND",
   "SUBMISSION_ALREADY_IN_FLIGHT",
   "DUPLICATE_COMMAND_FOR_SUBMISSION",
+]);
+
+/**
+ * Canton error IDs of a submission's final verdict: nothing executed, and nothing will. The request was sequenced and
+ * refused by every participant alike (its contracts were locked or archived, a time bound passed, or no verdict came by
+ * the decision time), or it can no longer be sequenced. Read from the ID, since Canton marks most of them
+ * `definiteAnswer: false` and files them with backpressure (category 2). A named list, not the `LOCAL_VERDICT_` prefix:
+ * a participant answers its verdicts on malformed requests for itself, while the others may have committed.
+ */
+export const FINAL_VERDICT_IDS: ReadonlySet<string> = new Set([
+  "LOCAL_VERDICT_LOCKED_CONTRACTS",
+  "LOCAL_VERDICT_INACTIVE_CONTRACTS",
+  "LOCAL_VERDICT_LEDGER_TIME_OUT_OF_BOUND",
+  "LOCAL_VERDICT_PREPARATION_TIME_OUT_OF_BOUND",
+  "LOCAL_VERDICT_MAX_RECORD_TIME_EXCEEDED",
+  "LOCAL_VERDICT_TIMEOUT",
+  "MEDIATOR_SAYS_TX_TIMED_OUT",
+  "NOT_SEQUENCED_TIMEOUT",
 ]);
 
 /** Without an `errorCategory`: IDs of an overloaded participant or sequencer (HTTP 409 and ALREADY_EXISTS too). */
@@ -135,10 +153,12 @@ const BY_ERROR_CATEGORY: ReadonlyMap<number, CantonPrivyErrorCategory> =
  *
  * 1. A duplicate (`DUPLICATE_COMMAND`, `SUBMISSION_ALREADY_IN_FLIGHT`, `DUPLICATE_COMMAND_FOR_SUBMISSION`): the
  *    participant already has this command. The caller looks the outcome up; it never resubmits.
- * 2. `outcomeUnknown`, or Canton's `definiteAnswer: false`: the command may have run, so `unknown`, never a refusal.
- * 3. A rate limit: HTTP 429 or gRPC RESOURCE_EXHAUSTED.
- * 4. Canton's numeric `errorCategory` ({@link CANTON_ERROR_CATEGORY}), when it is one the classifier knows.
- * 5. Without one: the error ID (overload, malformed command), then `grpcCodeValue`, then the HTTP status.
+ * 2. `outcomeUnknown`: the command may have run, so `unknown`, never a refusal.
+ * 3. A final verdict ({@link FINAL_VERDICT_IDS}): `ledger-rejected`, whatever `definiteAnswer` says.
+ * 4. Canton's `definiteAnswer: false`: `unknown`, as in 2.
+ * 5. A rate limit: HTTP 429 or gRPC RESOURCE_EXHAUSTED.
+ * 6. Canton's numeric `errorCategory` ({@link CANTON_ERROR_CATEGORY}), when it is one the classifier knows.
+ * 7. Without one: the error ID (overload, malformed command), then `grpcCodeValue`, then the HTTP status.
  *
  * A port error with neither a status nor a Canton error (nothing answered: a network failure or timeout on a read, a
  * token that could not be obtained) is `unknown`. Pure; no I/O.
@@ -162,9 +182,11 @@ export function classifyCantonLedgerPortError(
   if (cantonErrorId !== undefined && DUPLICATE_IDS.has(cantonErrorId)) {
     return cause("duplicate");
   }
-  if (outcomeUnknown === true || cantonError?.definiteAnswer === false) {
-    return cause("unknown");
+  if (outcomeUnknown === true) return cause("unknown");
+  if (cantonErrorId !== undefined && FINAL_VERDICT_IDS.has(cantonErrorId)) {
+    return cause("ledger-rejected");
   }
+  if (cantonError?.definiteAnswer === false) return cause("unknown");
   if (status === 429 || grpc === GRPC.resourceExhausted) {
     return cause("rate-limited");
   }

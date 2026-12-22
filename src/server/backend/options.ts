@@ -50,8 +50,9 @@ export interface CantonPrivyRpcResponse {
  */
 export interface CantonPrivyBackend<TAuth> {
   /**
-   * Handle one JSON body for the caller `auth`. `signal` (optional) is the caller's request: the party listing stops
-   * waiting on the ledger once it aborts, and the `allocate` hook receives it.
+   * Handle one JSON body for the caller `auth`. `signal` (optional) is the caller's request: the ledger ports get it for
+   * reads, `prepare`, `prepareParty`, `findParty` and the party listing, so they can stop once it aborts. `execute`
+   * never gets it, and `allocateParty` hands it to the `allocate` hook alone.
    */
   readonly handle: (
     body: unknown,
@@ -90,7 +91,10 @@ export interface CantonPrivyServerErrorEvent {
   readonly cantonErrorId?: string;
   /** The caller, as `subjectOf` names it, when it names one. */
   readonly subject?: string;
-  /** What threw, when something did (the ledger port, a policy hook, `authenticate`). Server logs only. */
+  /**
+   * What threw, when something did (the ledger port, a policy hook, `authenticate`). On a 401 from `verifyPrivyRequest`,
+   * an `Error` that says which check refused the request. Server logs only.
+   */
   readonly cause?: unknown;
   /**
    * Set when a policy step refused the request: every step asked, in evaluation order (`writes`, `account`,
@@ -145,6 +149,22 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
 }
 
 /**
+ * The bounds of one party listing by the built-in party port. The participant cannot list one key's parties: a listing
+ * reads its whole party store, page by page, and keeps the key's own. When a bound stops it first, the listing is
+ * incomplete: it answers `complete: false` and is not cached.
+ */
+export interface CantonPrivyPartyListingOptions {
+  /** Parties per page. Defaults to 1000; 1 to 10000. The participant may cap it lower. */
+  readonly pageSize?: number;
+  /** Pages one listing reads at most. Defaults to 10; 1 to 1000. */
+  readonly maxPages?: number;
+  /** How long one listing may take, in milliseconds. Defaults to 10 seconds; 100 to 120000. The browser waits for it. */
+  readonly timeoutMs?: number;
+  /** How long one complete listing answers every caller, in milliseconds. Defaults to 30 seconds; 0 (none) to 600000. */
+  readonly cacheMs?: number;
+}
+
+/**
  * How {@link createCantonPrivyServer} reaches the participant, the first way: through `ledgerApi` as `userId`. The
  * server builds its ledger and party ports over the transport; one of them (not both) may be replaced by an app port.
  */
@@ -162,6 +182,12 @@ export type CantonPrivyServerLedgerApiOptions = {
   readonly userId: string;
   /** The identity provider parties are allocated and read under. Defaults to "" (the participant's). */
   readonly identityProviderId?: string;
+  /**
+   * The bounds of the built-in party listing. The defaults cover a participant with up to 10,000 parties that answers
+   * within 10 seconds. Past them a listing is incomplete, and an `onboard` that names no `partyHint` may refuse to
+   * create a party (one with a `partyHint` does not list): raise them for a larger participant. Refused with `parties`.
+   */
+  readonly partyListing?: CantonPrivyPartyListingOptions;
 } & (
   | {
       readonly ledger?: never;
@@ -193,6 +219,7 @@ export interface CantonPrivyServerLedgerPortOptions {
   readonly ledgerApi?: never;
   readonly userId?: never;
   readonly identityProviderId?: never;
+  readonly partyListing?: never;
 }
 
 /**
@@ -210,15 +237,32 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
   readonly audience: string;
   /** `canton:<name>`, for example `canton:devnet`: the browser provider's `networkId`, which `GET` answers. */
   readonly networkId: string;
-  /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
+  /**
+   * At least 32 random bytes of secret key material, the same on every instance: it signs every prepared operation's
+   * binding token.
+   */
   readonly secret: string | Uint8Array;
+  /**
+   * Secrets that `secret` replaced: operations prepared under them can still be approved, executed and closed. They only
+   * verify; `secret` alone signs. Defaults to none; at most 3, each at least 32 bytes and different from `secret` and
+   * from each other.
+   *
+   * To rotate without refusing operations in flight: deploy the new secret here on every instance, then make it `secret`
+   * and list the old one here, then remove the old one once the longest lifetime in use has passed (`ttlMs`, or
+   * `organization.maxTtlMs` and `organization.maxPartyTtlMs`: up to 24 and 72 hours). Anyone holding a listed secret can
+   * forge a binding token, so never list a leaked one: drop it at once. Once a secret is gone, every operation prepared
+   * under it is refused with `submitted: false`, one that already ran included, so look its outcome up before preparing
+   * it again.
+   */
+  readonly previousSecrets?: readonly (string | Uint8Array)[];
   /**
    * Authenticates an HTTP request (for example the Privy access token in its `authorization` header) and returns the
    * caller, or null to refuse it (401). The body is already read when it is called: read headers only. What it throws
    * reaches `onError` as `cause`, so it must never throw an error that quotes the token. A throw answers 401, except a
    * `CantonPrivyError` with code `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED` (Privy could not be asked, as
    * `verifyPrivyRequest` throws), which answers 503 with category `unavailable` or `rate-limited` (and `retry-after`
-   * when the error has `retryAfterMs`): a Privy outage is not a signed-out caller. Not asked when `handle` is given a
+   * when the error has `retryAfterMs`): a Privy outage is not a signed-out caller. The hooks of `policy` may throw the
+   * same. Not asked when `handle` is given a
    * `caller`; without it, `handle` answers 401 unless it is.
    */
   readonly authenticate?: (request: Request) => Promise<TCaller | null>;
@@ -249,7 +293,11 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
   readonly limits?: {
     /** Reads (`ledgerApi`, `listParties`, and `findParty` without `onAllocated`) per caller per minute. Defaults to 120. */
     readonly readsPerMinute?: number;
-    /** Writes per caller per minute. Defaults to 10. */
+    /**
+     * Writes per caller per minute. Defaults to 10. Counted twice, apart: once for the operations that prepare
+     * (`prepare`, `prepareParty`, and `findParty` with `onAllocated`), and once for those that submit what the user
+     * signed (`execute`, `allocateParty`). A transaction is one of each, so the default allows 10 transactions a minute.
+     */
     readonly writesPerMinute?: number;
     /** The largest body accepted. Defaults to 4 MiB; at most 16 MiB. */
     readonly maxBodyBytes?: number;
@@ -274,6 +322,9 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    * burn request's `executeBefore` and to the `maxRecordTime` the prepared transaction carries. Every execute asks the
    * ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime, plus
    * {@link DEDUPLICATION_MARGIN_MS}.
+   *
+   * A browser refuses an operation that lives longer than its own `maxPreparedTtlMs`, also 5 minutes by default: when
+   * you raise `ttlMs`, set `maxPreparedTtlMs` there to at least the same. `server.serverWallet` follows `ttlMs`.
    */
   readonly ttlMs?: number;
   /**
