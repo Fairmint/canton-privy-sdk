@@ -13,6 +13,7 @@ import type {
   PrivyNodeUtils,
   PrivyNodeWallets,
 } from "./client.js";
+import { recordAuthRefusal } from "../internal/auth-refusal.js";
 import { isRecord, privyFailure } from "./records.js";
 
 /** A Privy `canton` embedded wallet of the verified user. */
@@ -45,6 +46,9 @@ export interface VerifyPrivyRequestOptions {
   /**
    * The app's `PrivyClient` (`utils().auth()` and `wallets().list` are called; with `personalWalletsOnly`, also
    * `wallets().get` and `keyQuorums().get`).
+   *
+   * Give the `PrivyClient` the app's `jwtVerificationKey` (Privy dashboard, app settings). Without it the client fetches
+   * Privy's keys to verify a token, and a failed fetch looks like an invalid token: users get 401 during a Privy outage.
    */
   readonly client: {
     utils(): PrivyNodeUtils;
@@ -70,8 +74,14 @@ export interface VerifyPrivyRequestOptions {
   readonly personalWalletsOnly?: boolean;
   /** The request's access token. Default: `Authorization: Bearer <token>`. */
   readonly accessToken?: (request: Request) => string | null;
-  /** The request's identity token. Default: the `privy-id-token` header. */
-  readonly identityToken?: (request: Request) => string | null;
+  /**
+   * The request's identity token. Default: the `privy-id-token` header. The app must turn identity tokens on in the
+   * Privy dashboard ("Return user data in an identity token"); without one every request is refused.
+   *
+   * `false`: use no identity token. The access token alone names the user, and the wallets always come from
+   * `wallets().list`, which costs at least one Privy request per call.
+   */
+  readonly identityToken?: ((request: Request) => string | null) | false;
 }
 
 /** The most wallets the fallback listing reads (its pages included): a user has a handful. */
@@ -80,6 +90,19 @@ const MAX_LISTED_WALLETS = 100;
 const MAX_LISTED_PAGES = 10;
 /** The longest token this reads: Privy's are far shorter. */
 const MAX_TOKEN_LENGTH = 16_384;
+/** Why a request is refused, for `onError` alone: fixed sentences, never a token, a claim or Privy's error. */
+const REFUSAL = {
+  noAccessToken:
+    "The request carries no access token: send it as Authorization: Bearer <token>.",
+  noIdentityToken:
+    'The request carries no identity token: send it as privy-id-token, and turn on "Return user data in an identity token" in the Privy dashboard; or pass identityToken: false to verifyPrivyRequest.',
+  accessToken:
+    "Privy's access token could not be verified: it is invalid, expired or another app's, or Privy's keys could not be fetched (give the PrivyClient a jwtVerificationKey).",
+  identityToken:
+    "Privy's identity token could not be verified: it is invalid, expired or another app's, or Privy's keys could not be fetched (give the PrivyClient a jwtVerificationKey).",
+  noUser: "A verified Privy token names no user.",
+  otherUser: "The access token and the identity token name different users.",
+} as const;
 /** `personalWalletsOnly`: the most wallets classified at once, per request. */
 const PERSONAL_CLASSIFY_CONCURRENCY = 4;
 /** `personalWalletsOnly`: how long a wallet's verdict is kept. */
@@ -94,9 +117,11 @@ const PERSONAL_CACHE_MAX_ENTRIES = 1_000;
  * (`verifyIdentityToken`), and requires both to name the same user (compared canonically). The identity token's linked
  * `canton` embedded wallets are the user's Canton wallets; when it lists none (Privy warns the token's linked accounts
  * may be incomplete), they come from `wallets().list({ user_id, chain_type: "canton" })`, archived wallets excluded.
+ * With `identityToken: false` the access token alone names the user, and the wallets always come from the listing.
  *
  * Returns `{ subject, identity }`, or null (the server answers 401) when a token is missing, malformed, expired or
- * invalid, or the two name different users. A failure to list the wallets throws the mapped Privy failure
+ * invalid, or the two name different users. Which of these it was reaches the server's `onError` as the 401's `cause`,
+ * never the caller. A failure to list the wallets throws the mapped Privy failure
  * (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED` with `retryAfterMs`, ...), without Privy's error as its cause;
  * `createCantonPrivyServer` answers those two 503, anything else 401. Tokens are never logged, kept or put in an
  * error.
@@ -139,16 +164,16 @@ export function verifyPrivyRequest(
   }
   const personalOnly = options.personalWalletsOnly === true;
   const verdicts = createVerdictCache();
-  const readers = [options.accessToken, options.identityToken];
+  const isReader = (reader: unknown) =>
+    reader === undefined || typeof reader === "function";
   if (
-    readers.some(
-      (reader) => reader !== undefined && typeof reader !== "function",
-    )
+    !isReader(options.accessToken) ||
+    (options.identityToken !== false && !isReader(options.identityToken))
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "accessToken and identityToken must be functions of the request.",
+      "accessToken and identityToken must be functions of the request (identityToken may be false).",
     );
   }
   const { client } = options;
@@ -158,28 +183,42 @@ export function verifyPrivyRequest(
     ((request: Request) => request.headers.get("privy-id-token"));
 
   return async (request) => {
-    const accessToken = token(() => readAccess(request));
-    const identityToken = token(() => readIdentity(request));
-    if (accessToken === null || identityToken === null) return null;
-    const auth = client.utils().auth();
-    let accessUserId: string;
-    let user: unknown;
-    try {
-      const [claims, identity] = await Promise.all([
-        auth.verifyAccessToken(accessToken),
-        auth.verifyIdentityToken(identityToken),
-      ]);
-      // Never the tokens or Privy's error (it may quote a claim): an invalid or expired token is a refusal.
-      if (!isRecord(claims) || typeof claims.user_id !== "string") return null;
-      accessUserId = claims.user_id;
-      user = identity;
-    } catch {
+    // A null answer, with its reason kept for the server's onError.
+    const refused = (reason: string): null => {
+      recordAuthRefusal(request, reason);
       return null;
+    };
+    recordAuthRefusal(request, undefined);
+    const accessToken = token(() => readAccess(request));
+    if (accessToken === null) return refused(REFUSAL.noAccessToken);
+    const identityToken =
+      readIdentity === false ? undefined : token(() => readIdentity(request));
+    if (identityToken === null) return refused(REFUSAL.noIdentityToken);
+    const auth = client.utils().auth();
+    const [claims, user] = await Promise.all([
+      verified(() => auth.verifyAccessToken(accessToken)),
+      identityToken === undefined
+        ? undefined
+        : verified(() => auth.verifyIdentityToken(identityToken)),
+    ]);
+    if (claims === UNVERIFIED) return refused(REFUSAL.accessToken);
+    if (user === UNVERIFIED) return refused(REFUSAL.identityToken);
+    if (!isRecord(claims) || typeof claims.user_id !== "string") {
+      return refused(REFUSAL.noUser);
     }
-    if (!isRecord(user) || typeof user.id !== "string") return null;
+    const accessUserId = claims.user_id;
     const subject = canonicalPrivyUserId(accessUserId);
-    if (!subject || subject !== canonicalPrivyUserId(user.id)) return null;
-    const tokenWallets = linkedCantonWallets(user.linked_accounts);
+    if (!subject) return refused(REFUSAL.noUser);
+    let tokenWallets: PrivyVerifiedCantonWallet[] = [];
+    if (identityToken !== undefined) {
+      if (!isRecord(user) || typeof user.id !== "string") {
+        return refused(REFUSAL.noUser);
+      }
+      if (subject !== canonicalPrivyUserId(user.id)) {
+        return refused(REFUSAL.otherUser);
+      }
+      tokenWallets = linkedCantonWallets(user.linked_accounts);
+    }
     let cantonWallets = tokenWallets;
     if (personalOnly && tokenWallets.length > 0) {
       cantonWallets = await personalTokenWallets(
@@ -219,6 +258,18 @@ function bearerToken(request: Request): string | null {
   const header = request.headers.get("authorization");
   const match = header ? /^Bearer +(\S+)$/iu.exec(header.trim()) : null;
   return match?.[1] ?? null;
+}
+
+/** A token Privy's client did not verify. */
+const UNVERIFIED = Symbol("unverified");
+
+/** What Privy's client verified. Never its error (it may quote a claim or the token): a failure is a refusal. */
+async function verified(verify: () => PromiseLike<unknown>): Promise<unknown> {
+  try {
+    return await verify();
+  } catch {
+    return UNVERIFIED;
+  }
 }
 
 /** A reader's token, or null when it gave none, a malformed one, or threw. */

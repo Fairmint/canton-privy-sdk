@@ -90,7 +90,10 @@ export interface CantonPrivyServerErrorEvent {
   readonly cantonErrorId?: string;
   /** The caller, as `subjectOf` names it, when it names one. */
   readonly subject?: string;
-  /** What threw, when something did (the ledger port, a policy hook, `authenticate`). Server logs only. */
+  /**
+   * What threw, when something did (the ledger port, a policy hook, `authenticate`). On a 401 from `verifyPrivyRequest`,
+   * an `Error` that says which check refused the request. Server logs only.
+   */
   readonly cause?: unknown;
   /**
    * Set when a policy step refused the request: every step asked, in evaluation order (`writes`, `account`,

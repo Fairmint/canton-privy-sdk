@@ -17,6 +17,7 @@ import {
   RPC_PROTOCOL,
   type CantonPrivyRpcRequest,
 } from "../core/wire.js";
+import { authRefusalOf } from "../internal/auth-refusal.js";
 import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
 import type { BackendContext } from "./backend/context.js";
 import { decision } from "./backend/decisions.js";
@@ -285,7 +286,15 @@ export function createServerRpc<TCaller>(
         );
       }
       if (caller === null || caller === undefined) {
-        return refuse(context, 401, CODES.unauthorized, "Unauthorized.");
+        // `verifyPrivyRequest` says which check refused it: for onError alone, the answer stays the same.
+        const reason = authRefusalOf(request);
+        return refuse(
+          context,
+          401,
+          CODES.unauthorized,
+          "Unauthorized.",
+          reason !== undefined ? { cause: new Error(reason) } : {},
+        );
       }
     }
     const subject = ctx.subjectOf(caller);
