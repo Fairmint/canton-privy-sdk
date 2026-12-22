@@ -312,6 +312,7 @@ export function validatePreparedOperation(
     requestId: _requestId,
     bindingToken: _bindingToken,
     externalCalls: _externalCalls,
+    hosting: _hosting,
     ...signingRequest
   } = prepared;
   const validated = validateCantonSigningRequest(signingRequest, {

@@ -515,6 +515,8 @@ async function runOnboarding<TContext>(options: {
       partyId,
       partyHint,
       publicKeyDer,
+      // The backend's word for the hosts, as for a transaction's external calls: it read them from the topology.
+      ...(prepared.hosting !== undefined ? { hosting: prepared.hosting } : {}),
       prepared: withoutBindingToken(prepared),
     });
     const expiresAtMs = Date.parse(prepared.expiresAt);
@@ -643,7 +645,8 @@ async function findExistingParty(
  * A failed `allocateParty`, as the caller should read it. It stays as it is when nothing was sent (the SDK's client
  * found the abort before dispatch) or the backend refused it before the ledger (`submitted: false`, not -32002).
  * Anything else (a cancellation or transport failure after dispatch, a timeout, -32002) may have allocated the party,
- * so it is -32002 outcome unknown: onboarding the same wallet again reports `already-existed` if it was allocated.
+ * so it is -32002 outcome unknown: onboarding the same wallet again reports `already-existed` if it was allocated. A
+ * party that waits for its other hosts (`data.partyPending`) keeps the backend's own message, which says so.
  */
 function allocationFailure(error: unknown, partyId: string): unknown {
   if (abortedBeforeDispatch.has(error as object)) return error;
@@ -653,6 +656,18 @@ function allocationFailure(error: unknown, partyId: string): unknown {
     error.data?.["submitted"] === false
   ) {
     return error;
+  }
+  if (
+    error instanceof CantonProviderError &&
+    error.code === CODES.resourceUnavailable &&
+    error.data?.["partyPending"] === true
+  ) {
+    return new CantonProviderError(
+      error.code,
+      error.message,
+      { partyId, partyPending: true },
+      { cause: error },
+    );
   }
   return new CantonProviderError(
     CODES.resourceUnavailable,

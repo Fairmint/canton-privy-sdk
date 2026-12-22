@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
+import type { CantonPartyHosting } from "../../../../src/index.js";
 import type { CantonLedgerApi } from "../../../../src/server.js";
 import { createBuiltInPartyPort } from "../../../../src/server/ledger/party-directory.js";
 import { createEd25519Key } from "../../../support/index.js";
@@ -165,6 +166,143 @@ describe("built-in party port", () => {
       ],
       userId: "app-user",
     });
+  });
+
+  it("sends the same generate-topology body as ever without hosting, and the hosts and threshold with it", async () => {
+    const { key, input } = await onboardingInput();
+    const [own, second, third] = ["aa", "bb", "cc"].map(
+      (byte) => `participant-${byte}::1220${byte.repeat(32)}`,
+    ) as [string, string, string];
+    const { ledgerApi, calls } = fakeTransport((call) =>
+      call.resource.endsWith("/participant-id")
+        ? { participantId: own }
+        : {
+            partyId: key.partyId,
+            publicKeyFingerprint: key.fingerprint,
+            topologyTransactions: ["dHg="],
+            multiHash: "EiA=",
+          },
+    );
+    const port = createBuiltInPartyPort({ ledgerApi });
+    const bodyFor = async (hosting?: CantonPartyHosting) => {
+      calls.length = 0;
+      await port.generateTopology({
+        ...input,
+        ...(hosting !== undefined ? { hosting } : {}),
+      });
+      return calls.find((call) => call.requestMethod === "post")!.body;
+    };
+    const base = {
+      synchronizer: "sync::1220",
+      partyHint: "alice",
+      publicKey: {
+        format: "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+        keyData: input.publicKeyDer,
+        keySpec: "SIGNING_KEY_SPEC_EC_CURVE25519",
+      },
+    };
+    expect(await bodyFor()).toEqual({
+      ...base,
+      localParticipantObservationOnly: false,
+      confirmationThreshold: 0,
+    });
+    expect(
+      await bodyFor({
+        participants: [
+          { participantUid: second, permission: "CONFIRMATION" },
+          { participantUid: own, permission: "CONFIRMATION" },
+          { participantUid: third, permission: "OBSERVATION" },
+        ],
+        confirmationThreshold: 2,
+      }),
+    ).toEqual({
+      ...base,
+      localParticipantObservationOnly: false,
+      otherConfirmingParticipantUids: [second],
+      observingParticipantUids: [third],
+      confirmationThreshold: 2,
+    });
+    expect(
+      await bodyFor({
+        participants: [
+          { participantUid: own, permission: "OBSERVATION" },
+          { participantUid: second, permission: "CONFIRMATION" },
+        ],
+        confirmationThreshold: 1,
+      }),
+    ).toMatchObject({
+      localParticipantObservationOnly: true,
+      otherConfirmingParticipantUids: [second],
+      observingParticipantUids: [],
+      confirmationThreshold: 1,
+    });
+    // A list without this participant is refused before the request.
+    calls.length = 0;
+    await expect(
+      port.generateTopology({
+        ...input,
+        hosting: {
+          participants: [
+            { participantUid: second, permission: "CONFIRMATION" },
+          ],
+          confirmationThreshold: 1,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    expect(calls).toEqual([]);
+  });
+
+  it("with several hosts, reports created only for a party found hosted here, else pending", async () => {
+    const { key, input } = await onboardingInput();
+    const participants = ["aa", "bb"].map((byte) => ({
+      participantUid: `participant-${byte}::1220${byte.repeat(32)}`,
+      permission: "CONFIRMATION" as const,
+    }));
+    const allocateWith = async (
+      hosts: typeof participants,
+      details: () => unknown,
+    ) => {
+      const { ledgerApi, calls } = fakeTransport((call) => {
+        if (call.requestMethod === "post") return { partyId: key.partyId };
+        // The list a page of parties is read from: empty, so only a noted allocation is in it.
+        if (call.resource === "/v2/parties") return { partyDetails: [] };
+        return { partyDetails: details() };
+      });
+      const port = createBuiltInPartyPort({ ledgerApi });
+      const result = await port.allocate({
+        ...input,
+        multiHashHex: "1220",
+        signatureBase64: "c2ln",
+        topologyTransactions: ["dHg="],
+        submissionId: "op-1",
+        hosting: { participants: hosts, confirmationThreshold: 1 },
+      });
+      const asked = calls.map((call) => call.requestMethod);
+      const listed = await port.listParties(input);
+      return { result, asked, listed: listed.parties.length };
+    };
+    const hosted = [{ party: key.partyId, isLocal: true }];
+    expect(await allocateWith(participants, () => hosted)).toMatchObject({
+      result: { outcome: "created" },
+      asked: ["post", "get"],
+    });
+    for (const details of [
+      () => [],
+      () => [{ party: key.partyId, isLocal: false }],
+      () => {
+        throw new Error("lookup failed");
+      },
+    ]) {
+      expect(await allocateWith(participants, details)).toEqual({
+        result: { outcome: "pending" },
+        asked: ["post", "get"],
+        listed: 0,
+      });
+    }
+    // One host: created as before, and no lookup.
+    expect(
+      await allocateWith(participants.slice(0, 1), () => []),
+    ).toMatchObject({ result: { outcome: "created" }, asked: ["post"] });
   });
 
   it("confirms DA's bare ALREADY_EXISTS body (no status) through the lookup, and never trusts it alone", async () => {

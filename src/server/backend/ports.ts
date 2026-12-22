@@ -8,6 +8,7 @@ import type {
   ExternalPartyListAnswer,
   ExternalPartyLookupAnswer,
 } from "@fairmint/canton-protocol/party";
+import type { CantonPartyHosting } from "../../core/party.js";
 import type { CantonHashingScheme } from "../../internal/hashing-schemes.js";
 import type { CantonLedgerRead } from "../../internal/rules.js";
 
@@ -131,14 +132,14 @@ export interface CantonLedgerPort {
 export interface CantonPartyPort {
   /**
    * This participant's unique identifier, `name::1220…` (the Ledger API's `GET /v2/parties/participant-id`, without a
-   * `PAR::` prefix). The backend refuses a topology that hosts the party anywhere else. It takes no signal: a port
+   * `PAR::` prefix). The backend refuses a topology that does not host the party on it. It takes no signal: a port
    * that keeps the answer must bound the read itself, as the built-in one does (10 seconds).
    */
   participantId(): Promise<string>;
   /**
    * Generate the external party's topology for `publicKeyDer` (DER) and its multi-hash. The backend never signs the
-   * participant's word for either: it reads the transactions, refuses anything but this party on this participant with
-   * this key alone, recomputes the multi-hash from their bytes and refuses a mismatch, all before anything is signed.
+   * participant's word for either: it reads the transactions, refuses anything but this party with this key alone, on
+   * exactly the hosts of `hosting` (without it, this participant alone, confirming, at threshold 1), recomputes the multi-hash from their bytes and refuses a mismatch, all before anything is signed.
    * `signal` is the caller's request: once it aborts, the answer is no longer read.
    */
   generateTopology(input: {
@@ -146,6 +147,8 @@ export interface CantonPartyPort {
     readonly publicKeyDer: string;
     readonly publicKeyFingerprint: string;
     readonly synchronizerId: string;
+    /** The server's `partyHosting`, this participant included; absent without that option. */
+    readonly hosting?: CantonPartyHosting;
     readonly signal?: AbortSignal;
   }): Promise<{
     /** The party the topology creates: `partyHint::publicKeyFingerprint`. */
@@ -156,7 +159,8 @@ export interface CantonPartyPort {
     readonly topologyTransactions: readonly string[];
   }>;
   /**
-   * Allocate the party with the signed multi-hash. Report a party that already existed as `already-existed`. Must be
+   * Allocate the party with the signed multi-hash. Report a party that already existed as `already-existed`, and one
+   * this participant accepted but that still waits for its other hosts as `pending`, never as `created`. Must be
    * idempotent: the backend does not claim topology submissions in the replay store (except an organization's party
    * proposal, claimed once per proposal), so the same signed topology (and `submissionId`) can arrive again, after a
    * lost response or concurrently. Repeats are not deduplicated, so a caller can send them until the binding token
@@ -174,7 +178,9 @@ export interface CantonPartyPort {
     readonly signatureBase64: string;
     readonly topologyTransactions: readonly string[];
     readonly submissionId: string;
-  }): Promise<{ readonly outcome: "created" | "already-existed" }>;
+    /** The server's `partyHosting`, which `topologyTransactions` state; absent without that option. */
+    readonly hosting?: CantonPartyHosting;
+  }): Promise<{ readonly outcome: "created" | "already-existed" | "pending" }>;
   /**
    * Exact lookup of `partyId` on this participant, for onboarding's recovery and `listParties`' exact lookups of the
    * requested hints. `exists` is whether the party exists; `hostedHere: false` says it exists but this participant does

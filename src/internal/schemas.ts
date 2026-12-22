@@ -9,7 +9,9 @@ import {
   MAX_EXTERNAL_CALL_HEX_LENGTH,
   MAX_EXTERNAL_CALL_ID_LENGTH,
   MAX_EXTERNAL_CALLS,
+  type CantonPrivyTopologyHosting,
 } from "../core/wire.js";
+import { isOnboardingHosting, isTopologyHosting } from "./party-hosting.js";
 
 /**
  * Upper bound for an opaque binding token. The backend may carry its own signed state (for example a prepared Canton
@@ -72,3 +74,9 @@ export const externalCallsSchema = z
   )
   .min(1)
   .max(MAX_EXTERNAL_CALLS);
+
+/** A prepared party's `hosting`: what an approval can show, and no host that could act without the party's key. */
+export const hostingSchema = z.custom<CantonPrivyTopologyHosting>(
+  (value) => isTopologyHosting(value) && isOnboardingHosting(value),
+  "Expected a party's hosting.",
+);

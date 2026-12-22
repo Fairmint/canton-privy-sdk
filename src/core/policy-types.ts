@@ -198,11 +198,11 @@ export interface CantonPrivyPartyAllocateInput<TCaller> {
   readonly signal?: AbortSignal;
   /**
    * Hands the signed topology to the ledger. Call it at most once (a second call returns the same promise), and only
-   * while the hook runs. Its result is checked before it resolves (`created` or `already-existed`; anything else
-   * rejects). Once called, any failure is "outcome unknown" (-32002): the party may exist.
+   * while the hook runs. Its result is checked before it resolves (`created`, `already-existed`, or `pending` while the
+   * party's other hosts have not accepted it; anything else rejects). Once called, any failure is "outcome unknown" (-32002): the party may exist.
    */
   readonly allocate: () => Promise<{
-    readonly outcome: "created" | "already-existed";
+    readonly outcome: "created" | "already-existed" | "pending";
   }>;
 }
 

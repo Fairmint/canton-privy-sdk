@@ -1063,6 +1063,69 @@ both may refuse with `STATE_CONFLICT`, unless you pass a `partyHint`, rather tha
 - Or store each user's party and pass it (`partyPolicy.storedPartyId`, or `onboard({ partyHint })`): the SDK then looks
   up that party alone.
 
+### Parties on several participants
+
+By default a party is hosted on your server's participant alone. `partyHosting` creates it on several, so that other
+operators also see, or must also confirm, the party's transactions.
+
+This option has not been tested on a live network with several hosts. Run the whole path on DevNet before you rely on it.
+
+<!-- docs-typecheck: prelude
+declare const OWN_PARTICIPANT: string;
+declare const SECOND_PARTICIPANT: string;
+declare const THIRD_PARTICIPANT: string;
+-->
+
+```ts
+import type { CantonPartyHosting } from "@fairmint/canton-privy-sdk";
+
+// createCantonPrivyServer({ ..., partyHosting })
+const partyHosting: CantonPartyHosting = {
+  // The complete list, your own participant included. Each is a full UID: name::1220…
+  participants: [
+    { participantUid: OWN_PARTICIPANT, permission: "CONFIRMATION" },
+    { participantUid: SECOND_PARTICIPANT, permission: "CONFIRMATION" },
+    { participantUid: THIRD_PARTICIPANT, permission: "OBSERVATION" },
+  ],
+  confirmationThreshold: 2,
+};
+```
+
+- `confirmationThreshold` has no default. At 1, any one confirming host can confirm for the party alone. At the number of
+  confirming hosts, every one of them must be up for the party to transact.
+- The user sees every host and the threshold before signing. The backend refuses a topology that differs from the option
+  in any host, permission or threshold.
+- One topology transaction fits about 30 hosts with names of a usual length, and about 10 with the longest ones.
+
+**The other hosts accept the party themselves.** Signing is the user's part. Each other operator then accepts the same
+party on their own participant, with their own Canton tooling or `@fairmint/canton-node-sdk`. This SDK never contacts
+another participant, and does not tell the operators: send them the party ID yourself.
+
+**Until they have, connecting fails with a pending error.** It is code `-32002`, and its `safeContext.partyPending` is
+`true`:
+
+> The party is signed and waiting for its other hosts to accept. Connect again once they have.
+
+Nothing was lost. `policy.party.onAllocated` does not run yet, so do not store the party or treat the user as connected.
+Connect again with the same `partyHint`: the part before `::` in the error's `safeContext.partyId`. Once the last host has
+accepted, that finds the party, `onAllocated` runs with outcome `recovered`, and nothing is signed again. A user who
+connects earlier is asked to sign the same party again. What Canton answers to that second signature has not been tested
+on a live network. Without the hint, a party that was given its own name may not be listed yet, and connecting creates a
+second one under the default name.
+
+- **Transactions go through one participant.** Your server's participant prepares and executes all of them. The other
+  hosts confirm or observe. They are not a fallback when yours is down.
+- **Do not change `partyHosting` while a party is pending.** Its operation is refused, and connecting again would create
+  the same party with other hosts. Changing the option never changes a party that exists.
+- **Update every page before you set the option.** A page built with an earlier version refuses the party, because it does
+  not know the `hosting` field.
+- **Your own `CantonPartyPort`** receives `hosting` in `generateTopology` and `allocate`. Answer `pending` from
+  `allocate` until the party exists on your participant.
+- **Organizations** pin the same list in the member's browser: pass `partyHosting` to
+  `verifyCantonPrivyOrganizationTicket` instead of `participantUid`. The approval that meets the threshold gets the
+  pending error. Until the other hosts accept, `status()` throws `-32002` without `partyPending`. After that it returns
+  the party as `recovered`.
+
 ### Deadlines
 
 Set these yourself. Only the user's approval has a default:

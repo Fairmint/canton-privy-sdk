@@ -7,9 +7,10 @@
  * transaction strictly (a canonical encoding of a version 30 or 31 `PartyToParticipant`, strings in printable ASCII),
  * compares it with an expectation and recomputes Canton's multi-hash of those exact bytes. The expectation is this
  * package's policy: exactly one transaction that adds the party being onboarded (`hint::fingerprint` of the caller's
- * key), party threshold 1, hosted by this participant alone with `CONFIRMATION`, whose only signing key is the caller's
- * with Canton's three usages (`NAMESPACE`, `PROTOCOL`, `PROOF_OF_OWNERSHIP`). Nothing else (a second mapping, another key
- * or participant, a namespace delegation) is accepted, so the signature cannot authorize more than the request asked
+ * key), hosted by exactly the participants the app expects, with their permissions and threshold (this participant alone
+ * with `CONFIRMATION`, threshold 1, unless the app set `partyHosting`), whose only signing key is the caller's with
+ * Canton's three usages (`NAMESPACE`, `PROTOCOL`, `PROOF_OF_OWNERSHIP`). Nothing else (a second mapping, another key
+ * or host, a namespace delegation) is accepted, so the signature cannot authorize more than the request asked
  * for. The policy also caps a transaction at 4096 base64 characters before anything reads it, and takes the
  * participant's multi-hash only as lowercase hex, as the backend issues it.
  */
@@ -19,6 +20,8 @@ import {
 } from "@fairmint/canton-protocol/topology";
 
 import { base64ToBytes } from "../core/encoding.js";
+import type { CantonPrivyTopologyHosting } from "../core/wire.js";
+import { readSignedHosting } from "./party-hosting.js";
 
 /** A generated onboarding topology is a few hundred bytes: anything longer is refused before decoding. */
 export const MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH = 4096;
@@ -32,8 +35,8 @@ export interface ExpectedPartyTopology {
   readonly partyId: string;
   /** The caller's Ed25519 key, raw or DER, base64. */
   readonly publicKeyDer: string;
-  /** The participant the backend talks to (`name::1220…`), the only one that may host the party. */
-  readonly participantUid: string;
+  /** Every participant that may host the party, with its permission, and the threshold: nothing more or less. */
+  readonly hosting: CantonPrivyTopologyHosting;
 }
 
 export type PartyTopologyRefusal =
@@ -44,6 +47,8 @@ export type PartyTopologyCheck =
       readonly ok: true;
       /** The backend's own multi-hash, lowercase hex: what the party signs. */
       readonly multiHashHex: string;
+      /** The hosting read from those bytes, in their order: the expected one. */
+      readonly hosting: CantonPrivyTopologyHosting;
     }
   | {
       readonly ok: false;
@@ -93,8 +98,8 @@ function refusalOf(error: unknown): PartyTopologyCheck {
  * compares it with `participantMultiHashHex`. Never throws. In order: exactly one transaction (Canton 3.4 and later
  * generate one), a string, at most {@link MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH} characters; then canton-protocol's
  * `verifyPartyOnboardingTopology` with this package's expectation: `ADD_REPLACE` serial 1 of a `PartyToParticipant` for
- * `expected.partyId` (whose namespace is the key's fingerprint), party threshold 1, hosted only by
- * `expected.participantUid` with `CONFIRMATION` (and, in v31, `ACTIVE`), whose only signing key, threshold 1, is
+ * `expected.partyId` (whose namespace is the key's fingerprint), hosted by exactly
+ * `expected.hosting` (each host, in v31, `ACTIVE`) at its threshold, whose only signing key, threshold 1, is
  * `expected.publicKeyDer` as DER SPKI Ed25519 with Canton's three usages; last, the participant's multi-hash, which
  * must be that of the transaction in lowercase hex. The cause names the first field that differs and never a value.
  */
@@ -137,6 +142,7 @@ export function checkPartyTopology(
     typeof participantMultiHashHex === "string" &&
     MULTI_HASH_HEX.test(participantMultiHashHex);
   let multiHashHex: string;
+  let hosting: CantonPrivyTopologyHosting;
   try {
     ({ multiHash: multiHashHex } = verifyPartyOnboardingTopology({
       transactions: [transaction],
@@ -146,16 +152,12 @@ export function checkPartyTopology(
       expected: {
         partyId: expected.partyId,
         publicKey,
-        threshold: 1,
-        participants: [
-          {
-            participantUid: expected.participantUid,
-            permission: "CONFIRMATION",
-          },
-        ],
+        threshold: expected.hosting.threshold,
+        participants: expected.hosting.participants,
         keyUsages: ["NAMESPACE", "PROTOCOL", "PROOF_OF_OWNERSHIP"],
       },
     }));
+    hosting = readSignedHosting(transaction);
   } catch (error) {
     return refusalOf(error);
   }
@@ -167,5 +169,5 @@ export function checkPartyTopology(
       ),
     );
   }
-  return { ok: true, multiHashHex };
+  return { ok: true, multiHashHex, hosting };
 }

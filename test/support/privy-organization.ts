@@ -29,7 +29,11 @@ import {
   type CantonPrivyServerWalletAdapter,
   type PrivyServerWalletRecord,
 } from "../../src/server.js";
-import type { Cip103Account, Cip103Command } from "../../src/index.js";
+import type {
+  CantonPartyHosting,
+  Cip103Account,
+  Cip103Command,
+} from "../../src/index.js";
 import { privyChangeRequest } from "../../src/server/managed/change.js";
 import type {
   CantonPrivyOrganizationWalletSpec,
@@ -679,6 +683,8 @@ export async function setup(
     readonly hashingSchemeVersion?: TestHashingScheme;
     /** The backend's `organization.maxPartyTtlMs`. */
     readonly maxPartyTtlMs?: number;
+    /** The server's `partyHosting`. */
+    readonly partyHosting?: CantonPartyHosting;
     /** The server's `policy.account`; defaults to admitting the claimed account, unmarked. */
     readonly resolveAccount?: CantonPrivyPolicy<Auth>["account"];
     /** The server's `onError` observer. */
@@ -725,7 +731,10 @@ export async function setup(
   const keyQuorum = vi.fn(
     (): PrivyKeyQuorumOwner => declared ?? privy.quorum(),
   );
-  const makeServer = (replayStore?: CantonPrivyReplayStore) =>
+  const makeServer = (
+    replayStore?: CantonPrivyReplayStore,
+    partyHosting = options.partyHosting,
+  ) =>
     createCantonPrivyServer<Auth>({
       audience: AUDIENCE,
       networkId: NETWORK_ID,
@@ -748,6 +757,7 @@ export async function setup(
         organization: { actor: authorizeActor },
       },
       synchronizerId: SYNCHRONIZER,
+      ...(partyHosting !== undefined ? { partyHosting } : {}),
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
       organization: {
         keyQuorum,
@@ -759,8 +769,10 @@ export async function setup(
         ? { hashingSchemeVersion: options.hashingSchemeVersion }
         : {}),
     });
-  const makeBackend = async (replayStore?: CantonPrivyReplayStore) =>
-    backendOf(await makeServer(replayStore));
+  const makeBackend = async (
+    replayStore?: CantonPrivyReplayStore,
+    partyHosting?: CantonPartyHosting,
+  ) => backendOf(await makeServer(replayStore, partyHosting));
   const server = await makeServer(options.replayStore);
   const backend = backendOf(server);
   const partyId = `acme::${key.fingerprint}`;

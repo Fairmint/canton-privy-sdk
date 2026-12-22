@@ -28,6 +28,25 @@ import type {
 export type CantonPrivyWalletKind = "user" | "server" | "delegated";
 
 /**
+ * Every participant that hosts the parties an app creates, and how many of them must confirm: the server's
+ * `partyHosting` option, and what a member's browser pins for `verifyCantonPrivyOrganizationTicket`.
+ */
+export interface CantonPartyHosting {
+  /** The complete list, the server's own participant included, each once. At least one must confirm. */
+  readonly participants: readonly {
+    /** The participant's unique identifier, `name::1220…`, without a `PAR::` prefix. */
+    readonly participantUid: string;
+    /** `CONFIRMATION`: it confirms the party's transactions. `OBSERVATION`: it only sees them. */
+    readonly permission: "CONFIRMATION" | "OBSERVATION";
+  }[];
+  /**
+   * How many hosts with `CONFIRMATION` must confirm each of the party's transactions, from 1 to all of them. Required:
+   * at 1, any one of them can confirm for the party alone.
+   */
+  readonly confirmationThreshold: number;
+}
+
+/**
  * What onboarding a party returns, for either wallet kind. A party found on the ledger is `recovered`: nothing was
  * signed or submitted, so there is no receipt. Check `recovered` (or `outcome === "recovered"`) before reading
  * `receipt`.

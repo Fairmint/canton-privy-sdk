@@ -21,6 +21,7 @@ import {
   createCantonPrivyOperationIssuer,
 } from "../../internal/issuer.js";
 import { DEFAULT_PREPARED_TTL_MS } from "../../internal/lifetime.js";
+import { readPartyHosting } from "../../internal/party-hosting.js";
 import { tokenStandardPolicy } from "../../internal/rules.js";
 import {
   type BuiltInPartyPortOptions,
@@ -107,6 +108,15 @@ export async function createCantonPrivyServer<TCaller>(
     throw invalidOption("replayStore must be a CantonPrivyReplayStore.");
   }
   const { ledger, parties } = resolvePorts(options, invalidOption);
+  if (options.partyHosting !== undefined && parties === undefined) {
+    throw invalidOption(
+      "partyHosting is for the parties the server creates, and party onboarding is off.",
+    );
+  }
+  const partyHosting =
+    options.partyHosting === undefined
+      ? undefined
+      : readPartyHosting(options.partyHosting);
   const policy = validatePolicy(options.policy, invalidOption);
   const networkId = options.networkId;
   if (typeof networkId !== "string" || !NETWORK_ID_PATTERN.test(networkId)) {
@@ -400,6 +410,7 @@ export async function createCantonPrivyServer<TCaller>(
     hashingSchemeVersion,
     externalCallExtensions,
     onboarding,
+    partyHosting,
     organization,
     organizationMaxTtlMs,
     organizationPartyMaxTtlMs,

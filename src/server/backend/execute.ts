@@ -250,7 +250,7 @@ const SETTINGS_REFUSALS: ReadonlySet<unknown> = new Set([
  * Whether the replay store says the operation was claimed, or did not answer. False for a store without `isClaimed`,
  * which cannot be asked without claiming.
  */
-async function mayBeClaimed<TAuth>(
+export async function mayBeClaimed<TAuth>(
   ctx: BackendContext<TAuth>,
   claimKey: string,
 ): Promise<boolean> {

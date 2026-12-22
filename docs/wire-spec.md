@@ -327,8 +327,8 @@ as well. The account is any party in the key's namespace. Result:
 
 Prepares an external party's topology for the account's key. Params `{ requestId, partyHint, organization? }`; the
 account's `partyId` MUST be `partyHint::fingerprint`. The backend asks the app's party policy, asks the participant to
-generate the topology, and checks it before anything is signed: exactly this party, hosted on this participant, with
-this key alone, and the multi-hash recomputed from the topology transactions' bytes. A failure is `-32603`,
+generate the topology, and checks it before anything is signed: exactly this party, on exactly the expected hosts (this
+participant alone, or the server's [party hosting](#party-hosting)), with this key alone, and the multi-hash recomputed from the topology transactions' bytes. A failure is `-32603`,
 `category: "integrity"`, `submitted: false`. Result: a [prepared operation](#prepared-operation) with purpose
 `external-party-topology`, `requestId` as given, `payloadHex` = the 34-byte multi-hash (`1220…`) and
 `context: { partyHint }`. `organization: { ttlMs? }` makes it an organization's party proposal, up to 72 hours.
@@ -392,7 +392,25 @@ What `prepare` and `prepareParty` return. Exactly these fields; a browser refuse
 | `expiresAt`            | string | Same format; after `issuedAt`.                                                                                     |
 | `bindingToken`         | string | See [Binding token](#binding-token). At most 1,048,576 characters.                                                 |
 | `context`              | object | Optional. String, finite number, boolean or null values: `{ commandId, hashingSchemeVersion }` or `{ partyHint }`. |
+| `hosting`              | object | Optional. Where a new party is hosted (see [Party hosting](#party-hosting)).                                       |
 | `externalCalls`        | array  | Optional. A V4 transaction's external calls, 1 to 32, in node order (see [External calls](#external-calls)).       |
+
+### Party hosting
+
+A backend may create parties on several participants (the TypeScript server's `partyHosting` option). The operation of
+such a party carries `hosting`, which the backend reads from the topology it hashed and signs in the binding token:
+
+| Field          | Type   | Value                                                                                               |
+| -------------- | ------ | --------------------------------------------------------------------------------------------------- |
+| `participants` | array  | Every host once: `{ participantUid, permission }`, permission `CONFIRMATION` or `OBSERVATION`.      |
+| `threshold`    | number | How many hosts must confirm the party's transactions: 1 to the number of hosts with `CONFIRMATION`. |
+
+The browser refuses any other shape, a `SUBMISSION` host included, and shows every host and the threshold before it
+signs. Without the option, `hosting` is absent and the party is on the backend's one participant.
+
+`allocateParty` compares the operation with the hosting the backend is configured with then. When they differ it
+allocates nothing and answers `-32002`, because the operation may have been sent before the setting changed. An
+organization's proposal answers `-32000` with `submitted: false` instead when the replay store says it was never claimed.
 
 **What the browser verifies** before it shows anything or signs (and again before and after the signature):
 
@@ -663,7 +681,9 @@ Browser transport failures:
   submits nothing.
 - A provider's `execute` that times out or loses its answer is `-32002` (outcome unknown,
   `LEDGER_OUTCOME_UNKNOWN`): never resubmit automatically. Onboarding's `allocateParty` answers the same, but the
-  allocation is idempotent: onboarding again finds the party or creates that same one.
+  allocation is idempotent: onboarding again finds the party or creates that same one. With
+  `data.partyPending: true` the participant took the party, and its other hosts have not accepted it yet: onboard again
+  with the same `partyHint` once they have.
 - The provider marks `submitted: false` on its `ledgerApi` reads (`-32603`), and reports a failed prepare, or an
   `execute` that failed before it was sent (its `getHeaders` threw), as `-32000` with `submitted: false`, keeping
   `data.transport`. Onboarding marks `prepareParty`, `listParties` and `findParty` the same way. Any other sent call
