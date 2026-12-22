@@ -42,8 +42,9 @@ Act on each line that names something your app does. Everything else in this sec
   failing proposal does not stop the others.
 - **You test the exact arguments of a ledger port:** they may include a `signal`.
 - **You have an organization wallet:** its `transfer` and transfer answers now admit CIP-56 V2 commands, the default list
-  included, and your rule functions see them. To stay on V1: `transfer: ({ command }) => command.standard === "v1"`. Code
-  that switches over every `CantonPrivyOrganizationTokenAction` needs the two allocation actions.
+  included, and your rule functions see them. To stay on V1: `transfer: ({ command }) => command.standard === "v1"`. The type
+  of `ticket.action` (`CantonPrivyOrganizationTokenAction`) gained the two allocation actions, so code that switches over
+  it, or passes it on as a narrower type, may no longer compile.
 - **Your command policy relied on at most 8 commands:** a transaction may carry 32. Add your own check. Deploy the server
   and the page together before you send more than 8: an earlier page refuses to show them.
 - **You draw your own approval prompt, or check signing intents in a policy:** a `party` intent has `hosting`, every host

@@ -8,7 +8,7 @@
  * Run it with `npm run org:token-actions`.
  */
 import type { WalletPrepareAction } from "@fairmint/canton-node-sdk/wallets";
-import type { CantonTokenActionRequest } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivyOrganizationTokenAction } from "@fairmint/canton-privy-sdk/server";
 
 import {
   createAllocatedOrganization,
@@ -36,7 +36,7 @@ const CAROL: OrgAuth = { userId: "did:privy:carol" };
 
 export interface TokenActionsResult {
   /** Each action, as its ticket names it, in the order it executed. */
-  readonly executed: readonly CantonTokenActionRequest["type"][];
+  readonly executed: readonly CantonPrivyOrganizationTokenAction[];
   /** What node-sdk reads afterwards. */
   readonly after: {
     readonly available: string;
@@ -65,7 +65,7 @@ export async function runOrganizationTokenActions(
     const unexpected = app.offerMint(org, 5);
     const gift = app.ledger.faucetIncomingTransfer(org.partyId, 40);
 
-    const executed: CantonTokenActionRequest["type"][] = [];
+    const executed: CantonPrivyOrganizationTokenAction[] = [];
     // One member proposes, two approve: every action goes the same way.
     const run = async (
       proposer: OrgAuth,
