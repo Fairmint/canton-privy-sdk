@@ -89,10 +89,14 @@ async function backend(existing: readonly string[] = []) {
   );
 }
 
-/** Lets the session's steps, all in memory, run and render. */
+/**
+ * Lets the session's steps, all in memory, run and render. One `act` per look: React 18 renders nothing until the `act`
+ * around it ends.
+ */
 async function settle(until: () => boolean): Promise<void> {
-  await act(async () => {
-    await vi.waitFor(() => expect(until()).toBe(true));
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(until()).toBe(true);
   });
 }
 
