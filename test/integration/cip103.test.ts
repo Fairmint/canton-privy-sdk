@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CANTON_PRIVY_SDK_VERSION,
   CIP103_MAX_QUEUED_REQUESTS,
@@ -53,6 +53,7 @@ import {
   createCantonPrivyConfirmQueue,
   onboardCantonPrivyParty as onboardUserParty,
 } from "../../src/browser.js";
+import { authorizeOperation } from "../../src/provider/seam.js";
 import {
   allowAllPolicy,
   buildPreparedTransaction,
@@ -5395,10 +5396,157 @@ describe("prepared-operation lifetime (user provider)", () => {
       provider.request(prepareExecute({ commandId: "cmd-6m" })),
     ).rejects.toMatchObject({
       code: -32000,
+      // The setting to change, never "a different operation", which reads as tampering.
+      message: expect.stringMatching(
+        /longer than maxPreparedTtlMs \(300000 ms\)/u,
+      ) as unknown,
       data: { commandId: "cmd-6m", submitted: false },
     });
     expect(privy.calls).toHaveLength(0);
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  describe("an approval nobody answers", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const EXPIRED = {
+      code: -32000,
+      category: "expired",
+      data: { submitted: false, backendCode: "SIGNING_REQUEST_EXPIRED" },
+    };
+
+    it("ends at the operation's expiry, closes the queue's dialog and lets the next request ask", async () => {
+      const queue = createCantonPrivyConfirmQueue();
+      const { provider, ledger, privy } = await setup({
+        confirm: queue.confirm,
+      });
+      const events: unknown[] = [];
+      provider.on("txChanged", (event) => events.push(event));
+      const abandoned = provider
+        .request(prepareExecute({ commandId: "cmd-a" }))
+        .catch((error: unknown) => error);
+      const next = provider.request(prepareExecute({ commandId: "cmd-b" }));
+      await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+      const dialog = queue.getSnapshot()!;
+      expect(dialog.intent).toMatchObject({ commandId: "cmd-a" });
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(queue.getSnapshot()).toBe(dialog);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const error = await abandoned;
+      expect(error).toMatchObject(EXPIRED);
+      expect(isCantonPrivyUserRejection(error)).toBe(false);
+      expect(toCantonPrivyError(error)).toMatchObject({
+        code: "SIGNING_REQUEST_EXPIRED",
+        category: "expired",
+        outcome: "not-submitted",
+        retryable: false,
+      });
+      expect(events).toContainEqual(
+        expect.objectContaining({ status: "failed", commandId: "cmd-a" }),
+      );
+      expect(queue.getSnapshot()).not.toBe(dialog);
+      // The late click answers nothing, and the next request asks for itself.
+      queue.settle(dialog.id, true);
+      await vi.waitFor(() =>
+        expect(queue.getSnapshot()?.intent).toMatchObject({
+          commandId: "cmd-b",
+        }),
+      );
+      expect(privy.signRawHash).not.toHaveBeenCalled();
+      queue.settle(queue.getSnapshot()!.id, true);
+      await expect(next).resolves.toMatchObject({
+        tx: { status: "executed", commandId: "cmd-b" },
+      });
+      expect(privy.signRawHash).toHaveBeenCalledTimes(1);
+      expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+      // Neither approval left its expiry timer behind.
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("ends even when the app's dialog ignores the signal, and a late approval signs nothing", async () => {
+      let approve: (approved: boolean) => void = () => undefined;
+      let seen: AbortSignal | undefined;
+      const { provider, ledger, privy } = await setup({
+        confirm: (_intent, { signal }) => {
+          seen = signal;
+          return new Promise((resolve) => {
+            approve = resolve;
+          });
+        },
+      });
+      const pending = provider
+        .request(prepareExecute())
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(seen).toBeDefined());
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(await pending).toMatchObject(EXPIRED);
+      expect(seen?.aborted).toBe(true);
+      approve(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(privy.signRawHash).not.toHaveBeenCalled();
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    });
+
+    it("still reports a disconnect while the dialog is open as 4900", async () => {
+      const queue = createCantonPrivyConfirmQueue();
+      const { provider } = await setup({ confirm: queue.confirm });
+      const pending = provider
+        .request(prepareExecute())
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+      await provider.request({ method: "disconnect" });
+      expect(await pending).toMatchObject({
+        code: 4900,
+        data: { submitted: false },
+      });
+      expect(queue.getSnapshot()).toBeNull();
+    });
+
+    it("never ends a message's approval, which has no expiry", async () => {
+      const queue = createCantonPrivyConfirmQueue();
+      const { key, provider } = await setup({ confirm: queue.confirm });
+      const signed = provider.request({
+        method: "signMessage",
+        params: { message: ownershipMessage(key.partyId) },
+      });
+      await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+      await vi.advanceTimersByTimeAsync(25 * 60 * 60_000);
+      queue.settle(queue.getSnapshot()!.id, true);
+      await expect(signed).resolves.toMatchObject({
+        signature: expect.any(String) as unknown,
+      });
+    });
+
+    it("does not time a server wallet's policy", async () => {
+      const seen: AbortSignal[] = [];
+      const authorizing = authorizeOperation(
+        {
+          kind: "server",
+          publicKeyDer: "",
+          providerType: "remote",
+          authorize: async (_intent, { signal }) => {
+            seen.push(signal);
+            await new Promise((resolve) => setTimeout(resolve, 10_000));
+            return "approved";
+          },
+          sign: async () => new Uint8Array(),
+        },
+        { kind: "message", partyId: "p", message: "m" },
+        {
+          expiresAtMs: Date.now() + 1_000,
+          now: Date.now,
+          signal: new AbortController().signal,
+        },
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(authorizing).resolves.toBe("approved");
+      expect(seen[0]?.aborted).toBe(false);
+    });
   });
 
   it("refuses maxPreparedTtlMs above 24 hours or zero at construction", async () => {

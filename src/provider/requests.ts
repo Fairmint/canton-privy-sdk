@@ -33,6 +33,9 @@ import {
 } from "../internal/message-text.js";
 import {
   abortedBeforeDispatch,
+  authorizeOperation,
+  exceedsOnlyLifetime,
+  lifetimeMessage,
   randomId,
   signVerified,
   throwIfAborted,
@@ -290,11 +293,14 @@ async function runTransaction<TContext>(
     let prepared: CantonPrivyPreparedOperation;
     try {
       prepared = validatePreparedOperation(preparedRaw, expected);
-    } catch {
+    } catch (error) {
       throw fail(
         CODES.invalidInput,
-        "The backend returned a different operation; nothing was submitted.",
+        exceedsOnlyLifetime(preparedRaw, expected)
+          ? lifetimeMessage(maxPreparedTtlMs)
+          : "The backend returned a different operation; nothing was submitted.",
         { commandId, submitted: false },
+        error,
       );
     }
     const recheck = () => {
@@ -394,15 +400,20 @@ export async function authorizeAndSign<TContext>(
   signal: AbortSignal,
   recheck: () => void,
 ): Promise<string> {
-  const { abortPhase, seam } = ctx;
-  const context = await seam.authorize(intent, { signal });
+  const { abortPhase, now, seam } = ctx;
+  const expiresAtMs = Date.parse(prepared.expiresAt);
+  const context = await authorizeOperation(seam, intent, {
+    expiresAtMs,
+    now,
+    signal,
+  });
   throwIfAborted(signal, abortPhase);
   recheck();
   return signVerified(seam, {
     bytes: hexToBytes(prepared.payloadHex),
     intent,
     context,
-    expiresAtMs: Date.parse(prepared.expiresAt),
+    expiresAtMs,
     signal,
     recheck,
     abortPhase,
@@ -482,6 +493,7 @@ export async function signMessage<TContext>(
       partyId,
       message,
     } as const);
+    // A message has no expiry: its approval waits until the user answers or the provider disconnects.
     const context = await seam.authorize(intent, { signal });
     throwIfAborted(signal, abortPhase);
     const signature = await signVerified(seam, {
@@ -582,14 +594,21 @@ export async function ledgerApi<TContext>(
         error.code === CODES.internalError &&
         error.data?.["transport"] !== undefined
       ) {
-        throw fail(error.code, error.message, {
-          ...error.data,
-          submitted: false,
-        });
+        throw fail(
+          error.code,
+          error.message,
+          { ...error.data, submitted: false },
+          error.cause,
+        );
       }
       throw error;
     }
-    throw fail(CODES.internalError, "The ledger read failed.");
+    throw fail(
+      CODES.internalError,
+      "The ledger read failed.",
+      undefined,
+      error,
+    );
   } finally {
     release();
   }

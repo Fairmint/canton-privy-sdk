@@ -26,7 +26,10 @@ import { createUserSeam } from "./user-seam.js";
  * declining: reported as a failure, never 4001, and nothing is signed. Privy shows no approval UI for a `canton` wallet's raw-hash signature (`useSignRawHash` takes no UI
  * options), so this is the only consent. Every request is approved after the backend prepared it, so approval spends
  * the prepared operation's lifetime (5 minutes by default). `async () => true` is an explicit opt-in to unattended
- * signing by any script running in the page. `signal` aborts when the provider disconnects.
+ * signing by any script running in the page. `signal` aborts when the provider disconnects or the prepared operation
+ * expires: close the dialog then. An expired request ends as `SIGNING_REQUEST_EXPIRED`, not submitted, and a later answer
+ * signs nothing. A message has no expiry. The provider and onboarding keep a thrown `CantonPrivyError`
+ * `INVALID_SIGNING_REQUEST` (a request too large to show in full) as it is.
  */
 export type CantonPrivyAppConfirm = (
   intent: CantonPrivySigningIntent,

@@ -24,6 +24,7 @@ import type {
   CantonPrivyTransport,
   CantonPrivyKnownParty,
   CantonPrivyPartyList,
+  CantonPrivyPreparedOperation,
 } from "../core/wire.js";
 import {
   hasOnlyKeys,
@@ -44,6 +45,9 @@ import { parseCantonPrivyOperationReceipt } from "../internal/operation.js";
 import type { Cip103SigningSeam } from "./core.js";
 import {
   abortedBeforeDispatch,
+  authorizeOperation,
+  exceedsOnlyLifetime,
+  lifetimeMessage,
   linkAbortSignal,
   signVerified,
   throwIfAborted,
@@ -84,6 +88,16 @@ function validatePartyHint(value: unknown, publicKeyDer: string): string {
   return partyHint;
 }
 
+/** `error` marked not submitted (the call submits nothing), with the same local `cause`. */
+function notSubmitted(error: CantonProviderError): CantonProviderError {
+  return new CantonProviderError(
+    error.code,
+    error.message,
+    { ...error.data, submitted: false },
+    { cause: error.cause },
+  );
+}
+
 /**
  * The key's parties, from the backend's `listParties`, checked: each is in the key's namespace and its hint is the part
  * before `::`, and the answer carries nothing else. Any failure (-32601, 4100 and 4200 included) is thrown, marked not
@@ -113,10 +127,7 @@ async function readPartyList(
   } catch (error) {
     if (error instanceof CantonProviderError) {
       if (error.data?.["submitted"] === false) throw error;
-      throw new CantonProviderError(error.code, error.message, {
-        ...error.data,
-        submitted: false,
-      });
+      throw notSubmitted(error);
     }
     throw error;
   }
@@ -479,14 +490,22 @@ async function runOnboarding<TContext>(options: {
         error.data?.["transport"] !== undefined &&
         error.data["submitted"] !== false
       ) {
-        throw new CantonProviderError(error.code, error.message, {
-          ...error.data,
-          submitted: false,
-        });
+        throw notSubmitted(error);
       }
       throw error;
     }
-    const prepared = validatePreparedOperation(preparedRaw, expected);
+    let prepared: CantonPrivyPreparedOperation;
+    try {
+      prepared = validatePreparedOperation(preparedRaw, expected);
+    } catch (error) {
+      if (!exceedsOnlyLifetime(preparedRaw, expected)) throw error;
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        lifetimeMessage(maxPreparedTtlMs),
+        { cause: error },
+      );
+    }
     throwIfAborted(signal, abortPhase);
     const recheck = () => {
       validatePreparedOperation(prepared, expected);
@@ -498,14 +517,19 @@ async function runOnboarding<TContext>(options: {
       publicKeyDer,
       prepared: withoutBindingToken(prepared),
     });
-    const context = await seam.authorize(intent, { signal });
+    const expiresAtMs = Date.parse(prepared.expiresAt);
+    const context = await authorizeOperation(seam, intent, {
+      expiresAtMs,
+      now,
+      signal,
+    });
     throwIfAborted(signal, abortPhase);
     recheck();
     const signatureBase64 = await signVerified(seam, {
       bytes: hexToBytes(prepared.payloadHex),
       intent,
       context,
-      expiresAtMs: Date.parse(prepared.expiresAt),
+      expiresAtMs,
       signal,
       recheck,
       abortPhase,
@@ -597,10 +621,7 @@ async function findExistingParty(
   } catch (error) {
     if (error instanceof CantonProviderError) {
       if (error.data?.["submitted"] === false) throw error;
-      throw new CantonProviderError(error.code, error.message, {
-        ...error.data,
-        submitted: false,
-      });
+      throw notSubmitted(error);
     }
     throw error;
   }
@@ -644,6 +665,7 @@ function allocationFailure(error: unknown, partyId: string): unknown {
           ? { backendCode: error.code }
           : {}),
     },
+    { cause: error },
   );
 }
 
