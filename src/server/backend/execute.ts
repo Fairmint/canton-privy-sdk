@@ -22,6 +22,7 @@ import { MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
 import { readPreparedExternalCalls } from "../../internal/prepared-transaction.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import { checkPreparedTransaction, microsOf } from "../prepared-hash.js";
+import { isClaimedStrict } from "./attribution.js";
 import { readSubmission } from "./authenticate.js";
 import type { BackendContext, Cip103SubmissionState } from "./context.js";
 import {
@@ -239,6 +240,22 @@ export function executeCommandInput<TAuth>(
   };
 }
 
+/**
+ * Whether the replay store says the operation was claimed, or did not answer. False for a store without `isClaimed`,
+ * which cannot be asked without claiming.
+ */
+async function mayBeClaimed<TAuth>(
+  ctx: BackendContext<TAuth>,
+  claimKey: string,
+): Promise<boolean> {
+  if (ctx.replayStore.isClaimed === undefined) return false;
+  try {
+    return await isClaimedStrict(ctx, claimKey);
+  } catch {
+    return true;
+  }
+}
+
 export async function execute<TAuth>(
   ctx: BackendContext<TAuth>,
   account: Cip103Account,
@@ -290,7 +307,19 @@ export async function execute<TAuth>(
         beforeClaim: async ({ operation, state }) => {
           // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
           actorRefusal = await transactionMismatch(ctx, operation, state);
-          if (actorRefusal !== undefined) throw actorRefusal;
+          if (actorRefusal !== undefined) {
+            // An instance with other settings may have executed it already: a replay is never `submitted: false`.
+            if (await mayBeClaimed(ctx, issuer.claimKeyOf(operation))) {
+              actorRefusal = outcomeUnknown(
+                ctx,
+                state.commandId,
+                "This operation may already have been submitted; its outcome is unknown.",
+                undefined,
+                ctx.causes.get(actorRefusal),
+              );
+            }
+            throw actorRefusal;
+          }
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           if (state.organization !== true) {

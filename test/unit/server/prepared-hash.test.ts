@@ -7,7 +7,11 @@ import {
 } from "@fairmint/canton-protocol/transaction";
 import { describe, expect, it, vi } from "vitest";
 
-import { PROTOCOL_VERSION, type Cip103Command } from "../../../src/index.js";
+import {
+  PROTOCOL_VERSION,
+  type CantonPrivyPreparedOperation,
+  type Cip103Command,
+} from "../../../src/index.js";
 import {
   createCantonPrivyProvider,
   createCantonPrivyFetchTransport,
@@ -1331,6 +1335,87 @@ describe("binding the prepared transaction's subject and times", () => {
       expect((errors[0]?.cause as Error).message).toBe(cause);
     });
   }
+
+  it("answers a replay to a server under another scheme as outcome unknown, never not submitted", async () => {
+    const key = await createEd25519Key();
+    const memory = createInMemoryCantonPrivyReplayStore();
+    let storeDown = false;
+    const errors: CantonPrivyServerErrorEvent[] = [];
+    const options = {
+      replayStore: {
+        ...memory,
+        isClaimed: async (input: { readonly operationId: string }) => {
+          if (storeDown) throw new Error("store down");
+          return memory.isClaimed!(input);
+        },
+        shared: true as const,
+      },
+      onError: (event: CantonPrivyServerErrorEvent) => errors.push(event),
+    };
+    const before = await createTestBackend({
+      ...options,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    const after = await createTestBackend({
+      ...options,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
+    const session = { type: "session" } as const;
+    const prepared = (
+      (await before.backend.handle(
+        envelope("prepare", key, {
+          commandId: "cmd-1",
+          commands: [MINT_OFFER_ACCEPT],
+        }),
+        session,
+      )) as { body: { result: CantonPrivyPreparedOperation } }
+    ).body.result;
+    const executeBody = envelope("execute", key, {
+      operationId: prepared.operationId,
+      requestId: prepared.requestId,
+      bindingToken: prepared.bindingToken,
+      publicKeyDer: key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(prepared.payloadHex)),
+      ),
+    });
+    const unknown = {
+      body: {
+        error: {
+          code: -32002,
+          message:
+            "This operation may already have been submitted; its outcome is unknown.",
+          data: { commandId: "cmd-1" },
+        },
+      },
+    };
+    // Not executed yet, but the store cannot say so.
+    storeDown = true;
+    const unanswered = await after.backend.handle(executeBody, session);
+    expect(unanswered).toMatchObject(unknown);
+    storeDown = false;
+    // Unclaimed: refused as not submitted, and the server it was prepared on still executes it.
+    await expect(
+      after.backend.handle(executeBody, session),
+    ).resolves.toMatchObject({
+      body: { error: { code: -32603, data: { submitted: false } } },
+    });
+    await expect(
+      before.backend.handle(executeBody, session),
+    ).resolves.toMatchObject({ status: 200 });
+    // Its answer was lost: sent again, it must not read as safe to prepare again.
+    const replay = await after.backend.handle(executeBody, session);
+    expect(replay).toMatchObject(unknown);
+    for (const { body } of [unanswered, replay]) {
+      expect(
+        (body as { error: { data: object } }).error.data,
+      ).not.toHaveProperty("submitted");
+    }
+    expect((errors.at(-1)?.cause as Error).message).toBe(
+      "The prepared operation's hashingSchemeVersion differs from the backend's.",
+    );
+    expect(after.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
 
   it("refuses to execute a forged binding token with an empty command ID as not submitted, even over a matching transaction", async () => {
     const key = await createEd25519Key();

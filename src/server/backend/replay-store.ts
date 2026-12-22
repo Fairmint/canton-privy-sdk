@@ -20,7 +20,9 @@ export interface CantonPrivyReplayStore {
    * never claim. Without it, those answers can stay `pending` until the operation's own close or execute, which stay
    * authoritative either way. Signature approvals of an organization's transaction or party need it: the SDK holds the
    * operation under keys of its own (`<claim key>:attribution:...`) before relaying one, and `execute` and
-   * `allocateParty` read those holds; without `isClaimed` such approvals are refused before relay.
+   * `allocateParty` read those holds; without `isClaimed` such approvals are refused before relay. `execute` also asks
+   * it before it refuses an operation the server's settings no longer fit (another hashing scheme, an external call no
+   * longer allowed): one already claimed is -32002, not `submitted: false`.
    */
   readonly isClaimed?: (input: {
     readonly operationId: string;
