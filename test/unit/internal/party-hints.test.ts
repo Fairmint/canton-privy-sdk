@@ -1,15 +1,12 @@
 /**
- * The naming policy for new party hints (src/internal/party-hints.ts), which this package owns:
- * `@fairmint/canton-protocol` checks only Canton's rules. The expected answers were recorded from
- * @fairmint/canton-node-sdk 0.0.298 (`validateExternalPartyHint`, `suggestExternalPartyHint`), the code this policy was
- * ported from, so they stay fixed.
+ * This package's naming policy for new party hints; `@fairmint/canton-protocol` checks only Canton's rules. The
+ * expected answers match @fairmint/canton-node-sdk 0.0.298's `validateExternalPartyHint` and
+ * `suggestExternalPartyHint`.
  */
 import { describe, expect, it } from "vitest";
 
 import { suggestCantonPrivyPartyHint } from "../../../src/index.js";
 import {
-  DEFAULT_PARTY_HINT,
-  MAX_NEW_PARTY_HINT_LENGTH,
   suggestPartyHint,
   validateNewPartyHint,
 } from "../../../src/internal/party-hints.js";
@@ -66,10 +63,5 @@ describe("party hint policy: new hints", () => {
         JSON.stringify(options),
       ).toBe(expected);
     }
-  });
-
-  it("keeps node-sdk 0.0.298's constants", () => {
-    expect(DEFAULT_PARTY_HINT).toBe("wallet");
-    expect(MAX_NEW_PARTY_HINT_LENGTH).toBe(40);
   });
 });

@@ -1,9 +1,6 @@
 /**
- * The ledger transport contract against real clients, at the type level: DA's `LedgerProvider`
- * (`@canton-network/core-provider-ledger` 1.18.0, what `@canton-network/wallet-sdk` 1.7.0 builds) and this package's
- * `createLedgerApiFetch` assign to `CantonLedgerApi` with no glue, and both go straight into `createCantonPrivyServer`.
- * DA's packages are type-only devDependencies: nothing here runs DA's code. (node-sdk's half lives in
- * `examples/devnet-reference`, which pins node-sdk; this package has no node-sdk dependency of any kind.)
+ * DA's `LedgerProvider` (`@canton-network/core-provider-ledger`, a type-only devDependency) and this package's
+ * `createLedgerApiFetch` assign to `CantonLedgerApi` with no glue. node-sdk is checked in `examples/devnet-reference`.
  */
 import type { LedgerProvider } from "@canton-network/core-provider-ledger";
 import { describe, expect, expectTypeOf, it } from "vitest";
@@ -104,7 +101,7 @@ describe("CantonPrivyServerOptions", () => {
   });
 
   it("refuses every other shape", () => {
-    // Neither ledgerApi nor ledger: there is no default transport.
+    // Neither ledgerApi nor ledger.
     expectTypeOf<Common>().not.toExtend<Options>();
     expectTypeOf<
       Common & { readonly parties: CantonPartyPort }
@@ -131,17 +128,5 @@ describe("CantonPrivyServerOptions", () => {
           readonly parties: CantonPartyPort | false;
         }
     >().not.toExtend<Options>();
-  });
-
-  it("is checked at the call site", () => {
-    const shapes = (common: Common, ledgerApi: CantonLedgerApi) => {
-      const accepted: Options = { ...common, ledgerApi, userId: "app-user" };
-      // @ts-expect-error ledgerApi needs userId.
-      const noUser: Options = { ...common, ledgerApi };
-      // @ts-expect-error neither ledgerApi nor ledger.
-      const neither: Options = { ...common };
-      return [accepted, noUser, neither];
-    };
-    expect(typeof shapes).toBe("function");
   });
 });

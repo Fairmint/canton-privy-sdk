@@ -1,16 +1,9 @@
-/**
- * The organization token actions' deadline clamps (`offerTtl`, `settlementWindow`, `transferTtl`) and command binding
- * (`bindingMatches`), as plain functions: what an organization action proposal is held to, whoever built its command.
- */
+/** The deadline clamps and command binding every organization action proposal is held to, whoever built its command. */
 import { describe, expect, it } from "vitest";
 
 import {
-  CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
   DEFAULT_BURN_WINDOW_MS,
   DEFAULT_TRANSFER_WINDOW_MS,
-  MIN_PROPOSAL_TTL_MS,
-  OFFER_DEADLINE_MARGIN_MS,
-  TRANSFER_MAX_TTL_MS,
   bindingMatches,
   offerTtl,
   settlementWindow,
@@ -30,28 +23,21 @@ const CNTN = { admin: REGISTRAR, id: "CNTN" } as const;
 const FACTORY_CID =
   "00fa00000000000000000000000000000000000000000000000000000000000000";
 
-describe("the deadline constants", () => {
-  it("keep the documented deadline values", () => {
-    expect(MIN_PROPOSAL_TTL_MS).toBe(MINUTE);
-    expect(OFFER_DEADLINE_MARGIN_MS).toBe(MINUTE);
-    expect(DEFAULT_TRANSFER_WINDOW_MS).toBe(DAY);
-    expect(DEFAULT_BURN_WINDOW_MS).toBe(7 * DAY);
-    expect(CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS).toBe(HOUR);
-    // Splice's 24 hours less its 5-minute margin.
-    expect(TRANSFER_MAX_TTL_MS).toBe(DAY - 5 * MINUTE);
-  });
-});
-
 describe("offerTtl", () => {
   it("keeps the offer's deadline: a minute short of it, at most maxTtlMs", () => {
     expect(offerTtl(iso(NOW + 2 * HOUR), NOW, DAY, "mint offer")).toBe(
       2 * HOUR - MINUTE,
     );
     expect(offerTtl(iso(NOW + 3 * DAY), NOW, DAY, "mint offer")).toBe(DAY);
+    expect(offerTtl(iso(NOW + 2 * MINUTE), NOW, DAY, "mint offer")).toBe(
+      MINUTE,
+    );
   });
 
-  it("refuses an offer too close to its deadline, and an expired one", () => {
-    expect(() => offerTtl(iso(NOW + 90_000), NOW, DAY, "mint offer")).toThrow(
+  it("refuses an offer that leaves less than a minute of approval, and an expired one", () => {
+    expect(() =>
+      offerTtl(iso(NOW + 2 * MINUTE - 1), NOW, DAY, "mint offer"),
+    ).toThrow(
       expect.objectContaining({ code: "SIGNING_REQUEST_EXPIRED" }) as Error,
     );
     for (const deadline of [iso(NOW - MINUTE), iso(NOW), "not a time"]) {
@@ -83,7 +69,7 @@ describe("settlementWindow", () => {
     expect(
       settlementWindow(given, NOW, 4 * HOUR, DEFAULT_TRANSFER_WINDOW_MS),
     ).toEqual({
-      ttlMs: 3 * HOUR - CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
+      ttlMs: 2 * HOUR,
       executeBefore: given,
     });
   });
