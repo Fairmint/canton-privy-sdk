@@ -49,7 +49,8 @@ export function isTopologyHosting(
   if (
     !Array.isArray(participants) ||
     participants.length > MAX_HOSTS ||
-    !participants.every(
+    // A copy, because `every` skips the holes of a sparse list.
+    !Array.from(participants).every(
       (entry: unknown) =>
         hasExactly(entry, ["participantUid", "permission"]) &&
         isParticipantUid(entry["participantUid"]) &&

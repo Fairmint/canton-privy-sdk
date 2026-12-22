@@ -201,13 +201,18 @@ export async function prepareParty<TAuth>(
     throw fail(CODES.invalidInput, "Party not allowed.");
   }
   recordDecision(ctx, "party.allow");
-  const { hosting, includesOwn } = await hostingInForce(ctx, party);
-  if (!includesOwn) {
-    throw fail(
-      CODES.internalError,
-      "The server's partyHosting does not list its own participant.",
-      { submitted: false },
-    );
+  // With `partyHosting`, a list without this participant is refused before anything is asked for.
+  let hosting: CantonPrivyTopologyHosting | undefined;
+  if (ctx.partyHosting !== undefined) {
+    const inForce = await hostingInForce(ctx, party);
+    if (!inForce.includesOwn) {
+      throw fail(
+        CODES.internalError,
+        "The server's partyHosting does not list its own participant.",
+        { submitted: false },
+      );
+    }
+    hosting = inForce.hosting;
   }
   const synchronizerId = await resolveSynchronizer(
     ctx,
@@ -262,7 +267,7 @@ export async function prepareParty<TAuth>(
     {
       partyId: account.partyId,
       publicKeyDer: account.publicKeyDer,
-      hosting,
+      hosting: hosting ?? (await hostingInForce(ctx, party)).hosting,
     },
   );
   if (!checked.ok) {

@@ -154,6 +154,10 @@ describe("the partyHosting option", () => {
     ["no threshold", { participants: HOSTING.participants }],
     ["an unknown field", { ...HOSTING, threshold: 2 }],
     ["null", null],
+    [
+      "a list with a hole",
+      { participants: [own, , second], confirmationThreshold: 1 },
+    ],
   ])("refuses %s at construction", async (_name, value) => {
     await expect(create(value)()).rejects.toThrow(
       expect.objectContaining({
@@ -189,6 +193,17 @@ describe("a party prepared under partyHosting", () => {
     expect(partyLedger.allocate.mock.calls[0]![0]).not.toHaveProperty(
       "hosting",
     );
+  });
+
+  it("without the option asks the ledger in the same order as ever", async () => {
+    const key = await createEd25519Key();
+    const { backend, partyLedger } = await createTestBackend();
+    partyLedger.generateTopology.mockRejectedValueOnce(new Error("down"));
+    expect((await prepare(backend, key)).status).not.toBe(200);
+    // The participant is named only to check a topology.
+    expect(partyLedger.participantId).not.toHaveBeenCalled();
+    expect((await prepare(backend, key)).status).toBe(200);
+    expect(partyLedger.participantId).toHaveBeenCalledTimes(1);
   });
 
   it("refuses to prepare when the list leaves out the server's own participant", async () => {
