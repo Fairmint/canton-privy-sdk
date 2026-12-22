@@ -13,6 +13,7 @@ import type {
   CantonPrivyCommandPolicy,
 } from "../../core/policy-types.js";
 import {
+  onlyActor,
   tokenStandardPolicy,
   type CantonBurnPolicy,
 } from "../../internal/rules.js";
@@ -52,8 +53,8 @@ export type CantonPrivyOrganizationTokenAction =
 
 /**
  * One declared action's rule: `true` allows every command of the action that the published argument check accepts (the
- * organization's own party, node-sdk's exact shape); a predicate narrows it further (for example a preapproval only for
- * one issuer). Deny by default: only exactly `true`, returned or resolved, allows; anything else or a throw denies.
+ * organization's own party, node-sdk's exact shape; CIP-56 V1 and V2 for a transfer and its answers); a predicate
+ * narrows it further (for example a preapproval only for one issuer, or `command.standard === "v1"`). Deny by default: only exactly `true`, returned or resolved, allows; anything else or a throw denies.
  */
 export type CantonPrivyOrganizationTokenActionRule<
   A extends CantonPrivyOrganizationTokenAction,
@@ -184,9 +185,7 @@ export function cantonPrivyOrganizationTokenActions<
     partyId: string,
     command: CantonTokenCommand | null,
   ): Promise<boolean> => {
-    if (command === null) return false;
-    // Organization actions are V1 token-standard commands, as in `bindingMatches`: a V2 answer is never allowed.
-    if ("standard" in command && command.standard !== "v1") return false;
+    if (command === null || !actsAlone(command, partyId)) return false;
     const rule = table.get(
       command.action as CantonPrivyOrganizationTokenAction,
     );
@@ -345,6 +344,12 @@ export const TRANSFER_MAX_TTL_MS =
  */
 export const CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS = 60 * 60_000;
 
+/** A V2 account as the app names it: its owner is the transfer's sender or receiver. */
+export interface OrganizationTokenAccount {
+  readonly provider: string | null;
+  readonly id: string;
+}
+
 /** An organization token action as asked, checked, with its defaults filled in: what {@link bindingMatches} binds to. */
 export type OrganizationTokenActionRequest =
   | {
@@ -382,6 +387,10 @@ export type OrganizationTokenActionRequest =
       readonly instrumentId: CantonInstrumentId;
       readonly amount: string;
       readonly memo?: string;
+      /** V2 only: the sender's account. Left out: the default account. */
+      readonly senderAccount?: OrganizationTokenAccount;
+      /** V2 only: the receiver's account. Left out: the default account. */
+      readonly receiverAccount?: OrganizationTokenAccount;
       readonly requirePreapproval: boolean;
       readonly executeBefore?: Date;
     };
@@ -468,18 +477,26 @@ export function transferTtl(
   return Math.min(ttlMs, Math.floor(left));
 }
 
-/** The command is exactly the action asked for: the same contract, party, receiver, amount, instrument and deadline. */
+/**
+ * Whether the organization's party alone can run the command. A CIP-56 V2 choice names its `actors`, so they must be
+ * exactly that party. Any other command names none: the ledger takes its controller from the contract.
+ */
+function actsAlone(command: CantonTokenCommand, partyId: string): boolean {
+  if (!("standard" in command) || command.standard === "v1") return true;
+  return "actors" in command && onlyActor(command.actors, partyId);
+}
+
+/**
+ * The command is exactly the action asked for: the same contract, party, receiver, accounts, amount, instrument and
+ * deadline.
+ */
 export function bindingMatches(
   command: CantonTokenCommand,
   request: OrganizationTokenActionRequest,
   partyId: string,
   executeBefore: Date | undefined,
 ): boolean {
-  // Organization actions are V1 token-standard commands: a V2 one (or an allocation) is never bound to a request.
-  if (
-    command.action !== request.type ||
-    ("standard" in command && command.standard !== "v1")
-  ) {
+  if (command.action !== request.type || !actsAlone(command, partyId)) {
     return false;
   }
   const sameDeadline = (iso: string) =>
@@ -528,10 +545,12 @@ export function bindingMatches(
         command.action === "transfer" &&
         command.sender === partyId &&
         command.receiver === request.receiver &&
+        sameAccounts(command, request) &&
         sameInstrument(command.instrumentId, request.instrumentId) &&
         sameAmount(command.amount, request.amount) &&
         sameDeadline(command.executeBefore) &&
-        command.memo === request.memo
+        // Some builders write an empty memo for none: it says nothing, so it reads as none.
+        (command.memo ?? "") === (request.memo ?? "")
       );
     case "burn.request":
       return (
@@ -544,6 +563,36 @@ export function bindingMatches(
           command.reference === request.reference)
       );
   }
+}
+
+/**
+ * A V2 transfer's two accounts are the ones the app named, or the default account where it named none, so members never
+ * approve an account the app did not ask for. V1 has no accounts: naming one there is refused.
+ */
+function sameAccounts(
+  command: CantonTokenCommandOf<"transfer">,
+  request: Extract<
+    OrganizationTokenActionRequest,
+    { readonly type: "transfer" }
+  >,
+): boolean {
+  if (command.standard === "v1") {
+    return (
+      request.senderAccount === undefined &&
+      request.receiverAccount === undefined
+    );
+  }
+  const same = (
+    account: OrganizationTokenAccount | undefined,
+    asked: OrganizationTokenAccount = { provider: null, id: "" },
+  ) =>
+    account !== undefined &&
+    account.provider === asked.provider &&
+    account.id === asked.id;
+  return (
+    same(command.senderAccount, request.senderAccount) &&
+    same(command.receiverAccount, request.receiverAccount)
+  );
 }
 
 function sameInstrument(

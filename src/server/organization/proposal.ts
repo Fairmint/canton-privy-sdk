@@ -6,9 +6,10 @@
  * command. Every refusal here comes before any Privy call. Server only.
  */
 
-import type {
-  Cip103Command,
-  Cip103DisclosedContract,
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Command,
+  type Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import type {
@@ -26,6 +27,7 @@ import {
 import {
   DA_MINT_OFFER_TEMPLATE,
   TRANSFER_INSTRUCTION_INTERFACE,
+  TRANSFER_INSTRUCTION_V2_INTERFACE,
   parseCantonTokenCommand,
   targetsCantonToken,
 } from "@fairmint/canton-protocol/token-standard";
@@ -41,11 +43,9 @@ import {
   settlementWindow,
   transferTtl,
   type CantonPrivyOrganizationTokenAction,
+  type OrganizationTokenAccount,
   type OrganizationTokenActionRequest,
 } from "./token-actions.js";
-
-/** The most commands a raw submission carries (an action proposal carries exactly one). */
-export const MAX_ORGANIZATION_COMMANDS = 8;
 
 /** What a proposal is checked against: the organization's party and declared actions, the clock and the ledger. */
 export interface OrganizationProposalContext {
@@ -184,7 +184,7 @@ export async function checkOrganizationSubmission(
       : undefined;
   if (!bindingMatches(parsed, request, ctx.partyId, executeBefore)) {
     throw mismatch(
-      `The submission is not exactly the ${request.type} asked for (its contract, party, receiver, amount, instrument, deadline or text differ); nothing was proposed.`,
+      `The submission is not exactly the ${request.type} asked for (its contract, party, actors, receiver, accounts, amount, instrument, deadline or text differ); nothing was proposed.`,
     );
   }
   let ttlMs = ctx.maxTtlMs;
@@ -227,6 +227,8 @@ export async function checkOrganizationSubmission(
         ctx.partyId,
         offer,
         contractId,
+        // The offer is read through the interface the command acts on.
+        "standard" in parsed ? parsed.standard : "v1",
       );
       ttlMs = offerTtl(deadline, ctx.now(), ctx.maxTtlMs, offer);
       break;
@@ -274,10 +276,10 @@ function readSubmission(value: unknown): {
     !hasOnlyKeys(value, ["commands", "disclosedContracts"]) ||
     !Array.isArray(value["commands"]) ||
     value["commands"].length === 0 ||
-    value["commands"].length > MAX_ORGANIZATION_COMMANDS
+    value["commands"].length > MAX_COMMANDS_PER_SUBMISSION
   ) {
     throw invalid(
-      `submission takes { commands (1 to ${String(MAX_ORGANIZATION_COMMANDS)} Ledger API commands; one for an action), disclosedContracts? }.`,
+      `submission takes { commands (1 to ${String(MAX_COMMANDS_PER_SUBMISSION)} Ledger API commands; one for an action), disclosedContracts? }.`,
     );
   }
   const commands: Cip103Command[] = [];
@@ -347,6 +349,30 @@ function readInstrument(value: unknown): CantonInstrumentId {
     throw invalid("action.instrumentId must be { admin, id }.");
   }
   return Object.freeze({ admin: value["admin"], id: value["id"] });
+}
+
+function readAccount(
+  value: unknown,
+  label: string,
+): OrganizationTokenAccount | undefined {
+  if (value === undefined) return undefined;
+  const provider = isRecord(value) ? value["provider"] : undefined;
+  const id = isRecord(value) ? value["id"] : undefined;
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["provider", "id"]) ||
+    !(
+      provider === null ||
+      (typeof provider === "string" && isBoundedIdentifier(provider))
+    ) ||
+    typeof id !== "string" ||
+    (id !== "" && !isBoundedIdentifier(id))
+  ) {
+    throw invalid(
+      `action.${label} must be { provider (a party ID or null), id }.`,
+    );
+  }
+  return Object.freeze({ provider, id });
 }
 
 function readText(value: unknown, label: string): string | undefined {
@@ -446,8 +472,24 @@ export function readTokenActionRequest(
       break;
     }
     case "transfer": {
-      only("receiver", "amount", "instrumentId", "executeBefore", "memo");
+      only(
+        "receiver",
+        "amount",
+        "instrumentId",
+        "executeBefore",
+        "memo",
+        "senderAccount",
+        "receiverAccount",
+      );
       const memo = readText(value["memo"], "memo");
+      const senderAccount = readAccount(
+        value["senderAccount"],
+        "senderAccount",
+      );
+      const receiverAccount = readAccount(
+        value["receiverAccount"],
+        "receiverAccount",
+      );
       request = {
         type: "transfer",
         receiver: readParty(value["receiver"], "receiver"),
@@ -455,6 +497,8 @@ export function readTokenActionRequest(
         instrumentId: readInstrument(value["instrumentId"]),
         requirePreapproval: false,
         ...(memo !== undefined ? { memo } : {}),
+        ...(senderAccount !== undefined ? { senderAccount } : {}),
+        ...(receiverAccount !== undefined ? { receiverAccount } : {}),
         ...(value["executeBefore"] !== undefined
           ? { executeBefore: readDate(value["executeBefore"], "executeBefore") }
           : {}),
@@ -491,15 +535,20 @@ export function readTokenActionRequest(
 
 /**
  * An offer's deadline (`executeBefore`), read through the ledger port at the ledger end: a mint offer's from its
- * `MintOffer` contract, a transfer offer's from its `TransferInstruction` interface view. An offer not active for the
- * party is `STATE_CONFLICT`; a failed or unreadable read refuses (nothing was proposed).
+ * `MintOffer` contract, a transfer offer's from its `TransferInstruction` interface view (V1 or V2, as `standard`
+ * says). An offer not active for the party, or not served through that interface, is `STATE_CONFLICT`; a failed or unreadable read refuses (nothing was proposed).
  */
 export async function readOfferDeadline(
   ledger: Pick<CantonLedgerPort, "read">,
   partyId: string,
   offer: "mint offer" | "transfer offer",
   contractId: string,
+  standard: "v1" | "v2",
 ): Promise<string> {
+  const instructionInterface =
+    standard === "v2"
+      ? TRANSFER_INSTRUCTION_V2_INTERFACE
+      : TRANSFER_INSTRUCTION_INTERFACE;
   const unreadable = (cause?: unknown) =>
     new CantonPrivyError(
       "TRANSPORT_INVALID_RESPONSE",
@@ -552,7 +601,7 @@ export async function readOfferDeadline(
         identifierFilter: {
           InterfaceFilter: {
             value: {
-              interfaceId: TRANSFER_INSTRUCTION_INTERFACE,
+              interfaceId: instructionInterface,
               includeInterfaceView: true,
               includeCreatedEventBlob: false,
             },
@@ -580,7 +629,7 @@ export async function readOfferDeadline(
     if (!isRecord(created) || created["contractId"] !== contractId) continue;
     const deadline = mint
       ? mintOfferDeadline(created)
-      : transferOfferDeadline(created);
+      : transferOfferDeadline(created, instructionInterface);
     if (deadline === undefined) throw unreadable();
     return deadline;
   }
@@ -604,11 +653,10 @@ function mintOfferDeadline(
 
 function transferOfferDeadline(
   created: Readonly<Record<string, unknown>>,
+  instructionInterface: string,
 ): string | undefined {
   const views = created["interfaceViews"];
-  const suffix = TRANSFER_INSTRUCTION_INTERFACE.slice(
-    TRANSFER_INSTRUCTION_INTERFACE.indexOf(":"),
-  );
+  const suffix = instructionInterface.slice(instructionInterface.indexOf(":"));
   if (Array.isArray(views)) {
     for (const view of views as readonly unknown[]) {
       if (

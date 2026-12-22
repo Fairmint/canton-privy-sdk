@@ -127,6 +127,15 @@ function onlyFixtureCommand(name: string): Cip103Command {
   return command;
 }
 
+/** A V2 fixture's command, with these parties as its actors. */
+function withActors(name: string, actors: readonly string[]): Cip103Command {
+  const { ExerciseCommand } = structuredClone(onlyFixtureCommand(name)) as {
+    ExerciseCommand: { choiceArgument: Record<string, unknown> };
+  };
+  ExerciseCommand.choiceArgument["actors"] = [...actors];
+  return { ExerciseCommand } as unknown as Cip103Command;
+}
+
 function transactionIntent(
   command: Cip103Command,
   overrides: Partial<
@@ -287,12 +296,13 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       ).resolves.toMatchObject({ allow: false });
     });
 
-    it("never allows a V2 answer under a V1 action, as the command policy refuses it", async () => {
-      const v1Policy = cantonPrivyOrganizationTokenActions({
+    it("allows a V1 or V2 answer, V2 only when the organization is its only actor", async () => {
+      const declared = cantonPrivyOrganizationTokenActions({
         "transfer.accept": true,
         "transfer.reject": true,
         "transfer.withdraw": true,
-      }).walletPolicy({
+      });
+      const answers = declared.walletPolicy({
         id: "org-policy",
         privyPolicyIds: ["policy-1"],
         partyHint: "acme",
@@ -302,16 +312,44 @@ describe("cantonPrivyOrganizationTokenActions", () => {
         const v1 = onlyFixtureCommand(
           `da-wallet-sdk:v1.transfer-instruction.${choice}`,
         );
-        const v2 = onlyFixtureCommand(
-          `da-wallet-sdk:v2.transfer-instruction.${choice}`,
-        );
         await expect(
-          v1Policy.authorize(transactionIntent(v1), {}),
+          answers.authorize(transactionIntent(v1), {}),
         ).resolves.toMatchObject({ allow: true });
-        await expect(
-          v1Policy.authorize(transactionIntent(v2), {}),
-        ).resolves.toMatchObject({ allow: false });
+        const v2 = `da-wallet-sdk:v2.transfer-instruction.${choice}`;
+        for (const [actors, allow] of [
+          [[ORG], true],
+          [[BOB], false],
+          [[ORG, BOB], false],
+          [[], false],
+        ] as const) {
+          await expect(
+            answers.authorize(transactionIntent(withActors(v2, actors)), {}),
+            `${choice} ${String(actors.length)}`,
+          ).resolves.toMatchObject({ allow });
+        }
       }
+    });
+
+    it("lets a rule keep an action to V1", async () => {
+      const v1Only = cantonPrivyOrganizationTokenActions({
+        "transfer.accept": ({ command }) => command.standard === "v1",
+      }).walletPolicy({
+        id: "org-policy",
+        privyPolicyIds: ["policy-1"],
+        partyHint: "acme",
+        partyId: ORG,
+      });
+      await expect(
+        v1Only.authorize(transactionIntent(commands.acceptTransferOffer()), {}),
+      ).resolves.toMatchObject({ allow: true });
+      await expect(
+        v1Only.authorize(
+          transactionIntent(
+            withActors("da-wallet-sdk:v2.transfer-instruction.accept", [ORG]),
+          ),
+          {},
+        ),
+      ).resolves.toMatchObject({ allow: false });
     });
 
     it("allows a list only when every command is a declared action its rule allows", async () => {

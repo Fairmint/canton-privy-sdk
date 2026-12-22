@@ -302,16 +302,12 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
   }),
 } satisfies Record<CantonDefaultTokenAction, CantonRule>);
 
-/** Whether `actors` is exactly the caller: the only party a submission signed by the caller alone can act as. */
-function onlyCaller(
+/** Whether `actors` is exactly `partyId`: the only party a submission that party signs alone can act as. */
+export function onlyActor(
   actors: readonly string[] | undefined,
-  input: CantonRuleInput,
+  partyId: string,
 ): boolean {
-  return (
-    actors !== undefined &&
-    actors.length === 1 &&
-    actors[0] === input.account.partyId
-  );
+  return actors !== undefined && actors.length === 1 && actors[0] === partyId;
 }
 
 /** A V2 transfer instruction's answer (accept, reject, withdraw): the caller is its only actor. */
@@ -325,7 +321,10 @@ function v2Answer(
     disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) => {
       const answer = parsed(input, action);
-      return answer?.standard === "v2" && onlyCaller(answer.actors, input);
+      return (
+        answer?.standard === "v2" &&
+        onlyActor(answer.actors, input.account.partyId)
+      );
     },
   });
 }
@@ -352,7 +351,7 @@ const TOKEN_STANDARD_V2_ACTIONS: Readonly<
         transfer.standard === "v2" &&
         transfer.senderAccount?.owner === input.account.partyId &&
         transfer.sender === input.account.partyId &&
-        onlyCaller(transfer.actors, input) &&
+        onlyActor(transfer.actors, input.account.partyId) &&
         saneTimes(transfer.requestedAt, transfer.executeBefore, input.now, true)
       );
     },
@@ -452,7 +451,7 @@ const ALLOCATION_ACTIONS: Readonly<
           allocation.allocation;
         return (
           authorizer.owner === input.account.partyId &&
-          onlyCaller(allocation.actors, input) &&
+          onlyActor(allocation.actors, input.account.partyId) &&
           transferLegSides.length <= MAX_TOKEN_LIST_LENGTH &&
           (settlementDeadline === null
             ? freshRequestedAt(allocation.requestedAt, input.now)
@@ -482,7 +481,8 @@ const ALLOCATION_ACTIONS: Readonly<
       allows: (input: CantonRuleInput) => {
         const withdraw = parsed(input, "allocation.withdraw");
         return (
-          withdraw?.standard === "v2" && onlyCaller(withdraw.actors, input)
+          withdraw?.standard === "v2" &&
+          onlyActor(withdraw.actors, input.account.partyId)
         );
       },
     }),

@@ -20,11 +20,15 @@ import type {
   CantonPrivyOrganizationTransactionTicket,
   CantonTokenActionRequest,
 } from "../../src/server.js";
+import { cantonPrivyOrganizationTokenActions } from "../../src/server.js";
 import {
   CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
   OFFER_DEADLINE_MARGIN_MS,
 } from "../../src/server/organization/token-actions.js";
-import { loadTokenStandardFixtures } from "../fixtures/token-standard/index.js";
+import {
+  loadTokenStandardFixtures,
+  tokenStandardFixture,
+} from "../fixtures/token-standard/index.js";
 import {
   ALICE,
   CAROL,
@@ -281,10 +285,10 @@ function offersAt(
         : {
             contractId,
             templateId: `${"ab".repeat(32)}:Utility.Registry.App.V0.Model.Transfer:TransferOffer`,
+            // The participant answers the view of the interface asked for, V1 or V2.
             interfaceViews: [
               {
-                interfaceId:
-                  "55ba4deb0ad4662c4168b39859738a0e91388d252286480c7331b3f71a517281:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+                interfaceId: `55ba4deb0ad4662c4168b39859738a0e91388d252286480c7331b3f71a517281:Splice.Api.Token.TransferInstruction${filter.includes("TransferInstructionV2") ? "V2" : "V1"}:TransferInstruction`,
                 viewValue: { transfer: { executeBefore: deadline } },
               },
             ],
@@ -656,6 +660,328 @@ describe("a buildCntnRegistryCommand submission that is not the declared action"
   });
 });
 
+/** The declared transfer actions, with the two policies an app builds from them. */
+const TRANSFER_ACTIONS = cantonPrivyOrganizationTokenActions({
+  transfer: true,
+  "transfer.accept": true,
+  "transfer.reject": true,
+  "transfer.withdraw": true,
+});
+
+/** An organization whose wallet and command policies both come from the helper, over the V2 fixtures' registry. */
+function helperEnv(actions: {
+  readonly walletPolicy: (typeof TRANSFER_ACTIONS)["walletPolicy"];
+  readonly commandPolicy: (typeof TRANSFER_ACTIONS)["commandPolicy"];
+}) {
+  return setup({
+    appKeyMember: false,
+    commands: actions.commandPolicy({
+      now: () => NOW,
+      disclosed: [
+        "#fixture-registry:Fixture.Registry:TransferFactory",
+        "#fixture-registry:Fixture.Registry:AllocationFactory",
+        "#fixture-registry:Fixture.Registry:Rules",
+      ],
+    }),
+    policy: (partyId) =>
+      actions.walletPolicy({
+        id: "org-policy",
+        privyPolicyIds: ["policy-1"],
+        partyHint: "acme",
+        partyId,
+      }),
+  });
+}
+
+const FIXTURE_RECEIVER = `bob::1220${"3".repeat(64)}`;
+const TRANSFER_DEADLINE = new Date(NOW + 48 * HOUR);
+
+/** A DA wallet SDK fixture as the organization's app would build it: its party, and times near the suite's clock. */
+function daSubmission(id: string, partyId: string) {
+  const fixture = tokenStandardFixture(`da-wallet-sdk:${id}`);
+  const text = JSON.stringify({
+    commands: fixture.commands,
+    disclosedContracts: fixture.disclosedContracts,
+  })
+    .split(fixture.actAs[0] as string)
+    .join(partyId)
+    .split("2026-11-20T11:59:00.000Z")
+    .join(new Date(NOW - 60_000).toISOString())
+    .split("2026-11-21T12:00:00.000Z")
+    .join(TRANSFER_DEADLINE.toISOString())
+    .split("2026-11-22T12:00:00.000Z")
+    .join(new Date(NOW + 72 * HOUR).toISOString())
+    // The offer the ledger port serves.
+    .split(`00${"f1".repeat(32)}`)
+    .join(cid("42"));
+  return JSON.parse(text) as {
+    readonly commands: readonly [
+      {
+        readonly ExerciseCommand: {
+          readonly choiceArgument: Record<string, unknown> & {
+            readonly transfer: Record<string, unknown>;
+          };
+        };
+      } & Cip103Command,
+    ];
+    readonly disclosedContracts: NonNullable<
+      Fixture["submission"]["disclosedContracts"]
+    >;
+  };
+}
+
+/** The same submission with its choice argument edited. */
+function withArgument(
+  submission: ReturnType<typeof daSubmission>,
+  edit: (argument: Record<string, unknown>) => Record<string, unknown>,
+) {
+  const [{ ExerciseCommand }] = submission.commands;
+  return {
+    ...submission,
+    commands: [
+      {
+        ExerciseCommand: {
+          ...ExerciseCommand,
+          choiceArgument: edit(ExerciseCommand.choiceArgument),
+        },
+      } as unknown as Cip103Command,
+    ] as const,
+  };
+}
+
+const V2_TRANSFER: CantonTokenActionRequest = {
+  type: "transfer",
+  receiver: FIXTURE_RECEIVER,
+  amount: "12.5",
+  instrumentId: { admin: `registrar::1220${"1".repeat(64)}`, id: "TOKEN" },
+  executeBefore: TRANSFER_DEADLINE,
+  memo: "rent",
+};
+
+describe("CIP-56 V2 transfers and answers", () => {
+  it.each([
+    ["v2.transfer", V2_TRANSFER],
+    [
+      "v2.transfer-instruction.accept",
+      { type: "transfer.accept", contractId: cid("42") },
+    ],
+    [
+      "v2.transfer-instruction.reject",
+      { type: "transfer.reject", contractId: cid("42") },
+    ],
+    [
+      "v2.transfer-instruction.withdraw",
+      { type: "transfer.withdraw", contractId: cid("42") },
+    ],
+  ] as const)(
+    "proposes %s, and it executes once approved",
+    async (id, action) => {
+      const env = await helperEnv(TRANSFER_ACTIONS);
+      offersAt(env);
+      const submission = daSubmission(id, env.partyId);
+      const ticket = (await orgFor(env, ALICE).propose({
+        kind: "transaction",
+        action: action as CantonTokenActionRequest,
+        submission,
+      })) as CantonPrivyOrganizationTransactionTicket;
+      expect(ticket.action).toBe(action.type);
+      expect(env.ledger.prepareSubmission).toHaveBeenCalledWith(
+        expect.objectContaining({ commands: submission.commands }),
+      );
+      await expect(
+        orgFor(env, ALICE).approve(ticket, {
+          userId: ALICE,
+          jwt: JWTS[ALICE] as string,
+        }),
+      ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+      await expect(
+        orgFor(env, CAROL).approve(ticket, {
+          userId: CAROL,
+          jwt: JWTS[CAROL] as string,
+        }),
+      ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
+      expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("ends an answer's window before the deadline in the offer's V2 view, and refuses when that view is not served", async () => {
+    const env = await helperEnv(TRANSFER_ACTIONS);
+    offersAt(env, new Date(NOW + 2 * HOUR).toISOString());
+    const propose = (target: OrganizationEnv) =>
+      orgFor(target, ALICE).propose({
+        kind: "transaction",
+        action: { type: "transfer.accept", contractId: cid("42") },
+        submission: daSubmission(
+          "v2.transfer-instruction.accept",
+          target.partyId,
+        ),
+      });
+    const ticket = (await propose(
+      env,
+    )) as CantonPrivyOrganizationTransactionTicket;
+    expect(Date.parse(ticket.prepared.expiresAt)).toBe(
+      NOW + 2 * HOUR - OFFER_DEADLINE_MARGIN_MS,
+    );
+    const asked = JSON.stringify(env.ledger.read.mock.calls[1]?.[0]);
+    expect(asked).toContain("TransferInstructionV2:TransferInstruction");
+    expect(asked).not.toContain("TransferInstructionV1");
+
+    // The offer answers only its V1 view.
+    const v1Only = await helperEnv(TRANSFER_ACTIONS);
+    offersAt(v1Only);
+    const serve = v1Only.ledger.read.getMockImplementation();
+    v1Only.ledger.read.mockImplementation(
+      async (input) =>
+        JSON.parse(
+          JSON.stringify(await serve?.(input)).replaceAll(
+            "TransferInstructionV2",
+            "TransferInstructionV1",
+          ),
+        ) as unknown,
+    );
+    await expect(propose(v1Only)).rejects.toMatchObject({
+      code: "TRANSPORT_INVALID_RESPONSE",
+      outcome: "not-submitted",
+    });
+    expectNothingAsked(v1Only);
+    // The participant does not know the V2 package.
+    const unknown = await helperEnv(TRANSFER_ACTIONS);
+    unknown.ledger.read.mockRejectedValue(new Error("HTTP 404"));
+    await expect(propose(unknown)).rejects.toMatchObject({
+      code: "TRANSPORT_FAILED",
+      outcome: "not-submitted",
+    });
+    expectNothingAsked(unknown);
+  });
+
+  it("refuses other actors, accounts, receiver, amount, instrument or memo before anything is asked", async () => {
+    const env = await helperEnv(TRANSFER_ACTIONS);
+    const submission = daSubmission("v2.transfer", env.partyId);
+    const custody = { provider: `custodian::1220${"8".repeat(64)}`, id: "c1" };
+    const transfer = (fields: Record<string, unknown>) =>
+      withArgument(submission, (argument) => ({
+        ...argument,
+        transfer: {
+          ...(argument["transfer"] as Record<string, unknown>),
+          ...fields,
+        },
+      }));
+    const actors = (list: readonly string[]) =>
+      withArgument(submission, (argument) => ({ ...argument, actors: list }));
+    const cases: readonly [string, unknown, CantonTokenActionRequest?][] = [
+      ["another actor", actors([FIXTURE_RECEIVER])],
+      ["a second actor", actors([env.partyId, custody.provider])],
+      ["no actor", actors([])],
+      [
+        "a sender account not named",
+        transfer({ sender: { owner: env.partyId, ...custody } }),
+      ],
+      [
+        "a receiver account not named",
+        transfer({ receiver: { owner: FIXTURE_RECEIVER, ...custody } }),
+      ],
+      [
+        "a named account the command does not carry",
+        submission,
+        {
+          ...V2_TRANSFER,
+          receiverAccount: custody,
+        } as CantonTokenActionRequest,
+      ],
+      [
+        "another receiver",
+        transfer({
+          receiver: {
+            owner: `mallory::1220${"6".repeat(64)}`,
+            provider: null,
+            id: "",
+          },
+        }),
+      ],
+      ["another amount", transfer({ amount: "12.6" })],
+      [
+        "another instrument",
+        transfer({
+          instrumentId: { admin: `registrar::1220${"1".repeat(64)}`, id: "X" },
+        }),
+      ],
+      ["another memo", submission, { ...V2_TRANSFER, memo: "Rent" }],
+    ];
+    for (const [label, changed, action = V2_TRANSFER] of cases) {
+      await expect(
+        orgFor(env, ALICE).propose({
+          kind: "transaction",
+          action,
+          submission: changed as Fixture["submission"],
+        }),
+        label,
+      ).rejects.toMatchObject({
+        code: "SUBMISSION_MISMATCH",
+        outcome: "not-submitted",
+      });
+    }
+    // An account on a V1 command, which has none.
+    const v1 = load("node-sdk.json", env.partyId).fixtures.find(
+      (candidate) => candidate.name === "transfer",
+    ) as Fixture;
+    await expect(
+      orgFor(env, ALICE).propose({
+        kind: "transaction",
+        action: {
+          ...actionOf(v1),
+          senderAccount: { provider: null, id: "" },
+        } as CantonTokenActionRequest,
+        submission: v1.submission,
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    for (const senderAccount of [
+      { id: "" },
+      { provider: null },
+      { provider: "", id: "" },
+      { provider: null, id: "", owner: env.partyId },
+      "default",
+    ]) {
+      await expect(
+        orgFor(env, ALICE).propose({
+          kind: "transaction",
+          action: { ...V2_TRANSFER, senderAccount } as never,
+          submission,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expectNothingAsked(env);
+    expect(env.ledger.read).not.toHaveBeenCalled();
+  });
+
+  it("proposes a transfer to an account the app names, and one whose builder writes an empty memo", async () => {
+    const env = await helperEnv(TRANSFER_ACTIONS);
+    const custody = { provider: `custodian::1220${"8".repeat(64)}`, id: "c1" };
+    const { memo: _memo, ...noMemo } = V2_TRANSFER as Extract<
+      CantonTokenActionRequest,
+      { type: "transfer" }
+    >;
+    await expect(
+      orgFor(env, ALICE).propose({
+        kind: "transaction",
+        action: { ...noMemo, receiverAccount: custody },
+        submission: withArgument(
+          daSubmission("v2.transfer", env.partyId),
+          (argument) => ({
+            ...argument,
+            transfer: {
+              ...(argument["transfer"] as Record<string, unknown>),
+              receiver: { owner: FIXTURE_RECEIVER, ...custody },
+              meta: {
+                values: { "splice.lfdecentralizedtrust.org/reason": "" },
+              },
+            },
+          }),
+        ),
+      }),
+    ).resolves.toMatchObject({ kind: "transaction", action: "transfer" });
+  });
+});
+
 describe("an action proposal's deadlines", () => {
   it("gives the transfer and burn deadlines to build with, from the server's clock", async () => {
     const env = await setup();
@@ -982,8 +1308,8 @@ describe("a raw submission that is a token action", () => {
     ]);
     for (const fixture of da) {
       const [command] = fixture.commands;
-      // A V2 transfer or offer answer is a declared action's command: proposed only as its action (where binding then
-      // refuses it, V1 only). An allocation is no organization action.
+      // A V2 transfer or offer answer is a declared action's command: proposed only as its action. An allocation is
+      // not declared by default.
       await expect(
         orgFor(env, ALICE).propose({
           kind: "transaction",
