@@ -15,6 +15,7 @@ import type { Cip103Command } from "../core/cip103-types.js";
 import { base64ToBytes } from "../core/encoding.js";
 import { CantonPrivyError, type CantonPrivyErrorCode } from "../core/errors.js";
 import {
+  type CantonChoiceDescriber,
   type CantonPrivyIntentDescription,
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
@@ -178,6 +179,15 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
   readonly partyId: string;
   /** The participant that must host a party being created (`name::1220…`): required for a party ticket. */
   readonly participantUid?: string;
+  /**
+   * The app's describers, as `describeCantonPrivySigningIntent` and `createCantonPrivyConfirmQueue` take them (pass the
+   * same list): `description` shows a command a describer matches in the app's words. They are given the commands read
+   * from the hashed transaction, never the ticket's own copy, and the SDK still writes the template, choice, contract,
+   * external call, party and expiry lines. The transaction names its templates by package name (use the
+   * `#name:Module:Entity` form), and the app's own interfaces by package ID (`{ packageId, module, entity }`).
+   * Transaction tickets only. Default: none (the SDK's own descriptions, else raw JSON).
+   */
+  readonly describers?: readonly CantonChoiceDescriber[];
   readonly now?: () => number;
 }
 
@@ -213,6 +223,9 @@ export async function verifyCantonPrivyOrganizationTicket(
 ): Promise<CantonPrivyOrganizationTicketCheck> {
   const walletId = identifier(input.walletId, "walletId");
   const partyId = identifier(input.partyId, "partyId");
+  if (input.describers !== undefined && !Array.isArray(input.describers)) {
+    throw invalid("input", "describers must be an array.");
+  }
   const intent = readIntent(input.intent);
   const { kind, ticket } = readTicket(input.ticket);
   const { operation, state } = readBindingToken(ticket.prepared);
@@ -258,7 +271,7 @@ export async function verifyCantonPrivyOrganizationTicket(
 }
 
 async function checkTransaction(
-  input: { readonly now?: () => number },
+  input: Pick<VerifyCantonPrivyOrganizationTicketOptions, "describers" | "now">,
   operation: CantonPrivyPreparedOperation,
   state: Record<string, unknown>,
   intent: CantonPrivyOrganizationIntent,
@@ -376,7 +389,12 @@ async function checkTransaction(
         ...(externalCalls.length > 0 ? { externalCalls } : {}),
       },
     },
-    { knownContracts: read.knownContracts },
+    {
+      knownContracts: read.knownContracts,
+      ...(input.describers !== undefined
+        ? { describers: input.describers }
+        : {}),
+    },
   );
   const maxRecordTime = checked.metadata.maxRecordTimeMicros;
   return Object.freeze({
