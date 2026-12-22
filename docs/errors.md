@@ -37,8 +37,8 @@ What to do next, by `outcome`, is in the integration guide's
 
 ## Errors from a provider
 
-`provider.request` answers with fewer codes than the backend. `toCantonPrivyError(error)` (root entry) turns its error
-into the `CantonPrivyError` of the table below.
+`provider.request` answers with fewer codes than the backend. Branch on its error's `outcome`, `category` and
+`data.backendCode`.
 
 | Failure                                                                  | Code     | `data`                                                                                                            |
 | ------------------------------------------------------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -52,11 +52,13 @@ into the `CantonPrivyError` of the table below.
 
 - These are a transaction's. A message that was not signed is `-32603` with `submitted: false`, except for a policy
   denial, MFA and Privy's rate limit, which are `-32000` too.
-- When `execute` is refused, `backendCode` is `POLICY_DENIED` or `DISCLOSED_CONTRACT_REFUSED` for a command policy, else
-  the backend's wire code as a number (`-32005` for a rate limit). The backend's other names, such as
-  `HASHING_SCHEME_CHANGED` or `PRIVY_UNAVAILABLE`, are not passed on: branch on `category` and show `message`.
+- When the backend refuses, `backendCode` is the name it gave: `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`,
+  `HASHING_SCHEME_CHANGED`, `EXTERNAL_CALL_REFUSED`, `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED`. Any other string is
+  not passed on. Without a name it is the backend's wire code as a number (`-32005` for a rate limit). It is left out when
+  `prepare` was refused with `-32000`, `-32602` or another code for an invalid request, which the error then keeps.
 - Through the `@canton-network/dapp-sdk` adapter, a user who declines while connecting is `4001`. Any other failure to
-  connect is `4900`, with `data.backendCode` and `data.retryable`.
+  connect is `4900`, with `data.backendCode` and `data.retryable`. When a party creation's answer was lost, `outcome` is
+  `unknown` and `data.submitted` is left out: connect again, which finds the party if it was created.
 
 ## SDK codes
 

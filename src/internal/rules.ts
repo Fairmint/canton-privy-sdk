@@ -1114,11 +1114,6 @@ export function tokenStandardPolicy<TCaller = unknown>(
   });
 }
 
-/**
- * Whether the party already holds an active DA `TransferPreapproval` under the same operator and instrument admin that
- * covers the requested one (one for every instrument, or one naming every requested id). True, so the create is
- * refused, when the read fails or answers something it cannot read.
- */
 /** The `contractEntry` variants that are not an active contract and may be skipped (node-sdk's state schema). */
 const NON_ACTIVE_ENTRIES = [
   "JsIncompleteAssigned",
@@ -1140,6 +1135,11 @@ export function cantonPrivyPolicyRefusalCause(input: object): unknown {
   return policyRefusalCauses.get(input);
 }
 
+/**
+ * Whether the party already holds an active DA `TransferPreapproval` under the same operator and instrument admin that
+ * covers the requested one (one for every instrument, or one naming every requested id). True, so the create is
+ * refused, when the read fails or answers something it cannot read.
+ */
 async function transferPreapprovalCovered(
   ledger: CantonLedgerReader,
   partyId: string,

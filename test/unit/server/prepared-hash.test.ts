@@ -1414,6 +1414,12 @@ describe("binding the prepared transaction's subject and times", () => {
     expect((errors.at(-1)?.cause as Error).message).toBe(
       "The prepared operation's hashingSchemeVersion differs from the backend's.",
     );
+    // onError names the refusal the caller got named; an unknown outcome is never named a scheme change.
+    expect(errors.map(({ code, backendCode }) => [code, backendCode])).toEqual([
+      [-32002, undefined],
+      [-32603, "HASHING_SCHEME_CHANGED"],
+      [-32002, undefined],
+    ]);
     expect(after.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 

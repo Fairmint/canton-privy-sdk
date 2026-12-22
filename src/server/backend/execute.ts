@@ -256,6 +256,26 @@ async function mayBeClaimed<TAuth>(
   }
 }
 
+/**
+ * `refusal` (`submitted: false`), or outcome unknown when the operation may already have been submitted: a replay never
+ * reads as safe to prepare again.
+ */
+async function unlessClaimed<TAuth>(
+  ctx: BackendContext<TAuth>,
+  refusal: CantonProviderError,
+  claimKey: string,
+  commandId: string,
+): Promise<CantonProviderError> {
+  if (!(await mayBeClaimed(ctx, claimKey))) return refusal;
+  return outcomeUnknown(
+    ctx,
+    commandId,
+    "This operation may already have been submitted; its outcome is unknown.",
+    undefined,
+    ctx.causes.get(refusal),
+  );
+}
+
 export async function execute<TAuth>(
   ctx: BackendContext<TAuth>,
   account: Cip103Account,
@@ -308,16 +328,13 @@ export async function execute<TAuth>(
           // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
           actorRefusal = await transactionMismatch(ctx, operation, state);
           if (actorRefusal !== undefined) {
-            // An instance with other settings may have executed it already: a replay is never `submitted: false`.
-            if (await mayBeClaimed(ctx, issuer.claimKeyOf(operation))) {
-              actorRefusal = outcomeUnknown(
-                ctx,
-                state.commandId,
-                "This operation may already have been submitted; its outcome is unknown.",
-                undefined,
-                ctx.causes.get(actorRefusal),
-              );
-            }
+            // An instance with other settings may have executed it already.
+            actorRefusal = await unlessClaimed(
+              ctx,
+              actorRefusal,
+              issuer.claimKeyOf(operation),
+              state.commandId,
+            );
             throw actorRefusal;
           }
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
@@ -355,6 +372,15 @@ export async function execute<TAuth>(
               error instanceof CantonProviderError
                 ? error
                 : unauthorized(undefined, error);
+            // An outage answers "try again": not for an operation another call executed meanwhile.
+            if (isPrivyOutageFailure(actorRefusal)) {
+              actorRefusal = await unlessClaimed(
+                ctx,
+                actorRefusal,
+                issuer.claimKeyOf(operation),
+                state.commandId,
+              );
+            }
             throw actorRefusal;
           }
           if (changed) {
@@ -397,6 +423,15 @@ export async function execute<TAuth>(
               error instanceof CantonProviderError
                 ? error
                 : unauthorized(undefined, error);
+            // An outage answers "try again": not for an operation another call executed meanwhile.
+            if (isPrivyOutageFailure(actorRefusal)) {
+              actorRefusal = await unlessClaimed(
+                ctx,
+                actorRefusal,
+                issuer.claimKeyOf(operation),
+                state.commandId,
+              );
+            }
             throw actorRefusal;
           }
         },

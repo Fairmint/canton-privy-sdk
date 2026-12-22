@@ -93,6 +93,12 @@ export interface CantonPrivyServerErrorEvent {
   readonly status: number;
   /** What kind of failure it was, across codes, when the response carries one. */
   readonly category?: CantonPrivyErrorCategory;
+  /**
+   * The refusal's finer name, when the response carries one in `data.backendCode`: `HASHING_SCHEME_CHANGED` (the
+   * operation was prepared before `hashingSchemeVersion` changed), `EXTERNAL_CALL_REFUSED`, `PRIVY_UNAVAILABLE`,
+   * `PRIVY_RATE_LIMITED`, `POLICY_DENIED` or `DISCLOSED_CONTRACT_REFUSED`. The list only grows.
+   */
+  readonly backendCode?: string;
   /** The Canton error ID the ledger answered, when it named one. */
   readonly cantonErrorId?: string;
   /** The caller, as `subjectOf` names it, when it names one. */
@@ -132,7 +138,8 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
    * token, and `execute` and `allocateParty` ask again before the replay claim. An operation prepared under other
    * signers is then closed (claimed, so it can never execute) and refused with `submitted: false` (-32000,
    * `data.superseded: true`); one already claimed is -32002. A throw or an answer that is not a valid key quorum
-   * refuses the call (-32603, `submitted: false`) and leaves the operation unclaimed.
+   * refuses the call (-32603, `submitted: false`) and leaves the operation unclaimed. A throw of `PRIVY_UNAVAILABLE` or
+   * `PRIVY_RATE_LIMITED` (Privy could not be asked) is answered 503 instead, as for the hooks of `policy`.
    */
   readonly keyQuorum: (input: {
     readonly caller: TCaller;
@@ -273,9 +280,10 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    */
   readonly authenticate?: (request: Request) => Promise<TCaller | null>;
   /**
-   * Names the caller: the rate-limit key and `onError`'s `subject`. Return a stable ID (for example the Privy DID),
-   * never a token. Defaults to `caller.subject` when the caller is an object with a string `subject`. `handle` refuses a
-   * caller it cannot name (401).
+   * Names the caller: the rate-limit key and `onError`'s `subject`. Return a stable ID (for example
+   * `verifyPrivyRequest`'s `subject`, the Privy user ID without `did:privy:`), never a token. Defaults to
+   * `caller.subject` when the caller is an object with a string `subject`. `handle` refuses a caller it cannot name
+   * (401).
    */
   readonly subjectOf?: (caller: TCaller) => string;
   /** Every decision about a caller: who may write, which account it is, and what it may create and submit. */

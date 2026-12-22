@@ -17,11 +17,15 @@ Act on each line that names something your app does. Everything else in this sec
 - **You pass your own `confirm` or dialog:** its `signal` also aborts when the prepared operation expires. Close the dialog
   then; the request ends with `SIGNING_REQUEST_EXPIRED` and nothing was submitted.
 - **You branch on signing errors:** a provider's Privy signing failures, expiry and timeout carry `data.backendCode`,
-  `data.category` and `data.retryable`, and `toCantonPrivyError` returns that code (`PRIVY_SIGNING_FAILED`,
-  `PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`, `SIGNING_TIMEOUT`), not `BACKEND_REFUSED`. A command too large to
-  show is -32602 with `submitted: false`, not 4001.
+  `data.category` and `data.retryable`. The code is `PRIVY_SIGNING_FAILED`, `PRIVY_SIGNATURE_INVALID`,
+  `SIGNING_REQUEST_EXPIRED` or `SIGNING_TIMEOUT`. A command too large to show is -32602 with `submitted: false`, not 4001.
+- **You read `data.backendCode` of a refused transaction:** a refusal the backend names carries that name
+  (`HASHING_SCHEME_CHANGED`, `EXTERNAL_CALL_REFUSED`, `PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`, `POLICY_DENIED`,
+  `DISCLOSED_CONTRACT_REFUSED`) where it was a number. The provider passes on no other string, so a backend of your own
+  that sends other names must use one of these, or `reason`.
 - **You use the dapp-sdk adapter:** a user who declines while connecting is 4001, not 4900. Every other connect failure is
-  4900, with `data.backendCode` and `data.retryable`.
+  4900, with `data.backendCode` and `data.retryable`. When a party creation's answer was lost, its `outcome` is `unknown`
+  and it has no `data.submitted`: connect again, which finds the party if it was created.
 - **You treat -32002 from `execute` as the only Canton timeout or contention answer:** these final verdicts are -32003
   (`LEDGER_REJECTED`, nothing executed): `LOCAL_VERDICT_LOCKED_CONTRACTS`, `INACTIVE_CONTRACTS`,
   `LEDGER_TIME_OUT_OF_BOUND`, `PREPARATION_TIME_OUT_OF_BOUND`, `MAX_RECORD_TIME_EXCEEDED`, `LOCAL_VERDICT_TIMEOUT`,
@@ -47,7 +51,8 @@ Act on each line that names something your app does. Everything else in this sec
 - **`verifyPrivyRequest({ identityToken: false })`** authenticates with the access token alone, for an app without Privy
   identity tokens.
 - **`onError` says why:** a 401 from `verifyPrivyRequest`, a refused signed submission, and a failure to issue a prepared
-  transaction or topology carry a `cause`.
+  transaction or topology carry a `cause`. An event also carries `backendCode` when the answer does, so an alert can tell
+  `HASHING_SCHEME_CHANGED` from a failed check.
 - **Ledger ports get the caller's `AbortSignal`** for reads and prepares (the command policy's reads included), so they can
   stop once the caller is gone. `executeSubmissionAndWait` and `allocate` never get it. A failure of an aborted request has
   the category `aborted`.
@@ -87,11 +92,12 @@ Act on each line that names something your app does. Everything else in this sec
 
 - **`limits.writesPerMinute` counts prepares and executes apart**, so the default of 10 allows 10 transactions a minute, not
   5, and preparing cannot use up the budget for submitting what a user signed.
-- **A Privy outage or rate limit is HTTP 503**, with `retry-after` when Privy gave one, when `authenticate` or a policy hook
-  throws it. It read as a signed-out or refused caller. One exception: when `policy.commands` throws it at `execute`, the
-  answer is -32002 unless the replay store declares `shared: true`.
+- **A Privy outage or rate limit is HTTP 503**, with `retry-after` when Privy gave one, when `authenticate`, a policy hook
+  or `organization.keyQuorum` throws it. It read as a signed-out or refused caller, or as a server error. Two exceptions
+  at `execute` are -32002: `policy.commands` throws it and the replay store does not declare `shared: true`, or an
+  organization's operation was already claimed.
 - **A changed `hashingSchemeVersion` refuses operations prepared under the old one** with its own message,
-  and `data.backendCode: "HASHING_SCHEME_CHANGED"` in the server's answer (a browser provider keeps the message only). An
+  and `data.backendCode: "HASHING_SCHEME_CHANGED"`, in the server's answer and in the browser provider's error. An
   operation the replay store already claimed is -32002: look its outcome up.
 - **`server.serverWallet` accepts operations up to the server's `ttlMs`** when `maxPreparedTtlMs` is left out, for server and
   delegated wallets, so raising `ttlMs` no longer makes it refuse its own server's operations.
@@ -107,6 +113,8 @@ Act on each line that names something your app does. Everything else in this sec
 - **Failures say what to fix:** a failing `getHeaders`, each way reading the route's config can fail (401, 404, another
   service's answer, an answer that is not JSON), and an operation that outlives `maxPreparedTtlMs`.
 - **An `execute` refused by a rate limit keeps `retryAfterMs`.**
+- **The `CantonProviderError` constructor takes `outcome: "unknown"`**, for a failure whose code alone reads as not
+  submitted.
 
 ### Changed: organizations
 
@@ -124,6 +132,12 @@ Act on each line that names something your app does. Everything else in this sec
   asked again.
 - A Privy raw-sign intent over `bytes`, opened outside the SDK, no longer fails `listIntents`, the sweep, the adoption of a
   signers change or the Wallet Gateway driver's `getTransactions({ publicKeys })`. It is left out.
+
+### Examples
+
+- `examples/devnet-reference`: the Postgres and Redis replay stores take `shared: true`, off by default. Set it only when
+  every condition in [replay stores](docs/replay-stores.md#when-to-set-shared-true) holds.
+- `examples/devnet-reference`: the page's development proxy follows a `PORT` set in `.env`, not only an exported one.
 
 ### Internal
 

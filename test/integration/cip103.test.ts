@@ -1549,6 +1549,149 @@ describe("CIP-0103 provider", () => {
     }
   });
 
+  /** The backend answering `op` with `error`, as it would over HTTP; the other operations run. */
+  const refusingAt = (op: string, error: Record<string, unknown>) =>
+    setup({
+      hook: async (called, _body, forward) =>
+        called === op
+          ? Response.json({ error: { message: "Refused.", ...error } })
+          : forward(),
+    });
+
+  it.each([
+    {
+      backendCode: "HASHING_SCHEME_CHANGED",
+      code: -32603,
+      category: "conflict",
+      sdk: { code: "BACKEND_REFUSED", retryable: false },
+    },
+    {
+      backendCode: "EXTERNAL_CALL_REFUSED",
+      code: -32000,
+      category: "not-allowed",
+      sdk: { code: "POLICY_DENIED", retryable: false },
+    },
+    {
+      backendCode: "PRIVY_UNAVAILABLE",
+      code: -32603,
+      category: "unavailable",
+      sdk: { code: "BACKEND_REFUSED", retryable: true },
+    },
+    {
+      backendCode: "PRIVY_RATE_LIMITED",
+      code: -32005,
+      category: "rate-limited",
+      sdk: { code: "PRIVY_RATE_LIMITED", retryable: true, retryAfterMs: 2_500 },
+    },
+    {
+      backendCode: "POLICY_DENIED",
+      code: -32000,
+      category: "not-allowed",
+      sdk: { code: "POLICY_DENIED", retryable: false },
+    },
+    {
+      backendCode: "DISCLOSED_CONTRACT_REFUSED",
+      code: -32000,
+      category: "not-allowed",
+      sdk: { code: "POLICY_DENIED", retryable: false },
+    },
+  ])(
+    "passes on the backend's own $backendCode, at prepare and at execute",
+    async ({ backendCode, code, category, sdk }) => {
+      const delay =
+        category === "rate-limited" ? { retryAfterMs: 2_500 } : undefined;
+      for (const op of ["prepare", "execute"]) {
+        const { provider, ledger } = await refusingAt(op, {
+          code,
+          data: { submitted: false, category, backendCode, ...delay },
+        });
+        const error: unknown = await provider
+          .request(prepareExecute({ commandId: "cmd-named" }))
+          .catch((caught: unknown) => caught);
+        expect(error, op).toMatchObject({
+          code: -32000,
+          category,
+          outcome: "not-submitted",
+          data: { commandId: "cmd-named", submitted: false, backendCode },
+        });
+        expect(toCantonPrivyError(error), op).toMatchObject({
+          ...sdk,
+          category,
+          outcome: "not-submitted",
+          safeContext: { backendCode },
+        });
+        expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("passes on no other backendCode a backend sends, whatever it claims beside it", async () => {
+    // Names of the browser's own failures would read as a declined MFA step or a retryable signing failure.
+    for (const backendCode of [
+      "PRIVY_MFA_REQUIRED",
+      "SIGNING_TIMEOUT",
+      "MANAGED_POLICY_DENIED",
+      "token=secret-value",
+      { nested: true },
+    ]) {
+      for (const [op, code, expected] of [
+        ["prepare", -32000, undefined],
+        ["prepare", -32603, -32603],
+        ["execute", -32000, -32000],
+        ["execute", -32603, -32603],
+      ] as const) {
+        const { provider } = await refusingAt(op, {
+          code,
+          data: { submitted: false, category: "conflict", backendCode },
+        });
+        const error: unknown = await provider
+          .request(prepareExecute())
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ code: -32000, data: {} });
+        expect(
+          (error as { data: Record<string, unknown> }).data["backendCode"],
+        ).toBe(expected);
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code: "BACKEND_REFUSED",
+          retryable: false,
+        });
+      }
+    }
+  });
+
+  it("never reads an unknown outcome as not submitted or retryable, whatever backendCode comes with it", async () => {
+    for (const backendCode of [
+      "PRIVY_UNAVAILABLE",
+      "PRIVY_RATE_LIMITED",
+      "HASHING_SCHEME_CHANGED",
+      "EXTERNAL_CALL_REFUSED",
+    ]) {
+      for (const [code, submitted] of [
+        [-32002, {}],
+        [-32002, { submitted: false }],
+        [-32603, {}],
+        [-32005, {}],
+      ] as const) {
+        const { provider } = await refusingAt("execute", {
+          code,
+          data: { ...submitted, category: "unavailable", backendCode },
+        });
+        const error: unknown = await provider
+          .request(prepareExecute())
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ code: -32002, outcome: "unknown" });
+        expect((error as { data: object }).data).not.toHaveProperty(
+          "submitted",
+        );
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code: "LEDGER_OUTCOME_UNKNOWN",
+          outcome: "unknown",
+          retryable: false,
+        });
+      }
+    }
+  });
+
   it("refuses execute when a transport substitutes the prepared transaction", async () => {
     const other = await buildPreparedTransaction({
       partyId: "mallory::1220ab",

@@ -18,6 +18,7 @@ import {
   type CantonPrivyRpcRequest,
 } from "../core/wire.js";
 import { authRefusalOf } from "../internal/auth-refusal.js";
+import { readBackendCode } from "../internal/backend-codes.js";
 import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
 import type { BackendContext } from "./backend/context.js";
 import { decision } from "./backend/decisions.js";
@@ -143,6 +144,7 @@ export function createServerRpc<TCaller>(
     } = {},
   ): Refusal => {
     const category = extra.data?.["category"];
+    const backendCode = readBackendCode(extra.data);
     ctx.emit({
       ...(context.op !== undefined ? { op: context.op } : {}),
       ...(context.partyId !== undefined ? { partyId: context.partyId } : {}),
@@ -151,6 +153,7 @@ export function createServerRpc<TCaller>(
       message,
       status,
       ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
+      ...(backendCode !== undefined ? { backendCode } : {}),
       ...(extra.cause !== undefined ? { cause: extra.cause } : {}),
       ...(extra.decisions !== undefined
         ? { decisions: Object.freeze([...extra.decisions]) }

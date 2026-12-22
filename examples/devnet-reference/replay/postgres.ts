@@ -35,12 +35,17 @@ export function replayClaimsTableSql(table = DEFAULT_REPLAY_TABLE): string {
 )`;
 }
 
+/**
+ * `shared: true` tells the backend that a first claim proves the operation was never submitted. Set it only when every
+ * condition of docs/replay-stores.md ("When to set `shared: true`") holds; left out, the store does not claim it.
+ */
 export function createPostgresReplayStore(
   client: PostgresQueryable,
-  options: { readonly table?: string } = {},
+  options: { readonly table?: string; readonly shared?: true } = {},
 ): CantonPrivyReplayStore {
   const table = quoteIdentifier(options.table ?? DEFAULT_REPLAY_TABLE);
   return {
+    ...(options.shared === true ? { shared: true as const } : {}),
     async claim({ operationId }) {
       try {
         await client.query(`INSERT INTO ${table} (operation_id) VALUES ($1)`, [

@@ -17,12 +17,17 @@ export interface RedisSetNx {
 
 export const DEFAULT_REPLAY_KEY_PREFIX = "canton-privy:replay:";
 
+/**
+ * `shared: true` tells the backend that a first claim proves the operation was never submitted. Set it only when every
+ * condition of docs/replay-stores.md ("When to set `shared: true`") holds; left out, the store does not claim it.
+ */
 export function createRedisReplayStore(
   redis: RedisSetNx,
-  options: { readonly keyPrefix?: string } = {},
+  options: { readonly keyPrefix?: string; readonly shared?: true } = {},
 ): CantonPrivyReplayStore {
   const prefix = options.keyPrefix ?? DEFAULT_REPLAY_KEY_PREFIX;
   return {
+    ...(options.shared === true ? { shared: true as const } : {}),
     async claim({ operationId }) {
       return (await redis.set(`${prefix}${operationId}`, "1", "NX")) === "OK";
     },

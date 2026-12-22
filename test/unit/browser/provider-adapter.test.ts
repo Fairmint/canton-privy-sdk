@@ -11,6 +11,7 @@ import {
   type CantonPrivyAdapterSession,
   type Cip103Provider,
 } from "../../../src/browser.js";
+import { toCantonPrivyError } from "../../../src/core/rpc-errors.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -197,10 +198,12 @@ describe("createCantonPrivyProviderAdapter", () => {
       .request({ method: "connect" })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CantonProviderError);
+    // An error the SDK does not know proves nothing about what the session did.
     expect(error).toMatchObject({
       code: CIP103_ERROR_CODES.disconnected,
-      data: { submitted: false },
+      outcome: "unknown",
     });
+    expect(error).not.toHaveProperty("data");
     expect(String((error as Error).message)).not.toContain("secret");
 
     const sdkError = new CantonPrivyError(
@@ -241,6 +244,39 @@ describe("createCantonPrivyProviderAdapter", () => {
     await expect(rejecting.request({ method: "connect" })).rejects.toBe(
       declined,
     );
+  });
+
+  it("does not claim that nothing was submitted when a party creation's outcome is unknown", async () => {
+    const lost = new CantonPrivyError(
+      "LEDGER_OUTCOME_UNKNOWN",
+      "backend",
+      "The party allocation's outcome is unknown: it may have been allocated.",
+      { rpcCode: CIP103_ERROR_CODES.resourceUnavailable },
+    );
+    const provider = createCantonPrivyProviderAdapter({
+      session: fakeSession({
+        connect: async () => {
+          throw lost;
+        },
+      }),
+    }).provider();
+    const error = await provider
+      .request({ method: "connect" })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: CIP103_ERROR_CODES.disconnected,
+      outcome: "unknown",
+      message: lost.message,
+      cause: lost,
+    });
+    expect((error as CantonProviderError).data).toEqual({
+      backendCode: "LEDGER_OUTCOME_UNKNOWN",
+      retryable: false,
+    });
+    expect(toCantonPrivyError(error)).toMatchObject({
+      outcome: "unknown",
+      retryable: false,
+    });
   });
 
   it("maps the user declining while connecting to 4001, as CIP-0103 asks, not submitted", async () => {
