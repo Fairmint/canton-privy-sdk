@@ -54,8 +54,8 @@ What to do next, by `outcome`, is in the integration guide's
   denial, MFA and Privy's rate limit, which are `-32000` too.
 - When the backend refuses, `backendCode` is the name it gave: `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`,
   `HASHING_SCHEME_CHANGED`, `EXTERNAL_CALL_REFUSED`, `PRIVY_UNAVAILABLE` or `PRIVY_RATE_LIMITED`. Any other string is
-  not passed on. Without a name it is the backend's wire code as a number (`-32005` for a rate limit), or left out when
-  `prepare` was refused with a code of the table above.
+  not passed on. Without a name it is the backend's wire code as a number (`-32005` for a rate limit). It is left out when
+  `prepare` was refused with `-32000`, `-32602` or another code for an invalid request, which the error then keeps.
 - Through the `@canton-network/dapp-sdk` adapter, a user who declines while connecting is `4001`. Any other failure to
   connect is `4900`, with `data.backendCode` and `data.retryable`. When a party creation's answer was lost, `outcome` is
   `unknown` and `data.submitted` is left out: connect again, which finds the party if it was created.

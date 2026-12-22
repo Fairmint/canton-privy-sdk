@@ -93,8 +93,9 @@ Act on each line that names something your app does. Everything else in this sec
 - **`limits.writesPerMinute` counts prepares and executes apart**, so the default of 10 allows 10 transactions a minute, not
   5, and preparing cannot use up the budget for submitting what a user signed.
 - **A Privy outage or rate limit is HTTP 503**, with `retry-after` when Privy gave one, when `authenticate`, a policy hook
-  or `organization.keyQuorum` throws it. It read as a signed-out or refused caller, or as a server error. One exception: when `policy.commands` throws it at `execute`, the
-  answer is -32002 unless the replay store declares `shared: true`.
+  or `organization.keyQuorum` throws it. It read as a signed-out or refused caller, or as a server error. Two exceptions
+  at `execute` are -32002: `policy.commands` throws it and the replay store does not declare `shared: true`, or an
+  organization's operation was already claimed.
 - **A changed `hashingSchemeVersion` refuses operations prepared under the old one** with its own message,
   and `data.backendCode: "HASHING_SCHEME_CHANGED"`, in the server's answer and in the browser provider's error. An
   operation the replay store already claimed is -32002: look its outcome up.

@@ -28,8 +28,9 @@ interface CantonPrivyReplayStore {
   `execute` and `allocateParty` are refused with nothing submitted (-32603).
 - The organization functions report an already claimed operation at once instead of `pending`.
 - `execute` reads it before it refuses an operation the server's settings no longer fit (another hashing scheme, an
-  external call no longer allowed). Already claimed, or no clear answer, is -32002. Without `isClaimed` the refusal says
-  nothing was submitted, although an earlier send may have executed.
+  external call no longer allowed), or an organization's operation because a hook could not ask Privy. Already claimed, or
+  no clear answer, is -32002. Without `isClaimed` the refusal says nothing was submitted, although an earlier send may
+  have executed.
 
 **`shared: true`** tells the backend that a first claim proves the operation was never submitted
 ([below](#when-to-set-shared-true)).

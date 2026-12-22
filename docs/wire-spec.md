@@ -62,10 +62,10 @@ Every SDK error code is in [errors.md](errors.md).
   `429`, `-32005`, `Retry-After: 60` and
   `data: { category: "rate-limited", retryAfterMs: 60000, submitted: false }`. A limiter that cannot answer refuses
   (`503`, `-32603`, `submitted: false`).
-- A backend that could not ask Privy who the caller is, what they may do, or who an organization's signers are answers `503`, not `401` or a denial:
-  `-32603` with `category: "unavailable"` and `backendCode: "PRIVY_UNAVAILABLE"`, or `-32005` with
-  `category: "rate-limited"` and `backendCode: "PRIVY_RATE_LIMITED"`. Both carry `submitted: false`, and `retryAfterMs`
-  with a `Retry-After` header when Privy gave a wait. The one exception is the command policy at `execute`
+- A backend that could not ask Privy who the caller is, what they may do, or who an organization's signers are answers
+  `503`, not `401` or a denial: `-32603` with `category: "unavailable"` and `backendCode: "PRIVY_UNAVAILABLE"`, or
+  `-32005` with `category: "rate-limited"` and `backendCode: "PRIVY_RATE_LIMITED"`. Both carry `submitted: false`, and
+  `retryAfterMs` with a `Retry-After` header when Privy gave a wait. At `execute`, two cases answer `-32002` instead
   ([Binding token](#binding-token), step 9).
 
 A `POST` is checked in this order. The first failure answers.
@@ -461,8 +461,9 @@ carries `submitted: false`):
    the organization's checks) with the commands, disclosed contracts, synchronizer and package preference the token
    kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an
    organization operation). A token that kept no commands (issued by an earlier version) is refused with `4100`.
-   - **An organization's operation** stays unclaimed on a refusal. When the policy could not ask Privy (`503`), send the
-     same `execute` again; do not propose a second operation.
+   - **An organization's operation** stays unclaimed on a refusal. When a hook could not ask Privy (`503`), send the same
+     `execute` again; do not propose a second operation. That `503` too is `-32002` when the operation is already
+     claimed, as in step 8.
    - **Any other operation** is claimed first (step 10). Already claimed answers `-32002`. A first claim closes the
      operation, so the refusal is final: prepare again. The refusal carries `submitted: false` only when the replay
      store declares `shared: true` ([when it may](replay-stores.md#when-to-set-shared-true)). Any other store (the

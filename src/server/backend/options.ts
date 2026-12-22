@@ -281,8 +281,9 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
   readonly authenticate?: (request: Request) => Promise<TCaller | null>;
   /**
    * Names the caller: the rate-limit key and `onError`'s `subject`. Return a stable ID (for example
-   * `verifyPrivyRequest`'s `subject`, the Privy user ID without `did:privy:`), never a token. Defaults to `caller.subject` when the caller is an object with a string `subject`. `handle` refuses a
-   * caller it cannot name (401).
+   * `verifyPrivyRequest`'s `subject`, the Privy user ID without `did:privy:`), never a token. Defaults to
+   * `caller.subject` when the caller is an object with a string `subject`. `handle` refuses a caller it cannot name
+   * (401).
    */
   readonly subjectOf?: (caller: TCaller) => string;
   /** Every decision about a caller: who may write, which account it is, and what it may create and submit. */

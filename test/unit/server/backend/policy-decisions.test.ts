@@ -870,6 +870,32 @@ describe("a policy hook that could not ask Privy", () => {
     expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
+  it("answers a replay as outcome unknown, not 503, when an organization's hook could not ask Privy", async () => {
+    for (const hook of ["keyQuorum", "actor", "commands"] as const) {
+      let down = false;
+      const s = await setup({
+        account: (claimed) => ({ ...claimed, organization: true }),
+        [hook]: () => {
+          if (down) throw unavailable();
+          return hook === "commands" ? { allow: true } : true;
+        },
+      });
+      const executeBody = envelope("execute", accountOf(s.key), {
+        ...(await signed(s, "prepare", prepareParams(true))),
+        organization: true,
+      });
+      expect((await s.handle(executeBody)).status, hook).toBe(200);
+      down = true;
+      const replayed = (await (await s.handle(executeBody)).json()) as {
+        error: { code: number; data: object };
+      };
+      expect(replayed.error.code, hook).toBe(-32002);
+      expect(replayed.error.data).toEqual({ commandId: "cmd-trace-1" });
+      expect(String(s.events.at(-1)?.cause)).toContain(LEAK);
+      expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("answers 503 with submitted: false when policy.account fails at execute, and claims nothing", async () => {
     let down = false;
     const s = await setup({
