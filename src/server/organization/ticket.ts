@@ -19,7 +19,7 @@ import type { CantonPrivyOrganizationMessageTicket } from "./message.js";
 import type { CantonPrivyOrganizationPartyTicket } from "./party.js";
 import type { CantonPrivyOrganizationSignersTicket } from "./signers.js";
 import {
-  ORGANIZATION_TOKEN_ACTIONS,
+  isOrganizationTokenAction,
   type CantonPrivyOrganizationTokenAction,
 } from "./token-actions.js";
 import type { CantonPrivyOrganizationDraft } from "./transaction.js";
@@ -39,8 +39,9 @@ export interface CantonPrivyOrganizationTransactionTicket {
   /** Privy's raw-sign intent for the prepared hash. */
   readonly intentId: string;
   /**
-   * The token action it was proposed as (absent for a raw submission). Before it executes, the action must still be
-   * one of the organization's declared actions, and the command the binding token carries must still read as it.
+   * The token action it was proposed as: absent for a raw submission, unless it is a declared allocation. Before it
+   * executes, the action must still be one of the organization's declared actions, and the command the binding token
+   * carries must still read as it.
    */
   readonly action?: CantonPrivyOrganizationTokenAction;
   /** The operation as the server prepared it: what the members approve. */
@@ -127,15 +128,12 @@ function readTicketAction(
   value: unknown,
 ): CantonPrivyOrganizationTokenAction | undefined {
   if (value === undefined) return undefined;
-  if (
-    typeof value !== "string" ||
-    !(ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(value)
-  ) {
+  if (!isOrganizationTokenAction(value)) {
     throw invalidOrganizationRecord(
       "The organization ticket's action is invalid.",
     );
   }
-  return value as CantonPrivyOrganizationTokenAction;
+  return value;
 }
 
 /**

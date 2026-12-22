@@ -982,6 +982,214 @@ describe("CIP-56 V2 transfers and answers", () => {
   });
 });
 
+describe("declared allocations", () => {
+  /** An organization that may allocate only while `allowed.now` is true, withdraw and execute, and transfer. */
+  function allocationActions(allowed: { now: boolean }) {
+    return cantonPrivyOrganizationTokenActions({
+      transfer: true,
+      "allocation.allocate": ({ command }) =>
+        allowed.now &&
+        (command.standard === "v1"
+          ? command.transferLeg.receiver === FIXTURE_RECEIVER
+          : command.allocation.transferLegSides.every(
+              (side) => side.otherside.owner === FIXTURE_RECEIVER,
+            )),
+      "allocation.withdraw": true,
+      "allocation.execute": true,
+    });
+  }
+  const approveBoth = async (
+    env: OrganizationEnv,
+    actions: readonly CantonPrivyOrganizationTokenAction[],
+    ticket: CantonPrivyOrganizationTransactionTicket,
+  ) => {
+    await orgFor(env, ALICE, actions).approve(ticket, {
+      userId: ALICE,
+      jwt: JWTS[ALICE] as string,
+    });
+    return orgFor(env, CAROL, actions).approve(ticket, {
+      userId: CAROL,
+      jwt: JWTS[CAROL] as string,
+    });
+  };
+
+  it.each([
+    ["v1.allocation.allocate", "allocation.allocate"],
+    ["v2.allocation.allocate", "allocation.allocate"],
+    ["v1.allocation.withdraw", "allocation.withdraw"],
+    ["v2.allocation.withdraw", "allocation.withdraw"],
+    ["v1.allocation.execute", "allocation.execute"],
+  ] as const)(
+    "proposes %s as the submission's only command, and it executes once approved",
+    async (id, name) => {
+      const declared = allocationActions({ now: true });
+      const env = await helperEnv(declared);
+      const ticket = (await orgFor(env, ALICE, declared.actions).propose({
+        kind: "transaction",
+        submission: daSubmission(id, env.partyId),
+      })) as CantonPrivyOrganizationTransactionTicket;
+      expect(ticket.action).toBe(name);
+      await expect(
+        approveBoth(env, declared.actions, ticket),
+      ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
+      expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("ends the window by the allocation's own deadline", async () => {
+    const declared = allocationActions({ now: true });
+    const env = await helperEnv(declared);
+    const submission = daSubmission("v1.allocation.allocate", env.partyId);
+    const soon = new Date(NOW + 2 * HOUR).toISOString();
+    const ticket = (await orgFor(env, ALICE, declared.actions).propose({
+      kind: "transaction",
+      submission: JSON.parse(
+        JSON.stringify(submission).replaceAll(
+          `"allocateBefore":"${TRANSFER_DEADLINE.toISOString()}"`,
+          `"allocateBefore":"${soon}"`,
+        ),
+      ) as typeof submission,
+    })) as CantonPrivyOrganizationTransactionTicket;
+    expect(ticket.prepared.expiresAt).toBe(soon);
+  });
+
+  it("asks the rule at the proposal and again at execute: its refusal stops both", async () => {
+    const allowed = { now: false };
+    const declared = allocationActions(allowed);
+    const env = await helperEnv(declared);
+    const org = orgFor(env, ALICE, declared.actions);
+    const submission = daSubmission("v2.allocation.allocate", env.partyId);
+    await expect(
+      org.propose({ kind: "transaction", submission }),
+    ).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      outcome: "not-submitted",
+    });
+    expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
+    allowed.now = true;
+    const ticket = (await org.propose({
+      kind: "transaction",
+      submission,
+    })) as CantonPrivyOrganizationTransactionTicket;
+    allowed.now = false;
+    await expect(
+      approveBoth(env, declared.actions, ticket),
+    ).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      outcome: "not-submitted",
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses an allocation among other commands, another party's or another actor's, before anything is asked", async () => {
+    const declared = allocationActions({ now: true });
+    const env = await helperEnv(declared);
+    const org = orgFor(env, ALICE, declared.actions);
+    const allocate = daSubmission("v2.allocation.allocate", env.partyId);
+    const [command] = allocate.commands;
+    const appCommand: Cip103Command = {
+      CreateCommand: {
+        templateId: "#acme:Acme.Note:Note",
+        createArguments: { owner: env.partyId },
+      },
+    };
+    const [transfer] = daSubmission("v2.transfer", env.partyId).commands;
+    const mallory = `mallory::1220${"6".repeat(64)}`;
+    for (const [label, commands] of [
+      ["with a transfer", [command, transfer]],
+      ["after a transfer", [transfer, command]],
+      ["with an app command", [appCommand, command]],
+      ["twice", [command, command]],
+      [
+        "of another party's V2 tokens",
+        daSubmission("v2.allocation.allocate", mallory).commands,
+      ],
+      [
+        "of another party's V1 tokens",
+        daSubmission("v1.allocation.allocate", mallory).commands,
+      ],
+      [
+        "with a second actor",
+        withArgument(allocate, (argument) => ({
+          ...argument,
+          actors: [env.partyId, mallory],
+        })).commands,
+      ],
+      [
+        "withdrawn by another actor",
+        daSubmission("v2.allocation.withdraw", mallory).commands,
+      ],
+    ] as const) {
+      await expect(
+        org.propose({
+          kind: "transaction",
+          submission: { commands: commands as readonly [Cip103Command] },
+        }),
+        label,
+      ).rejects.toMatchObject({
+        code: "SUBMISSION_MISMATCH",
+        outcome: "not-submitted",
+      });
+    }
+    // Not declared: refused whatever the policies say, alone or not.
+    await expect(
+      orgFor(env, ALICE, ["transfer"]).propose({
+        kind: "transaction",
+        submission: allocate,
+      }),
+    ).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      safeContext: { action: "allocation.allocate" },
+    });
+    // An allocation has no action request.
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: { type: "allocation.allocate" } as never,
+        submission: allocate,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    expectNothingAsked(env);
+  });
+
+  it("refuses a ticket whose action was changed, and one no longer declared", async () => {
+    const declared = allocationActions({ now: true });
+    const env = await helperEnv(declared);
+    const ticket = (await orgFor(env, ALICE, declared.actions).propose({
+      kind: "transaction",
+      submission: daSubmission("v2.allocation.allocate", env.partyId),
+    })) as CantonPrivyOrganizationTransactionTicket;
+    const { action: _action, ...stripped } = ticket;
+    for (const [changed, actions, code] of [
+      [
+        { ...ticket, action: "allocation.withdraw" },
+        declared.actions,
+        "SUBMISSION_MISMATCH",
+      ],
+      [
+        { ...ticket, action: "transfer" },
+        declared.actions,
+        "SUBMISSION_MISMATCH",
+      ],
+      [stripped, declared.actions, "SUBMISSION_MISMATCH"],
+      [ticket, ["transfer"], "POLICY_DENIED"],
+      [ticket, undefined, "POLICY_DENIED"],
+    ] as const) {
+      const org = orgFor(env, CAROL, actions);
+      await expect(org.status(changed as never)).rejects.toMatchObject({
+        code,
+      });
+      await expect(
+        org.approve(changed as never, {
+          userId: CAROL,
+          jwt: JWTS[CAROL] as string,
+        }),
+      ).rejects.toMatchObject({ code });
+    }
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+  });
+});
+
 describe("an action proposal's deadlines", () => {
   it("gives the transfer and burn deadlines to build with, from the server's clock", async () => {
     const env = await setup();

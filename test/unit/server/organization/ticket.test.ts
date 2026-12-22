@@ -25,6 +25,7 @@ import {
 } from "../../../../src/index.js";
 import { readPreparedCommands } from "../../../../src/internal/prepared-command.js";
 import {
+  allocationPack,
   tokenStandardPolicy,
   type CantonPrivyOrganizationPartyTicket,
   type CantonPrivyOrganizationTransactionTicket,
@@ -862,6 +863,158 @@ describe("transaction tickets", () => {
       );
       expect(answer.details.map((line) => line.label)).not.toContain("Amount");
     }
+    expectNothingWritten(env);
+  });
+
+  it("shows a declared allocation in full: every leg, the deadline and the commitment", async () => {
+    const env = await setup({
+      appKeyMember: false,
+      commands: tokenStandardPolicy({
+        now: () => NOW,
+        packs: [allocationPack],
+      }),
+    });
+    const interfaceId =
+      "#splice-api-token-allocation-instruction-v2:Splice.Api.Token.AllocationInstructionV2:AllocationFactory";
+    const carol = `carol::1220${"ee".repeat(32)}`;
+    const venue = `venue::1220${"ff".repeat(32)}`;
+    const account = (owner: string) => ({ owner, provider: null, id: "" });
+    const accountValue = (owner: string) =>
+      v.record({
+        owner: v.optional(v.party(owner)),
+        provider: v.optional(),
+        id: v.text(""),
+      });
+    const legs = [
+      { transferLegId: "pay", side: "SenderSide", owner: BOB_PARTY },
+      { transferLegId: "receive", side: "ReceiverSide", owner: carol },
+    ] as const;
+    const empty = v.record({ values: v.textMap({}) });
+    prepareRoots(env, [
+      {
+        exercise: {
+          template: "#acme-registry:Acme.Registry:Factory",
+          interfaceRef: interfaceId,
+          contractId: FACTORY_CID,
+          choice: "AllocationFactory_Allocate",
+          argument: v.record({
+            settlement: v.record({
+              executors: v.list([v.party(venue)]),
+              id: v.text("trade-7"),
+              cid: v.optional(),
+              meta: empty,
+            }),
+            allocation: v.record({
+              admin: v.party(ISSUER),
+              authorizer: accountValue(env.partyId),
+              transferLegSides: v.list(
+                legs.map((leg) =>
+                  v.record({
+                    transferLegId: v.text(leg.transferLegId),
+                    side: v.enum(leg.side),
+                    otherside: accountValue(leg.owner),
+                    amount: v.numeric("5.0000000000"),
+                    instrumentId: v.text("CNTN"),
+                    meta: empty,
+                  }),
+                ),
+              ),
+              settlementDeadline: v.optional(v.time("2026-11-26T12:00:00Z")),
+              nextIterationFunding: v.optional(),
+              committed: v.bool(true),
+              meta: empty,
+            }),
+            requestedAt: v.time("2026-11-24T11:59:00Z"),
+            inputHoldingCids: v.list([v.cid(HOLDING_CID)]),
+            actors: v.list([v.party(env.partyId)]),
+            extraArgs: v.record({
+              context: v.record({ values: v.textMap({}) }),
+              meta: empty,
+            }),
+          }),
+        },
+      },
+    ]);
+    const meta = { values: {} };
+    const ticket = await env.server
+      .organization({
+        wallet: env.spec,
+        partyId: env.partyId,
+        auth: { userId: ALICE },
+        actions: ["allocation.allocate"],
+      })
+      .propose({
+        kind: "transaction",
+        submission: {
+          commands: [
+            {
+              ExerciseCommand: {
+                templateId: interfaceId,
+                contractId: FACTORY_CID,
+                choice: "AllocationFactory_Allocate",
+                choiceArgument: {
+                  settlement: {
+                    executors: [venue],
+                    id: "trade-7",
+                    cid: null,
+                    meta,
+                  },
+                  allocation: {
+                    admin: ISSUER,
+                    authorizer: account(env.partyId),
+                    transferLegSides: legs.map((leg) => ({
+                      transferLegId: leg.transferLegId,
+                      side: leg.side,
+                      otherside: account(leg.owner),
+                      amount: "5.0",
+                      instrumentId: "CNTN",
+                      meta,
+                    })),
+                    settlementDeadline: "2026-11-26T12:00:00Z",
+                    nextIterationFunding: null,
+                    committed: true,
+                    meta,
+                  },
+                  requestedAt: "2026-11-24T11:59:00Z",
+                  inputHoldingCids: [HOLDING_CID],
+                  actors: [env.partyId],
+                  extraArgs: { context: { values: {} }, meta },
+                },
+              },
+            },
+          ],
+        },
+      });
+    const { description } = await verifyCantonPrivyOrganizationTicket({
+      ticket: JSON.parse(
+        JSON.stringify(ticket),
+      ) as CantonPrivyOrganizationTransactionTicket,
+      intent: intentOf(env, ticket),
+      walletId: "org-wallet",
+      partyId: env.partyId,
+      now: env.now,
+    });
+    expect(description.title).toBe("Allocate tokens");
+    expect(description.description).toContain("2 transfer legs");
+    expect(description.description).toContain(
+      "It is committed: it cannot be withdrawn before then.",
+    );
+    expect(description.details).toEqual(
+      expect.arrayContaining([
+        {
+          label: "Leg 1",
+          value: "The authorizer sends to the counterparty",
+        },
+        { label: "Leg 1 counterparty", value: BOB_PARTY },
+        {
+          label: "Leg 2",
+          value: "The authorizer receives from the counterparty",
+        },
+        { label: "Leg 2 counterparty", value: carol },
+        { label: "Executors", value: venue },
+        { label: "Settlement deadline", value: "2026-11-26T12:00:00Z" },
+      ]),
+    );
     expectNothingWritten(env);
   });
 

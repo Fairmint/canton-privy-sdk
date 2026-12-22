@@ -13,6 +13,7 @@ import type {
   CantonPrivyCommandPolicy,
 } from "../../core/policy-types.js";
 import {
+  allocationPack,
   onlyActor,
   tokenStandardPolicy,
   type CantonBurnPolicy,
@@ -38,28 +39,62 @@ import type {
 } from "../managed/types.js";
 
 /**
- * Every token action an organization may take, and its default: the CNTN actions ({@link CNTN_TOKEN_ACTIONS}) and
- * `lock.release`, the owner's release of its own expired Canton Coin lock (the backend's default list). Allocations
- * stay refused (they lock the organization's holdings for a settlement it does not control).
+ * The token actions an organization may take by default: the CNTN actions ({@link CNTN_TOKEN_ACTIONS}) and
+ * `lock.release`, the owner's release of its own expired Canton Coin lock (the backend's default list). Allocations are
+ * never in it: they lock the organization's holdings for a settlement it does not control, so an app declares each one.
  */
 export const ORGANIZATION_TOKEN_ACTIONS = Object.freeze([
   ...CNTN_TOKEN_ACTIONS,
   "lock.release",
 ] as const);
 
-/** The token actions an organization may take: {@link ORGANIZATION_TOKEN_ACTIONS}. */
+/** The CIP-56 allocation actions, which an organization may take only when the app declares them. */
+const ORGANIZATION_ALLOCATION_ACTIONS = Object.freeze([
+  "allocation.allocate",
+  "allocation.withdraw",
+  "allocation.execute",
+] as const);
+
+/** Every action an organization may declare: the default ones, then the allocations. */
+const DECLARABLE_ACTIONS = Object.freeze([
+  ...ORGANIZATION_TOKEN_ACTIONS,
+  ...ORGANIZATION_ALLOCATION_ACTIONS,
+] as const);
+
+/**
+ * The token actions an organization may declare: {@link ORGANIZATION_TOKEN_ACTIONS} (its default), and the opt-in
+ * `allocation.allocate`, `allocation.withdraw` and `allocation.execute`.
+ */
 export type CantonPrivyOrganizationTokenAction =
-  (typeof ORGANIZATION_TOKEN_ACTIONS)[number];
+  (typeof DECLARABLE_ACTIONS)[number];
+
+/** Whether the value names an action an organization may declare. */
+export function isOrganizationTokenAction(
+  value: unknown,
+): value is CantonPrivyOrganizationTokenAction {
+  return (DECLARABLE_ACTIONS as readonly unknown[]).includes(value);
+}
+
+/** Whether the action is an allocation: declared one by one, and proposed as its one command, with no request. */
+export function isAllocationAction(
+  action: string,
+): action is (typeof ORGANIZATION_ALLOCATION_ACTIONS)[number] {
+  return (ORGANIZATION_ALLOCATION_ACTIONS as readonly string[]).includes(
+    action,
+  );
+}
 
 /**
  * One declared action's rule: `true` allows every command of the action that the published argument check accepts (the
  * organization's own party, node-sdk's exact shape; CIP-56 V1 and V2 for a transfer and its answers); a predicate
- * narrows it further (for example a preapproval only for one issuer, or `command.standard === "v1"`). Deny by default: only exactly `true`, returned or resolved, allows; anything else or a throw denies.
+ * narrows it further (for example a preapproval only for one issuer, or `command.standard === "v1"`).
+ * `allocation.allocate` takes a predicate only: its legs decide who is paid, so the app must read them. Deny by default:
+ * only exactly `true`, returned or resolved, allows; anything else or a throw denies.
  */
 export type CantonPrivyOrganizationTokenActionRule<
   A extends CantonPrivyOrganizationTokenAction,
 > =
-  | true
+  | (A extends "allocation.allocate" ? never : true)
   | ((input: {
       /** The organization's party, which the command acts as. */
       readonly partyId: string;
@@ -129,9 +164,8 @@ export type CantonPrivyOrganizationTokenActionsOptions<
 /**
  * Declares the token actions an organization wallet may take, each `true` or a rule (see
  * {@link CantonPrivyOrganizationTokenActionRule}), and builds the wallet's policy and the backend's command policy from that
- * one list: any of {@link ORGANIZATION_TOKEN_ACTIONS}. An empty list, an
- * unknown action (an allocation included) or a rule that is neither `true` nor a function throws
- * `INVALID_SIGNING_REQUEST`.
+ * one list: any of {@link CantonPrivyOrganizationTokenAction}. An empty list, an unknown action, a rule that is
+ * neither `true` nor a function, or `true` for `allocation.allocate` throws `INVALID_SIGNING_REQUEST`.
  *
  * ```ts
  * const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
@@ -161,7 +195,7 @@ export function cantonPrivyOrganizationTokenActions<
     CantonPrivyOrganizationTokenActionRule<CantonPrivyOrganizationTokenAction>
   >();
   for (const key of declared) {
-    if (!(ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(key)) {
+    if (!isOrganizationTokenAction(key)) {
       throw invalid(`Unknown organization action: ${key}.`);
     }
     const rule: unknown = (rules as Record<string, unknown>)[key];
@@ -170,14 +204,19 @@ export function cantonPrivyOrganizationTokenActions<
         `The rule for ${key} must be true or a function of { partyId, command }.`,
       );
     }
+    if (rule === true && key === "allocation.allocate") {
+      throw invalid(
+        "The rule for allocation.allocate must be a function of { partyId, command }: its legs decide who is paid.",
+      );
+    }
     table.set(
-      key as CantonPrivyOrganizationTokenAction,
+      key,
       rule as CantonPrivyOrganizationTokenActionRule<CantonPrivyOrganizationTokenAction>,
     );
   }
-  // node-sdk's order, whatever the object's.
+  // node-sdk's order, whatever the object's, then the allocations.
   const actions = Object.freeze(
-    ORGANIZATION_TOKEN_ACTIONS.filter((action) => table.has(action)),
+    DECLARABLE_ACTIONS.filter((action) => table.has(action)),
   ) as readonly A[];
 
   /** Whether the command is a declared action that its rule allows for `partyId`. Never throws. */
@@ -293,7 +332,12 @@ export function cantonPrivyOrganizationTokenActions<
         throw invalid("commandPolicy's personal must be a command policy.");
       }
       const organizationPolicy = tokenStandardPolicy<TCaller>({
-        actions,
+        // `actions` is always given (empty with allocations only), so the policy never falls back to its default list.
+        // The pack allows the three allocations; `authorize` refuses the ones not declared.
+        actions: actions.filter((action) => !isAllocationAction(action)),
+        ...(actions.some(isAllocationAction)
+          ? { packs: [allocationPack] }
+          : {}),
         ...(input.burn !== undefined ? { burn: input.burn } : {}),
         ...(input.now !== undefined ? { now: input.now } : {}),
         ...(input.disclosed !== undefined
@@ -479,9 +523,20 @@ export function transferTtl(
 
 /**
  * Whether the organization's party alone can run the command. A CIP-56 V2 choice names its `actors`, so they must be
- * exactly that party. Any other command names none: the ledger takes its controller from the contract.
+ * exactly that party. Any other command names none: the ledger takes its controller from the contract. An allocation
+ * has no request to bind it to, so whose tokens it locks is checked here: the organization's own.
  */
-function actsAlone(command: CantonTokenCommand, partyId: string): boolean {
+export function actsAlone(
+  command: CantonTokenCommand,
+  partyId: string,
+): boolean {
+  if (command.action === "allocation.allocate") {
+    const owner =
+      command.standard === "v1"
+        ? command.transferLeg.sender
+        : command.allocation.authorizer.owner;
+    if (owner !== partyId) return false;
+  }
   if (!("standard" in command) || command.standard === "v1") return true;
   return "actors" in command && onlyActor(command.actors, partyId);
 }

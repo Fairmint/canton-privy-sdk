@@ -2,8 +2,8 @@
  * An organization's transaction proposal over a client-built submission (frozen "Organization action proposal"): the
  * app sends what it means (`action`, no template IDs) and the one command its builder made; the SDK reads the command
  * back, binds it to the action and the organization's party, checks the declared actions and sets the approval window
- * from the action's deadline. A raw submission (no `action`) carries 1 to 8 commands, none of them a CNTN token
- * command. Every refusal here comes before any Privy call. Server only.
+ * from the action's deadline. A raw submission (no `action`) carries 1 to 8 commands, none of them a token command,
+ * or exactly one declared allocation. Every refusal here comes before any Privy call. Server only.
  */
 
 import {
@@ -37,8 +37,10 @@ import {
   DEFAULT_TRANSFER_WINDOW_MS,
   MIN_PROPOSAL_TTL_MS,
   TRANSFER_MAX_TTL_MS,
+  actsAlone,
   bindingMatches,
   decimalUnits,
+  isAllocationAction,
   offerTtl,
   settlementWindow,
   transferTtl,
@@ -118,6 +120,8 @@ export function organizationDeadline(
  * by the server's command policy only, at prepare and again at execute; it may not carry a CNTN token command
  * (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`: propose it as its action), nor a command that targets
  * a token template or choice in a form the SDK does not read (by package ID, other arguments: `SUBMISSION_MISMATCH`).
+ * A declared allocation is the exception: it comes raw, as the submission's only command and for the organization's own
+ * tokens (`SUBMISSION_MISMATCH` otherwise), and becomes the proposal's action. The policies ask the app's rule about it.
  */
 export async function checkOrganizationSubmission(
   ctx: OrganizationProposalContext,
@@ -135,7 +139,9 @@ export async function checkOrganizationSubmission(
   const { commands, disclosedContracts } = readSubmission(input.submission);
   if (request === undefined) {
     // A CNTN token command is only proposed as its action, so the declared list, the binding and the deadline
-    // limits always apply: a raw submission cannot carry one past them, alone or among other commands.
+    // limits always apply: a raw submission cannot carry one past them, alone or among other commands. An allocation
+    // has no request to bind: it is recorded as the action, so every later step checks the declared list again.
+    let action: CantonPrivyOrganizationTokenAction | undefined;
     for (const command of commands) {
       const token = parseCantonTokenCommand(command);
       if (token === null) {
@@ -156,6 +162,20 @@ export async function checkOrganizationSubmission(
           { safeContext: { action: token.action } },
         );
       }
+      if (isAllocationAction(token.action)) {
+        if (commands.length !== 1) {
+          throw mismatch(
+            `The submission carries an ${token.action} among other commands: propose it on its own; nothing was proposed.`,
+          );
+        }
+        if (!actsAlone(token, ctx.partyId)) {
+          throw mismatch(
+            `The submission's ${token.action} is not one the organization's party makes alone, with its own tokens; nothing was proposed.`,
+          );
+        }
+        action = token.action;
+        continue;
+      }
       throw mismatch(
         `The submission is a ${token.action} command: propose it with its action, on its own; nothing was proposed.`,
       );
@@ -164,6 +184,7 @@ export async function checkOrganizationSubmission(
       commands,
       disclosedContracts,
       ttlMs: requestedTtl ?? ctx.maxTtlMs,
+      ...(action !== undefined ? { action } : {}),
     });
   }
   if (commands.length !== 1) {
@@ -520,7 +541,11 @@ export function readTokenActionRequest(
       break;
     }
     default:
-      throw invalid(`Unknown organization action: ${type.slice(0, 40)}.`);
+      throw invalid(
+        isAllocationAction(type)
+          ? `${type} takes no action: propose its one command as the submission.`
+          : `Unknown organization action: ${type.slice(0, 40)}.`,
+      );
   }
   if (!actions.includes(request.type)) {
     throw new CantonPrivyError(
