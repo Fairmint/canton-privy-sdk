@@ -748,10 +748,9 @@ How it decides:
 - **Anything else is unknown**, and the row stays open. On a participant without traffic it can stay open for hours: any
   transaction it processes after `expiresAt` lets the job close it.
 - **When the user asks to sign again**, the row is looked up first. A user who declined may sign again at once: should
-  the first one execute after the lookup, the ledger refuses the second as a duplicate. After `expiresAt`, only a final
-  answer allows a new signature. Under hashing scheme V2 (not the default), signing again also needs the same input
-  contracts in both: V2 signs no expiry, so the first can execute long after the second, when the ledger no longer sees
-  a duplicate.
+  both be sent, the ledger refuses the second as a duplicate. After `expiresAt`, only a final answer allows a new
+  signature. Under hashing scheme V2 (not the default), and for a standalone signer, only a final answer ever does: the
+  first could execute when the ledger no longer sees a duplicate.
 
 These rules follow Canton's documentation and source. The checkpoint read was not tried on a live participant: before
 you rely on it, check on yours that the row of a declined payment goes away soon after its `expiresAt`.

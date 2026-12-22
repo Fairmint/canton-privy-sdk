@@ -17,6 +17,11 @@ export interface Attempt {
   readonly beginExclusive: number;
   /** ISO-8601. The ledger refuses the transaction after this time. */
   readonly expiresAt: string;
+  /**
+   * True when the ledger refuses any other transaction of this command ID for as long as this one could execute. Only
+   * then may the payment be signed again while this attempt is open.
+   */
+  readonly deduplicated: boolean;
   /** Set once the ledger shows that it executed. */
   readonly updateId?: string;
 }
@@ -26,7 +31,8 @@ export interface AttemptStore {
   find(partyId: string, commandId: string): Promise<Attempt | undefined>;
   /**
    * Inserts the row. When an open one exists, keeps the lower `beginExclusive` and the later `expiresAt`. Rejects when
-   * the row has an `updateId` or names another synchronizer.
+   * the row has an `updateId`, names another synchronizer, or either attempt is not `deduplicated`. All in one
+   * statement: two of these can run at once.
    */
   save(attempt: Attempt): Promise<void>;
   setExecuted(attempt: Attempt, updateId: string): Promise<void>;
@@ -66,31 +72,32 @@ export async function recordAttempt(
     .split("::")
     .slice(0, 2)
     .join("::");
+  // A standalone signer names no scheme. Its `expiresAt` is the signed expiry, or empty when none is signed.
+  const scheme = prepared.context?.["hashingSchemeVersion"];
+  // The SDK's server sends every execute with a deduplication period longer than the transaction can live. Under V2 a
+  // transaction can outlive it, and what a standalone signer signs is sent by your code, with a period of its own.
+  const deduplicated =
+    scheme === "HASHING_SCHEME_VERSION_V3" ||
+    scheme === "HASHING_SCHEME_VERSION_V4";
+  const signsExpiry =
+    deduplicated || (scheme === undefined && prepared.expiresAt !== "");
   const earlier = await attempts.find(partyId, commandId);
   if (earlier !== undefined) {
     const { status } = await settleAttempt(ledger, attempts, earlier);
     if (status === "executed") {
       throw new AttemptRefused("This payment was already made.");
     }
-    // Until the expiry the user may sign again (they may have declined): should the earlier one execute after the
-    // lookup, the ledger refuses the new one as a duplicate. One that executed before it is refused by the lookup only:
-    // `expiresAt` can be later than the ledger's deduplication reaches (under V2, by a day). Past the expiry, only the
-    // ledger's own answer will do.
-    // Under V2 the earlier one can also land after the new one, once deduplication ended, and both execute. Only the
-    // same input contracts in both stop that.
+    // Until the expiry the user may sign again (they may have declined), when the ledger deduplicates both: whichever
+    // executes second is refused. One that executed before the lookup is refused by the lookup. Past the expiry, or
+    // without that deduplication, only the ledger's own answer will do.
     const waiting = Date.now() <= Date.parse(earlier.expiresAt);
-    if (status === "unknown" && !waiting) {
+    const maySignAgain = waiting && earlier.deduplicated && deduplicated;
+    if (status === "unknown" && !maySignAgain) {
       throw new AttemptRefused(
-        "An earlier attempt may still go through. Try again in a minute.",
+        "An earlier attempt may still go through. Try again later.",
       );
     }
   }
-  // A standalone signer names no scheme. Its `expiresAt` is the signed expiry, or empty when none is signed.
-  const scheme = prepared.context?.["hashingSchemeVersion"];
-  const signsExpiry =
-    scheme === "HASHING_SCHEME_VERSION_V3" ||
-    scheme === "HASHING_SCHEME_VERSION_V4" ||
-    (scheme === undefined && prepared.expiresAt !== "");
   const expiry = Date.parse(prepared.expiresAt || prepared.issuedAt);
   await attempts.save({
     partyId,
@@ -98,6 +105,7 @@ export async function recordAttempt(
     synchronizerId,
     beginExclusive: await ledgerEnd(ledger),
     expiresAt: new Date(expiry + (signsExpiry ? 0 : V2_EXTRA_MS)).toISOString(),
+    deduplicated,
   });
 }
 

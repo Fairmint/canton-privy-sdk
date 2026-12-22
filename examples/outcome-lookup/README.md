@@ -11,11 +11,14 @@ can sign, and asks the ledger what became of it. Why, and what each row allows:
 Copy both files into your server. They need only `@fairmint/canton-privy-sdk`. The guide shows how to connect them to a
 user's, a server's and an organization's wallet.
 
-- **Hashing scheme V2** signs no expiry, so a row that never executed stays open for 25 hours after it. V3, the default,
-  and V4 close it within a minute or two. Under V2 a delayed first execute can also land after a second one, when the
-  ledger no longer sees a duplicate (10 minutes by default), and the payment is made twice. Use V3, or give both the
-  same input contracts: the ledger then refuses the later one, because they are spent. If the payment spends no
-  contract, do not sign again until its row is gone.
+- **Signing again while a row is open** (the user declined, then changed their mind) is allowed only for transactions the
+  SDK's server prepared under hashing scheme V3 (the default) or V4. The server sends each with a deduplication period
+  longer than it can live, so the ledger refuses whichever comes second. A ledger port of your own must forward that
+  period; if it does not, record `deduplicated: false`.
+- **Under hashing scheme V2, and for a standalone signer**, no second signature is allowed until the row is gone: the
+  first transaction could land after the ledger stopped looking for duplicates, and the payment would be made twice.
+  V2 signs no expiry, so a row that never executed stays open for 25 hours. V3 and V4 close it within a minute or two of
+  the expiry.
 - **On a ledger without traffic**, such as an idle LocalNet, a row can stay open until the participant processes
   something new. Any other transaction will do.
 

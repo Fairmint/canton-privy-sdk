@@ -247,7 +247,12 @@ function sqliteAttempts(): PostgresAttemptStore {
         .prepare(text)
         .all(
           Object.fromEntries(
-            values.map((value, i) => [`$${i + 1}`, value as string | number]),
+            values.map((value, i) => [
+              `$${i + 1}`,
+              typeof value === "boolean"
+                ? Number(value)
+                : (value as string | number),
+            ]),
           ),
         ),
     }),
@@ -383,7 +388,7 @@ const ALREADY_PAID = {
 const NOT_YET = {
   error: {
     code: -32000,
-    message: "An earlier attempt may still go through. Try again in a minute.",
+    message: "An earlier attempt may still go through. Try again later.",
     data: { submitted: false },
   },
 };
@@ -420,6 +425,38 @@ describe("a payment that may be sent again", () => {
     expect(await pay()).toMatchObject(LOST);
     at(6);
     expect(await pay()).toMatchObject(PAID);
+    expect(timesExecuted()).toBe(1);
+  });
+});
+
+describe("a payment the ledger may not deduplicate for long enough", () => {
+  it("is not signed again under V2 while the first is open", async () => {
+    await start("HASHING_SCHEME_VERSION_V2");
+    const first = await prepare();
+    at(4);
+    expect(await pay()).toMatchObject(NOT_YET);
+    // Sent late: it was the only one that could be.
+    expect(await approve(first)).toMatchObject(PAID);
+    expect(timesExecuted()).toBe(1);
+  });
+
+  it("is not signed again under V3 while one prepared under V2 is open", async () => {
+    await start("HASHING_SCHEME_VERSION_V2");
+    await prepare();
+    await start("HASHING_SCHEME_VERSION_V3");
+    expect(await pay()).toMatchObject(NOT_YET);
+    at(25 * 60 + 6);
+    expect(await pay()).toMatchObject(PAID);
+    expect(timesExecuted()).toBe(1);
+  });
+
+  it("lets one of two prepares at once be signed", async () => {
+    await start("HASHING_SCHEME_VERSION_V2");
+    const answers = await Promise.all([prepare(), prepare()]);
+    expect(answers.filter(({ result }) => result !== undefined)).toHaveLength(
+      1,
+    );
+    for (const answer of answers) await approve(answer);
     expect(timesExecuted()).toBe(1);
   });
 });
@@ -536,6 +573,7 @@ describe("findOutcome", () => {
     synchronizerId: SYNCHRONIZER,
     beginExclusive: 100,
     expiresAt: new Date(START).toISOString(),
+    deduplicated: true,
   });
   const find = (change: Partial<Attempt> = {}) =>
     findOutcome(participant.api, { ...attempt(), ...change });
@@ -677,6 +715,8 @@ describe("recordAttempt", () => {
         hashingSchemeVersion: scheme,
       });
       expect(await row()).toMatchObject({ expiresAt: expiry });
+      // The app sends it with a deduplication period of its own, so nothing else is signed while it is open.
+      expect(await prepare()).toMatchObject(NOT_YET);
       at(expiresAfter + 1);
       expect(await job()).toEqual(["not-executed"]);
     },
@@ -712,6 +752,7 @@ describe("postgresAttempts", () => {
     synchronizer_id: SYNCHRONIZER,
     begin_exclusive: "100",
     expires_at: new Date(START + 1),
+    deduplicated: true,
     update_id: null,
   };
 
@@ -723,6 +764,7 @@ describe("postgresAttempts", () => {
       synchronizerId: SYNCHRONIZER,
       beginExclusive: 100,
       expiresAt: "2026-12-22T10:00:00.001Z",
+      deduplicated: true,
     };
     expect(await store.find("alice::1220", "order-1")).toEqual(expected);
     expect(await store.open()).toEqual([expected]);
@@ -734,6 +776,7 @@ describe("postgresAttempts", () => {
     synchronizerId: SYNCHRONIZER,
     beginExclusive: 100,
     expiresAt: new Date(START).toISOString(),
+    deduplicated: true,
   };
   const later = new Date(START + 60_000).toISOString();
   const found = () => attempts.find(first.partyId, first.commandId);
@@ -749,6 +792,21 @@ describe("postgresAttempts", () => {
       attempts.save({ ...first, synchronizerId: "other::1220" }),
     ).rejects.toThrow("another synchronizer");
     expect(await found()).toEqual(merged);
+  });
+
+  it("saves over an open row only when the ledger deduplicates both", async () => {
+    for (const [open, next] of [
+      [true, false],
+      [false, true],
+      [false, false],
+    ] as const) {
+      await attempts.save({ ...first, deduplicated: open });
+      await expect(
+        attempts.save({ ...first, expiresAt: later, deduplicated: next }),
+      ).rejects.toThrow("may not be signed again");
+      expect(await found()).toEqual({ ...first, deduplicated: open });
+      await attempts.remove(first);
+    }
   });
 
   it("removes the row only when nobody saved it again since", async () => {

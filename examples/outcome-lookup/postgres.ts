@@ -15,6 +15,7 @@ export const ATTEMPTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS canton_attempts (
   synchronizer_id text NOT NULL,
   begin_exclusive bigint NOT NULL,
   expires_at timestamptz NOT NULL,
+  deduplicated boolean NOT NULL,
   update_id text,
   PRIMARY KEY (party_id, command_id)
 )`;
@@ -37,12 +38,13 @@ export function postgresAttempts(
     },
     async save(attempt) {
       const { rows } = await client.query(
-        `INSERT INTO canton_attempts (party_id, command_id, synchronizer_id, begin_exclusive, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO canton_attempts (party_id, command_id, synchronizer_id, begin_exclusive, expires_at, deduplicated)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (party_id, command_id) DO UPDATE SET
   begin_exclusive = LEAST(canton_attempts.begin_exclusive, EXCLUDED.begin_exclusive),
   expires_at = GREATEST(canton_attempts.expires_at, EXCLUDED.expires_at)
 WHERE canton_attempts.update_id IS NULL AND canton_attempts.synchronizer_id = EXCLUDED.synchronizer_id
+  AND canton_attempts.deduplicated AND EXCLUDED.deduplicated
 RETURNING command_id`,
         [
           attempt.partyId,
@@ -50,10 +52,13 @@ RETURNING command_id`,
           attempt.synchronizerId,
           attempt.beginExclusive,
           attempt.expiresAt,
+          attempt.deduplicated,
         ],
       );
       if (rows.length === 0) {
-        throw new Error("The attempt executed, or names another synchronizer.");
+        throw new Error(
+          "The attempt executed, names another synchronizer, or may not be signed again while it is open.",
+        );
       }
     },
     async setExecuted({ partyId, commandId }, updateId) {
@@ -82,6 +87,7 @@ WHERE party_id = $1 AND command_id = $2 AND expires_at = $3 AND update_id IS NUL
 function attemptOf(row: unknown): Attempt {
   const value = row as Record<string, string | null> & {
     readonly expires_at: string | Date;
+    readonly deduplicated: unknown;
   };
   return {
     partyId: value["party_id"]!,
@@ -89,6 +95,7 @@ function attemptOf(row: unknown): Attempt {
     synchronizerId: value["synchronizer_id"]!,
     beginExclusive: Number(value["begin_exclusive"]),
     expiresAt: new Date(value.expires_at).toISOString(),
+    deduplicated: Boolean(value.deduplicated),
     ...(value["update_id"] !== null ? { updateId: value["update_id"]! } : {}),
   };
 }
