@@ -467,6 +467,24 @@ describe("a payment that executed", () => {
     expect(timesExecuted()).toBe(1);
   });
 
+  it("is not taken for lost when the participant catches up during the lookup", async () => {
+    participant.connected = false;
+    participant.loseAnswer = true;
+    await pay();
+    at(11);
+    // It processes the payment, and passes the expiry, right after the lookup's first read.
+    const api: CantonLedgerApi = {
+      request: async (args, options) => {
+        const answer = await participant.api.request(args, options);
+        participant.connected = true;
+        return answer;
+      },
+    };
+    const outcome = await findOutcome(api, (await row())!);
+    expect(outcome.status).not.toBe("not-executed");
+    expect(timesExecuted()).toBe(1);
+  });
+
   it("is not sent again when the participant pruned past its start", async () => {
     participant.loseAnswer = true;
     await pay();
@@ -478,7 +496,7 @@ describe("a payment that executed", () => {
     expect(timesExecuted()).toBe(1);
   });
 
-  it("is not sent again to another participant behind the same URL", async () => {
+  it("is not sent again to another participant whose ledger ends before the attempt", async () => {
     participant.loseAnswer = true;
     await pay();
     const first = participant;

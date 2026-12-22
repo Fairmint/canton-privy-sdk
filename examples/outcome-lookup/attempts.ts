@@ -76,6 +76,8 @@ export async function recordAttempt(
     // lookup, the ledger refuses the new one as a duplicate. One that executed before it is refused by the lookup only:
     // `expiresAt` can be later than the ledger's deduplication reaches (under V2, by a day). Past the expiry, only the
     // ledger's own answer will do.
+    // Under V2 the earlier one can also land after the new one, once deduplication ended, and both execute. Only the
+    // same input contracts in both stop that.
     const waiting = Date.now() <= Date.parse(earlier.expiresAt);
     if (status === "unknown" && !waiting) {
       throw new AttemptRefused(
@@ -150,7 +152,8 @@ export async function settleAttempt(
 
 /**
  * What the ledger says about an attempt. Reads only. Rejects when the ledger does not answer, was pruned past the
- * attempt's start, or is not the participant the attempt was sent to: treat that as `unknown`.
+ * attempt's start, or ends before it (another participant): treat that as `unknown`. Another participant whose ledger
+ * end is higher is not noticed: settle every open row before you replace yours.
  */
 export async function findOutcome(
   ledger: CantonLedgerApi,

@@ -12,10 +12,14 @@ Copy both files into your server. They need only `@fairmint/canton-privy-sdk`. T
 user's, a server's and an organization's wallet.
 
 - **Hashing scheme V2** signs no expiry, so a row that never executed stays open for 25 hours after it. V3, the default,
-  and V4 close it within a minute or two.
+  and V4 close it within a minute or two. Under V2 a delayed first execute can also land after a second one, when the
+  ledger no longer sees a duplicate (10 minutes by default), and the payment is made twice. Use V3, or give both the
+  same input contracts: the ledger then refuses the later one, because they are spent. If the payment spends no
+  contract, do not sign again until its row is gone.
 - **On a ledger without traffic**, such as an idle LocalNet, a row can stay open until the participant processes
   something new. Any other transaction will do.
 
 The [tests](../../test/unit/examples/outcome-lookup.test.ts) run it against the SDK's server and a fake participant: a
-lost answer, a participant that fell behind, was pruned or was replaced, and the payments that may be sent again.
+lost answer, a participant that fell behind, was pruned or was replaced by one with a shorter ledger, and the payments
+that may be sent again.
 `npm run examples:typecheck`, at the repository root, checks the types.

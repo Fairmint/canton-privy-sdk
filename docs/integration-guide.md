@@ -678,7 +678,9 @@ twice, and nothing in the SDK stops it: preparing the same `commandId` again mak
 refuses a repeated `commandId` for a short time only (10 minutes with the default `ttlMs`).
 
 So keep one row per payment, saved before anyone can sign, and let the ledger close it. Give each payment its own
-`commandId`, stored with your order, and never a second one. The row then says what you may do:
+`commandId`, and never a second one. Store it with your order, together with the contracts the payment spends (a
+transfer's `inputHoldingCids`): you need both to send it again and to settle it by hand. The row then says what you may
+do:
 
 | The payment's row | Means                              | What to do                                                                                                             |
 | ----------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -747,7 +749,9 @@ How it decides:
   transaction it processes after `expiresAt` lets the job close it.
 - **When the user asks to sign again**, the row is looked up first. A user who declined may sign again at once: should
   the first one execute after the lookup, the ledger refuses the second as a duplicate. After `expiresAt`, only a final
-  answer allows a new signature.
+  answer allows a new signature. Under hashing scheme V2 (not the default), signing again also needs the same input
+  contracts in both: V2 signs no expiry, so the first can execute long after the second, when the ledger no longer sees
+  a duplicate.
 
 These rules follow Canton's documentation and source. The checkpoint read was not tried on a live participant: before
 you rely on it, check on yours that the row of a declined payment goes away soon after its `expiresAt`.
@@ -768,7 +772,10 @@ What it cannot do for you:
 - **To settle a row by hand**, as you also must when the participant pruned past its start, find out whether the payment
   executed. Ask the receiver, or look on a participant that has the history for the transaction that spent the payment's
   input contracts. If it executed, set the row's `update_id`. Delete the row only when another payment spent them, or
-  when they are still active on a participant that has processed a transaction later than `expiresAt`.
+  when they are still active on a participant that has processed a transaction later than `expiresAt`. If the payment
+  spends no contract, look for what it would have created, on a participant that hosts the receiver, has the history
+  since the row was saved, and has processed a transaction later than `expiresAt`. Delete the row only when it is not
+  there.
 - **To cancel a payment**, first make your server refuse its `commandId`, then wait until its row is gone. A page left
   open can still send it.
 - **`DUPLICATE_COMMAND`** as `cantonErrorId` means an earlier one was accepted, and `SUBMISSION_ALREADY_IN_FLIGHT` that one
