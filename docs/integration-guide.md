@@ -1108,9 +1108,11 @@ another participant, and does not tell the operators: send them the party ID you
 > The party is signed and waiting for its other hosts to accept. Connect again once they have.
 
 Nothing was lost. `policy.party.onAllocated` does not run yet, so do not store the party or treat the user as connected.
-Once the last host has accepted, the next connect finds the party, `onAllocated` runs with outcome `recovered`, and nothing
-is signed again. A user who connects earlier is asked to sign the same party again. What Canton answers to
-that second signature has not been tested on a live network.
+Connect again with the same `partyHint`: the part before `::` in the error's `safeContext.partyId`. Once the last host has
+accepted, that finds the party, `onAllocated` runs with outcome `recovered`, and nothing is signed again. A user who
+connects earlier is asked to sign the same party again. What Canton answers to that second signature has not been tested
+on a live network. Without the hint, a party that was given its own name may not be listed yet, and connecting creates a
+second one under the default name.
 
 - **Transactions go through one participant.** Your server's participant prepares and executes all of them. The other
   hosts confirm or observe. They are not a fallback when yours is down.
@@ -1122,7 +1124,8 @@ that second signature has not been tested on a live network.
   `allocate` until the party exists on your participant.
 - **Organizations** pin the same list in the member's browser: pass `partyHosting` to
   `verifyCantonPrivyOrganizationTicket` instead of `participantUid`. The approval that meets the threshold gets the
-  pending error, and a later `status()` returns the party as `recovered`.
+  pending error. Until the other hosts accept, `status()` throws `-32002` without `partyPending`. After that it returns
+  the party as `recovered`.
 
 ### Deadlines
 

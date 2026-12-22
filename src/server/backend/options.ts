@@ -370,8 +370,9 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    * is shown every host and the threshold before signing.
    *
    * The other hosts accept the party with their own operators' tools: the SDK never contacts them. Until they have,
-   * `allocateParty` answers -32002 with `data.partyPending: true`, and connecting again after that recovers the party.
-   * Do not change it while a party is pending. Not yet tested on a live network with several hosts.
+   * `allocateParty` answers -32002 with `data.partyPending: true`; connecting again with the same `partyHint` after
+   * that recovers the party. Do not change the option while a party is pending. Not yet tested on a live network with
+   * several hosts.
    */
   readonly partyHosting?: CantonPartyHosting;
   /** The largest `maxPageSize` of a paged read. Defaults to 1000; at least 200. */

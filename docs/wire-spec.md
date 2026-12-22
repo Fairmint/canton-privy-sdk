@@ -683,7 +683,7 @@ Browser transport failures:
   `LEDGER_OUTCOME_UNKNOWN`): never resubmit automatically. Onboarding's `allocateParty` answers the same, but the
   allocation is idempotent: onboarding again finds the party or creates that same one. With
   `data.partyPending: true` the participant took the party, and its other hosts have not accepted it yet: onboard again
-  once they have.
+  with the same `partyHint` once they have.
 - The provider marks `submitted: false` on its `ledgerApi` reads (`-32603`), and reports a failed prepare, or an
   `execute` that failed before it was sent (its `getHeaders` threw), as `-32000` with `submitted: false`, keeping
   `data.transport`. Onboarding marks `prepareParty`, `listParties` and `findParty` the same way. Any other sent call

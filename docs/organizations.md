@@ -13,7 +13,8 @@ Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown.
 - Token actions are CIP-56 V1 transfers and transfer answers, the CNTN actions and Canton Coin lock releases. An
   organization cannot send or answer a V2 transfer, or take part in an allocation (delivery versus payment), even when
   your personal wallets may ([raw transactions](#raw-transactions)).
-- The SDK creates parties hosted by one participant only.
+- An organization's party is hosted on your server's participant alone, unless the server sets
+  [`partyHosting`](integration-guide.md#parties-on-several-participants).
 - Privy caps a proposal's window at 72 hours, and Canton caps a transaction's at 24.
 
 ## Keep the wallet out of personal flows
