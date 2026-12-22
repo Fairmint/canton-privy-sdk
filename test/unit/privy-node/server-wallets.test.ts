@@ -318,6 +318,23 @@ describe("privyServerWallets: previousAuthorizationKeys", () => {
     expect(down.sign).not.toHaveBeenCalled();
   });
 
+  it("lists a previous KMS key given line-wrapped in one line, as its wallets' owner is compared", async () => {
+    const [a, b] = await Promise.all([newKey(), newKey()]);
+    const { sign: kmsSign, publicKeyDer } = await kms(b);
+    const privy = privyServerWallets(client, {
+      authorizationKey: a,
+      previousAuthorizationKeys: [
+        {
+          sign: kmsSign,
+          publicKeyDer: `${publicKeyDer.slice(0, 64)}\n${publicKeyDer.slice(64)}\n`,
+        },
+      ],
+    });
+    await expect(privy.previousAuthorizationKeys?.({})).resolves.toEqual([
+      { keyRef: "app-previous-1", publicKeyDer },
+    ]);
+  });
+
   it("refuses an unknown key reference, and any approval by a previous key, before any Privy request", async () => {
     const s = await setup();
     const privy = privyServerWallets(s.client, {

@@ -173,10 +173,10 @@ export function appAuthorizationKeys(
     previousAuthorizationKeys as readonly CantonPrivyAuthorizationKey[],
     (key, index) => {
       const context = authorizationContextOf(key);
-      if (
-        typeof key !== "string" &&
-        canonicalP256Spki(key.publicKeyDer) === null
-      ) {
+      // Kept in one form: a key given line-wrapped is the same key.
+      const publicKeyDer =
+        typeof key === "string" ? null : canonicalP256Spki(key.publicKeyDer);
+      if (typeof key !== "string" && publicKeyDer === null) {
         throw unavailable(
           "A previous KMS authorization key needs its publicKeyDer (P-256 SPKI DER base64).",
         );
@@ -190,7 +190,7 @@ export function appAuthorizationKeys(
         ref: cached(async (): Promise<PrivyAuthorizationKeyRef> =>
           typeof key === "string"
             ? privyNodeAuthorizationKey({ keyRef, privateKey: key })
-            : { keyRef, publicKeyDer: key.publicKeyDer as string },
+            : { keyRef, publicKeyDer: publicKeyDer as string },
         ),
       };
     },

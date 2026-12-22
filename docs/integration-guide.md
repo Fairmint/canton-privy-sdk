@@ -1149,8 +1149,8 @@ connects earlier is asked to sign the same party again, which is harmless
 (`demo/scripts/localnet-party-hosting.ts` runs all of this on two LocalNet participants). Without the hint, and without the party in `partyPolicy.storedPartyId`, connecting creates a second
 party under the default name.
 
-- **Transactions go through one participant.** Your server's participant prepares and executes all of them. The other
-  hosts confirm or observe. They are not a fallback when yours is down.
+- **Transactions go through one participant.** Your server's participant prepares and executes all of them, also when it
+  only observes the party. The other hosts confirm or observe. They are not a fallback when yours is down.
 - **Do not change `partyHosting` while a party is pending.** Its operation is refused, and connecting again would create
   the same party with other hosts. Changing the option never changes a party that exists.
 - **Update every page before you set the option.** A page built with an earlier version refuses the party, because it does
