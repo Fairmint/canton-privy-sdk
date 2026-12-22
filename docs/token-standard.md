@@ -131,12 +131,12 @@ tokenStandardPolicy({
 });
 ```
 
-| Action                     | Interface (choice)                                           | The rule also checks                                                                                                                                                      | Disclosed |
-| -------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `allocation.allocate` (V1) | CIP-56 `AllocationFactory` (`AllocationFactory_Allocate`)    | The transfer leg's sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh; `allocateBefore` and `settleBefore` ahead, within a year         | Registry  |
-| `allocation.allocate` (V2) | CIP-56 V2 `AllocationFactory` (`AllocationFactory_Allocate`) | The authorizer account's owner is the caller, and the caller is the only actor; `requestedAt` fresh; the `settlementDeadline`, when there is one, ahead and within a year | Registry  |
-| `allocation.withdraw`      | CIP-56 `Allocation` (`Allocation_Withdraw`), V1 and V2       | The argument's shape (the ledger's controller is the sender); V2: the caller is the only actor                                                                            | Registry  |
-| `allocation.execute`       | CIP-56 `Allocation` (`Allocation_ExecuteTransfer`), V1       | The argument's shape (the ledger's controller is the executor). V2 settles through a settlement factory, which no rule allows                                             | Registry  |
+| Action                     | Interface (choice)                                           | The rule also checks                                                                                                                                                                                        | Disclosed |
+| -------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| `allocation.allocate` (V1) | CIP-56 `AllocationFactory` (`AllocationFactory_Allocate`)    | The transfer leg's sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh; `allocateBefore` and `settleBefore` ahead, within a year                                           | Registry  |
+| `allocation.allocate` (V2) | CIP-56 V2 `AllocationFactory` (`AllocationFactory_Allocate`) | The authorizer account's owner is the caller, and the caller is the only actor; `requestedAt` fresh; the `settlementDeadline`, when there is one, ahead and within a year                                   | Registry  |
+| `allocation.withdraw`      | CIP-56 `Allocation` (`Allocation_Withdraw`), V1 and V2       | The argument's shape (the ledger's controller is the sender); V2: the caller is the only actor                                                                                                              | Registry  |
+| `allocation.execute`       | CIP-56 `Allocation` (`Allocation_ExecuteTransfer`), V1       | The argument's shape (the ledger's controllers are the executor, the sender and the receiver, so a caller who signs alone must be all three). V2 settles through a settlement factory, which no rule allows | Registry  |
 
 Allocation cancels, allocation-instruction withdrawals and allocation requests' accept, reject and withdraw are no
 token action and stay refused, with or without the pack.

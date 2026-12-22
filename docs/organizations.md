@@ -12,7 +12,7 @@ Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown.
 
 - Token actions are CIP-56 V1 and V2 transfers and transfer answers, the CNTN actions and Canton Coin lock releases.
   Allocations (delivery versus payment) are refused until you [declare them](#allocations).
-- A V2 command may name only the organization's party as an actor. An account whose provider must also act is refused:
+- A V2 command may name only the organization's party as an actor. One that also names an account's provider is refused:
   the organization's wallet cannot sign for the provider.
 - Members see an offer's amount only for a DA Utility Registry offer, which the SDK reads from the transaction. For an
   offer from any other registry they see its contract ID. If your app shows an amount there, say that it comes from
@@ -187,8 +187,8 @@ await privy.intents().authorize(ticket.intentId, {
 const status = await org.status(ticket); // executes once the threshold is met
 ```
 
-Check the ticket with `verifyCantonPrivyOrganizationTicket` before approving. The actor hook is not asked about this
-approval, only about the calls your app makes, such as the `status` that executes.
+Check a transaction or party ticket with `verifyCantonPrivyOrganizationTicket` before approving. The actor hook is not
+asked about this approval, only about the calls your app makes, such as the `status` that executes.
 
 ### What the actor hook sees
 
@@ -327,7 +327,8 @@ order, as `commands`.
   the action as `senderAccount` or `receiverAccount`. The command must carry exactly that account. On a V1 command,
   naming either is refused.
 - An accept or reject reads the offer's deadline through the interface the command uses. If the participant does not
-  serve the offer's V2 view, a V2 answer is refused before anything is proposed.
+  serve the offer's V2 view, a V2 answer is refused before anything is proposed. A V2 offer that expires before its
+  `executeBefore` (`expiresAt`) ends the window at that earlier time.
 - An empty memo counts as no memo.
 - To allow V1 only, use a rule: `transfer: ({ command }) => command.standard === "v1"`.
 
@@ -534,19 +535,23 @@ declare const command: Cip103Command, disclosedContracts: readonly Cip103Disclos
 ```ts
 import { cantonPrivyOrganizationTokenActions } from "@fairmint/canton-privy-sdk/server";
 
+const pays = (to: { owner: string; provider: string | null; id: string }) =>
+  PAYEES.has(to.owner) && to.provider === null && to.id === "";
+
 const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
   transfer: true,
-  // Must be a function: the legs decide who is paid. Check the executors and every leg.
+  // Must be a function: the legs decide who is paid. Check the executors, every leg and its account.
   "allocation.allocate": ({ command }) =>
     command.standard === "v1"
       ? command.settlement.executor === VENUE &&
+        // A V1 settlement can name more executors in its metadata.
+        command.settlement.meta["cip-112/extra-executors"] === undefined &&
         PAYEES.has(command.transferLeg.receiver)
       : command.settlement.executors.every((party) => party === VENUE) &&
         // With iterated settlement on, the executors may add legs later.
         command.allocation.nextIterationFunding === null &&
         command.allocation.transferLegSides.every(
-          (leg) =>
-            leg.side === "ReceiverSide" || PAYEES.has(leg.otherside.owner),
+          (leg) => leg.side === "ReceiverSide" || pays(leg.otherside),
         ),
   "allocation.withdraw": true,
 });
@@ -565,8 +570,10 @@ const ticket = await org.propose({
 
 - `allocation.allocate` and `allocation.withdraw` are V1 and V2, `allocation.execute` is V1. `true` for
   `allocation.allocate` throws when the organization's actions are built.
-- The app sends no `action`, so the SDK does not compare the command with what the app meant. Your rule is that check.
-  It is asked at the proposal and again before execution.
+- The ledger runs `allocation.execute` with the authority of the executor, the sender and the receiver together. The
+  organization signs alone, so it succeeds only when the organization is all three.
+- The app sends no `action`, so the SDK does not compare the command with what the app meant, V2 accounts included. Your
+  rule is that check. It is asked at the proposal and again before execution.
 - The spec's `actions` alone holds no rule. Take the list and both policies from the same helper.
 - The allocation must be the submission's only command, and lock the organization's own tokens
   (`SUBMISSION_MISMATCH` otherwise).

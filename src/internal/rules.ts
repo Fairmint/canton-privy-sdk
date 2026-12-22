@@ -412,8 +412,8 @@ function saneSettlementV1(
 
 /**
  * The CIP-56 allocation rules (`allocationPack`, opt-in): allocating the caller's own holdings to a settlement, V1 and
- * V2; withdrawing an allocation, V1 and V2; and a V1 allocation's execution by its executor. An allocation locks the
- * sender's holdings until the executor settles it, it is withdrawn, or its deadline (when it has one) passes.
+ * V2; withdrawing an allocation, V1 and V2; and a V1 allocation's execution. An allocation locks the sender's holdings
+ * until the executor settles it, it is withdrawn, or its deadline (when it has one) passes.
  */
 const ALLOCATION_ACTIONS: Readonly<
   Record<AllocationAction, readonly CantonRule[]>
@@ -487,7 +487,8 @@ const ALLOCATION_ACTIONS: Readonly<
       },
     }),
   ]),
-  // V1 only (V2 settles through a settlement factory): the argument's shape; the ledger's controller is the executor.
+  // V1 only (V2 settles through a settlement factory): the argument's shape. The ledger's controllers are the executor,
+  // the sender and the receiver together, so a caller who signs alone must be all three.
   "allocation.execute": Object.freeze([
     Object.freeze({
       templateId: ALLOCATION_INTERFACE,
@@ -594,7 +595,7 @@ export const amuletPack: CantonRulePack = rulePack("amulet", ["lock.release"]);
 /**
  * CIP-56 allocations, opt-in (never in a default, as an allocation locks the sender's holdings for a
  * settlement): `allocation.allocate` (V1 and V2: the caller's own holdings, deadlines not past),
- * `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1, by the executor). Allocation cancels, allocation
+ * `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1). Allocation cancels, allocation
  * instruction withdrawals and allocation requests' answers stay refused.
  */
 export const allocationPack: CantonRulePack = rulePack("allocation", [
