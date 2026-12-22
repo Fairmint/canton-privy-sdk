@@ -275,6 +275,18 @@ export function syncProvider<TWallet extends PrivyCantonBrowserWallet>(
   );
 }
 
+/** Runs a restore again after a pause, while a `restore()` or `connect()` waits: one timer, however often asked. */
+function retryRestoreLater<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+): void {
+  if (session.restoreRetry !== null || session.restoreSettled.size === 0)
+    return;
+  session.restoreRetry = setTimeout(() => {
+    session.restoreRetry = null;
+    sync(session);
+  }, CONNECT_BUSY_RETRY_MS);
+}
+
 export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
 ): void {
@@ -292,7 +304,12 @@ export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
     session.restoreStarted = true;
     return;
   }
-  if (session.operation !== null || latchHeld(session)) return;
+  if (session.operation !== null) return;
+  if (latchHeld(session)) {
+    // Its next change runs this again; without `subscribe`, only asking again tells.
+    if (!session.latch.subscribe) retryRestoreLater(session);
+    return;
+  }
   session.restoreStarted = true;
   session.restoreInFlight = true;
   queueMicrotask(() => {
@@ -317,8 +334,8 @@ export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
       if (observable && session.restoreBusyRetries < 1) {
         session.restoreBusyRetries += 1;
         sync(session);
-      } else if (session.restoreSettled.size > 0) {
-        setTimeout(() => sync(session), CONNECT_BUSY_RETRY_MS);
+      } else {
+        retryRestoreLater(session);
       }
     });
   });

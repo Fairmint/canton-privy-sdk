@@ -4695,6 +4695,106 @@ describe("connect() aborted while a step runs", () => {
   });
 });
 
+describe("after an aborted connect()", () => {
+  const stored = async (
+    deps: (abort: AbortController) => Partial<CantonPrivySessionDeps>,
+  ) => {
+    const abort = new AbortController();
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      deps: deps(abort),
+    });
+    t.setPolicy({ storedPartyId: `alice::${t.key.fingerprint}` });
+    t.session.update(t.hook());
+    return { ...t, abort };
+  };
+
+  it("restore() still finds the stored party", async () => {
+    let lookups = 0;
+    const t = await stored((abort) => ({
+      findParty: (options) => {
+        lookups += 1;
+        if (lookups === 1) abort.abort();
+        return lookUpPartyCore({
+          client: options.transport,
+          publicKeyDer: options.publicKeyDer,
+          partyHint: options.partyHint,
+          signal: options.signal,
+        });
+      },
+    }));
+    const connected = t.session.connect({ signal: t.abort.signal });
+    const refused = expect(connected).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+    });
+    await vi.waitFor(() => expect(lookups).toBe(1));
+    await expect(t.session.restore()).resolves.not.toBeNull();
+    await refused;
+    expect(t.confirm).not.toHaveBeenCalled();
+    t.session.dispose();
+  });
+
+  it("keeps a list the page had loaded before it", async () => {
+    const t = await setup();
+    t.session.update(t.hook());
+    await t.session.load();
+    t.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+    const abort = new AbortController();
+    const connected = t.session.connect({ signal: abort.signal });
+    connected.catch(() => {});
+    await vi.waitFor(() => expect(t.confirm).toHaveBeenCalled());
+    abort.abort();
+    await expect(connected).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "choose-party",
+      parties: [],
+    });
+    t.session.dispose();
+  });
+
+  it.each(["fails", "succeeds"])(
+    "another connect() goes on once the wallet create it left behind %s, however long that takes",
+    async (how) => {
+      const t = await setup();
+      const first = deferred<unknown>();
+      const createWallet = vi.fn<() => Promise<unknown>>(async () => {
+        t.session.update(t.hook());
+        return { address: t.key.address };
+      });
+      createWallet.mockImplementationOnce(() => first.promise);
+      t.session.update(t.hook({ wallets: [], createWallet }));
+      const abort = new AbortController();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let second: Promise<unknown>;
+      try {
+        const aborted = t.session.connect({ signal: abort.signal });
+        aborted.catch(() => {});
+        second = t.session.connect();
+        second.catch(() => {});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(createWallet).toHaveBeenCalledTimes(1);
+        abort.abort();
+        await expect(aborted).rejects.toMatchObject({
+          code: "SIGNING_ABORTED",
+        });
+        await vi.advanceTimersByTimeAsync(CONNECT_WALLET_WAIT_MS + 5_000);
+        if (how === "fails") first.reject(new Error("Privy is down"));
+        else {
+          first.resolve({ address: t.key.address });
+          await vi.advanceTimersByTimeAsync(0);
+          t.session.update(t.hook());
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      } finally {
+        vi.useRealTimers();
+      }
+      await expect(second).resolves.toBeDefined();
+      expect(createWallet).toHaveBeenCalledTimes(how === "fails" ? 2 : 1);
+      t.session.dispose();
+    },
+  );
+});
+
 describe("a shared latch that lets a step wait", () => {
   it.each(["createWallet", "connect"] as const)(
     "never creates a wallet for the next user from a %s() that waited through a logout",
@@ -4719,6 +4819,81 @@ describe("a shared latch that lets a step wait", () => {
       free.resolve();
       await asked;
       expect(createWallet).not.toHaveBeenCalled();
+      t.session.dispose();
+    },
+  );
+
+  it("restore() asks a held latch without subscribe again until it frees", async () => {
+    let holder: object | null = null;
+    const latch: CantonPrivyWriteLatch = {
+      getSnapshot: () => ({ holder }),
+      run: async (_label, fn) => {
+        if (holder) return { status: "refused", reason: "busy" };
+        await fn({ signal: new AbortController().signal });
+        return { status: "done" };
+      },
+    };
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      session: { latch },
+    });
+    t.setPolicy({ storedPartyId: `alice::${t.key.fingerprint}` });
+    t.session.update(t.hook());
+    const restored = t.session.restore();
+    holder = {};
+    setTimeout(() => (holder = null), 250);
+    await expect(restored).resolves.not.toBeNull();
+    t.session.dispose();
+  });
+
+  it("restore() keeps one retry running, however many updates come meanwhile", async () => {
+    const latch: CantonPrivyWriteLatch = {
+      run: vi.fn(async () => ({ status: "refused", reason: "busy" })),
+    };
+    const t = await setup({ session: { latch } });
+    void t.session.restore();
+    for (let i = 0; i < 20; i += 1) {
+      t.session.update(t.hook());
+      await flush();
+    }
+    vi.mocked(latch.run).mockClear();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(vi.mocked(latch.run).mock.calls.length).toBeLessThanOrEqual(4);
+    t.session.dispose();
+  });
+
+  it.each(["an abort", "a logout"])(
+    "ends a connect() at once on %s, though the latch still holds its step back",
+    async (how) => {
+      const free = deferred<void>();
+      const ended = vi.fn();
+      const latch: CantonPrivyWriteLatch = {
+        run: async (_label, fn) => {
+          await free.promise;
+          await fn({ signal: new AbortController().signal });
+          ended();
+          return { status: "done" };
+        },
+      };
+      const t = await setup({ session: { latch } });
+      t.session.update(t.hook());
+      const abort = new AbortController();
+      const connected = t.session.connect({ signal: abort.signal });
+      connected.catch(() => {});
+      await flush();
+      if (how === "an abort") abort.abort();
+      else t.session.update(t.hook({ authenticated: false }));
+      await expect(connected).rejects.toMatchObject({
+        code: "SIGNING_ABORTED",
+      });
+      // The latch gets to the step later: it does nothing, and the session is not left busy.
+      free.resolve();
+      await vi.waitFor(() => expect(ended).toHaveBeenCalled());
+      expect(t.loadContext).not.toHaveBeenCalled();
+      expect(t.session.getSnapshot()).toMatchObject({
+        busy: false,
+        operation: null,
+      });
       t.session.dispose();
     },
   );

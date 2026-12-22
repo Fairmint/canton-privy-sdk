@@ -1061,6 +1061,58 @@ describe("useCantonPrivy's config read across users", () => {
     controller.dispose();
   });
 
+  it("does so again for a third user, who joined the second one's read", async () => {
+    const [alice, bob, carol] = await Promise.all([
+      createEd25519Key(),
+      createEd25519Key(),
+      createEd25519Key(),
+    ]);
+    const { controller, fetch, options, render } = await harness(
+      alice,
+      {},
+      {
+        partyLedger: createTestPartyLedger({
+          existing: [`savings::${carol.fingerprint}`],
+        }),
+        options: {
+          partyPolicy: { storedPartyId: `savings::${carol.fingerprint}` },
+        },
+      },
+    );
+    const held: ((response: Response) => void)[] = [];
+    let reads = 0;
+    options.current = {
+      ...options.current,
+      fetch: ((input: string | URL | Request, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET" && ++reads <= 2) {
+          return new Promise<Response>((resolve) => held.push(resolve));
+        }
+        return fetch(input, init);
+      }) as never,
+    };
+    const refused = () => new Response("{}", { status: 401 });
+    const logIn = (key: TestKey, id: string) => {
+      render({ state: LOGGED_OUT });
+      render({
+        state: { ...loggedIn(key, id), signRawHash: signRawHashWith(key) },
+      });
+      return controller.session.restore();
+    };
+    void controller.session.restore();
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    void logIn(bob, "did:privy:bob");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    held[0]!(refused());
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    const restored = logIn(carol, "did:privy:carol");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    held[1]!(refused());
+    await expect(restored).resolves.not.toBeNull();
+    expect(reads).toBe(3);
+    expect(controller.getState().error).toBeNull();
+    controller.dispose();
+  });
+
   it("does not repeat a user's own failed read", async () => {
     const key = await createEd25519Key();
     const { controller, options } = await harness(key);

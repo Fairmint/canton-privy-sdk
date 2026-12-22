@@ -1,5 +1,6 @@
 /** Creating the Privy `canton` embedded wallet, and telling the identity-token reader about login changes. */
 
+import { notifyListeners } from "../../internal/observable.js";
 import type { PrivyCantonBrowserWallet } from "../user-wallet.js";
 import type { SessionContext } from "./context.js";
 import { autoSelect, selectWallet, sync } from "./contexts.js";
@@ -98,7 +99,10 @@ export function createWallet<TWallet extends PrivyCantonBrowserWallet>(
     const release = () => {
       if (token !== session.createToken) return;
       session.createInFlight = false;
-      if (scope.signal.aborted) publish(session);
+      if (!scope.signal.aborted) return;
+      publish(session);
+      // Another `connect()` waits for the hold itself, which the snapshot does not show.
+      notifyListeners(session.restoreSettled);
     };
     // Held from the call on, not from its answer: a wallet change can supersede the step while Privy still creates.
     session.createInFlight = true;

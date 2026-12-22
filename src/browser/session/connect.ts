@@ -414,7 +414,11 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
   }
 
   // From here on it is this user's request: a wallet or party is never set up for the user who logs in next.
-  const caller: ConnectCaller = { signal, userEpoch: session.userEpoch };
+  const caller: ConnectCaller = {
+    signal,
+    userEpoch: session.userEpoch,
+    beganUnloaded: session.discovery === null,
+  };
 
   // 2. The user's canton wallet: selected, or created when the user has none. After a logout or a user switch,
   // Privy's list may still show only the previous user's wallet (excluded, so nothing is selected): the new user's
@@ -440,6 +444,20 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
       false) ||
     (createHeld(session) && !embeddedListed(session));
   while (snapshot().wallet === null) {
+    if (session.createInFlight && session.operation === null) {
+      // An aborted call's create still runs at Privy, which cannot be cancelled: its wallet, or this call's own try,
+      // comes after it. Bounded by the hold on it (`SUPERSEDED_CREATE_HOLD_MS`).
+      await waitFor(
+        session,
+        controller,
+        () =>
+          !session.createInFlight || snapshot().wallet !== null
+            ? true
+            : undefined,
+        caller,
+      );
+      continue;
+    }
     if (canCreate()) {
       createRan = true;
       const created = await runWhenFree(
@@ -451,6 +469,10 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
       if (created.status === "refused" && created.reason === "not-ready") {
         // The list went back to loading: nothing ran, so a create may still be offered once it is ready.
         createRan = false;
+      } else if (session.createInFlight) {
+        // Refused for an aborted call's create, not for a wallet: this call has not tried yet.
+        createRan = false;
+        continue;
       } else if (!(
         created.status === "refused" && created.reason === "wallet-exists"
       )) {
@@ -582,8 +604,7 @@ export function restoreSession<TWallet extends PrivyCantonBrowserWallet>(
   session.restoreWanted = true;
   // Asked again: runs again when nothing is loaded (after a logout, a failure or a superseded restore).
   if (!session.restoreInFlight) session.restoreStarted = false;
-  sync(session);
-  return waitFor(session, controller, () => {
+  const restored = waitFor(session, controller, () => {
     const current = controller.getSnapshot();
     if (current.provider !== null) return current.provider;
     if (session.hook === null || !session.hook.ready) return undefined;
@@ -595,4 +616,7 @@ export function restoreSession<TWallet extends PrivyCantonBrowserWallet>(
       return session.restoreStarted ? null : undefined;
     return current.buildFailed ? null : undefined;
   }).catch(() => null);
+  // After the wait began: a restore that finds the latch busy asks again only while someone waits.
+  sync(session);
+  return restored;
 }

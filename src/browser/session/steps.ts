@@ -49,6 +49,8 @@ import type {
 /** Who a step runs for, when `connect()` runs it: their signal ends the step as a logout does. */
 export interface StepCaller {
   readonly signal?: AbortSignal | undefined;
+  /** Nothing was loaded when the call began: a list it leaves behind when it aborts must not stop a `restore()`. */
+  readonly beganUnloaded?: boolean;
   /** Set once `allocateParty` was sent: from then on the party may exist, whatever ends the step. */
   allocationSent?: boolean;
 }
@@ -86,13 +88,18 @@ export async function runStep<TWallet extends PrivyCantonBrowserWallet>(
   const owner = session.walletScope;
   let result: CantonPrivySessionResult = FAILED;
   let ran = false;
+  // A shared latch may hold the step back: whoever asked and left meanwhile is answered now, and it never starts.
+  let abandoned = false;
   // The wallet scope current when the step took effect (a created wallet's own, after `createWallet`), or null.
   let committed: AbortController | null = null;
   let outcome: { readonly status: string; readonly reason?: string };
+  let leave = () => {};
+  const leaving = [owner.signal, ...(caller?.signal ? [caller.signal] : [])];
   try {
-    outcome = await session.latch.run(
+    const running = session.latch.run(
       session.latchLabel,
       async (latchContext) => {
+        if (abandoned) return;
         ran = true;
         const controller = new AbortController();
         const abort = () => controller.abort();
@@ -166,11 +173,27 @@ export async function runStep<TWallet extends PrivyCantonBrowserWallet>(
         }
       },
     );
+    const left = new Promise<{ readonly status: string }>((resolve) => {
+      leave = () => {
+        if (ran) return;
+        abandoned = true;
+        resolve({ status: "dropped" });
+      };
+      for (const signal of leaving) signal.addEventListener("abort", leave);
+      if (leaving.some((signal) => signal.aborted)) leave();
+    });
+    outcome = await Promise.race([running, left]);
   } catch {
     outcome = { status: "failed" };
+  } finally {
+    for (const signal of leaving) signal.removeEventListener("abort", leave);
   }
   if (!ran) {
     if (session.disposed) return refused("disposed");
+    if (abandoned) {
+      if (forgetAbortedLoad()) sync(session);
+      return SUPERSEDED;
+    }
     if (outcome.status === "refused" && outcome.reason === "busy") {
       return refused("busy");
     }
@@ -183,8 +206,24 @@ export async function runStep<TWallet extends PrivyCantonBrowserWallet>(
     // The latch abandoned the run (a context change): unless the step already took effect, it is not published.
     if (result === DONE && !tookEffect()) result = SUPERSEDED;
   }
+  forgetAbortedLoad();
   sync(session);
   return result;
+
+  /** Forgets the list an aborted `connect()` loaded before it used a party: a returning visit restores as if never asked. */
+  function forgetAbortedLoad(): boolean {
+    if (
+      !caller?.beganUnloaded ||
+      !caller.signal?.aborted ||
+      owner.signal.aborted ||
+      session.partyId !== null
+    ) {
+      return false;
+    }
+    session.discovery = null;
+    session.restoreStarted = false;
+    return true;
+  }
 
   /** The step published state that is still current: its wallet is selected and the session is alive. */
   function tookEffect(): boolean {

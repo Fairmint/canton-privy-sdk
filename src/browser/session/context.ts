@@ -134,6 +134,8 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
   restoreInFlight: boolean;
   /** A restore refused `busy` retries at once at most this often before waiting for the latch's next change. */
   restoreBusyRetries: number;
+  /** The pause before a restore asks a busy latch again, while it runs: one at a time. */
+  restoreRetry: ReturnType<typeof setTimeout> | null;
   snapshot: CantonPrivySessionSnapshot<TWallet> | null;
   /**
    * Memoized derivations, so an unchanged input keeps the same object in the snapshot.

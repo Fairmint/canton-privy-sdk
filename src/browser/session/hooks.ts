@@ -19,6 +19,7 @@ import type { Cip103Provider } from "../../provider/core.js";
 import {
   connectCantonPrivy,
   type CantonPrivyConnection,
+  type CantonPrivyServerConfig,
 } from "../connection.js";
 import {
   createConfirmQueue,
@@ -422,7 +423,9 @@ export function createCantonPrivyHookController(
     readonly promise: Promise<unknown>;
     readonly departures: number;
   } | null = null;
-  const readConfig = async (signal: AbortSignal) => {
+  const readConfig = async (
+    signal: AbortSignal,
+  ): Promise<CantonPrivyServerConfig> => {
     const answer = connection.config({ signal });
     if (signal.aborted) return answer;
     const promise = connection.config();
@@ -432,7 +435,8 @@ export function createCantonPrivyHookController(
       return await answer;
     } catch (caught) {
       if (!joinedEarlierUsers || signal.aborted) throw caught;
-      return connection.config({ signal });
+      // The same way: the next user may join this read in turn.
+      return readConfig(signal);
     }
   };
   const session = createCantonPrivySession({

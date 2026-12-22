@@ -143,6 +143,7 @@ export function createCantonPrivySessionCore<
     restoreStarted: false,
     restoreInFlight: false,
     restoreBusyRetries: 0,
+    restoreRetry: null,
     snapshot: null,
     derivedWallets: EMPTY_WALLETS,
     filteredWallets: EMPTY_WALLETS,
@@ -259,6 +260,7 @@ export function createCantonPrivySessionCore<
       if (session.disposed) return;
       session.disposed = true;
       session.walletScope.abort();
+      if (session.restoreRetry !== null) clearTimeout(session.restoreRetry);
       tearDownProvider(session);
       unsubscribeLatch?.();
       publish(session);
