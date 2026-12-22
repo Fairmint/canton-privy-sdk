@@ -118,9 +118,12 @@ export const ERROR_MEANINGS = {
       "The state changed under the operation: already claimed, closed or superseded, or a party list that came back incomplete.",
   },
   PRIVY_UNAVAILABLE: {
-    retryable: "yes for a connection failure, 408, 429 and 5xx; no otherwise",
+    outcome:
+      "`unknown` for a request to Privy; `not-submitted` when Privy's SDK was not ready",
+    retryable:
+      "yes for a connection failure, 408, 429, 5xx and a Privy SDK not ready; no otherwise",
     meaning:
-      "A Privy request failed. Privy may have acted, so the outcome is `unknown`. `safeContext.privyStatus` holds the HTTP status.",
+      "A Privy request failed. Privy may have acted, so the outcome is `unknown`. `safeContext.privyStatus` holds the HTTP status. Also a browser `connect()` whose Privy SDK was not ready within 30 seconds (outcome `not-submitted`, category `timeout`): check `PrivyProvider`, its app id and the origins the Privy app allows.",
   },
   PRIVY_INVALID_RESPONSE: {
     retryable: "per throw site (`retryable` says)",

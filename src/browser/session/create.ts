@@ -219,6 +219,8 @@ export function createCantonPrivySessionCore<
         notifyUserChanged(session, userId);
       }
       sync(session);
+      // `connect()` also waits on Privy's `ready`, which the snapshot does not show while the user is logged out.
+      notifyListeners(session.restoreSettled);
     },
     setWallet(address) {
       if (session.disposed) return;

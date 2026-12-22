@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CantonProviderError,
   type CantonPrivyTransport,
+  type Cip103Provider,
 } from "../../../src/index.js";
 import {
   createCantonPrivyFetchTransport,
@@ -4335,6 +4336,104 @@ describe("excludedWalletAddresses: holds a later exclusion drops", () => {
     );
     expect(t.session.getSnapshot()).toBe(before);
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe("two connect() calls at once", () => {
+  it("run one after the other in one tick, and share one provider and one approval", async () => {
+    const t = await setup();
+    t.session.update(t.hook());
+    const [first, second] = await Promise.all([
+      t.session.connect(),
+      t.session.connect(),
+    ]);
+    expect(second).toBe(first);
+    expect(t.confirm).toHaveBeenCalledTimes(1);
+    t.session.dispose();
+  });
+
+  it("each use their own hint", async () => {
+    const t = await setup();
+    t.session.update(t.hook());
+    await Promise.all([
+      t.session.connect({ partyHint: "savings" }),
+      t.session.connect({ partyHint: "spending" }),
+    ]);
+    expect([...t.partyLedger.parties].sort()).toEqual([
+      `savings::${t.key.fingerprint}`,
+      `spending::${t.key.fingerprint}`,
+    ]);
+    t.session.dispose();
+  });
+
+  it("tell the declined one that the user declined, though the other one starts at once", async () => {
+    const t = await setup();
+    t.confirm.mockResolvedValueOnce(false);
+    t.session.update(t.hook());
+    const [first, second] = await Promise.allSettled([
+      t.session.connect(),
+      t.session.connect(),
+    ]);
+    expect(first).toMatchObject({
+      status: "rejected",
+      reason: { code: "USER_REJECTED" },
+    });
+    expect(second.status).toBe("fulfilled");
+    t.session.dispose();
+  });
+
+  it("ask a shared latch that does not show its holder again after a pause, until the signal aborts", async () => {
+    let refusals = 3;
+    const latch: CantonPrivyWriteLatch = {
+      run: vi.fn(async (_label, fn) => {
+        if (refusals > 0) {
+          refusals -= 1;
+          return { status: "refused", reason: "busy" };
+        }
+        await fn({ signal: new AbortController().signal });
+        return { status: "done" };
+      }),
+    };
+    const t = await setup({ session: { latch } });
+    t.session.update(t.hook());
+    await expect(t.session.connect()).resolves.toBeDefined();
+    t.session.dispose();
+
+    refusals = Number.POSITIVE_INFINITY;
+    const held = await setup({ session: { latch } });
+    held.session.update(held.hook());
+    const abort = new AbortController();
+    vi.mocked(latch.run).mockClear();
+    const connected = held.session.connect({ signal: abort.signal });
+    setTimeout(() => abort.abort(), 150);
+    await expect(connected).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(vi.mocked(latch.run).mock.calls.length).toBeLessThan(5);
+    held.session.dispose();
+  });
+});
+
+describe("connect() and a disconnected provider", () => {
+  it("never reconnects a provider the session already dropped", async () => {
+    const t = await setup({
+      existing: (key) => [`wallet::${key.fingerprint}`],
+    });
+    t.session.update(t.hook());
+    const connected = t.session.connect();
+    connected.catch(() => {});
+    // The user logs out in the same tick as the provider appears.
+    const provider = await new Promise<Cip103Provider>((resolve) => {
+      t.session.subscribe(() => {
+        const current = t.session.getSnapshot().provider;
+        if (current === null) return;
+        t.session.update(t.hook({ authenticated: false }));
+        resolve(current);
+      });
+    });
+    await expect(connected).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    await expect(
+      provider.request({ method: "isConnected" }),
+    ).resolves.toMatchObject({ isConnected: false });
+    t.session.dispose();
   });
 });
 
