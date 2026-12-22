@@ -60,7 +60,12 @@ export async function recordAttempt(
   attempts: AttemptStore,
   prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">,
 ): Promise<void> {
-  const { partyId, requestId: commandId, synchronizerId } = prepared;
+  const { partyId, requestId: commandId } = prepared;
+  // `name::fingerprint`, as checkpoints name it. A standalone signer's may end in `::<protocol version>-<serial>`.
+  const synchronizerId = prepared.synchronizerId
+    .split("::")
+    .slice(0, 2)
+    .join("::");
   const earlier = await attempts.find(partyId, commandId);
   if (earlier !== undefined) {
     const { status } = await settleAttempt(ledger, attempts, earlier);
@@ -68,7 +73,9 @@ export async function recordAttempt(
       throw new AttemptRefused("This payment was already made.");
     }
     // Until the expiry the user may sign again (they may have declined): should the earlier one execute after the
-    // lookup, the ledger refuses the new one as a duplicate. Later, only the ledger's own answer will do.
+    // lookup, the ledger refuses the new one as a duplicate. One that executed before it is refused by the lookup only:
+    // `expiresAt` can be later than the ledger's deduplication reaches (under V2, by a day). Past the expiry, only the
+    // ledger's own answer will do.
     const waiting = Date.now() <= Date.parse(earlier.expiresAt);
     if (status === "unknown" && !waiting) {
       throw new AttemptRefused(
@@ -76,18 +83,19 @@ export async function recordAttempt(
       );
     }
   }
+  // A standalone signer names no scheme. Its `expiresAt` is the signed expiry, or empty when none is signed.
   const scheme = prepared.context?.["hashingSchemeVersion"];
   const signsExpiry =
     scheme === "HASHING_SCHEME_VERSION_V3" ||
-    scheme === "HASHING_SCHEME_VERSION_V4";
+    scheme === "HASHING_SCHEME_VERSION_V4" ||
+    (scheme === undefined && prepared.expiresAt !== "");
+  const expiry = Date.parse(prepared.expiresAt || prepared.issuedAt);
   await attempts.save({
     partyId,
     commandId,
     synchronizerId,
     beginExclusive: await ledgerEnd(ledger),
-    expiresAt: new Date(
-      Date.parse(prepared.expiresAt) + (signsExpiry ? 0 : V2_EXTRA_MS),
-    ).toISOString(),
+    expiresAt: new Date(expiry + (signsExpiry ? 0 : V2_EXTRA_MS)).toISOString(),
   });
 }
 

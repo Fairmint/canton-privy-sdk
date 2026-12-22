@@ -680,11 +680,11 @@ refuses a repeated `commandId` for a short time only (10 minutes with the defaul
 So keep one row per payment, saved before anyone can sign, and let the ledger close it. Give each payment its own
 `commandId`, stored with your order, and never a second one. The row then says what you may do:
 
-| The payment's row | Means                              | What to do                                                                        |
-| ----------------- | ---------------------------------- | --------------------------------------------------------------------------------- |
-| Has an `updateId` | It executed.                       | Check what the transaction did (below), then deliver.                             |
-| Open              | Unknown.                           | Send nothing, look again. Alert when it stays open minutes past `expiresAt`.      |
-| None              | Nothing sent under it can execute. | It may be sent, or sent again: the same `commandId` and the same input contracts. |
+| The payment's row | Means                              | What to do                                                                                                             |
+| ----------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Has an `updateId` | It executed.                       | Check what the transaction did (below), then deliver.                                                                  |
+| Open              | Unknown.                           | Send nothing, look again. Alert when it stays open minutes past `expiresAt`. Never delete it because the lookup fails. |
+| None              | Nothing sent under it can execute. | It may be sent, or sent again: the same `commandId` and the same input contracts.                                      |
 
 **The code** is [`examples/outcome-lookup`](../examples/outcome-lookup/): copy `attempts.ts` and `postgres.ts`, and create
 the table. Then connect them:
@@ -743,9 +743,11 @@ How it decides:
 - **It executed** when the party's transactions since the row was saved include its `commandId`.
 - **It never will** when it is not among them and the participant has processed its synchronizer past `expiresAt`. The
   participant says so in an `OffsetCheckpoint`. Your server's clock does not count: the participant may be behind.
-- **Anything else is unknown**, and the row stays open.
-- **When the user asks to sign again**, the row is looked up first. A user who declined may sign again at once: until
-  `expiresAt` the ledger refuses a duplicate. After it, only a final answer allows a new signature.
+- **Anything else is unknown**, and the row stays open. On a participant without traffic it can stay open for hours: any
+  transaction it processes after `expiresAt` lets the job close it.
+- **When the user asks to sign again**, the row is looked up first. A user who declined may sign again at once: should
+  the first one execute after the lookup, the ledger refuses the second as a duplicate. After `expiresAt`, only a final
+  answer allows a new signature.
 
 These rules follow Canton's documentation and source. The checkpoint read was not tried on a live participant: before
 you rely on it, check on yours that the row of a declined payment goes away soon after its `expiresAt`.
@@ -760,8 +762,13 @@ What it cannot do for you:
   `expired` or `failed`. Reusing the input contracts (a transfer's `inputHoldingCids`) is a second guard: the first
   transaction spent them if it executed.
 - **Read from the participant that executed.** Offsets are its own. Before you replace it or restore it from a backup,
-  settle every open row, and settle by hand what stays open. The same goes for a row older than what it pruned: the
-  lookup fails.
+  settle every open row. After a crash there is no "before": stop the job, refuse every payment, and settle the open rows
+  by hand. A restored participant may have forgotten the first payment, so neither the lookup nor the ledger's refusal of
+  duplicates protects you.
+- **To settle a row by hand**, as you also must when the participant pruned past its start, find out whether the payment
+  executed. Ask the receiver, or look on a participant that has the history for the transaction that spent the payment's
+  input contracts. If it executed, set the row's `update_id`. Delete the row only when another payment spent them, or
+  when they are still active on a participant that has processed a transaction later than `expiresAt`.
 - **To cancel a payment**, first make your server refuse its `commandId`, then wait until its row is gone. A page left
   open can still send it.
 - **`DUPLICATE_COMMAND`** as `cantonErrorId` means an earlier one was accepted, and `SUBMISSION_ALREADY_IN_FLIGHT` that one

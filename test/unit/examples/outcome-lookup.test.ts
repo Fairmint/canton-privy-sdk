@@ -1,20 +1,27 @@
 /**
  * The outcome-lookup example against the SDK's own server and a fake participant that deduplicates by publication time,
- * enforces `maxRecordTime`, can fall behind its synchronizer, prune, or be replaced. Every payment is `order-1`; each
- * test counts how often it executed.
+ * enforces `maxRecordTime`, can fall behind its synchronizer, prune, or be replaced. The rows are in the
+ * example's own SQL, run on SQLite. Every payment is `order-1`; each test counts how often it executed.
  */
+import { DatabaseSync } from "node:sqlite";
+
+import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type Attempt,
-  type AttemptStore,
   findOutcome,
   recordAttempt,
   recordPrepared,
   settleAttempt,
 } from "../../../examples/outcome-lookup/attempts.js";
-import { postgresAttempts } from "../../../examples/outcome-lookup/postgres.js";
+import {
+  ATTEMPTS_TABLE_SQL,
+  postgresAttempts,
+  type PostgresAttemptStore,
+} from "../../../examples/outcome-lookup/postgres.js";
 import type { CantonPrivyPreparedOperation } from "../../../src/index.js";
+import { createPrivyCantonSigner } from "../../../src/privy-node.js";
 import {
   type CantonLedgerApi,
   type CantonPrivyServer,
@@ -30,6 +37,12 @@ import {
   type TestHashingScheme,
   type TestKey,
 } from "../../support/index.js";
+import {
+  API_URL,
+  APP_ID,
+  APP_SECRET,
+  createFakePrivyApi,
+} from "../../support/privy-api.js";
 
 const START = Date.parse("2026-12-22T10:00:00.000Z");
 /** Moves the clock to `minutes` after the start. */
@@ -179,9 +192,18 @@ class FakeParticipant {
     const begin = body["beginExclusive"] as number;
     const end = body["endInclusive"] as number | undefined;
     if (begin < this.prunedTo) throw new Error("PRUNED");
-    const format = body["updateFormat"] as Record<string, unknown>;
+    const { includeTransactions: asked } = body["updateFormat"] as {
+      includeTransactions?: {
+        eventFormat: { filtersByParty: Record<string, unknown> };
+        transactionShape: string;
+      };
+    };
+    // As the ledger does: another party's filter finds none of the payment's transactions. The ACS-delta shape can
+    // leave some out.
     const transactions =
-      format["includeTransactions"] === undefined
+      asked === undefined ||
+      !Object.hasOwn(asked.eventFormat.filtersByParty, key.partyId) ||
+      asked.transactionShape !== "TRANSACTION_SHAPE_LEDGER_EFFECTS"
         ? []
         : this.published
             .filter(
@@ -213,51 +235,28 @@ class FakeParticipant {
   }
 }
 
-/** `postgres.ts`'s table, in memory. */
-class MemoryAttempts implements AttemptStore {
-  readonly rows = new Map<string, Attempt>();
-  async find(partyId: string, commandId: string) {
-    return this.rows.get(partyId + commandId);
-  }
-  async save(attempt: Attempt) {
-    const key = attempt.partyId + attempt.commandId;
-    const row = this.rows.get(key);
-    if (
-      row !== undefined &&
-      (row.updateId !== undefined ||
-        row.synchronizerId !== attempt.synchronizerId)
-    ) {
-      throw new Error("not saved");
-    }
-    this.rows.set(key, {
-      ...attempt,
-      beginExclusive: Math.min(
-        row?.beginExclusive ?? Infinity,
-        attempt.beginExclusive,
-      ),
-      expiresAt:
-        row !== undefined && row.expiresAt > attempt.expiresAt
-          ? row.expiresAt
-          : attempt.expiresAt,
-    });
-  }
-  async setExecuted(attempt: Attempt, updateId: string) {
-    this.rows.set(attempt.partyId + attempt.commandId, {
-      ...attempt,
-      updateId,
-    });
-  }
-  async remove({ partyId, commandId, expiresAt }: Attempt) {
-    const row = this.rows.get(partyId + commandId);
-    if (row?.updateId === undefined && row?.expiresAt === expiresAt) {
-      this.rows.delete(partyId + commandId);
-    }
-  }
+/** `postgres.ts` on SQLite, which runs the same statements once it has Postgres's `LEAST` and `GREATEST`. */
+function sqliteAttempts(): PostgresAttemptStore {
+  const db = new DatabaseSync(":memory:");
+  db.function("least", (a, b) => (a! < b! ? a! : b!));
+  db.function("greatest", (a, b) => (a! > b! ? a! : b!));
+  db.exec(ATTEMPTS_TABLE_SQL);
+  return postgresAttempts({
+    query: async (text, values = []) => ({
+      rows: db
+        .prepare(text)
+        .all(
+          Object.fromEntries(
+            values.map((value, i) => [`$${i + 1}`, value as string | number]),
+          ),
+        ),
+    }),
+  });
 }
 
 let key: TestKey;
 let participant: FakeParticipant;
-let attempts: MemoryAttempts;
+let attempts: PostgresAttemptStore;
 let server: CantonPrivyServer<unknown>;
 
 async function start(hashingSchemeVersion?: TestHashingScheme) {
@@ -287,7 +286,7 @@ beforeEach(async () => {
   at(0);
   key = await createEd25519Key();
   participant = new FakeParticipant();
-  attempts = new MemoryAttempts();
+  attempts = sqliteAttempts();
   await start();
 });
 afterEach(() => {
@@ -358,10 +357,9 @@ const pay = async () => approve(await prepare());
 /** The app's job: the outcome of each open row, or that the lookup failed. */
 async function job(): Promise<string[]> {
   const seen: string[] = [];
-  for (const row of [...attempts.rows.values()]) {
-    if (row.updateId !== undefined) continue;
+  for (const attempt of await attempts.open()) {
     seen.push(
-      await settleAttempt(participant.api, attempts, row).then(
+      await settleAttempt(participant.api, attempts, attempt).then(
         ({ status }) => status,
         () => "failed",
       ),
@@ -370,7 +368,7 @@ async function job(): Promise<string[]> {
   return seen;
 }
 
-const row = () => [...attempts.rows.values()][0];
+const row = () => attempts.find(key.partyId, "order-1");
 function timesExecuted(): number {
   participant.connected = true;
   participant.catchUp();
@@ -412,7 +410,7 @@ describe("a payment that may be sent again", () => {
     expect(await job()).toEqual(["unknown"]);
     at(6);
     expect(await job()).toEqual(["not-executed"]);
-    expect(attempts.rows.size).toBe(0);
+    expect(await row()).toBeUndefined();
     expect(await pay()).toMatchObject(PAID);
     expect(timesExecuted()).toBe(1);
   });
@@ -432,7 +430,7 @@ describe("a payment that executed", () => {
     expect(await pay()).toMatchObject(LOST);
     at(1);
     expect(await job()).toEqual(["executed"]);
-    expect(row()).toMatchObject({ updateId: "update-1" });
+    expect(await row()).toMatchObject({ updateId: "update-1" });
     at(20);
     expect(await pay()).toMatchObject(ALREADY_PAID);
     expect(timesExecuted()).toBe(1);
@@ -452,7 +450,7 @@ describe("a payment that executed", () => {
     await pay();
     at(11);
     expect(await pay()).toMatchObject(ALREADY_PAID);
-    expect(row()).toMatchObject({ updateId: "update-1" });
+    expect(await row()).toMatchObject({ updateId: "update-1" });
     expect(timesExecuted()).toBe(1);
   });
 
@@ -476,7 +474,7 @@ describe("a payment that executed", () => {
     at(11);
     expect(await job()).toEqual(["failed"]);
     expect(await pay()).toMatchObject(NOT_RECORDED);
-    expect(attempts.rows.size).toBe(1);
+    expect(await attempts.open()).toHaveLength(1);
     expect(timesExecuted()).toBe(1);
   });
 
@@ -553,6 +551,25 @@ describe("findOutcome", () => {
     expect(participant.reads[1]!.body).toMatchObject({ endInclusive: 101 });
   });
 
+  it("rejects a page that does not advance, and a ledger end without an offset", async () => {
+    const api = (end: object): CantonLedgerApi => {
+      let pages = 0;
+      return {
+        request: async ({ params }) => {
+          if (params.resource !== "/v2/updates") return end;
+          if (++pages > 1) throw new Error("read the same page again");
+          return [{ update: { Reassignment: { value: { offset: 101 } } } }];
+        },
+      };
+    };
+    await expect(findOutcome(api({ offset: 101 }), attempt())).rejects.toThrow(
+      "did not advance",
+    );
+    await expect(findOutcome(api({}), attempt())).rejects.toThrow(
+      "no ledger end",
+    );
+  });
+
   it("rejects an answer that is no list", async () => {
     at(60);
     const api: CantonLedgerApi = {
@@ -569,7 +586,7 @@ describe("recordAttempt", () => {
     participant.offset = 150;
     at(3);
     await prepare();
-    expect(row()).toMatchObject({
+    expect(await row()).toMatchObject({
       beginExclusive: 100,
       expiresAt: new Date(START + 8 * 60_000).toISOString(),
     });
@@ -585,11 +602,73 @@ describe("recordAttempt", () => {
     expect(await job()).toEqual(["not-executed"]);
   });
 
+  it.each(["HASHING_SCHEME_VERSION_V3", "HASHING_SCHEME_VERSION_V4"] as const)(
+    "keeps the signed expiry under %s",
+    async (scheme) => {
+      await start(scheme);
+      const { result } = await prepare();
+      const { expiresAt } = result as CantonPrivyPreparedOperation;
+      expect(await row()).toMatchObject({ expiresAt });
+    },
+  );
+
+  it.each([
+    // V2 signs no expiry: 25 hours after the preparation.
+    { scheme: "HASHING_SCHEME_VERSION_V2", expiresAfter: 25 * 60 },
+    { scheme: "HASHING_SCHEME_VERSION_V3", expiresAfter: 5 },
+  ] as const)(
+    "records what a standalone signer signs under $scheme",
+    async ({ scheme, expiresAfter }) => {
+      const signer = await createPrivyCantonSigner({
+        client: new PrivyClient({
+          appId: APP_ID,
+          appSecret: APP_SECRET,
+          apiUrl: API_URL,
+          fetch: createFakePrivyApi(key).fetch,
+          maxRetries: 0,
+          logLevel: "off",
+        }),
+        authorizationKey: (await generateP256KeyPair()).privateKey,
+        wallet: { resourceKey: "treasury", create: true },
+        policy: {
+          id: "treasury-v1",
+          privyPolicyIds: ["policy-1"],
+          authorize: async (intent) => {
+            if (intent.kind !== "transaction") throw new Error(intent.kind);
+            await recordAttempt(participant.api, attempts, intent.prepared);
+            return { allow: true, decisionId: "decision-1" };
+          },
+        },
+      });
+      if (signer.kind !== "key")
+        throw new Error("expected a single-key wallet");
+      const expiry = new Date(START + expiresAfter * 60_000).toISOString();
+      const prepared = await buildPreparedTransaction({
+        partyId: key.partyId,
+        commandId: "order-1",
+        scheme,
+        // The physical form, as a participant writes it in a prepared transaction.
+        synchronizerId: `${SYNCHRONIZER}::34-0`,
+        ...(scheme === "HASHING_SCHEME_VERSION_V3"
+          ? { maxRecordTime: expiry }
+          : {}),
+      });
+      await signer.signPreparedTransaction({
+        preparedTransaction: prepared.preparedTransaction,
+        preparedTransactionHash: prepared.preparedTransactionHashHex,
+        hashingSchemeVersion: scheme,
+      });
+      expect(await row()).toMatchObject({ expiresAt: expiry });
+      at(expiresAfter + 1);
+      expect(await job()).toEqual(["not-executed"]);
+    },
+  );
+
   it("leaves every other answer of the route alone", async () => {
     expect(await post("prepare", {})).toMatchObject({
       error: { code: -32602 },
     });
-    expect(attempts.rows.size).toBe(0);
+    expect(await attempts.open()).toEqual([]);
   });
 
   it("rejects when the row cannot be saved, so a policy that calls it signs nothing", async () => {
@@ -631,17 +710,44 @@ describe("postgresAttempts", () => {
     expect(await store.open()).toEqual([expected]);
   });
 
-  it("rejects a save that wrote no row", async () => {
-    const store = postgresAttempts({ query: async () => ({ rows: [] }) });
-    expect(await store.find("alice::1220", "order-1")).toBeUndefined();
+  const first: Attempt = {
+    partyId: "alice::1220",
+    commandId: "order-1",
+    synchronizerId: SYNCHRONIZER,
+    beginExclusive: 100,
+    expiresAt: new Date(START).toISOString(),
+  };
+  const later = new Date(START + 60_000).toISOString();
+  const found = () => attempts.find(first.partyId, first.commandId);
+
+  it("saves again with the lower start and the later expiry, on the same synchronizer only", async () => {
+    await attempts.save(first);
+    await attempts.save({ ...first, beginExclusive: 150, expiresAt: later });
+    expect(await found()).toEqual({ ...first, expiresAt: later });
+    await attempts.save({ ...first, beginExclusive: 90 });
+    const merged = { ...first, beginExclusive: 90, expiresAt: later };
+    expect(await found()).toEqual(merged);
     await expect(
-      store.save({
-        partyId: "alice::1220",
-        commandId: "order-1",
-        synchronizerId: SYNCHRONIZER,
-        beginExclusive: 100,
-        expiresAt: new Date(START).toISOString(),
-      }),
-    ).rejects.toThrow("executed");
+      attempts.save({ ...first, synchronizerId: "other::1220" }),
+    ).rejects.toThrow("another synchronizer");
+    expect(await found()).toEqual(merged);
+  });
+
+  it("removes the row only when nobody saved it again since", async () => {
+    await attempts.save(first);
+    await attempts.save({ ...first, expiresAt: later });
+    await attempts.remove(first);
+    expect(await found()).toEqual({ ...first, expiresAt: later });
+    await attempts.remove({ ...first, expiresAt: later });
+    expect(await found()).toBeUndefined();
+  });
+
+  it("neither saves nor removes a row that executed", async () => {
+    await attempts.save(first);
+    await attempts.setExecuted(first, "update-1");
+    await expect(attempts.save(first)).rejects.toThrow("executed");
+    await attempts.remove(first);
+    expect(await found()).toEqual({ ...first, updateId: "update-1" });
+    expect(await attempts.open()).toEqual([]);
   });
 });

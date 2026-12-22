@@ -14,7 +14,7 @@ user's, a server's and an organization's wallet.
 - **Hashing scheme V2** signs no expiry, so a row that never executed stays open for 25 hours after it. V3, the default,
   and V4 close it within a minute or two.
 - **On a ledger without traffic**, such as an idle LocalNet, a row can stay open until the participant processes
-  something new.
+  something new. Any other transaction will do.
 
 The [tests](../../test/unit/examples/outcome-lookup.test.ts) run it against the SDK's server and a fake participant: a
 lost answer, a participant that fell behind, was pruned or was replaced, and the payments that may be sent again.
