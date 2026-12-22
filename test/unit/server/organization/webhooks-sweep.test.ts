@@ -12,7 +12,11 @@ import {
   type CantonPrivyOrganizationIntentRequest,
   type CantonPrivyOrganizationTicketCheck,
 } from "../../../../src/browser.js";
-import { CantonPrivyError } from "../../../../src/index.js";
+import {
+  CantonPrivyError,
+  type Cip103Command,
+  toSafeCantonPrivyError,
+} from "../../../../src/index.js";
 import { verifyPrivyWebhook } from "../../../../src/privy-node.js";
 import { createInMemoryCantonPrivyReplayStore } from "../../../../src/server.js";
 import type {
@@ -125,7 +129,10 @@ function deliver(type: string, intentId: string, status: string) {
   });
 }
 
-/** Every page of the organization's intents, as a cron's sweep walks them. */
+/**
+ * Every page of the organization's intents, as a cron's sweep walks them: one intent that throws never stops the rest,
+ * and answers its error's code.
+ */
 async function sweep(
   org: CantonPrivyOrganization<Auth>,
   loadTicket: (
@@ -140,9 +147,12 @@ async function sweep(
       ...(cursor !== undefined ? { cursor } : {}),
     });
     for (const intent of page.intents) {
-      results.push(
-        await org.resumeByIntent({ intentId: intent.intentId, loadTicket }),
-      );
+      const { intentId } = intent;
+      try {
+        results.push(await org.resumeByIntent({ intentId, loadTicket }));
+      } catch (error) {
+        results.push({ intentId, code: toSafeCantonPrivyError(error).code });
+      }
     }
     cursor = page.next;
   } while (cursor !== undefined);
@@ -363,6 +373,214 @@ describe("an intent executed outside the app", () => {
       .catch((error: unknown) => error);
     expect(another).toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     expect(errorText(another)).not.toContain(secret);
+  });
+});
+
+describe("a sweep", () => {
+  const BACKUP: PrivyKeyQuorumOwner = {
+    keyQuorumId: "kq-backup",
+    threshold: 1,
+    userIds: [DAVE],
+    authorizationPublicKeysDer: [],
+  };
+  const adopting = "if a change was just approved, resume its ticket";
+
+  it("goes on past a proposal whose action is no longer declared, which only a reject closes", async () => {
+    const env = await setup();
+    const store = ticketStore();
+    const approved = await proposeRaw(organization(env));
+    store.save(approved);
+    const offerCid =
+      "00d100000000000000000000000000000000000000000000000000000000000000";
+    env.ledger.read.mockImplementation(async (input) =>
+      input.requestMethod === "get"
+        ? { offset: 5 }
+        : [
+            {
+              contractEntry: {
+                JsActiveContract: {
+                  createdEvent: {
+                    contractId: offerCid,
+                    createArgument: {
+                      mint: {
+                        executeBefore: new Date(
+                          env.now() + 48 * HOUR,
+                        ).toISOString(),
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+    );
+    const accept: Cip103Command = {
+      ExerciseCommand: {
+        templateId:
+          "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
+        contractId: offerCid,
+        choice: "MintOffer_Accept",
+        choiceArgument: {
+          extraArgs: { context: { values: {} }, meta: { values: {} } },
+        },
+      },
+    };
+    const retired = await organization(env).propose({
+      kind: "transaction",
+      action: { type: "mintOffer.accept", contractId: offerCid },
+      submission: { commands: [accept] },
+      ttlMs: HOUR,
+    });
+    store.save(retired);
+    await approveOutside(env, approved.intentId, [ALICE, BOB]);
+
+    // A deploy that no longer declares the offer's action.
+    const narrowed = env.server.organization({
+      wallet: env.spec,
+      partyId: env.partyId,
+      actions: ["transfer"],
+      auth: { userId: "job" },
+    }) as CantonPrivyOrganization<Auth>;
+    // The listing is newest first: the refused proposal comes before the approved one.
+    await expect(sweep(narrowed, store.loadTicket)).resolves.toMatchObject([
+      { intentId: retired.intentId, code: "POLICY_DENIED" },
+      { status: { state: "executed", kind: "transaction" } },
+    ]);
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    // It answers the same on every sweep, never closed by itself, until it is rejected.
+    await expect(sweep(narrowed, store.loadTicket)).resolves.toMatchObject([
+      { code: "POLICY_DENIED" },
+      { status: { state: "claimed" } },
+    ]);
+    await expect(narrowed.reject(retired)).resolves.toMatchObject({
+      state: "rejected",
+    });
+  });
+
+  it("cannot list after a signers change executed with no delivery, until the stored ticket's status adopts it", async () => {
+    const env = await setup();
+    const store = ticketStore();
+    const stale = organization(env, env.quorum, ALICE);
+    const signers = await stale.propose({
+      kind: "signers",
+      to: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
+      ttlMs: HOUR,
+    });
+    store.save(signers);
+    await approveOutside(env, signers.intentId, [ALICE, CAROL]);
+
+    await expect(
+      sweep(organization(env), store.loadTicket),
+    ).rejects.toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+      message: expect.stringContaining(adopting) as string,
+    });
+    const adopted = await organization(env).status(signers);
+    if (adopted.state !== "executed" || adopted.kind !== "signers") {
+      throw new Error("not adopted");
+    }
+    const current = organization(env, adopted.keyQuorum);
+    const fresh = await proposeRaw(current);
+    store.save(fresh);
+    const results = await sweep(current, store.loadTicket);
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        ticket: expect.objectContaining({ intentId: fresh.intentId }),
+        status: expect.objectContaining({ state: "pending" }),
+      }),
+    );
+    expect(results.filter((result) => "code" in result)).toEqual([]);
+  });
+
+  it("cannot list after an additional-signers change executed with no delivery, until the stored ticket's status adopts it", async () => {
+    const env = await setup({ appKeyMember: false });
+    env.privy.addQuorum(BACKUP);
+    const store = ticketStore();
+    const change = await organization(env, env.quorum, ALICE).propose({
+      kind: "change",
+      change: { type: "additionalSigners", signers: [BACKUP] },
+      ttlMs: HOUR,
+    });
+    store.save(change);
+    await approveOutside(env, change.intentId, [ALICE, BOB]);
+
+    await expect(
+      sweep(organization(env), store.loadTicket),
+    ).rejects.toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+      message: expect.stringContaining(adopting) as string,
+    });
+    await expect(organization(env).status(change)).resolves.toMatchObject({
+      state: "executed",
+      kind: "change",
+      change: { type: "additionalSigners", signers: [BACKUP] },
+    });
+    const current = env.server.organization({
+      wallet: { ...env.spec, additionalSignerIds: [BACKUP.keyQuorumId] },
+      partyId: env.partyId,
+      auth: { userId: "job" },
+    }) as CantonPrivyOrganization<Auth>;
+    const results = await sweep(current, store.loadTicket);
+    expect(results.filter((result) => "code" in result)).toEqual([]);
+  });
+
+  it("skips an intent the SDK did not make (a raw sign of bytes, a key quorum delete)", async () => {
+    const env = await setup();
+    const store = ticketStore();
+    const org = organization(env);
+    const ticket = await proposeRaw(org);
+    store.save(ticket);
+    const { adapter } = env.privy;
+    const list = adapter.listIntentPage.getMockImplementation()!;
+    adapter.listIntentPage.mockImplementation(async (query) => {
+      const page = await list(query);
+      const { intentType, resourceId } = query;
+      return intentType === "RAW_SIGN" || intentType === "KEY_QUORUM"
+        ? {
+            ...page,
+            intents: [
+              {
+                intentId: `foreign-${intentType}`,
+                intentType: "OTHER",
+                privyIntentType: intentType,
+                resourceId,
+                status: "pending",
+                expiresAtMs: env.now() + HOUR,
+                createdAtMs: env.now(),
+              },
+              ...page.intents,
+            ],
+          }
+        : page;
+    });
+    const ids: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await org.listIntents({
+        includeSuperseded: true,
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      ids.push(...page.intents.map((intent) => intent.intentId));
+      cursor = page.next;
+    } while (cursor !== undefined);
+    expect(ids).toEqual([ticket.intentId]);
+    // A listing that names another type than the one asked for is still refused.
+    adapter.listIntentPage.mockResolvedValueOnce({
+      intents: [
+        {
+          intentId: "foreign",
+          intentType: "OTHER",
+          privyIntentType: "RPC",
+          resourceId: "org-wallet",
+          status: "pending",
+          expiresAtMs: env.now() + HOUR,
+          createdAtMs: env.now(),
+        },
+      ],
+    });
+    await expect(org.listIntents()).rejects.toMatchObject({
+      code: "PRIVY_INVALID_RESPONSE",
+    });
   });
 });
 

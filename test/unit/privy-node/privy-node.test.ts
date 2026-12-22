@@ -1497,7 +1497,8 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     wallet.additional_signers = [{ signer_id: "kq-y" }];
     await expect(s.propose("org-cmd-6")).rejects.toMatchObject({
       code: "WALLET_OWNERSHIP_MISMATCH",
-      message: "The managed Privy wallet has unexpected additional signers.",
+      message:
+        "The managed Privy wallet has unexpected additional signers; if a change was just approved, resume its ticket to adopt it.",
     });
     // Exactly the configured signers pass the core's check.
     await expect(
