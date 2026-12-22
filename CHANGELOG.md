@@ -90,8 +90,9 @@ Act on each line that names something your app does. Everything else in this sec
 - **A Privy outage or rate limit is HTTP 503**, with `retry-after` when Privy gave one, when `authenticate` or a policy hook
   throws it. It read as a signed-out or refused caller. One exception: when `policy.commands` throws it at `execute`, the
   answer is -32002 unless the replay store declares `shared: true`.
-- **A changed `hashingSchemeVersion` refuses operations prepared under the old one** with its own message and
-  `data.backendCode: "HASHING_SCHEME_CHANGED"`. An operation the replay store already claimed is -32002: look its outcome up.
+- **A changed `hashingSchemeVersion` refuses operations prepared under the old one** with its own message,
+  and `data.backendCode: "HASHING_SCHEME_CHANGED"` in the server's answer (a browser provider keeps the message only). An
+  operation the replay store already claimed is -32002: look its outcome up.
 - **`server.serverWallet` accepts operations up to the server's `ttlMs`** when `maxPreparedTtlMs` is left out, for server and
   delegated wallets, so raising `ttlMs` no longer makes it refuse its own server's operations.
 - **Clearer errors:** missing options and a short `secret` at startup, `handle` given a Node or Express request, a body that
