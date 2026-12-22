@@ -46,7 +46,7 @@ export const ERROR_MEANINGS = {
     rpc: { code: 4900 },
     retryable: "no",
     meaning:
-      "The caller cancelled (its signal aborted) or the provider disconnected.",
+      "The caller cancelled (its signal aborted) or the provider disconnected. From the session's `connect()`, `outcome` is `unknown` once a party creation was sent: connect again, which finds the party.",
   },
   SIGNING_TIMEOUT: {
     rpc: {
@@ -95,6 +95,13 @@ export const ERROR_MEANINGS = {
       "The server wallet is missing or not in the state its record says; recover it before signing.",
   },
   AUTHORIZATION_KEY_UNAVAILABLE: {
+    rpc: {
+      code: -32000,
+      data: {
+        backendCode: "AUTHORIZATION_KEY_UNAVAILABLE",
+        retryable: true,
+      },
+    },
     retryable: "per throw site (`retryable` says)",
     meaning:
       "The authorization key a server, organization or delegated wallet signs with is missing, cannot be read, or (a KMS key) does not sign for its `publicKeyDer`. Retryable when a KMS `sign()` threw. Nothing reaches Privy.",
@@ -118,6 +125,10 @@ export const ERROR_MEANINGS = {
       "The state changed under the operation: already claimed, closed or superseded, or a party list that came back incomplete.",
   },
   PRIVY_UNAVAILABLE: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "PRIVY_UNAVAILABLE", retryable: true },
+    },
     outcome:
       "`unknown` for a request to Privy; `not-submitted` when Privy's SDK was not ready",
     retryable:
@@ -126,6 +137,10 @@ export const ERROR_MEANINGS = {
       "A Privy request failed. Privy may have acted, so the outcome is `unknown`. `safeContext.privyStatus` holds the HTTP status. Also a browser `connect()` whose Privy SDK was not ready within 30 seconds (outcome `not-submitted`, category `timeout`): check `PrivyProvider`, its app id and the origins the Privy app allows.",
   },
   PRIVY_INVALID_RESPONSE: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "PRIVY_INVALID_RESPONSE", retryable: true },
+    },
     retryable: "per throw site (`retryable` says)",
     meaning:
       "Privy answered something the SDK cannot read. Privy may have acted, so the outcome is `unknown`.",

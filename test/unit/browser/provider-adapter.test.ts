@@ -225,6 +225,7 @@ describe("createCantonPrivyProviderAdapter", () => {
         submitted: false,
         backendCode: "NO_CANTON_WALLET",
         retryable: false,
+        category: sdkError.category,
       },
       cause: sdkError,
     });
@@ -272,12 +273,52 @@ describe("createCantonPrivyProviderAdapter", () => {
     expect((error as CantonProviderError).data).toEqual({
       backendCode: "LEDGER_OUTCOME_UNKNOWN",
       retryable: false,
+      category: lost.category,
     });
     expect(toCantonPrivyError(error)).toMatchObject({
+      code: "LEDGER_OUTCOME_UNKNOWN",
       outcome: "unknown",
       retryable: false,
     });
   });
+
+  it.each([
+    ["PRIVY_UNAVAILABLE", "timeout", true, undefined],
+    ["PRIVY_RATE_LIMITED", "rate-limited", true, 5_000],
+    ["SIGNING_ABORTED", "aborted", false, undefined],
+  ] as const)(
+    "keeps the category of a failure to connect, so a retryable one never reads as an abort: %s, %s",
+    async (code, category, retryable, retryAfterMs) => {
+      const failure = new CantonPrivyError(code, "identity", "Not connected.", {
+        category,
+        retryable,
+        outcome: "not-submitted",
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      });
+      const provider = createCantonPrivyProviderAdapter({
+        session: fakeSession({
+          connect: async () => {
+            throw failure;
+          },
+        }),
+      }).provider();
+      const error = await provider
+        .request({ method: "connect" })
+        .catch((e: unknown) => e);
+      const same = { category, outcome: "not-submitted" };
+      expect(error).toMatchObject({
+        ...same,
+        code: CIP103_ERROR_CODES.disconnected,
+        data: { backendCode: code, retryable, submitted: false },
+      });
+      expect((error as CantonProviderError).retryAfterMs).toBe(retryAfterMs);
+      expect(toCantonPrivyError(error)).toMatchObject({
+        ...same,
+        code,
+        retryable,
+      });
+    },
+  );
 
   it("maps the user declining while connecting to 4001, as CIP-0103 asks, not submitted", async () => {
     const declined = new CantonPrivyError(
@@ -389,10 +430,13 @@ describe("createCantonPrivyProviderAdapter", () => {
     const racingConnect = racing.request({ method: "connect" });
     adapter.teardown();
     release(real);
-    await expect(racingConnect).rejects.toMatchObject({
+    // This session finished though its signal aborted: a party may exist, so nothing claims the opposite.
+    const late: unknown = await racingConnect.catch((e: unknown) => e);
+    expect(late).toMatchObject({
       code: CIP103_ERROR_CODES.disconnected,
-      data: { submitted: false },
+      outcome: "unknown",
     });
+    expect((late as CantonProviderError).data).toBeUndefined();
 
     expect(real.listenerCount("txChanged")).toBe(0);
     await expect(
@@ -409,6 +453,31 @@ describe("createCantonPrivyProviderAdapter", () => {
     const reconnecting = again.request({ method: "connect" });
     release(fakeProvider("fresh"));
     await expect(reconnecting).resolves.toMatchObject({ name: "fresh" });
+  });
+
+  it("teardown aborts a connect still running, but not one that finished", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const adapter = createCantonPrivyProviderAdapter({
+      session: fakeSession({
+        connect: (options) =>
+          new Promise<Cip103Provider>((_resolve, reject) => {
+            signals.push(options?.signal);
+            options?.signal?.addEventListener("abort", () =>
+              reject(
+                new CantonPrivyError("SIGNING_ABORTED", "state", "Aborted."),
+              ),
+            );
+          }),
+      }),
+    });
+    const pending = adapter.provider().request({ method: "connect" });
+    await Promise.resolve();
+    expect(signals[0]?.aborted).toBe(false);
+    adapter.teardown();
+    await expect(pending).rejects.toMatchObject({
+      code: CIP103_ERROR_CODES.disconnected,
+      data: { submitted: false, backendCode: "SIGNING_ABORTED" },
+    });
   });
 
   it("a listener's failure does not stop the others", async () => {

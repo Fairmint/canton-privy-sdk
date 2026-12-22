@@ -71,6 +71,8 @@ export function beforeSubmitError<TContext>(
     return fail(CODES.invalidInput, error.message, {
       ...data,
       ...unsubmitted,
+      // Read from the backend's code when it sent none: the -32000 would say `invalid-input`.
+      category: error.category,
       backendCode: backendCode ?? error.code,
     });
   }
@@ -101,14 +103,17 @@ export function beforeSubmitError<TContext>(
       case "INVALID_SIGNING_REQUEST":
         return fail(CODES.invalidParams, error.message, unsubmitted);
       default:
-        return fail(CODES.invalidInput, error.message, unsubmitted);
+        // Privy or the authorization key's own service failing, among others.
+        return fail(CODES.invalidInput, error.message, {
+          ...unsubmitted,
+          ...signingFailureData(error),
+        });
     }
   }
-  return fail(
-    CODES.invalidInput,
-    "The Canton transaction was not submitted.",
-    unsubmitted,
-  );
+  return fail(CODES.invalidInput, "The Canton transaction was not submitted.", {
+    ...unsubmitted,
+    category: "unknown",
+  });
 }
 
 /**
@@ -146,6 +151,7 @@ export function afterSubmitError<TContext>(
         submitted: false,
         // The backend's own name for the refusal, as when it refuses at prepare.
         backendCode: readBackendCode(error.data) ?? error.code,
+        category: error.category,
         ...facts,
         ...(error.reason !== undefined && { reason: error.reason }),
         ...(error.retryAfterMs !== undefined && {
@@ -229,10 +235,15 @@ export function signingError<TContext>(
       case "INVALID_SIGNING_REQUEST":
         return fail(CODES.invalidParams, error.message);
       default:
-        return fail(CODES.internalError, error.message);
+        return fail(CODES.internalError, error.message, {
+          submitted: false,
+          ...signingFailureData(error),
+        });
     }
   }
-  return fail(CODES.internalError, "The message was not signed.");
+  return fail(CODES.internalError, "The message was not signed.", {
+    submitted: false,
+  });
 }
 
 /** `ctx.fail` whose errors carry `error`, what was caught, as their local `cause`. */

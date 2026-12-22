@@ -128,6 +128,7 @@ export function createCantonPrivySessionCore<
     walletScope: new AbortController(),
     context: null,
     discovery: null,
+    discoveryLoader: null,
     partyId: null,
     operation: null,
     lastChoice: null,
@@ -143,6 +144,7 @@ export function createCantonPrivySessionCore<
     restoreStarted: false,
     restoreInFlight: false,
     restoreBusyRetries: 0,
+    restoreRetry: null,
     snapshot: null,
     derivedWallets: EMPTY_WALLETS,
     filteredWallets: EMPTY_WALLETS,
@@ -227,9 +229,10 @@ export function createCantonPrivySessionCore<
       selectWallet(session, typeof address === "string" ? address : null);
       sync(session);
     },
-    createWallet: (...args) => createWallet(session, ...args),
-    load: (...args) => load(session, ...args),
-    refreshParties: (...args) => refreshParties(session, ...args),
+    // Only the declared arguments: a page may pass a method as an event handler.
+    createWallet: () => createWallet(session),
+    load: (...args) => load(session, args[0]),
+    refreshParties: () => refreshParties(session),
     choose: (hint) => choose(session, hint),
     create: (hint) => create(session, hint),
     retry() {
@@ -258,6 +261,7 @@ export function createCantonPrivySessionCore<
       if (session.disposed) return;
       session.disposed = true;
       session.walletScope.abort();
+      if (session.restoreRetry !== null) clearTimeout(session.restoreRetry);
       tearDownProvider(session);
       unsubscribeLatch?.();
       publish(session);

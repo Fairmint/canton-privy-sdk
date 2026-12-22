@@ -26,6 +26,7 @@ import {
   walletKey,
 } from "./derived.js";
 import {
+  CONNECT_BUSY_RETRY_MS,
   disconnectProvider,
   EMPTY_SET,
   linksCantonEmbeddedAddress,
@@ -66,16 +67,6 @@ export function selectWallet<TWallet extends PrivyCantonBrowserWallet>(
 export function logOut<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
 ): void {
-  const hadState =
-    session.selectedAddress !== null ||
-    session.pendingCreatedAddress !== null ||
-    session.createdWallet !== null ||
-    session.createInFlight ||
-    session.context !== null ||
-    session.discovery !== null ||
-    session.partyId !== null ||
-    // A step in flight (the first createWallet included) belongs to the logged-out user: supersede it.
-    session.operation !== null;
   session.selectedAddress = null;
   session.heldWallet = null;
   session.pendingCreatedAddress = null;
@@ -92,7 +83,8 @@ export function logOut<TWallet extends PrivyCantonBrowserWallet>(
   session.lastChoice = null;
   // The logged-out user's failure is not the next user's.
   session.error = null;
-  if (hadState) resetWalletScope(session);
+  // Always: a step still waiting for a shared latch belongs to the logged-out user too.
+  resetWalletScope(session);
 }
 
 /** Logged in: keeps a listed selection, holds a just-created wallet until listed, else picks Privy's embedded one. */
@@ -283,6 +275,18 @@ export function syncProvider<TWallet extends PrivyCantonBrowserWallet>(
   );
 }
 
+/** Syncs again after a pause, while a `restore()` or `connect()` waits: one timer, however often asked. */
+function syncLater<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+): void {
+  if (session.restoreRetry !== null || session.restoreSettled.size === 0)
+    return;
+  session.restoreRetry = setTimeout(() => {
+    session.restoreRetry = null;
+    sync(session);
+  }, CONNECT_BUSY_RETRY_MS);
+}
+
 export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
 ): void {
@@ -300,15 +304,20 @@ export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
     session.restoreStarted = true;
     return;
   }
-  if (session.operation !== null || latchHeld(session)) return;
+  if (session.operation !== null) return;
+  // The latch's next change runs this again (see `watchSilentLatch` for one without `subscribe`).
+  if (latchHeld(session)) return;
   session.restoreStarted = true;
   session.restoreInFlight = true;
   queueMicrotask(() => {
     void load(session, { recoverPreferred: true }).then((result) => {
       session.restoreInFlight = false;
+      const busy = result.status === "refused" && result.reason === "busy";
+      // Refused `busy`, it runs again below: `restore()`'s waiters keep waiting for that one.
+      if (busy) session.restoreStarted = false;
       // `restore()`'s waiters read the outcome now (the step already published its snapshot).
       notifyListeners(session.restoreSettled);
-      if (result.status !== "refused" || result.reason !== "busy") {
+      if (!busy) {
         session.restoreBusyRetries = 0;
         // A logout or wallet change re-armed restore while this one ran (and was superseded): run it for them now.
         if (!session.restoreStarted) sync(session);
@@ -316,16 +325,14 @@ export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
       }
       // Refused by a writer that took the latch first: the latch's next change (its `subscribe`) or the next
       // `update()` tries again. When the latch already looks free, its release came before this answer: retry once
-      // now, never in a loop (a latch without `subscribe` or `getSnapshot` waits for the next `update()`).
-      session.restoreStarted = false;
-      if (
-        session.latch.subscribe &&
-        session.latch.getSnapshot &&
-        !latchHeld(session) &&
-        session.restoreBusyRetries < 1
-      ) {
+      // now, never in a loop. A latch that does not say it is held is asked again after a pause, while `restore()` waits.
+      const observable = session.latch.subscribe && session.latch.getSnapshot;
+      if (observable && latchHeld(session)) return;
+      if (observable && session.restoreBusyRetries < 1) {
         session.restoreBusyRetries += 1;
         sync(session);
+      } else {
+        syncLater(session);
       }
     });
   });
@@ -336,8 +343,22 @@ export function sync<TWallet extends PrivyCantonBrowserWallet>(
 ): void {
   if (session.disposed) return;
   syncProvider(session);
+  const started = session.restoreStarted;
   syncRestore(session);
   publish(session);
+  // `restore()` waits on this too, and no snapshot shows it: there may have been nothing to load.
+  if (!started && session.restoreStarted)
+    notifyListeners(session.restoreSettled);
+  watchSilentLatch(session);
+}
+
+/** A latch that shows its holder but has no `subscribe` never says it is free: while a call waits, it is read again. */
+export function watchSilentLatch<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+): void {
+  if (session.latch.subscribe || !session.latch.getSnapshot) return;
+  if (session.disposed) return;
+  if (latchHeld(session) || session.snapshot?.busy) syncLater(session);
 }
 
 export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(

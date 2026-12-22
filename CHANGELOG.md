@@ -24,7 +24,7 @@ Act on each line that names something your app does. Everything else in this sec
   `DISCLOSED_CONTRACT_REFUSED`) where it was a number. The provider passes on no other string, so a backend of your own
   that sends other names must use one of these, or `reason`.
 - **You use the dapp-sdk adapter:** a user who declines while connecting is 4001, not 4900. Every other connect failure is
-  4900, with `data.backendCode` and `data.retryable`. When a party creation's answer was lost, its `outcome` is `unknown`
+  4900, with `data.backendCode`, `data.retryable` and the failure's own `category` (a timeout is not `aborted`). When a party creation's answer was lost, its `outcome` is `unknown`
   and it has no `data.submitted`: connect again, which finds the party if it was created.
 - **You treat -32002 from `execute` as the only Canton timeout or contention answer:** these final verdicts are -32003
   (`LEDGER_REJECTED`, nothing executed): `LOCAL_VERDICT_LOCKED_CONTRACTS`, `INACTIVE_CONTRACTS`,
@@ -158,8 +158,8 @@ Act on each line that names something your app does. Everything else in this sec
 
 ### Changed: browser and React
 
-- **Approval requests wait in line:** up to 8, first in, first out. When the open one closes and others wait, `getSnapshot()`
-  is null for 600 ms before the next opens, so a double click cannot approve it unread.
+- **Approval requests wait in line:** up to 8, first in, first out. When the open one closes, `getSnapshot()` is null for
+  600 ms before the next opens, one made in that moment included, so a double click cannot approve it unread.
 - **An approval left open ends when its operation expires** (5 minutes by default), not only when the user answers.
 - **`/react` starts with `"use client"`**, so a Next.js server component can render a component that uses it.
 - **Failures say what to fix:** a failing `getHeaders`, each way reading the route's config can fail (401, 404, another
@@ -180,7 +180,22 @@ Act on each line that names something your app does. Everything else in this sec
   `partyPolicy.storedPartyId`, or raise `partyListing`.
 - `session.connect()` connects again after the dApp sent the provider a CIP-0103 `disconnect`.
 - Two `connect()` calls at once share the setup; the second no longer fails with `STATE_CONFLICT`.
-- A waiting `connect()` rejects when its user logs out or another logs in, so it never asks the next user.
+- **A cancelled `submit` of the browser signer never executes.** Its `signal` was ignored while Privy signed. Aborting now
+  ends the call at once, also when Privy never answers.
+- **`connect({ signal })` stops when it aborts**, also while a step runs: an open approval closes and no party is created.
+  Once a creation was sent, the error's `outcome` is `unknown`: connect again, which finds the party.
+- A `connect()` rejects when its user logs out or another logs in, so it never asks the next user. A `createWallet()`
+  waiting for a shared latch ends too.
+- `restore()` waits for its retry when the shared latch was busy, instead of answering null. The dapp-sdk forgot the
+  connection on that null.
+- The dapp-sdk adapter's `teardown()` ends a connect still running, and no longer says nothing was submitted when a party
+  may exist.
+- `useCantonPrivy` reads the backend's config again when it had joined the previous user's read and that one failed.
+- **Failures keep their category and `retryable` through a provider:** a Privy or KMS outage while a server wallet signs, and
+  a prepare refused with an HTTP status alone (429, 502) or for an expired login, no longer read as invalid input.
+- An aborted approval or party creation is `SIGNING_ABORTED`, never the user declining or an outage to retry.
+- The approval queue's "too many waiting" error stays retryable through the browser signer, the key export and the signer
+  grant.
 - The `error` of `useCantonPrivy` clears on a login, a logout and a recovery.
 - `LEDGER_OUTCOME_UNKNOWN` (-32002) is never `retryable`.
 - A participant that never answers its ID no longer blocks onboarding for good: the read gives up after 10 seconds and is
@@ -203,6 +218,7 @@ Act on each line that names something your app does. Everything else in this sec
 - The publish workflow builds and tests in a job that cannot publish or write, then publishes and tags in two jobs that run
   no dependency code. It retries npm's `E409` conflict, and refuses to publish from a commit that does not contain the
   latest release.
+- The LocalNet smoke runs `examples/outcome-lookup` against a real participant.
 - CI jobs get a read-only token, and checkout does not leave it on disk.
 - The weekly Privy compatibility run fails, after its tests pass, when a latest Privy release is outside the peer range.
 - `check:docs-dts` also fails on a type a public signature names but no entry exports, and on a `{@link}` that does not

@@ -467,8 +467,8 @@ The dialog is the only consent, so:
 - Render it whenever the wallet can sign. Nothing else shows a request.
 - Show every line in full. Never shorten an amount or a party ID.
 - Key it by `current.id` and answer with that id, so a click aimed at a closed request never answers the next one.
-- Requests are shown one at a time, in order; up to 8 wait. `current` is `null` for 600 ms before a request that was
-  waiting, so a double click does not approve it.
+- Requests are shown one at a time, in order; up to 8 wait. After each, `current` is `null` for 600 ms before the next
+  opens, so a double click does not approve it.
 - A transaction request closes when the operation expires (`ttlMs`), as `SIGNING_REQUEST_EXPIRED`, not submitted. A
   message request does not expire.
 - Token actions are described in the SDK's words, and your own Daml choices as raw JSON. Pass `describers` for your own

@@ -24,6 +24,7 @@ import type {
   CantonPrivyWriteLatch,
   ResolvedHookState,
 } from "./types.js";
+import type { StepCaller } from "./steps.js";
 
 /** What the session builds providers with; tests replace it. */
 export interface CantonPrivySessionDeps {
@@ -116,6 +117,8 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
   walletScope: AbortController;
   context: CantonPrivySessionContext | null;
   discovery: CantonPrivyPartyDiscovery | null;
+  /** The `connect()` that loaded `discovery`, or null when the page did. */
+  discoveryLoader: StepCaller | null;
   partyId: string | null;
   operation: CantonPrivySessionStep | null;
   lastChoice: CantonPrivySessionChoice | null;
@@ -134,6 +137,8 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
   restoreInFlight: boolean;
   /** A restore refused `busy` retries at once at most this often before waiting for the latch's next change. */
   restoreBusyRetries: number;
+  /** The pause before the session reads a busy latch again, while it runs: one at a time. */
+  restoreRetry: ReturnType<typeof setTimeout> | null;
   snapshot: CantonPrivySessionSnapshot<TWallet> | null;
   /**
    * Memoized derivations, so an unchanged input keeps the same object in the snapshot.

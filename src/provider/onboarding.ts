@@ -484,6 +484,8 @@ async function runOnboarding<TContext>(options: {
         { signal },
       );
     } catch (error) {
+      // A cancelled prepare that rejects is a cancellation, not an outage to retry.
+      throwIfAborted(signal, abortPhase);
       // A prepare submits nothing: a transport timeout or lost answer may be retried.
       if (
         error instanceof CantonProviderError &&

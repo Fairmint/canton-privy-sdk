@@ -840,13 +840,44 @@ export interface ExternalSignerParts {
   readonly now: () => number;
 }
 
-function aborted(signal: AbortSignal | undefined): void {
+function aborted(
+  signal: AbortSignal | undefined,
+  phase: CantonPrivyErrorPhase = "input",
+): void {
   if (signal?.aborted) {
     throw new CantonPrivyError(
       "SIGNING_ABORTED",
-      "input",
+      phase,
       "Signing was cancelled.",
     );
+  }
+}
+
+/** `work`, or `SIGNING_ABORTED` as soon as `signal` aborts: Privy's own call cannot be cancelled, and may never settle. */
+async function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+  phase: CantonPrivyErrorPhase,
+): Promise<T> {
+  if (signal === undefined) return work;
+  let onAbort = () => {};
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          try {
+            aborted(signal, phase);
+          } catch (error) {
+            reject(error);
+          }
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        onAbort();
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -906,7 +937,11 @@ export function createExternalSigner(
     }
     await parts.approve(request, signal);
     aborted(signal);
-    const signature = await parts.sign(request, signal);
+    const signature = await untilAborted(
+      parts.sign(request, signal),
+      signal,
+      parts.phase,
+    );
     const signatureBase64 = bytesToBase64(signature);
     const valid = message
       ? await verifyEd25519Signature({
@@ -926,6 +961,7 @@ export function createExternalSigner(
         "The signature does not verify against the signer's key; it is not returned.",
       );
     }
+    aborted(signal, parts.phase);
     return signatureBase64;
   }
 
@@ -1047,6 +1083,7 @@ export function createExternalSigner(
         },
         signal === undefined ? {} : { signal },
       );
+      aborted(signal);
       let executed: unknown;
       try {
         executed = await sdk.ledger

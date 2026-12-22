@@ -43,7 +43,7 @@ export const CONNECT_LOGIN_SETTLE_MS = 10_000;
  */
 export const CONNECT_PRIVY_WAIT_MS = 30_000;
 
-/** How long `connect()` pauses before it asks a busy shared latch that does not show its holder again. */
+/** How long `connect()` and `restore()` pause before they ask a busy shared latch that does not show its holder again. */
 export const CONNECT_BUSY_RETRY_MS = 100;
 
 /**
