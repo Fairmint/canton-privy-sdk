@@ -23,17 +23,17 @@ the package.
 ```ts
 import { describeCantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
 import { allowChoices } from "@fairmint/canton-privy-sdk/server";
-import { NOTE_RULES, noteEditRule } from "./note-policy.js";
+import { NOTE_RULES } from "./note-policy.js";
 
 // The server's command policy (`policy.commands`): only these Note commands.
 const commands = allowChoices(NOTE_RULES);
-// The app's approval dialog: "Edit note" for a Note_Edit.
-describeCantonPrivySigningIntent(intent, { describers: [noteEditRule] });
+// The app's approval dialog: "Create note" for a create, "Edit note" for a Note_Edit.
+describeCantonPrivySigningIntent(intent, { describers: NOTE_RULES });
 ```
 
 - `CreateCommand` of `#canton-privy-note:Note:Note`: allowed only when `owner` is the party the command acts as and
-  `text` is 1 to 280 code points, with no other field. A create shows as the raw command (app describers apply to
-  exercise commands only).
+  `text` is 1 to 280 code points, with no other field. `describe` gives the prompt "Create note" / "Create a note
+  with the text: …" / "Create note" with the owner and text, and the SDK adds the template line.
 - `ExerciseCommand` `Note_Edit`: allowed only with `{ newText }`, 1 to 280 code points. The command does not carry the
   note's owner, so the controller is checked by the ledger: a submission acting as another party fails there.
   `describe` gives the prompt "Edit note" / "Replace your note's text with: …" / "Save note", and the SDK adds the

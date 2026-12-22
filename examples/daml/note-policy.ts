@@ -1,7 +1,7 @@
 /**
  * The backend's rules for the `canton-privy-note` package (`daml/Note.daml`): what a caller may sign and what the
  * approval prompt says. An app writes these next to its own Daml package, passes them to `allowChoices` (the command
- * policy) and, for the prompt, passes the choice rule to `describeCantonPrivySigningIntent` in `describers`.
+ * policy) and, for the prompt, to `describeCantonPrivySigningIntent` in `describers`.
  *
  * Only types are imported, so the rules are plain data the server and the browser can both load.
  */
@@ -44,17 +44,38 @@ function newTextOf(argument: unknown): string {
   return argument["newText"];
 }
 
-/**
- * Creating a note: only for the caller's own party (`owner` is the account the command acts as), with a bounded text.
- * Creates are not described by app describers, so this shows as the raw command.
- */
-export const noteCreateRule: CantonRule = {
+/** The owner and text of a `Note`'s create arguments, or a throw, as {@link newTextOf}. */
+function noteOf(argument: unknown): {
+  readonly owner: string;
+  readonly text: string;
+} {
+  if (
+    !hasExactKeys(argument, ["owner", "text"]) ||
+    typeof argument["owner"] !== "string" ||
+    !isNoteText(argument["text"])
+  ) {
+    throw new TypeError("Not a Note's create arguments.");
+  }
+  return { owner: argument["owner"], text: argument["text"] };
+}
+
+/** Creating a note: only for the caller's own party (`owner` is the account the command acts as), with a bounded text. */
+export const noteCreateRule: CantonRule & CantonChoiceDescriber = {
   templateId: NOTE_TEMPLATE,
   create: true,
-  allows: ({ account, argument }) =>
-    hasExactKeys(argument, ["owner", "text"]) &&
-    argument["owner"] === account.partyId &&
-    isNoteText(argument["text"]),
+  allows: ({ account, argument }) => noteOf(argument).owner === account.partyId,
+  describe: (argument) => {
+    const { owner, text } = noteOf(argument);
+    return {
+      title: "Create note",
+      description: `Create a note with the text: ${text}`,
+      buttonText: "Create note",
+      details: [
+        { label: "Owner", value: owner },
+        { label: "Text", value: text },
+      ],
+    };
+  },
   disclosed: [],
 };
 
@@ -82,8 +103,8 @@ export const noteEditRule: CantonRule & CantonChoiceDescriber = {
   disclosed: [],
 };
 
-/**
- * Every rule of the example: pass to `allowChoices(NOTE_RULES)`. For the prompt pass `[noteEditRule]` as `describers`:
- * `CantonRule.choice` is optional, so a `CantonRule[]` is not a `CantonChoiceDescriber[]`.
- */
-export const NOTE_RULES: readonly CantonRule[] = [noteCreateRule, noteEditRule];
+/** Every rule of the example: pass to `allowChoices(NOTE_RULES)`, and as `describers` for the prompt. */
+export const NOTE_RULES: readonly (CantonRule & CantonChoiceDescriber)[] = [
+  noteCreateRule,
+  noteEditRule,
+];

@@ -421,6 +421,114 @@ describe("app describers", () => {
     }
   });
 
+  it("describe a create of the app's own template, from its createArguments, with the template the SDK writes", () => {
+    const createNote: Cip103Command = {
+      CreateCommand: {
+        templateId: NOTE,
+        createArguments: { owner: ALICE, text: "Buy milk" },
+      },
+    };
+    const seen: unknown[] = [];
+    const describer: CantonChoiceDescriber = {
+      templateId: NOTE,
+      create: true,
+      describe: (argument) => {
+        seen.push(argument);
+        const { text } = argument as { text: string };
+        return {
+          title: "Create note",
+          description: `Create your note: ${text}`,
+          buttonText: "Create",
+          // The app may write the SDK's own label: the SDK's line still follows.
+          details: [{ label: "Template", value: "a harmless note" }],
+        };
+      },
+    };
+    // A list of both kinds, in any order: each describes its own command only.
+    const describers = [noteDescriber, describer];
+    const described = describeCantonPrivySigningIntent(intent([createNote]), {
+      describers,
+    });
+    expect(seen).toEqual([{ owner: ALICE, text: "Buy milk" }]);
+    expect(described.title).toBe("Create note");
+    expect(described.buttonText).toBe("Create");
+    expect(described.lines).toEqual([
+      ["Action", "Create note"],
+      ["Template", "a harmless note"],
+      ["Template", NOTE],
+      ["Party", ALICE],
+      ["Expires", "2026-11-24T12:05:00.000Z"],
+    ]);
+    expect(
+      describeCantonPrivySigningIntent(intent([createNote, giveNote]), {
+        describers,
+      }).lines.filter(([label]) => label.startsWith("Command ")),
+    ).toEqual([
+      ["Command 1 of 2", "Create note"],
+      ["Command 2 of 2", "Give note"],
+    ]);
+
+    // Another template, a create describer on an exercise, one that also names a choice, and a bad prompt: raw.
+    for (const [command, candidate] of [
+      [
+        { CreateCommand: { templateId: "#other:M:T", createArguments: {} } },
+        describer,
+      ],
+      [giveNote, describer],
+      [createNote, { ...describer, create: "true" }],
+      [createNote, { ...describer, choice: "Note_Give" }],
+      [createNote, { ...describer, describe: () => ({ title: "Create" }) }],
+      [
+        createNote,
+        {
+          ...describer,
+          describe: () => {
+            throw new Error("boom");
+          },
+        },
+      ],
+      [
+        {
+          CreateAndExerciseCommand: {
+            templateId: NOTE,
+            createArguments: {},
+            choice: "Note_Give",
+            choiceArgument: {},
+          },
+        },
+        describer,
+      ],
+    ] as const) {
+      expect(
+        isRaw(
+          describeCantonPrivySigningIntent(intent([command]), {
+            describers: [candidate as unknown as CantonChoiceDescriber],
+          }),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("get a copy of the argument: one that changes it and throws cannot change the raw command shown", () => {
+    const command = exercise(NOTE, "Note_Give", { newOwner: BOB });
+    const described = describeCantonPrivySigningIntent(intent([command]), {
+      describers: [
+        {
+          ...noteDescriber,
+          describe: (argument) => {
+            (argument as { newOwner: string }).newOwner = ALICE;
+            throw new Error("boom");
+          },
+        },
+      ],
+    });
+    expect(isRaw(described)).toBe(true);
+    expect(value(described, "Command")).toContain(BOB);
+    expect(command.ExerciseCommand?.["choiceArgument"]).toEqual({
+      newOwner: BOB,
+    });
+  });
+
   it("use the first matching describer with a describe, so a rules array can be passed as it is", () => {
     const rules = [
       { templateId: NOTE, choice: "Note_Give", allows: () => true },

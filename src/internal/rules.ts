@@ -114,9 +114,10 @@ export interface CantonRule {
    */
   readonly disclosed?: readonly CantonTemplateReference[];
   /**
-   * The approval prompt for this command, from its argument (`createArguments` of a `CreateCommand`,
-   * `choiceArgument` otherwise), so a rule list doubles as the app's describers (`{ templateId, choice, describe }`).
-   * Not used to allow or deny.
+   * The approval prompt for this command, so a rule also serves as one of the app's describers (see
+   * `CantonChoiceDescriber`): `describeCantonPrivySigningIntent(intent, { describers })` calls it with the
+   * `createArguments` of a `CreateCommand` (a `create: true` rule) or the `choiceArgument` of an `ExerciseCommand`. A
+   * `CreateAndExerciseCommand` and an `ExerciseByKeyCommand` always show raw. Not used to allow or deny.
    */
   readonly describe?: (argument: unknown) => CantonPrivyApprovalPrompt;
 }

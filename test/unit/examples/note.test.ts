@@ -16,7 +16,6 @@ import {
   MAX_NOTE_LENGTH,
   NOTE_RULES,
   NOTE_TEMPLATE,
-  noteEditRule,
 } from "../../../examples/daml/note-policy.js";
 
 const ALICE = `alice::1220${"a".repeat(64)}`;
@@ -136,22 +135,45 @@ describe("examples/daml Note rules", () => {
     });
   });
 
+  const intentOf = (command: Cip103Command): CantonPrivySigningIntent => ({
+    kind: "transaction",
+    partyId: ALICE,
+    commandId: "cmd-1",
+    commands: [command],
+    disclosedContracts: [],
+    prepared: {
+      expiresAt: "2026-12-01T12:05:00.000Z",
+    } as Extract<CantonPrivySigningIntent, { kind: "transaction" }>["prepared"],
+  });
+
+  it("give the app's prompt for a create, with the owner and text in full", () => {
+    const described = describeCantonPrivySigningIntent(
+      intentOf(create({ owner: ALICE, text: "Buy milk" })),
+      { describers: NOTE_RULES },
+    );
+    expect(described.title).toBe("Create note");
+    expect(described.buttonText).toBe("Create note");
+    expect(described.lines).toEqual([
+      ["Action", "Create note"],
+      ["Owner", ALICE],
+      ["Text", "Buy milk"],
+      ["Template", NOTE_TEMPLATE],
+      ["Party", ALICE],
+      ["Expires", "2026-12-01T12:05:00.000Z"],
+    ]);
+    // Arguments that are not a note's are shown raw.
+    expect(
+      describeCantonPrivySigningIntent(
+        intentOf(create({ owner: ALICE, text: "Buy milk", extra: BOB })),
+        { describers: NOTE_RULES },
+      ).title,
+    ).toBe("Approve Canton transaction");
+  });
+
   it("give the app's prompt for Note_Edit when passed as a describer", () => {
-    const intent: CantonPrivySigningIntent = {
-      kind: "transaction",
-      partyId: ALICE,
-      commandId: "cmd-1",
-      commands: [edit({ newText: "Buy milk" })],
-      disclosedContracts: [],
-      prepared: {
-        expiresAt: "2026-12-01T12:05:00.000Z",
-      } as Extract<
-        CantonPrivySigningIntent,
-        { kind: "transaction" }
-      >["prepared"],
-    };
+    const intent = intentOf(edit({ newText: "Buy milk" }));
     const described = describeCantonPrivySigningIntent(intent, {
-      describers: [noteEditRule],
+      describers: NOTE_RULES,
     });
     expect(described.title).toBe("Edit note");
     expect(described.description).toContain(
