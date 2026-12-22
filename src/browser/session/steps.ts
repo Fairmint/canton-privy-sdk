@@ -49,8 +49,6 @@ import type {
 /** Who a step runs for, when `connect()` runs it: their signal ends the step as a logout does. */
 export interface StepCaller {
   readonly signal?: AbortSignal | undefined;
-  /** Nothing was loaded when the call began: a list it leaves behind when it aborts must not stop a `restore()`. */
-  readonly beganUnloaded?: boolean;
   /** Set once `allocateParty` was sent: from then on the party may exist, whatever ends the step. */
   allocationSent?: boolean;
 }
@@ -213,14 +211,15 @@ export async function runStep<TWallet extends PrivyCantonBrowserWallet>(
   /** Forgets the list an aborted `connect()` loaded before it used a party: a returning visit restores as if never asked. */
   function forgetAbortedLoad(): boolean {
     if (
-      !caller?.beganUnloaded ||
-      !caller.signal?.aborted ||
+      !caller?.signal?.aborted ||
+      !session.discoveryLoader?.signal?.aborted ||
       owner.signal.aborted ||
       session.partyId !== null
     ) {
       return false;
     }
     session.discovery = null;
+    session.discoveryLoader = null;
     session.restoreStarted = false;
     return true;
   }
@@ -404,6 +403,9 @@ export function load<TWallet extends PrivyCantonBrowserWallet>(
       const listed = scope.resumed(await listInto(session, wallet, scope));
       // The context and the list take effect together.
       session.context = ctx;
+      // A list the page loaded stays the page's, whoever loads it again.
+      if (session.discovery === null || session.discoveryLoader !== null)
+        session.discoveryLoader = caller ?? null;
       session.discovery = listed;
       // Only a row the new list still leaves out can stay missing.
       session.missingPartyIds = keepUnlisted(
@@ -464,6 +466,7 @@ export function refreshParties<TWallet extends PrivyCantonBrowserWallet>(
     const wallet = selectedWallet(session);
     if (!wallet) throw new Superseded();
     session.discovery = scope.resumed(await listInto(session, wallet, scope));
+    session.discoveryLoader = null;
     // Only a row the new list still leaves out can stay missing.
     session.missingPartyIds = keepUnlisted(
       session.missingPartyIds,

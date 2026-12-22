@@ -4734,6 +4734,52 @@ describe("after an aborted connect()", () => {
     t.session.dispose();
   });
 
+  it.each(["before", "after"])(
+    "restore() finds it after two connects, the second called %s the first aborted, abort in turn",
+    async (when) => {
+      const gates: ReturnType<typeof deferred<void>>[] = [];
+      const t = await stored(() => ({
+        findParty: async (options) => {
+          if (gates.length < 2) {
+            const gate = deferred<void>();
+            gates.push(gate);
+            await gate.promise;
+          }
+          return lookUpPartyCore({
+            client: options.transport,
+            publicKeyDer: options.publicKeyDer,
+            partyHint: options.partyHint,
+            signal: options.signal,
+          });
+        },
+      }));
+      const second = new AbortController();
+      const connect = (signal: AbortSignal) =>
+        expect(t.session.connect({ signal })).rejects.toMatchObject({
+          code: "SIGNING_ABORTED",
+        });
+      const calls = [connect(t.abort.signal)];
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      if (when === "before") calls.push(connect(second.signal));
+      t.abort.abort();
+      if (when === "after") calls.push(connect(second.signal));
+      await vi.waitFor(() => expect(gates).toHaveLength(2));
+      second.abort();
+      await expect(t.session.restore()).resolves.not.toBeNull();
+      await Promise.all(calls);
+      t.session.dispose();
+    },
+  );
+
+  it("restore() answers null at once when the parties are loaded and none is known, each time", async () => {
+    const t = await setup();
+    t.session.update(t.hook());
+    await t.session.load();
+    await expect(t.session.restore()).resolves.toBeNull();
+    await expect(t.session.restore()).resolves.toBeNull();
+    t.session.dispose();
+  });
+
   it("keeps a list the page had loaded before it", async () => {
     const t = await setup();
     t.session.update(t.hook());
@@ -4843,6 +4889,26 @@ describe("a shared latch that lets a step wait", () => {
     holder = {};
     setTimeout(() => (holder = null), 250);
     await expect(restored).resolves.not.toBeNull();
+    t.session.dispose();
+  });
+
+  it("connect() goes on once a held latch without subscribe frees, before its steps and before the provider", async () => {
+    let holder: object | null = {};
+    const latch: CantonPrivyWriteLatch = {
+      getSnapshot: () => ({ holder }),
+      run: async (_label, fn) => {
+        if (holder) return { status: "refused", reason: "busy" };
+        await fn({ signal: new AbortController().signal });
+        // Someone else takes it the moment the step ends.
+        holder = {};
+        setTimeout(() => (holder = null), 150);
+        return { status: "done" };
+      },
+    };
+    const t = await setup({ session: { latch } });
+    t.session.update(t.hook());
+    setTimeout(() => (holder = null), 150);
+    await expect(t.session.connect()).resolves.toBeDefined();
     t.session.dispose();
   });
 

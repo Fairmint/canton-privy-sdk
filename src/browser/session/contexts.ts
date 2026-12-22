@@ -275,8 +275,8 @@ export function syncProvider<TWallet extends PrivyCantonBrowserWallet>(
   );
 }
 
-/** Runs a restore again after a pause, while a `restore()` or `connect()` waits: one timer, however often asked. */
-function retryRestoreLater<TWallet extends PrivyCantonBrowserWallet>(
+/** Syncs again after a pause, while a `restore()` or `connect()` waits: one timer, however often asked. */
+function syncLater<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
 ): void {
   if (session.restoreRetry !== null || session.restoreSettled.size === 0)
@@ -305,11 +305,8 @@ export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
     return;
   }
   if (session.operation !== null) return;
-  if (latchHeld(session)) {
-    // Its next change runs this again; without `subscribe`, only asking again tells.
-    if (!session.latch.subscribe) retryRestoreLater(session);
-    return;
-  }
+  // The latch's next change runs this again (see `watchSilentLatch` for one without `subscribe`).
+  if (latchHeld(session)) return;
   session.restoreStarted = true;
   session.restoreInFlight = true;
   queueMicrotask(() => {
@@ -335,7 +332,7 @@ export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
         session.restoreBusyRetries += 1;
         sync(session);
       } else {
-        retryRestoreLater(session);
+        syncLater(session);
       }
     });
   });
@@ -346,8 +343,22 @@ export function sync<TWallet extends PrivyCantonBrowserWallet>(
 ): void {
   if (session.disposed) return;
   syncProvider(session);
+  const started = session.restoreStarted;
   syncRestore(session);
   publish(session);
+  // `restore()` waits on this too, and no snapshot shows it: there may have been nothing to load.
+  if (!started && session.restoreStarted)
+    notifyListeners(session.restoreSettled);
+  watchSilentLatch(session);
+}
+
+/** A latch that shows its holder but has no `subscribe` never says it is free: while a call waits, it is read again. */
+export function watchSilentLatch<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+): void {
+  if (session.latch.subscribe || !session.latch.getSnapshot) return;
+  if (session.disposed) return;
+  if (latchHeld(session) || session.snapshot?.busy) syncLater(session);
 }
 
 export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(

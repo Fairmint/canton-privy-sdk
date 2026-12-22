@@ -128,6 +128,7 @@ export function createCantonPrivySessionCore<
     walletScope: new AbortController(),
     context: null,
     discovery: null,
+    discoveryLoader: null,
     partyId: null,
     operation: null,
     lastChoice: null,

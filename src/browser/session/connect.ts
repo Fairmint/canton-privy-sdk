@@ -13,7 +13,7 @@ import {
   embeddedListed,
   excludedWallet,
 } from "./derived.js";
-import { sync } from "./contexts.js";
+import { sync, watchSilentLatch } from "./contexts.js";
 import {
   CONNECT_BUSY_RETRY_MS,
   CONNECT_LOGIN_SETTLE_MS,
@@ -152,6 +152,7 @@ function waitFor<TWallet extends PrivyCantonBrowserWallet, T>(
     signal?.addEventListener("abort", onAbort, { once: true });
     wake?.then(check, check);
     check();
+    if (!done) watchSilentLatch(session);
     if (!done && timeout !== undefined) {
       timer = setTimeout(() => {
         check();
@@ -417,7 +418,6 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
   const caller: ConnectCaller = {
     signal,
     userEpoch: session.userEpoch,
-    beganUnloaded: session.discovery === null,
   };
 
   // 2. The user's canton wallet: selected, or created when the user has none. After a logout or a user switch,
