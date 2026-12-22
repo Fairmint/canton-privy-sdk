@@ -5,17 +5,26 @@
  */
 
 import { CantonPrivyError, isCantonPrivyError } from "../../core/errors.js";
+import type {
+  CantonChoiceDescriber,
+  CantonKnownContracts,
+} from "../../core/intent.js";
 import type { CantonPrivyStorageLike } from "../../internal/observable.js";
-import { notifyListeners } from "../../internal/observable.js";
+import {
+  defaultLocalStorage,
+  notifyListeners,
+} from "../../internal/observable.js";
+import type { CantonPrivyPartyPolicy } from "../../internal/party-choice.js";
 import type { Cip103Provider } from "../../provider/core.js";
 import {
   connectCantonPrivy,
   type CantonPrivyConnection,
 } from "../connection.js";
 import {
-  createCantonPrivyConfirmQueue,
+  createConfirmQueue,
   type CantonPrivyConfirmQueue,
   type CantonPrivyConfirmRequest,
+  type ConfirmQueueParts,
 } from "../confirm-queue.js";
 import {
   createPrivyIdentityTokenReader,
@@ -27,6 +36,7 @@ import type {
 } from "../user-wallet.js";
 import { sessionFailure } from "./connect.js";
 import { createCantonPrivySession } from "./create.js";
+import { EMPTY_WALLETS, readUserId } from "./helpers.js";
 import type {
   CantonPrivyHookState,
   CantonPrivySession,
@@ -58,11 +68,51 @@ export interface UseCantonPrivyOptions {
    * pass your own.
    */
   readonly confirm?: CantonPrivyAppConfirm;
+  /**
+   * The app's own prompts for `useConfirmQueue`, as `createCantonPrivyConfirmQueue` takes them: a command a describer
+   * matches shows the app's words instead of the SDK's description or raw JSON. Read at each request; an inline array is
+   * fine. Defaults to none. Only for the shared queue: with `confirm` it throws `INVALID_SIGNING_REQUEST`.
+   */
+  readonly describers?: readonly CantonChoiceDescriber[];
+  /**
+   * The contracts the app already read, so an accept, reject, withdraw or cancel in `useConfirmQueue` names the
+   * contract it acts on. Called at each request; one that throws is ignored. Defaults to none. Only for the shared
+   * queue: with `confirm` it throws `INVALID_SIGNING_REQUEST`.
+   */
+  readonly knownContracts?: () => CantonKnownContracts | null | undefined;
+  /**
+   * The base of the hint `connect` gives a new party: `wallet`, then `wallet-2` and so on. Defaults to `wallet`. Public
+   * and permanent on the ledger: never personal data. A new value starts a new session.
+   */
+  readonly hintBase?: string;
+  /**
+   * The app's stored party for this user (`storedPartyId`) and why it would refuse a choice, as the app's server
+   * answered them. The stored party is looked up exactly, even when the participant's party list is cut short, so
+   * `connect` recovers it instead of creating another. Read each time the parties are loaded or one was chosen: when the
+   * value comes from your server, call `connect` once it has arrived. Defaults to none: the hint this browser remembers,
+   * else the first hosted party.
+   */
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+  /**
+   * The longest prepared-operation lifetime accepted, for a new party and every transaction. Defaults to 5 minutes; 1 ms
+   * to 24 hours, anything else throws `INVALID_SIGNING_REQUEST`. Must be at least the server's `ttlMs`: set both when you
+   * raise it, or every new party and transaction is refused before the user is asked. A new value starts a new session.
+   */
+  readonly maxPreparedTtlMs?: number;
+  /**
+   * The deadline of each call to `url` in milliseconds, from its start (`getHeaders` included) to the answer read; not
+   * the time the user takes to approve. 1 to 2147483647, anything else throws `INVALID_SIGNING_REQUEST`. Unbounded by
+   * default, so a call that never answers holds `connect` for ever. A read, a prepare or a call not sent yet that runs
+   * out is not submitted and can be retried. An `execute` or a party creation already sent is outcome unknown: do not
+   * resubmit it, look it up. A new value starts a new session.
+   */
+  readonly timeoutMs?: number;
   /** Where the hint each wallet used last is remembered. Defaults to `canton-privy`. */
   readonly storageKey?: string;
   /**
    * The storage for that hint. Defaults to `localStorage` in a browser and none in React Native: pass
-   * `AsyncStorage` there (its methods answer with promises).
+   * `AsyncStorage` there (its methods answer with promises). Read at each use, so an object made inline at every render
+   * is fine and never starts a new session.
    */
   readonly storage?: CantonPrivyStorageLike | null;
   /**
@@ -78,10 +128,28 @@ export interface UseCantonPrivyOptions {
    * `canton` wallet addresses that are not the user's own: an organization's wallets the user is a member of, which
    * Privy lists among the user's linked accounts. Passed to the session as `excludedWalletAddresses` at every render
    * (see `CantonPrivyHookState`): they are never listed, selected, held or counted as the user's wallet. Read at every
-   * render, so a list fetched after mount applies once it arrives. Must be an array of strings: anything else makes
-   * the session's `update` throw `INVALID_SIGNING_REQUEST`.
+   * render, so a list fetched after mount applies once it arrives.
+   *
+   * `null` means not known yet: pass it until your backend has answered. Meanwhile no wallet is listed, selected,
+   * created or restored, nothing is signed, and `connect` waits, with no bound of its own. An app that cannot learn the
+   * list must keep `null` and show its own error. `undefined` means none. Any other value than null or an array of
+   * strings makes the session's `update` throw `INVALID_SIGNING_REQUEST`.
    */
-  readonly excludedWalletAddresses?: readonly string[];
+  readonly excludedWalletAddresses?: readonly string[] | null;
+}
+
+/** Refuses options that contradict each other: `confirm` replaces the shared queue the describing options are for. */
+function checkHookOptions(options: UseCantonPrivyOptions): void {
+  if (options.confirm === undefined) return;
+  for (const name of ["describers", "knownContracts"] as const) {
+    if (options[name] !== undefined) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        `${name} is for the shared queue useConfirmQueue renders: with your own confirm, pass it to createCantonPrivyConfirmQueue or describeCantonPrivySigningIntent instead.`,
+      );
+    }
+  }
 }
 
 /** The state `useCantonPrivy` passes to the session's `update`: Privy's, with the app's `excludedWalletAddresses`. */
@@ -89,6 +157,24 @@ export function hookSessionState(
   options: UseCantonPrivyOptions,
   inputs: PrivyHookInputs,
 ): PrivyHookInputs["state"] {
+  checkHookOptions(options);
+  if (options.excludedWalletAddresses === null) {
+    return {
+      ...inputs.state,
+      walletsReady: false,
+      wallets: EMPTY_WALLETS,
+      // Fail closed: a wallet kept from before the list became unknown might be on it.
+      signRawHash: () =>
+        Promise.reject(
+          new CantonPrivyError(
+            "PRIVY_LINKED_WALLET_REQUIRED",
+            "identity",
+            "excludedWalletAddresses is not known yet (null): nothing is signed until it is.",
+            { retryable: true },
+          ),
+        ),
+    };
+  }
   return options.excludedWalletAddresses === undefined
     ? inputs.state
     : {
@@ -221,12 +307,16 @@ export const INITIAL_STATE = Object.freeze({
   error: null,
 });
 
-let sharedQueue: CantonPrivyConfirmQueue | null = null;
+let sharedQueue: ConfirmQueueParts | null = null;
+
+function sharedQueueParts(): ConfirmQueueParts {
+  sharedQueue ??= createConfirmQueue();
+  return sharedQueue;
+}
 
 /** The page's one approval queue: `useCantonPrivy`'s default `confirm`, rendered by `useConfirmQueue`. */
 export function sharedConfirmQueue(): CantonPrivyConfirmQueue {
-  sharedQueue ??= createCantonPrivyConfirmQueue();
-  return sharedQueue;
+  return sharedQueueParts().queue;
 }
 
 /** Each failure's `CantonPrivyError`, the same object every time for the same failure. */
@@ -255,28 +345,51 @@ function actionError(caught: unknown): CantonPrivyError {
       );
 }
 
+/** Who is logged in to Privy, to tell whose failure an error was. */
+interface PrivyLogin {
+  readonly authenticated: boolean;
+  /** The user's `id`, or null when logged out or not known yet. */
+  readonly userId: string | null;
+}
+
+/** The app's storage as it is now, for a session that outlives the render that passed it. */
+function currentStorage(
+  options: () => UseCantonPrivyOptions,
+): CantonPrivyStorageLike {
+  const storage = () => {
+    const given = options().storage;
+    return given === undefined ? defaultLocalStorage() : given;
+  };
+  return {
+    getItem: (key) => storage()?.getItem(key) ?? null,
+    setItem: (key, value) => storage()?.setItem(key, value),
+    removeItem: (key) => storage()?.removeItem(key),
+  };
+}
+
 /**
  * Creates the hooks' controller. `options()` and `inputs()` are read through getters, so the hooks pass their latest
- * render's options and Privy outputs through refs: `url`, `storageKey` and `storage` are read once here (a new one
- * starts another controller), while `getHeaders`, `fetch` and `confirm` are read at each call, so a refreshed
- * credential in `getHeaders` is the one sent. Call `session.update(inputs().state)` on every render.
+ * render's options and Privy outputs through refs: `url`, `storageKey`, `hintBase`, `maxPreparedTtlMs` and `timeoutMs`
+ * are read once here (a new one starts another controller), while the others are read at each use, so a refreshed
+ * credential in `getHeaders` is the one sent. Call `session.update(hookSessionState(options(), inputs()))` on every
+ * render.
  */
 export function createCantonPrivyHookController(
   options: () => UseCantonPrivyOptions,
   inputs: () => PrivyHookInputs,
 ): CantonPrivyHookController {
-  const { url, storageKey, storage } = options();
+  checkHookOptions(options());
+  const { url, storageKey, hintBase, maxPreparedTtlMs, timeoutMs } = options();
   const listeners = new Set<() => void>();
   let lastError: CantonPrivyError | null = null;
+  /** The provider when `lastError` was recorded: another one since means the wallet recovered. */
+  let providerAtError: Cip103Provider | null = null;
   let state: ReturnType<CantonPrivyHookController["getState"]> = INITIAL_STATE;
 
   const identityToken = createPrivyIdentityTokenReader({
     current: () => inputs().identityToken(),
     fetch: () => inputs().fetchIdentityToken(),
-    userId: () => {
-      const id = inputs().state.user?.id;
-      return typeof id === "string" && id !== "" ? id : null;
-    },
+    userId: () => readUserId(inputs().state.user),
   });
   const privyHeaders = async (): Promise<Readonly<Record<string, string>>> => {
     const [accessToken, idToken] = await Promise.all([
@@ -290,6 +403,7 @@ export function createCantonPrivyHookController(
   };
   const connection = connectCantonPrivy({
     url,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     getHeaders: () => (options().getHeaders ?? privyHeaders)(),
     // The app's fetch is read at each call; without one, the global fetch is looked up at call time and called as
     // `globalThis.fetch(...)`, with its own receiver. (Browsers also accept an undefined receiver for it; only another
@@ -303,20 +417,71 @@ export function createCantonPrivyHookController(
     transport: () => connection.transport,
     loadContext: async (signal) => {
       const config = await connection.config({ signal });
-      return { audience: config.audience, networkId: config.networkId };
+      const { partyPolicy } = options();
+      return {
+        audience: config.audience,
+        networkId: config.networkId,
+        ...(partyPolicy !== undefined ? { partyPolicy } : {}),
+      };
     },
-    confirm: (intent, confirmOptions) =>
-      (options().confirm ?? sharedConfirmQueue().confirm)(
+    confirm: (intent, confirmOptions) => {
+      const { confirm, describers, knownContracts } = options();
+      if (confirm) return confirm(intent, confirmOptions);
+      return sharedQueueParts().confirmWith(
+        {
+          ...(describers !== undefined ? { describers } : {}),
+          ...(knownContracts !== undefined ? { knownContracts } : {}),
+        },
         intent,
         confirmOptions,
-      ),
+      );
+    },
+    ...(hintBase !== undefined ? { hintBase } : {}),
+    ...(maxPreparedTtlMs !== undefined ? { maxPreparedTtlMs } : {}),
     ...(storageKey !== undefined ? { storageKey } : {}),
-    ...(storage !== undefined ? { storage } : {}),
+    storage: currentStorage(options),
     identityTokenReader: identityToken,
   });
 
+  const readLogin = (): PrivyLogin => {
+    const { authenticated, user } = inputs().state;
+    return { authenticated, userId: authenticated ? readUserId(user) : null };
+  };
+  let login = readLogin();
+  // Bumped when a user leaves (a logout, or another user in their place).
+  let departures = 0;
+
+  /**
+   * Drops `lastError` once it no longer describes this user's wallet: the login changed since it was recorded, or a
+   * provider was built (a restore or another call recovered). The session does the same for its own error.
+   */
+  const dropOutdatedError = (snapshot: CantonPrivySnapshot) => {
+    const next = readLogin();
+    const left =
+      login.authenticated &&
+      (!next.authenticated ||
+        (login.userId !== null &&
+          next.userId !== null &&
+          next.userId !== login.userId));
+    const entered = !login.authenticated && next.authenticated;
+    // The same login's `id` may arrive late, or be missing for a moment: neither is another user.
+    login = {
+      authenticated: next.authenticated,
+      userId: next.userId ?? (left || entered ? null : login.userId),
+    };
+    if (left) departures += 1;
+    if (
+      left ||
+      entered ||
+      (snapshot.provider !== null && snapshot.provider !== providerAtError)
+    ) {
+      lastError = null;
+    }
+  };
+
   const read = () => {
     const snapshot = session.getSnapshot();
+    dropOutdatedError(snapshot);
     const error = lastError ?? asError(snapshot.error);
     if (snapshot !== state.snapshot || error !== state.error) {
       state = Object.freeze({ snapshot, error });
@@ -336,11 +501,16 @@ export function createCantonPrivyHookController(
     const id = ++latestRun;
     lastError = null;
     changed();
+    const departuresAtStart = departures;
     try {
       await action();
     } catch (caught) {
       if (id !== latestRun) return;
+      // Settles the login first. The user who asked has left: their failure is not the next user's.
+      read();
+      if (departures !== departuresAtStart) return;
       lastError = actionError(caught);
+      providerAtError = session.getSnapshot().provider;
       changed();
     }
   };

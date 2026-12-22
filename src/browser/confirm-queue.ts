@@ -112,6 +112,23 @@ export interface CantonPrivyConfirmQueueOptions {
 export function createCantonPrivyConfirmQueue(
   options: CantonPrivyConfirmQueueOptions = {},
 ): CantonPrivyConfirmQueue {
+  return createConfirmQueue(options).queue;
+}
+
+/** A queue, and its `confirm` with one caller's own description options. Internal: the hooks share one queue. */
+export interface ConfirmQueueParts {
+  readonly queue: CantonPrivyConfirmQueue;
+  /** `queue.confirm`, describing this request with `options` instead of the queue's own. */
+  readonly confirmWith: (
+    options: CantonPrivyConfirmQueueOptions,
+    ...request: Parameters<CantonPrivyAppConfirm>
+  ) => Promise<boolean>;
+}
+
+/** {@link createCantonPrivyConfirmQueue} with its {@link ConfirmQueueParts}. Internal. */
+export function createConfirmQueue(
+  queueOptions: CantonPrivyConfirmQueueOptions = {},
+): ConfirmQueueParts {
   const listeners = new Set<() => void>();
   const waiting: QueuedRequest[] = [];
   let open: QueuedRequest | null = null;
@@ -180,7 +197,11 @@ export function createCantonPrivyConfirmQueue(
     });
   }
 
-  const confirm: CantonPrivyAppConfirm = async (intent, { signal }) => {
+  const confirmWith: ConfirmQueueParts["confirmWith"] = async (
+    options,
+    intent,
+    { signal },
+  ) => {
     let knownContracts: CantonKnownContracts | null | undefined;
     try {
       knownContracts = options.knownContracts?.();
@@ -205,7 +226,7 @@ export function createCantonPrivyConfirmQueue(
     return answer;
   };
 
-  return {
+  const queue: CantonPrivyConfirmQueue = {
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -213,7 +234,8 @@ export function createCantonPrivyConfirmQueue(
       };
     },
     getSnapshot: () => open?.request ?? null,
-    confirm,
+    confirm: (intent, confirmOptions) =>
+      confirmWith(queueOptions, intent, confirmOptions),
     ask: ({ title, lines }, signal) =>
       enqueue({ title, lines }, signal) ?? Promise.resolve(false),
     settle(id, approved) {
@@ -230,4 +252,5 @@ export function createCantonPrivyConfirmQueue(
       closeOpen(false);
     },
   };
+  return { queue, confirmWith };
 }
