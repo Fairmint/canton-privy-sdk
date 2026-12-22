@@ -381,8 +381,8 @@ have `policy.account` mark the organization's party, so it refuses that party's 
 
 ### Building the command
 
-Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.316). The playground runs this and
-every other organization token action, the read-only provider included
+Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.316). The playground runs this and every
+other organization token action, the read-only provider included
 ([`demo/integrations/node-sdk/organizationWallet.ts`](../demo/integrations/node-sdk/organizationWallet.ts)):
 
 <!-- docs-typecheck: skip canton-node-sdk is not a dependency of this package -->
@@ -402,8 +402,8 @@ const ticket = await org.propose({
 ```
 
 DA's wallet SDK has no Utility Registry builder. Use `buildCntnRegistryCommand` (root entry, browser-safe; every CNTN
-action, [tested against node-sdk's builders](token-standard.md#fetching-a-registrys-choice-context)). It does no I/O: the app passes the registry's
-choice-context answer, which carries the disclosed contracts.
+action, [tested against node-sdk's builders](token-standard.md#fetching-a-registrys-choice-context)). It does no I/O:
+the app passes the registry's choice-context answer, which carries the disclosed contracts.
 
 <!-- docs-typecheck: prelude
 import { buildCntnRegistryCommand } from "@fairmint/canton-privy-sdk";

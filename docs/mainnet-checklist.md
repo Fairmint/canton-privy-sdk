@@ -41,7 +41,7 @@ A party ID is `hint::fingerprint`, and the fingerprint is the key's. A key used 
 MainNet mistakes cost real funds. These apply on DevNet too.
 
 - [ ] **Exact version.** Install with `npm install --save-exact`, and read the changelog before each upgrade. Before 1.0
-      any release may break ([versioning.md](versioning.md#before-10)).
+      a minor version may break your integration ([versioning.md](versioning.md#before-10)).
 - [ ] **Unknown outcomes.** Record every prepared payment, run the lookup job, and send again only as
       [the guide](integration-guide.md#when-the-outcome-is-unknown) says. Getting this wrong pays twice.
 - [ ] **Several instances.** Pass a shared, durable `replayStore` (a unique-key row, or Redis `SET NX` without expiry)
@@ -49,9 +49,9 @@ MainNet mistakes cost real funds. These apply on DevNet too.
       ([replay-stores.md](replay-stores.md)). Set `shared: true` only on a store that meets [its
       conditions](replay-stores.md#when-to-set-shared-true).
 - [ ] **Rate limits.** Every `execute` and party allocation costs traffic. The defaults are 120 reads and 10
-      transactions a minute per caller, counted twice, when preparing and when submitting: set `limits.readsPerMinute` and
-      `limits.writesPerMinute` for your app. They do not cover `GET` or callers who fail to authenticate, so put an IP or
-      edge limit in front.
+      transactions a minute per caller: set `limits.readsPerMinute` and `limits.writesPerMinute` for your app
+      ([how they count](integration-guide.md#rate-limits)). They do not cover `GET` or callers who fail to
+      authenticate, so put an IP or edge limit in front.
 - [ ] **Who may create parties.** `policy.party.allow` allows every caller who may write. Limit it, for example to
       [one party per user](integration-guide.md#one-party-per-user).
 - [ ] **Many parties.** If the participant knows more than 10,000 parties, raise `partyListing` or pass each user's

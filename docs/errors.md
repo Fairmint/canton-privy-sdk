@@ -17,7 +17,8 @@ data is in [`vectors/error-codes.json`](vectors/error-codes.json) and
     still `unknown`.
   - `unknown`: the ledger may have executed it. Never resubmit automatically;
     [look the outcome up](integration-guide.md#when-the-outcome-is-unknown).
-  - `rejected`: the ledger refused it. Nothing executed.
+  - `rejected`: the ledger refused this submission, and it did not execute. An earlier send of the same payment that is
+    still `unknown` may be the cause: it spent the contracts. Look that one up first.
 - `category`: why it failed, a bounded value to branch on: `invalid-input`, `not-allowed`, `user-rejected`, `aborted`,
   `identity`, `integrity`, `expired`, `conflict`, `invalid-command`, `ledger-rejected`, `duplicate`, `rate-limited`,
   `timeout`, `unavailable`, `schema`, `unknown`.

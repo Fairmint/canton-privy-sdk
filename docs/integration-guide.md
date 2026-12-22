@@ -634,7 +634,8 @@ Every error carries an `outcome` ([errors.md](errors.md)):
 
 - `not-submitted`: this call submitted nothing. Preparing again is safe, unless an earlier send of the same payment is
   still `unknown`.
-- `rejected`: the ledger refused it. Nothing executed.
+- `rejected`: the ledger refused this submission, and it did not execute. The same exception applies: an earlier send
+  that did execute may be the cause, having spent the contracts.
 - `unknown`: the ledger may have executed it. Never send it again before you looked it up.
 
 <!-- docs-typecheck: prelude

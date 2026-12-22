@@ -6,9 +6,8 @@ that any Canton dApp code can use.
 
 **It fits** a team whose users log in with [Privy](https://www.privy.io) (or whose server uses Privy wallets) and whose
 app acts on a Canton ledger. It works with any participant from Canton 3.5, any Daml package and any CIP-56 token, and
-needs no hosted
-service but Privy's. **It does not fit** users who bring their own Canton wallet: connect to that wallet
-[through CIP-0103](docs/cip-0103.md) instead.
+needs no hosted service but Privy's. **It does not fit** users who bring their own Canton wallet: connect to that
+wallet [through CIP-0103](docs/cip-0103.md) instead.
 
 | You want to                                                    | Start here                                                                                                                                                     |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -232,6 +231,7 @@ function ApprovalDialog() {
   );
 }
 
+/** Put this on any page inside Providers. */
 export function NoteButton() {
   const canton = useContext(Canton);
   const [result, setResult] = useState("");
@@ -312,8 +312,8 @@ signature.
 - **Delegated wallets:** a user lets your server sign with their own wallet
   ([setup](docs/privy-setup.md#delegated-wallets)).
 - **Another Canton client:** `treasury.signer()` and `createPrivyCantonSigner` (`/privy-node`) sign for DA's wallet-sdk
-  or your own code ([example](examples/wallet-sdk-server-wallet)). The [Wallet Gateway](docs/wallet-gateway.md) has its
-  own driver.
+  or your own code ([example](examples/wallet-sdk-server-wallet)). `createCantonPrivyBrowserSigner` (`/browser`) does the
+  same with a user's wallet. The [Wallet Gateway](docs/wallet-gateway.md) has its own driver.
 
 ## Flow 3: organization approvals
 
