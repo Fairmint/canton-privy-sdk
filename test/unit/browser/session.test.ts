@@ -4414,24 +4414,32 @@ describe("two connect() calls at once", () => {
 
 describe("connect() and a disconnected provider", () => {
   it("never reconnects a provider the session already dropped", async () => {
+    const built = deferred<Cip103Provider>();
+    let provider: Cip103Provider | undefined;
     const t = await setup({
       existing: (key) => [`wallet::${key.fingerprint}`],
+      deps: {
+        buildProvider: async (options) => {
+          provider = await createCantonPrivyProvider(options);
+          return built.promise;
+        },
+      },
     });
     t.session.update(t.hook());
     const connected = t.session.connect();
     connected.catch(() => {});
-    // The user logs out in the same tick as the provider appears.
-    const provider = await new Promise<Cip103Provider>((resolve) => {
-      t.session.subscribe(() => {
-        const current = t.session.getSnapshot().provider;
-        if (current === null) return;
+    await vi.waitFor(() => expect(provider).toBeDefined());
+    await flush();
+    // Heard after connect() took the provider, in the same tick: the user logs out before connect() goes on.
+    t.session.subscribe(() => {
+      if (t.session.getSnapshot().provider !== null) {
         t.session.update(t.hook({ authenticated: false }));
-        resolve(current);
-      });
+      }
     });
+    built.resolve(provider!);
     await expect(connected).rejects.toMatchObject({ code: "STATE_CONFLICT" });
     await expect(
-      provider.request({ method: "isConnected" }),
+      provider!.request({ method: "isConnected" }),
     ).resolves.toMatchObject({ isConnected: false });
     t.session.dispose();
   });
