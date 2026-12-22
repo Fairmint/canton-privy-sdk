@@ -25,8 +25,8 @@ npm run build
 
 ## Checks
 
-Run `npm run verify` before leaving draft. It runs what required CI runs, read-only (no `--fix` or `--write`), and
-excludes `test/live/**`, so credentials in your environment never trigger live Privy calls.
+Run `npm run verify` before leaving draft. It runs most of what CI runs on a pull request, read-only (no `--fix` or
+`--write`), and excludes `test/live/**`, so credentials in your environment never trigger live Privy calls.
 
 It leaves out the Python conformance stub, the per-example installs, the replay recipes, the Example DAR (needs
 `dpm`), the LocalNet job, the latest-Privy compatibility run (it rewrites `package.json`) and the live Privy checks
@@ -47,6 +47,22 @@ It leaves out the Python conformance stub, the per-example installs, the replay 
 
 `npm run format:fix` rewrites formatting.
 
+### Green checks on a pull request from a fork
+
+You need no secret, no Privy app and no Canton node. Work on a branch of your fork, run `npm run verify`, and open the
+pull request against `main`.
+
+- **What runs:** every job of `ci.yml` but the live and LocalNet ones, and both jobs of `privy-compat.yml`. They use a
+  read-only token and no secrets, so they answer the same for a fork as for a branch of this repository.
+- **What must be green:** all of them, except "Wallet Gateway driver (not required)". GitHub does not block the merge
+  yet, so the reviewer checks this: every merge publishes.
+- **Nothing started?** GitHub can hold the workflows of a first contribution until a maintainer approves the run. Ask in
+  the pull request.
+- **`latest` (Privy compatibility) is red and you did not touch that code?** It tests against the newest Privy releases,
+  so one of them may have broken it. Say so in the pull request; you do not have to fix it.
+- **Live and LocalNet checks** never block you. A maintainer adds the `localnet` label, or runs the live checks on a
+  branch of this repository, when a change needs them.
+
 ## Rules
 
 - **The public API is `exports` in `package.json`.** If you add, rename or remove an export on purpose, run
@@ -58,8 +74,12 @@ It leaves out the Python conformance stub, the per-example installs, the replay 
 - **Every merge to `main` publishes.** CI publishes `package.json`'s version when it is new, else the next patch (the
   next candidate after a release candidate; `.github/workflows/publish.yml`, `scripts/prepare-release.mjs`). Set
   `version` in `package.json` only for a minor or major release.
+- **A change an upgrader must act on raises the minor version before 1.0** (a new required option, a changed default, a
+  removed name, a rollout step; [`docs/versioning.md`](docs/versioning.md#before-10)). In the same pull request, set
+  `version` in `package.json` to the next minor and run `npm run build`, which updates `src/core/version.ts`. Skip it when
+  `main` already holds a minor that is not published yet.
 - **Keep entries separate.** The root and `./browser` run in browsers: no Node imports. Optional peers
-  (`@fairmint/canton-node-sdk`, `@privy-io/*`) are imported only by the entries that need them.
+  (`react`, `@privy-io/*`) are imported only by the entries that need them.
 - **Strict TypeScript.** No `any`. Avoid `unknown` unless the value really is unknown at that point.
 - **Tests do not call the network.** Use the fakes in `test/support`. Never put real party IDs, keys, tokens or
   amounts in a test, a fixture or a doc.
@@ -95,8 +115,8 @@ Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.m
   `null` means not configured) and `demo/privy.config.json` (the playground's app id). `PRIVY_APP_ID` overrides the
   file, so a local run can use another dev app.
 - Never put a secret, or any login email or OTP, in those files.
-- To test a branch before it merges, push it to this repository and start the workflow on it (Actions, CI, "Run
-  workflow"), or run the command locally against your own dev app.
+- To test a branch before it merges, a maintainer pushes it to this repository and starts the workflow on it (Actions,
+  CI, "Run workflow"). Anyone can run the command locally against their own dev app.
 
 ### Secrets
 
@@ -167,7 +187,9 @@ hours). It says nothing about the tolerance a given network runs.
 ## Changelog
 
 Add a line for every user-visible change under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), under the heading for
-the area you changed. Say what changed and what a user must do. Do not add a version heading: the release owner does.
+the area you changed. Say what changed and what a user must do, after **Upgrading:** when they must act. A line that
+matters only to people developing the SDK goes under `### Internal`. Do not add a version heading: the release owner does,
+from the git tags.
 
 ## Pull requests
 
