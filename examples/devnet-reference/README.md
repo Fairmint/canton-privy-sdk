@@ -17,8 +17,8 @@ ledgerApi: nodeSdkLedgerApi(client),
 
 Everything else in `server.ts` is the same for both: user ID, audience, network, binding secret, Privy authentication
 and the policy. `nodeSdkLedgerApi` (`node-sdk-transport.ts`) is a 20-line adapter kept in this example, never in the
-SDK. canton-node-sdk 0.0.316 has a `LedgerJsonApiClient.request` of the same shape; the adapter
-stays until that is tested here.
+SDK. canton-node-sdk 0.0.316 has a `LedgerJsonApiClient.request` of the same shape. The adapter stays until that is
+tested here.
 
 ## What the page does
 
@@ -70,8 +70,8 @@ network: the OIDC trio for DevNet, the shared secret for LocalNet, or a static t
 | `MAX_TAP_AMOUNT`                                                     | no       | The largest tap the policy allows, in CC; default 1000.                                                                                                                                                  |
 | `PORT`                                                               | no       | Default 8787.                                                                                                                                                                                            |
 
-Copy `.env.example` to `.env` and fill it in: canton-node-sdk loads a `.env` file from the working directory when it is
-imported. Never commit it.
+Copy `.env.example` to `.env` in this directory and fill it in. The backend and `note:upload` read it. An exported
+variable wins over it. Never commit it.
 
 ## Non-CC example
 
@@ -86,7 +86,7 @@ npm run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
 ```
 
 - `note:upload` runs [`examples/daml/upload.mjs`](../daml/upload.mjs) with that user's token. It reads only
-  `LEDGER_API_URL` and the user's auth variables (the OIDC trio, `LEDGER_SHARED_SECRET` with `LEDGER_USER_ID`, or
+  `LEDGER_API_URL` and the user's auth variables, from the environment or `.env` (the OIDC trio, `LEDGER_SHARED_SECRET` with `LEDGER_USER_ID`, or
   `LEDGER_TOKEN`).
 - The script checks the DAR's package ID against `examples/daml/package-id`, uploads and vets it, and checks that the
   participant lists it.
@@ -215,7 +215,7 @@ per step: `{ step, walletKind, updateId, wiring, partyId, publicKey, signatures,
   failure), `unreachable` (no answer within 15 s, an error, or a 200 without a participant ID), or `skipped` with no synchronizer ID (`SYNCHRONIZER_ID`, else the party's topology update).
   The row's `synchronizerId` is the one the lookup asked about.
 
-- Per wiring, it reports which of the user-approved steps grant M1 needs are confirmed (party allocation, CC receive,
+- Per wiring, it reports which of the required user-approved steps are confirmed (party allocation, CC receive,
   CC send, non-CC choice: the `Note_Edit`), and exits non-zero until all are. The Note's create (`non-cc-create`) is
   recorded too, but not required.
 - A server-wallet run may be recorded as extra rows (`walletKind: "server"`) but never fills a user-approved step.

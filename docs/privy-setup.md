@@ -138,7 +138,7 @@ not cover the Privy calls below: rehearse them on a dev app.
 2. **Organizations** whose quorum has the app's key as a member: open a
    [signers change](organizations.md#signers-changes) with the new `publicKeysDer`, and have it approved.
 3. **Delegated signers:** put the new key in the app's key quorum. Its ID stays the same, so users grant nothing again.
-4. **Server wallets:** pause the jobs that use them. Move each policy the old key owns, then each wallet, to the new key.
+4. **Server wallets:** pause the jobs that use them. Move each policy the old key owns (those of delegated signers too), then each wallet, to the new key.
    The old key signs each change:
 
    <!-- docs-typecheck: prelude

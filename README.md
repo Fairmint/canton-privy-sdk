@@ -17,8 +17,9 @@ needs no hosted service but Privy's.
 New to Canton, or to Privy? [docs/concepts.md](docs/concepts.md) explains the words and helps you pick a wallet kind.
 
 **Try it first.** The [playground](https://privy.canton.fairmint.com) runs this SDK against a simulated participant in
-your browser, with no setup ([source](demo/README.md)). It reaches no Canton network. Your own app needs a participant:
-the SDK has no simulated one to install.
+your browser ([source](demo/README.md)). Sign in to Privy with an email, or
+[simulate Privy too](https://privy.canton.fairmint.com/?privy=simulated). It reaches no Canton network. Your own app
+needs a participant: the SDK has no simulated one to install.
 
 ## What you need
 
@@ -63,8 +64,22 @@ Node.js 22.12 or later. Supported Canton, Privy and Node.js ranges: [docs/suppor
 ## Flow 1: a user wallet
 
 One server route, one React component, one transaction. The transaction creates a `Note`, a contract of the small public
-Daml package in [examples/daml](examples/daml/README.md#build). Upload that package to your participant first, or use a
-template of your own.
+Daml package in [examples/daml](examples/daml/README.md#build). [Upload](examples/daml/README.md#upload) that package to
+your participant first (it takes a participant admin's token), or use a template of your own.
+
+### The settings
+
+```bash
+# .env.local: keep it out of git
+PRIVY_APP_ID=
+NEXT_PUBLIC_PRIVY_APP_ID= # the same app ID, for the page
+PRIVY_APP_SECRET=
+PRIVY_JWT_VERIFICATION_KEY="-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"
+LEDGER_API_URL=
+LEDGER_USER_ID=
+LEDGER_API_TOKEN=
+CANTON_BINDING_SECRET= # openssl rand -hex 32
+```
 
 ### The server
 
@@ -119,7 +134,7 @@ function createServer() {
     policy: {
       writes: () => true, // every signed-in user may write: put your own check here
       account: async (caller, claimed) => {
-        // Throws unless the key is a wallet of the verified user. The party ID must carry that key's fingerprint.
+        // Throws unless the key is a wallet of the verified user. The SDK has checked that the party is that key's.
         assertPrivyIdentityLinkedCantonKey({
           verifiedIdentity: caller.identity,
           publicKeyDer: claimed.publicKeyDer,
@@ -157,7 +172,7 @@ Call `useCantonPrivy` once, near the root and under Privy's `PrivyProvider`, and
 session, and unmounting it disconnects the wallet.
 
 ```tsx
-"use client";
+"use client"; // app/canton.tsx
 import { createContext, useContext, useState, type ReactNode } from "react";
 import {
   isCantonPrivyUserRejection,
@@ -296,30 +311,64 @@ const provider = await canton.connect(wallet, { partyId }); // a CIP-0103 provid
 ## Flow 2: a server wallet
 
 A server wallet is a `canton` wallet Privy holds for your server, under your policy and authorization key. No user is
-in the loop: your policy approves each signature. Setup: [docs/privy-setup.md](docs/privy-setup.md).
+in the loop: your policy approves each signature. First make an
+[authorization key](docs/privy-setup.md#the-app-secret-and-the-authorization-key) and a
+[Privy policy](docs/privy-setup.md#policies).
 
 <!-- docs-typecheck: prelude
 import type { CantonPrivyServerOptions } from "@fairmint/canton-privy-sdk/server";
-import type { Cip103Command } from "@fairmint/canton-privy-sdk";
-declare const appId: string, appSecret: string, options: CantonPrivyServerOptions<{ readonly subject: string; readonly publicKeyDer?: string }>;
-declare const treasuryPolicy: { readonly id: string; readonly privyPolicyIds: readonly [string]; readonly authorize: (intent: import("@fairmint/canton-privy-sdk").CantonPrivySigningIntent) => Promise<{ allow: true; decisionId: string } | { allow: false; reason: string }> };
-declare const payout: Cip103Command; -->
+import type { CantonPrivySigningIntent, Cip103Command } from "@fairmint/canton-privy-sdk";
+declare const client: import("@privy-io/node").PrivyClient, payout: Cip103Command;
+declare const options: CantonPrivyServerOptions<PrivyVerifiedCaller | { readonly subject: "treasury"; readonly publicKeyDer: string }>;
+declare function isExpected(intent: CantonPrivySigningIntent): boolean; -->
 
 ```ts
-import { PrivyClient } from "@privy-io/node";
-import { privyServerWallets } from "@fairmint/canton-privy-sdk/privy-node";
-import { createCantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
+import {
+  privyServerWallets,
+  type PrivyVerifiedCaller,
+} from "@fairmint/canton-privy-sdk/privy-node";
+import {
+  assertPrivyIdentityLinkedCantonKey,
+  createCantonPrivyServer,
+} from "@fairmint/canton-privy-sdk/server";
 
-// The app's P-256 authorization key: base64 PKCS#8, or { sign(payload), publicKeyDer } for a KMS key.
-const privy = privyServerWallets(new PrivyClient({ appId, appSecret }), {
-  authorizationKey: process.env.PRIVY_AUTHORIZATION_KEY!,
+/** A signed-in user, or your server acting for its own wallet. */
+type Caller =
+  | PrivyVerifiedCaller
+  | { readonly subject: "treasury"; readonly publicKeyDer: string };
+
+const server = await createCantonPrivyServer<Caller>({
+  ...options, // Flow 1's, with a policy.account that knows both callers:
+  policy: {
+    ...options.policy,
+    account: async (caller, claimed) => {
+      if ("publicKeyDer" in caller)
+        return caller.publicKeyDer === claimed.publicKeyDer ? claimed : null;
+      assertPrivyIdentityLinkedCantonKey({
+        verifiedIdentity: caller.identity,
+        publicKeyDer: claimed.publicKeyDer,
+      });
+      return claimed;
+    },
+  },
+  // client: Flow 1's PrivyClient. The key: base64 PKCS#8, or { sign(payload), publicKeyDer } for a KMS key.
+  privy: privyServerWallets(client, {
+    authorizationKey: process.env.PRIVY_AUTHORIZATION_KEY!,
+  }),
 });
-const server = await createCantonPrivyServer({ ...options, privy });
 
 const treasury = server.serverWallet({
   resourceKey: "treasury", // one Privy wallet per key
-  policy: treasuryPolicy, // { id, privyPolicyIds, authorize }: asked before every signature
-  // The caller your server policy sees: the app's own, never from request input.
+  policy: {
+    id: "treasury-v1",
+    privyPolicyIds: [process.env.PRIVY_POLICY_ID!],
+    // Asked before every signature, the party's creation (intent.kind "party") included.
+    authorize: async (intent) =>
+      isExpected(intent)
+        ? { allow: true, decisionId: crypto.randomUUID() }
+        : { allow: false, reason: "Not an expected payout." },
+  },
+  // The caller policy.account sees: your server's own, never from request input.
   auth: (account) => ({
     subject: "treasury",
     publicKeyDer: account.publicKeyDer,
@@ -334,13 +383,14 @@ const provider = await treasury.provider({ partyId });
 
 await provider.request({
   method: "prepareExecuteAndWait",
-  params: { commands: [payout] },
+  params: { commands: [payout] }, // policy.commands must allow it too
 });
 ```
 
-`onboard` finds or creates the wallet and its party, and is safe to repeat. Before every signature the SDK checks that
-the wallet's key, owner, policies and signers are exactly the ones you configured, then asks your server policy and the
-wallet's `authorize`. What each option does: [integration guide](docs/integration-guide.md#policy-managed-server-wallet).
+`onboard` finds or creates the wallet and its party, and is safe to repeat. A payout is not: after an outcome of
+`unknown`, look it up before you send it again. What the SDK checks before each signature:
+[Server wallets](docs/privy-setup.md#server-wallets). Every option:
+[integration guide](docs/integration-guide.md#policy-managed-server-wallet).
 
 - **Delegated wallets:** a user lets your server sign with their own wallet
   ([setup](docs/privy-setup.md#delegated-wallets)).

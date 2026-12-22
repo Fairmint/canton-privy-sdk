@@ -80,11 +80,13 @@ function Wallet() {
           {error.code}: {error.message}
         </p>
       )}
-      {snapshot.phase === "choose-party" && !snapshot.parties?.length && (
-        <button onClick={() => onboard({ partyHint: "me" })}>
-          Create party
-        </button>
-      )}
+      {snapshot.phase === "choose-party" &&
+        !snapshot.busy &&
+        !snapshot.parties?.length && (
+          <button onClick={() => onboard({ partyHint: "me" })}>
+            Create party
+          </button>
+        )}
       {snapshot.phase === "ready" ? (
         <>
           <p style={{ overflowWrap: "anywhere" }}>Party: {snapshot.partyId}</p>
