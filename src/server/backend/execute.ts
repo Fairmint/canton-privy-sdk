@@ -325,34 +325,36 @@ export async function execute<TAuth>(
       },
       {
         beforeClaim: async ({ operation, state }) => {
-          // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
-          actorRefusal = await transactionMismatch(ctx, operation, state);
-          if (actorRefusal !== undefined) {
-            // An instance with other settings may have executed it already.
+          // Every refusal here goes through this: the operation may have executed already (another call, an instance
+          // with other settings), and then no hook's answer of today may read as "nothing was submitted".
+          const refuse = async (
+            refusal: CantonProviderError,
+          ): Promise<CantonProviderError> => {
             actorRefusal = await unlessClaimed(
               ctx,
-              actorRefusal,
+              refusal,
               issuer.claimKeyOf(operation),
               state.commandId,
             );
-            throw actorRefusal;
-          }
+            return actorRefusal;
+          };
+          // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
+          const mismatch = await transactionMismatch(ctx, operation, state);
+          if (mismatch !== undefined) throw await refuse(mismatch);
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           if (state.organization !== true) {
             if (requireOrganization) {
-              actorRefusal = badParams(
-                "The prepared operation is not an organization's.",
+              throw await refuse(
+                badParams("The prepared operation is not an organization's."),
               );
-              throw actorRefusal;
             }
             return;
           }
           if (!organization) {
-            actorRefusal = unauthorized(
-              "Organization approval is not offered.",
+            throw await refuse(
+              unauthorized("Organization approval is not offered."),
             );
-            throw actorRefusal;
           }
           // Whose approval the signature carries is Privy's record, which the backend cannot read: only the signers
           // it was prepared under may have approved it, so a signers change since then closes it (below), whoever
@@ -368,20 +370,11 @@ export async function execute<TAuth>(
               state,
             );
           } catch (error) {
-            actorRefusal =
+            throw await refuse(
               error instanceof CantonProviderError
                 ? error
-                : unauthorized(undefined, error);
-            // An outage answers "try again": not for an operation another call executed meanwhile.
-            if (isPrivyOutageFailure(actorRefusal)) {
-              actorRefusal = await unlessClaimed(
-                ctx,
-                actorRefusal,
-                issuer.claimKeyOf(operation),
-                state.commandId,
-              );
-            }
-            throw actorRefusal;
+                : unauthorized(undefined, error),
+            );
           }
           if (changed) {
             superseded = badParams("superseded");
@@ -419,20 +412,11 @@ export async function execute<TAuth>(
                 ),
             );
           } catch (error) {
-            actorRefusal =
+            throw await refuse(
               error instanceof CantonProviderError
                 ? error
-                : unauthorized(undefined, error);
-            // An outage answers "try again": not for an operation another call executed meanwhile.
-            if (isPrivyOutageFailure(actorRefusal)) {
-              actorRefusal = await unlessClaimed(
-                ctx,
-                actorRefusal,
-                issuer.claimKeyOf(operation),
-                state.commandId,
-              );
-            }
-            throw actorRefusal;
+                : unauthorized(undefined, error),
+            );
           }
         },
       },

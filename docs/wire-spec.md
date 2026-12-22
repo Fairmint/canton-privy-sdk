@@ -463,8 +463,8 @@ carries `submitted: false`):
    kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an
    organization operation). A token that kept no commands (issued by an earlier version) is refused with `4100`.
    - **An organization's operation** stays unclaimed on a refusal. When a hook could not ask Privy (`503`), send the same
-     `execute` again; do not propose a second operation. That `503` too is `-32002` when the operation is already
-     claimed, as in step 8.
+     `execute` again; do not propose a second operation. Every refusal of one here is `-32002` when the operation is
+     already claimed, as in step 8.
    - **Any other operation** is claimed first (step 10). Already claimed answers `-32002`. A first claim closes the
      operation in that store, for good. The refusal carries `submitted: false` only when the replay store declares
      `shared: true` ([when it may](replay-stores.md#when-to-set-shared-true)): preparing again is then safe. Any other

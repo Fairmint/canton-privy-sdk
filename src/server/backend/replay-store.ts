@@ -23,7 +23,7 @@ export interface CantonPrivyReplayStore {
    * operation under keys of its own (`<claim key>:attribution:...`) before relaying one, and `execute` and
    * `allocateParty` read those holds; without `isClaimed` such approvals are refused before relay. `execute` also asks
    * it before it refuses an operation the server's settings no longer fit (another hashing scheme, an external call no
-   * longer allowed): one already claimed is -32002, not `submitted: false`.
+   * longer allowed), or an organization's operation for any reason: one already claimed is -32002, not `submitted: false`.
    */
   readonly isClaimed?: (input: {
     readonly operationId: string;

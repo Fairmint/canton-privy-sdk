@@ -896,6 +896,49 @@ describe("a policy hook that could not ask Privy", () => {
     }
   });
 
+  it("answers a replay as outcome unknown when an organization's hook now refuses it", async () => {
+    for (const hook of ["actor", "commands", "keyQuorum"] as const) {
+      let refuses = false;
+      const s = await setup({
+        account: (claimed) => ({ ...claimed, organization: true }),
+        [hook]: () => {
+          if (refuses && hook === "keyQuorum") throw new Error("no signers");
+          return hook === "commands" ? { allow: !refuses } : !refuses;
+        },
+      });
+      const executeBody = async (commandId: string) =>
+        envelope("execute", accountOf(s.key), {
+          ...(await signed(s, "prepare", {
+            ...prepareParams(true),
+            commandId,
+          })),
+          organization: true,
+        });
+      const executed = await executeBody("cmd-executed");
+      const pending = await executeBody("cmd-pending");
+      expect((await s.handle(executed)).status, hook).toBe(200);
+      refuses = true;
+      const answer = async (body: Awaited<ReturnType<typeof executeBody>>) =>
+        (
+          (await (await s.handle(body)).json()) as {
+            error: { code: number; data: object };
+          }
+        ).error;
+      expect(await answer(executed), hook).toMatchObject({
+        code: -32002,
+        data: { commandId: "cmd-executed" },
+      });
+      expect((await answer(executed)).data).not.toHaveProperty("submitted");
+      // One that never ran keeps its refusal, unclaimed: an allowed caller may still execute it.
+      expect((await answer(pending)).data, hook).toMatchObject({
+        submitted: false,
+      });
+      refuses = false;
+      expect((await s.handle(pending)).status, hook).toBe(200);
+      expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it("answers 503 with submitted: false when policy.account fails at execute, and claims nothing", async () => {
     let down = false;
     const s = await setup({
