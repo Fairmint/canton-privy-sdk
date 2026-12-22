@@ -2,8 +2,9 @@
  * An organization's transaction proposal over a client-built submission (frozen "Organization action proposal"): the
  * app sends what it means (`action`, no template IDs) and the one command its builder made; the SDK reads the command
  * back, binds it to the action and the organization's party, checks the declared actions and sets the approval window
- * from the action's deadline. A raw submission (no `action`) carries 1 to 8 commands, none of them a token command,
- * or exactly one declared allocation. Every refusal here comes before any Privy call. Server only.
+ * from the action's deadline. A raw submission (no `action`) carries up to `MAX_COMMANDS_PER_SUBMISSION` commands,
+ * none of them a token command, or exactly one declared allocation. Every refusal here comes before any Privy call.
+ * Server only.
  */
 
 import {
@@ -61,7 +62,7 @@ export interface OrganizationProposalContext {
 }
 
 /**
- * A submission ready to prepare: its commands (one for an action proposal, 1 to 8 for a raw one), its disclosed
+ * A submission ready to prepare: its commands (one for an action proposal, one or more for a raw one), its disclosed
  * contracts, the approval window, the action it is.
  */
 export interface CheckedOrganizationSubmission {

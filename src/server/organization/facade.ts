@@ -192,8 +192,9 @@ export interface CantonPrivyOrganizationSignersTarget {
  *   command the app's builder made for it (node-sdk, wallet-sdk, or any other). The command must be exactly that action
  *   for the organization's party (`SUBMISSION_MISMATCH` otherwise) and the action one of the declared ones
  *   (`POLICY_DENIED`); the approval window follows the action's deadline (see {@link CantonPrivyOrganization.deadline}).
- * - `transaction` without `action`: a raw submission of 1 to 8 commands (one transaction: all execute or none), judged
- *   by the server's command policy only, at prepare and again at execute; a CNTN token command among them is refused
+ * - `transaction` without `action`: a raw submission of up to `MAX_COMMANDS_PER_SUBMISSION` commands (one transaction:
+ *   all execute or none), judged by the server's command policy only, at prepare and again at execute; a CNTN token
+ *   command among them is refused
  *   (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`): propose it as its action, on its own. A declared
  *   allocation has no `action`: it is proposed here, as the submission's only command.
  * - `party`: the organization's party (`partyHint` defaults to the spec's `partyId`'s).
@@ -238,7 +239,7 @@ export type CantonPrivyOrganizationProposeOptions =
           readonly action?: undefined;
           /** The commands to submit as one transaction, and the contracts they disclose. */
           readonly submission: {
-            /** 1 to 8 commands, in order: one transaction. More are `INVALID_SIGNING_REQUEST`. */
+            /** Up to `MAX_COMMANDS_PER_SUBMISSION` commands, in order: one transaction. More are `INVALID_SIGNING_REQUEST`. */
             readonly commands: readonly [Cip103Command, ...Cip103Command[]];
             readonly disclosedContracts?: readonly Cip103DisclosedContract[];
           };
