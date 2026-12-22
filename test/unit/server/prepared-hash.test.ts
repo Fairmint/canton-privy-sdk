@@ -7,7 +7,11 @@ import {
 } from "@fairmint/canton-protocol/transaction";
 import { describe, expect, it, vi } from "vitest";
 
-import { PROTOCOL_VERSION, type Cip103Command } from "../../../src/index.js";
+import {
+  PROTOCOL_VERSION,
+  type CantonPrivyPreparedOperation,
+  type Cip103Command,
+} from "../../../src/index.js";
 import {
   createCantonPrivyProvider,
   createCantonPrivyFetchTransport,
@@ -1154,12 +1158,20 @@ describe("binding the prepared transaction's subject and times", () => {
   // transaction is correctly hashed, but not the operation's, or not under the backend's scheme.
   const differs = (field: string) =>
     `The prepared transaction's ${field} differs from the operation's.`;
+  /** Another scheme is the server's configuration, not a tampered operation, and is answered as such. */
+  const SCHEME_CHANGED = {
+    message:
+      "The operation was prepared under another hashing scheme than this server uses; it cannot be executed here.",
+    data: { category: "conflict", backendCode: "HASHING_SCHEME_CHANGED" },
+  };
   const forgedRows: readonly {
     readonly name: string;
     readonly cause: string;
     readonly scheme: TestHashingScheme;
     /** The backend's own scheme, when it is not the token's. */
     readonly backendScheme?: TestHashingScheme;
+    /** The answer, when it is not that the operation does not match its transaction. */
+    readonly answer?: typeof SCHEME_CHANGED;
     readonly build: () => Partial<
       Parameters<typeof buildPreparedTransaction>[0]
     >;
@@ -1238,6 +1250,7 @@ describe("binding the prepared transaction's subject and times", () => {
       name: "under V2, to a V3 backend",
       cause:
         "The prepared operation's hashingSchemeVersion differs from the backend's.",
+      answer: SCHEME_CHANGED,
       scheme: "HASHING_SCHEME_VERSION_V2",
       backendScheme: "HASHING_SCHEME_VERSION_V3",
       build: () => ({}),
@@ -1246,6 +1259,7 @@ describe("binding the prepared transaction's subject and times", () => {
       name: "under V3, to a V2 backend",
       cause:
         "The prepared operation's hashingSchemeVersion differs from the backend's.",
+      answer: SCHEME_CHANGED,
       scheme: "HASHING_SCHEME_VERSION_V3",
       backendScheme: "HASHING_SCHEME_VERSION_V2",
       build: () => ({
@@ -1253,7 +1267,14 @@ describe("binding the prepared transaction's subject and times", () => {
       }),
     },
   ];
-  for (const { name, cause, scheme, backendScheme, build } of forgedRows) {
+  for (const {
+    name,
+    cause,
+    scheme,
+    backendScheme,
+    build,
+    answer,
+  } of forgedRows) {
     it(`refuses to execute an operation whose binding token carries a transaction ${name}`, async () => {
       const key = await createEd25519Key();
       const built = await buildPreparedTransaction({
@@ -1265,6 +1286,11 @@ describe("binding the prepared transaction's subject and times", () => {
       const errors: CantonPrivyServerErrorEvent[] = [];
       const { backend, ledger } = await createTestBackend({
         hashingSchemeVersion: backendScheme ?? scheme,
+        // A changed scheme reads as not submitted only from a store that keeps its claims.
+        replayStore: {
+          ...createInMemoryCantonPrivyReplayStore(),
+          shared: true,
+        },
         onError: (event) => errors.push(event),
       });
       const forger = await createCantonPrivyOperationIssuer({
@@ -1303,8 +1329,10 @@ describe("binding the prepared transaction's subject and times", () => {
         body: {
           error: {
             code: -32603,
-            message: "The prepared operation does not match its transaction.",
-            data: { commandId: "cmd-1", submitted: false },
+            message:
+              answer?.message ??
+              "The prepared operation does not match its transaction.",
+            data: { commandId: "cmd-1", submitted: false, ...answer?.data },
           },
         },
       });
@@ -1312,6 +1340,144 @@ describe("binding the prepared transaction's subject and times", () => {
       expect((errors[0]?.cause as Error).message).toBe(cause);
     });
   }
+
+  it.each([
+    ["does not say it keeps its claims", {}],
+    ["cannot look a claim up", { shared: true, isClaimed: undefined }],
+  ] as const)(
+    "answers outcome unknown after a scheme change when the replay store %s",
+    async (_name, store) => {
+      const key = await createEd25519Key();
+      const session = { type: "session" } as const;
+      const before = await createTestBackend({
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      });
+      const prepared = (
+        (await before.backend.handle(
+          envelope("prepare", key, {
+            commandId: "cmd-1",
+            commands: [MINT_OFFER_ACCEPT],
+          }),
+          session,
+        )) as { body: { result: CantonPrivyPreparedOperation } }
+      ).body.result;
+      const executeBody = envelope("execute", key, {
+        operationId: prepared.operationId,
+        requestId: prepared.requestId,
+        bindingToken: prepared.bindingToken,
+        publicKeyDer: key.publicKeyDer,
+        signatureBase64: bytesToBase64(
+          await key.sign(fromHex(prepared.payloadHex)),
+        ),
+      });
+      await expect(
+        before.backend.handle(executeBody, session),
+      ).resolves.toMatchObject({ status: 200 });
+      // Restarted under the new scheme: this process never saw the claim.
+      const { isClaimed, ...memory } = createInMemoryCantonPrivyReplayStore();
+      const { backend, ledger } = await createTestBackend({
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+        replayStore: {
+          ...memory,
+          ...("isClaimed" in store ? {} : { isClaimed: isClaimed! }),
+          ...("shared" in store ? { shared: true as const } : {}),
+        },
+      });
+      const { body } = (await backend.handle(executeBody, session)) as {
+        body: { error: { code: number; data: object } };
+      };
+      expect(body.error.code).toBe(-32002);
+      expect(body.error.data).toEqual({ commandId: "cmd-1" });
+      expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    },
+  );
+
+  it("answers a replay to a server under another scheme as outcome unknown, never not submitted", async () => {
+    const key = await createEd25519Key();
+    const memory = createInMemoryCantonPrivyReplayStore();
+    let storeDown = false;
+    const errors: CantonPrivyServerErrorEvent[] = [];
+    const options = {
+      replayStore: {
+        ...memory,
+        isClaimed: async (input: { readonly operationId: string }) => {
+          if (storeDown) throw new Error("store down");
+          return memory.isClaimed!(input);
+        },
+        shared: true as const,
+      },
+      onError: (event: CantonPrivyServerErrorEvent) => errors.push(event),
+    };
+    const before = await createTestBackend({
+      ...options,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    const after = await createTestBackend({
+      ...options,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
+    const session = { type: "session" } as const;
+    const prepared = (
+      (await before.backend.handle(
+        envelope("prepare", key, {
+          commandId: "cmd-1",
+          commands: [MINT_OFFER_ACCEPT],
+        }),
+        session,
+      )) as { body: { result: CantonPrivyPreparedOperation } }
+    ).body.result;
+    const executeBody = envelope("execute", key, {
+      operationId: prepared.operationId,
+      requestId: prepared.requestId,
+      bindingToken: prepared.bindingToken,
+      publicKeyDer: key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(prepared.payloadHex)),
+      ),
+    });
+    const unknown = {
+      body: {
+        error: {
+          code: -32002,
+          message:
+            "This operation may already have been submitted; its outcome is unknown.",
+          data: { commandId: "cmd-1" },
+        },
+      },
+    };
+    // Not executed yet, but the store cannot say so.
+    storeDown = true;
+    const unanswered = await after.backend.handle(executeBody, session);
+    expect(unanswered).toMatchObject(unknown);
+    storeDown = false;
+    // Unclaimed: refused as not submitted, and the server it was prepared on still executes it.
+    await expect(
+      after.backend.handle(executeBody, session),
+    ).resolves.toMatchObject({
+      body: { error: { code: -32603, data: { submitted: false } } },
+    });
+    await expect(
+      before.backend.handle(executeBody, session),
+    ).resolves.toMatchObject({ status: 200 });
+    // Its answer was lost: sent again, it must not read as safe to prepare again.
+    const replay = await after.backend.handle(executeBody, session);
+    expect(replay).toMatchObject(unknown);
+    for (const { body } of [unanswered, replay]) {
+      expect(
+        (body as { error: { data: object } }).error.data,
+      ).not.toHaveProperty("submitted");
+    }
+    expect((errors.at(-1)?.cause as Error).message).toBe(
+      "The prepared operation's hashingSchemeVersion differs from the backend's.",
+    );
+    // onError names the refusal the caller got named; an unknown outcome is never named a scheme change.
+    expect(errors.map(({ code, backendCode }) => [code, backendCode])).toEqual([
+      [-32002, undefined],
+      [-32603, "HASHING_SCHEME_CHANGED"],
+      [-32002, undefined],
+    ]);
+    expect(after.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
 
   it("refuses to execute a forged binding token with an empty command ID as not submitted, even over a matching transaction", async () => {
     const key = await createEd25519Key();

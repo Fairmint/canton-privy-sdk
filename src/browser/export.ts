@@ -10,6 +10,7 @@ import { isRecord } from "../internal/cip103.js";
 import {
   classifyPrivySignFailure,
   classifyPrivySignRejection,
+  isConfirmQueueError,
 } from "../internal/privy-decline.js";
 import {
   type CantonPrivyAppConfirm,
@@ -31,6 +32,10 @@ export interface ExportCantonPrivyKeyOptions {
    * false is the user declining (`USER_REJECTED`), anything else a failure.
    */
   readonly confirm: CantonPrivyAppConfirm;
+  /**
+   * Closes the approval and stops the export (`SIGNING_ABORTED`) before Privy is asked. An export already open at Privy
+   * stays open.
+   */
   readonly signal?: AbortSignal;
 }
 
@@ -83,6 +88,7 @@ export async function exportCantonPrivyKey(
     });
   } catch (cause) {
     aborted(signal);
+    if (isConfirmQueueError(cause)) throw cause;
     // An app bug, not the user declining.
     throw new CantonPrivyError(
       "PRIVY_SIGNING_FAILED",

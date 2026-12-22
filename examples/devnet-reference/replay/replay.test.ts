@@ -20,6 +20,14 @@ describe("Postgres replay store (pg-mem)", () => {
     () => createPostgresReplayStore(new Pool() as PostgresQueryable),
     { describe, it, expect },
   );
+
+  it("declares `shared` only when asked to", () => {
+    const client = new Pool() as PostgresQueryable;
+    expect(createPostgresReplayStore(client)).not.toHaveProperty("shared");
+    expect(createPostgresReplayStore(client, { shared: true }).shared).toBe(
+      true,
+    );
+  });
 });
 
 describe("Redis replay store (ioredis-mock)", () => {
@@ -28,4 +36,10 @@ describe("Redis replay store (ioredis-mock)", () => {
     () => createRedisReplayStore(new RedisMock()),
     { describe, it, expect },
   );
+
+  it("declares `shared` only when asked to", () => {
+    const client = new RedisMock();
+    expect(createRedisReplayStore(client)).not.toHaveProperty("shared");
+    expect(createRedisReplayStore(client, { shared: true }).shared).toBe(true);
+  });
 });

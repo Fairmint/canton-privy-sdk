@@ -3,13 +3,15 @@
 What survives when a Privy wallet goes wrong, and what to do. A Canton party outlives anything that happens to the app
 or to Privy's records, but its key can never be rotated. Whoever controls the key controls the party.
 
-| What happened                                  | Go to                                                                         |
-| ---------------------------------------------- | ----------------------------------------------------------------------------- |
-| You need to move a key out of Privy            | [Exporting a key](#exporting-a-key)                                           |
-| A key was exported, or a wallet archived       | [A key was exported](#a-key-was-exported)                                     |
-| An organization member left                    | [An organization member left](#an-organization-member-left)                   |
-| A user lost their Privy login                  | [A user lost their Privy login](#a-user-lost-their-privy-login)               |
-| The app's authorization key was lost or leaked | [The app's authorization key](#the-apps-authorization-key-was-lost-or-leaked) |
+| What happened                                       | Go to                                                                           |
+| --------------------------------------------------- | ------------------------------------------------------------------------------- |
+| You need to move a key out of Privy                 | [Exporting a key](#exporting-a-key)                                             |
+| A key was exported, or a wallet archived            | [A key was exported](#a-key-was-exported)                                       |
+| An organization member left                         | [An organization member left](#an-organization-member-left)                     |
+| An organization answers `WALLET_OWNERSHIP_MISMATCH` | [An approved change was not adopted](#an-approved-change-was-not-adopted)       |
+| A user lost their Privy login                       | [A user lost their Privy login](#a-user-lost-their-privy-login)                 |
+| The app's authorization key was lost or leaked      | [The app's authorization key](#the-apps-authorization-key-was-lost-or-leaked)   |
+| A transaction ended with an unknown outcome         | [When the outcome is unknown](integration-guide.md#when-the-outcome-is-unknown) |
 
 ## What the party depends on
 
@@ -17,7 +19,10 @@ A party the SDK onboards is an external party. Its namespace is the wallet key's
 (`partyHint::fingerprint`). It is hosted on your participant and signed for by that one Ed25519 key, which Privy holds.
 
 - **The party survives** the app's database, a lost ticket, an expired proposal, a redeploy, or a new server secret.
-  `onboard` (and `listParties` / `findParty` for user wallets) finds it again from the key alone.
+  `onboard` (and `listParties` / `findParty` for user wallets) finds it again.
+- **The key alone is enough only while the participant's party list is complete.** The built-in listing reads at most
+  10,000 parties in 10 seconds (the server's `partyListing` option raises both). Past that, `onboard` and `connect`
+  need the party's hint, so store each party ID.
 - **The key cannot change.** An external party's namespace has no key rotation. Lose the key and the party, and what it
   holds, are lost. Leak the key and someone else can sign for the party.
 
@@ -185,6 +190,26 @@ the party and its assets.
 This is why a single signer, or a threshold equal to the member count, is a disaster-recovery risk. Keep a backup member
 (a person, or a key in your own custody) from the start.
 
+## An approved change was not adopted
+
+Privy applies a signers, owner or additional-signers change as soon as the members approve it. If your app missed that
+(a lost webhook, a crash before the write), it still declares the old signers. Every `propose` and `listIntents`, and so
+the sweep, then fails with `WALLET_OWNERSHIP_MISMATCH`, not retryable. Its message ends with "if a change was just
+approved, resume its ticket to adopt it". To adopt it:
+
+1. Build the organization with the **old** declaration and call `status(ticket)` with the stored ticket of the change.
+2. When it answers `executed`, store its `keyQuorum` (a signers or owner change), or its signers' `keyQuorumId`s as
+   `additionalSignerIds`.
+3. Build the organization again from what you stored, then list and propose as usual.
+
+- If `status` itself answers `WALLET_OWNERSHIP_MISMATCH`, two changes executed. Adopt the other open signers or change
+  tickets first, then try this one again.
+- If you hold no ticket, `recoverSigners()` returns one for a signers change. There is no such call for an owner or
+  additional-signers change: store every ticket when you propose.
+- The [sweep recipe](organizations.md#a-sweep-cron) does this for every ticket you stored, on every run.
+
+If you know of no approved change, someone else changed the wallet at Privy: treat it as a security event.
+
 ## A user lost their Privy login
 
 A user's embedded wallet belongs to their Privy account.
@@ -197,6 +222,8 @@ A user's embedded wallet belongs to their Privy account.
   [delegated wallets](privy-setup.md#delegated-wallets).
 
 ## The app's authorization key was lost or leaked
+
+To replace a key you still hold and that did not leak, see [Rotate the secrets](privy-setup.md#rotate-the-secrets).
 
 - **Lost:** a server wallet owned by that key alone can no longer sign. If the key was one member of an organization's
   quorum, the remaining members can replace it with a signers change.

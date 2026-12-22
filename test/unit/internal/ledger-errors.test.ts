@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CANTON_ERROR_CATEGORY,
+  FINAL_VERDICT_IDS,
   classifyCantonLedgerPortError,
   classifyLedgerFailure,
 } from "../../../src/internal/ledger-errors.js";
@@ -10,11 +11,22 @@ import {
   createLedgerApiFetch,
   type CantonLedgerPortError,
 } from "../../../src/server.js";
+import {
+  PROTOCOL_VERSION,
+  type CantonPrivyPreparedOperation,
+} from "../../../src/index.js";
+import { bytesToBase64 } from "../../../src/core/encoding.js";
 import { CantonPrivyError } from "../../../src/core/errors.js";
+import { RPC_PROTOCOL } from "../../../src/core/wire.js";
 import {
   CANTON_ERROR_FIXTURES,
   jsCantonError,
 } from "../../fixtures/canton-errors.js";
+import {
+  createEd25519Key,
+  createTestBackend,
+  fromHex,
+} from "../../support/index.js";
 
 const BASE = "https://participant.example/api/json-api";
 
@@ -109,6 +121,39 @@ describe("classifyCantonLedgerPortError", () => {
       "unknown",
     ],
     ["outcome unknown alone", { outcomeUnknown: true }, "unknown"],
+    // The participant's final verdict is a refusal, but never over a transport that lost the answer.
+    [
+      "final verdict, marked indefinite",
+      {
+        status: 409,
+        cantonError: {
+          code: "LOCAL_VERDICT_LOCKED_CONTRACTS",
+          errorCategory: 2,
+          definiteAnswer: false,
+        },
+      },
+      "ledger-rejected",
+    ],
+    [
+      "outcome unknown over a final verdict",
+      {
+        status: 503,
+        cantonError: {
+          code: "LOCAL_VERDICT_LOCKED_CONTRACTS",
+          errorCategory: 2,
+        },
+        outcomeUnknown: true,
+      },
+      "unknown",
+    ],
+    [
+      "a verdict that is not known to be final",
+      {
+        status: 409,
+        cantonError: { code: "LOCAL_VERDICT_NEW", definiteAnswer: false },
+      },
+      "unknown",
+    ],
     // The numeric category wins over the status and the gRPC code.
     [
       "category over status (transient on 400)",
@@ -216,6 +261,82 @@ describe("classifyCantonLedgerPortError", () => {
       }),
     ).toEqual({ category: "ledger-rejected" });
   });
+});
+
+describe("an execute the participant refused for good", () => {
+  const finalVerdicts = CANTON_ERROR_FIXTURES.filter(
+    ({ body }) =>
+      FINAL_VERDICT_IDS.has(body["code"] as string) ||
+      body["code"] === "LOCAL_VERDICT_MALFORMED_REQUEST",
+  );
+
+  /** Prepares and signs one operation, then executes it with the participant answering `body` over HTTP `status`. */
+  async function executeAnswering(body: unknown, status: number) {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend();
+    const account = { partyId: key.partyId, publicKeyDer: key.publicKeyDer };
+    const send = (op: string, params: unknown) =>
+      backend.handle(
+        {
+          protocol: RPC_PROTOCOL,
+          version: PROTOCOL_VERSION,
+          op,
+          account,
+          params,
+        },
+        { type: "session" },
+      );
+    const prepared = await send("prepare", {
+      commandId: "cmd-1",
+      commands: [
+        {
+          ExerciseCommand: {
+            templateId:
+              "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
+            contractId: `00d1${"00".repeat(32)}`,
+            choice: "MintOffer_Accept",
+            choiceArgument: {
+              extraArgs: { context: { values: {} }, meta: { values: {} } },
+            },
+          },
+        },
+      ],
+    });
+    const operation = (
+      prepared.body as { result: CantonPrivyPreparedOperation }
+    ).result;
+    ledger.executeSubmissionAndWait.mockRejectedValue(
+      await fetchFailure(async () => json(body, status), "mutation"),
+    );
+    return send("execute", {
+      operationId: operation.operationId,
+      requestId: operation.requestId,
+      bindingToken: operation.bindingToken,
+      publicKeyDer: key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(operation.payloadHex)),
+      ),
+    });
+  }
+
+  it("covers every final verdict", () => {
+    expect(finalVerdicts).toHaveLength(FINAL_VERDICT_IDS.size + 1);
+  });
+
+  for (const { name, body, category } of finalVerdicts) {
+    const code = category === "ledger-rejected" ? -32003 : -32002;
+    it(`answers ${String(code)} for ${name} (${String(body["code"])})`, async () => {
+      await expect(executeAnswering(body, 409)).resolves.toMatchObject({
+        body: {
+          error: { code, data: { category, cantonErrorId: body["code"] } },
+        },
+      });
+      // A server error may hide whether the participant finished: the outcome stays unknown.
+      await expect(executeAnswering(body, 503)).resolves.toMatchObject({
+        body: { error: { code: -32002, data: { category: "unknown" } } },
+      });
+    });
+  }
 });
 
 describe("classifyLedgerFailure", () => {

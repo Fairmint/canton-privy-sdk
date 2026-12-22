@@ -107,7 +107,8 @@ const INTENT_STATUSES: ReadonlySet<string> = new Set<IntentStatus>([
  * the only place it was ever found. A `KEY_QUORUM` `PATCH` whose body holds only the fields an update sets, each well
  * formed, is a key-quorum update (an executed one needs a 2xx `action_result.status_code`); a `WALLET`, `POLICY` or
  * `RULE` intent whose request reads as exactly one resource change (`readPrivyChangeRequest`) is a `CHANGE` (the same
- * status-code rule); any other intent is `OTHER`.
+ * status-code rule); any other intent is `OTHER`, a `RAW_SIGN` of `bytes` instead of a hash included (Privy allows it;
+ * the SDK never asks for one).
  *
  * A `RULE` intent's resource is its policy ({@link ruleIntentPolicyId}): Privy lists it among the policy's intents.
  * The core checks the resource, the hash or update, and every status's meaning.
@@ -148,7 +149,21 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
     approvals: intentApprovals(raw.authorization_details),
   });
   if (intentType === "RAW_SIGN") {
-    const hashHex = field(raw, "request_details", "body", "params", "hash");
+    const params = field(raw, "request_details", "body", "params");
+    const hashHex: unknown = isRecord(params) ? params.hash : undefined;
+    // Another holder of the app secret may open one of `bytes`: not the SDK's, but no reason to refuse the listing.
+    if (
+      hashHex === undefined &&
+      isRecord(params) &&
+      typeof params.bytes === "string"
+    ) {
+      return {
+        ...common,
+        intentType: "OTHER",
+        privyIntentType: "RAW_SIGN",
+        resourceId,
+      };
+    }
     if (typeof hashHex !== "string") throw invalidIntent();
     let signatureHex: string | undefined;
     if (status === "executed") {

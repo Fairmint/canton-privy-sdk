@@ -612,7 +612,10 @@ describe("the externalCalls option", () => {
 
   it("checks again at execute, under the option in force then, before the replay claim", async () => {
     // One replay store for both instances, so a claim the refusing one spent would stop the allowing one.
-    const replayStore = createInMemoryCantonPrivyReplayStore();
+    const replayStore = {
+      ...createInMemoryCantonPrivyReplayStore(),
+      shared: true as const,
+    };
     const claim = vi.spyOn(replayStore, "claim");
     const first = await preparing(
       undefined,
@@ -662,7 +665,11 @@ describe("the externalCalls option", () => {
       },
     });
     expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
-    expect(errors[0]).toMatchObject({ op: "execute", code: -32000 });
+    expect(errors[0]).toMatchObject({
+      op: "execute",
+      code: -32000,
+      backendCode: "EXTERNAL_CALL_REFUSED",
+    });
     expect(claim).not.toHaveBeenCalled();
     // Refused before the claim: the instance that allows it still executes the same submission.
     await expect(

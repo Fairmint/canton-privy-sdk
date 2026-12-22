@@ -36,7 +36,9 @@ export function privyCantonPublicKeyToDer(publicKey: string): string {
 
 /** The options of {@link privyCantonWalletPublicKeyDer}. */
 export interface PrivyCantonWalletPublicKeyDerOptions {
+  /** Privy's `address`: the key's Canton fingerprint, which the key is checked against. */
   readonly address: string;
+  /** Privy's `public_key`, hex. Missing or for another address, the call throws. */
   readonly publicKey?: string | null | undefined;
 }
 

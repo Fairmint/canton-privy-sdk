@@ -15,6 +15,7 @@ export {
   type CantonPrivyPartyList,
   type CantonPrivyTransport,
 } from "./core/wire.js";
+export type { CantonPrivyOrganizationActionOp } from "./core/wire-organization.js";
 export {
   CANTON_PRIVY_ERROR_PHASES,
   type CantonPrivyErrorPhase,

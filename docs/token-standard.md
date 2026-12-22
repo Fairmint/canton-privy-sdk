@@ -1,9 +1,15 @@
 # Token standard
 
 Which token actions the backend's default command policy allows, how they are grouped into packs, and how an app adds
-its own choices and prompt wording. Read it when you change what users may sign or how it is described. It covers
-`src/core/token-actions.ts`, `src/internal/rules.ts` and `src/internal/disclosed-contracts.ts`, over the token reader
-and CNTN builders of `@fairmint/canton-protocol/token-standard` (0.8.0). Where this page and the code disagree, the code
+its own templates, choices and prompt wording. Read it when you change what users may sign or how it is described:
+
+- tokens on Canton Coin or the DA Utility Registry work by default ([actions](#actions));
+- [another registry](#other-registries) needs its template names;
+- [your own Daml templates](#app-rules) need a rule and a [describer](#describing-app-choices) each;
+- [test the policy](#testing-your-policy) with plain values.
+
+It covers `src/core/token-actions.ts`, `src/internal/rules.ts` and `src/internal/disclosed-contracts.ts`, over the token
+reader and CNTN builders of `@fairmint/canton-protocol/token-standard`. Where this page and the code disagree, the code
 wins. For what the backend checks around the policy, see [Signing boundary](signing-boundary.md).
 
 ## Actions
@@ -45,16 +51,16 @@ and transfer-instruction answers.
 - A V2 command acts through its `actors`, so the rule requires `actors` to be exactly the caller. A V2 transfer whose
   sender account names another provider that must act too is refused.
 - V2 names no `expectedAdmin`.
-- The organization actions stay V1: the CNTN builders build V1, and a V2 command is never bound to an organization
-  action.
+- Organizations are V1 only: an organization cannot send a V2 transfer or answer a V2 transfer instruction
+  ([limits](organizations.md#limits)).
 - The built-in descriptions show V2 accounts and actors, and allocations.
 
 **Disclosed: Registry** means the rule expects the choice-context templates of Canton Coin's registry and of the DA
 Utility Registry (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`, `./server`). **None** means a
 submission of only those actions may disclose nothing. Any other disclosed contract, or one with no `templateId`, is
-refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger. A contract in package-id form (exactly 64 lowercase hex
-characters, as canton-protocol's `parseTemplateId` reads it) matches on `Module:Entity` only. A shorter or uppercase
-id is refused.
+refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger ([other registries](#other-registries)). A contract in
+package-id form (exactly 64 lowercase hex characters, as canton-protocol's `parseTemplateId` reads it) matches on
+`Module:Entity` only. A shorter or uppercase id is refused.
 
 **Reference templates by package name.** In your own code, rules, describers and disclosure lists, write
 `#package-name:Module:Entity`, never a package id. A package id changes with every version of the package, even a
@@ -158,14 +164,42 @@ tokenStandardPolicy({
 });
 ```
 
+## Other registries
+
+A CIP-56 registry other than Canton Coin's and the DA Utility Registry uses the same interfaces, so the same rules check
+its commands. Only its disclosed contracts are refused, because the default does not know their templates. Name them:
+
+<!-- docs-typecheck: prelude
+import { tokenStandardPolicy } from "@fairmint/canton-privy-sdk/server"; -->
+
+```ts
+tokenStandardPolicy({
+  disclosed: ["#acme-registry:Acme.Registry:TransferRule"],
+});
+```
+
+- List every template the registry's choice context discloses, and the factory or instruction contract the choice runs
+  on. Read their names from the `disclosedContracts` of the registry's answer
+  ([fetching a choice context](#fetching-a-registrys-choice-context)).
+- Only `#pkg:Module:Entity` is accepted. Anything else throws `INVALID_SIGNING_REQUEST` when the policy is built. A
+  contract the registry answers in package-id form matches on `Module:Entity`.
+- The names are added to the published rules that already expect a registry's contracts, V1 and V2. They are never added
+  to a rule that discloses nothing (such as `mintOffer.reject`) or to your own `rules`, which have their own
+  `disclosed`.
+- Every command check stays as it is.
+- For an organization, pass the list to the helper: `ORG_ACTIONS.commandPolicy({ disclosed: [...] })`.
+
 ## The disclosedContracts hook
 
-`tokenStandardPolicy({ disclosedContracts })` replaces the rule-level template check with the app's own. It is called
-once every command is allowed, as `(contracts, commands, defaults)`. `defaults.expected` is the rules' templates and
-`defaults.accepts(list)` the default check. The list it returns is what the ledger gets (`replaceDisclosedContracts`). A
-throw, anything but an array, or an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`. Returning `contracts`
-unchanged forwards the caller's list unchecked, so keep the default check (call `defaults.accepts`) unless you mean
-that:
+To accept more templates, use `disclosed` (above). Use this hook to drop a contract from the caller's list or to replace
+the list with one your server fetched from the registry.
+
+`tokenStandardPolicy({ disclosedContracts })` replaces the rule-level template check with the app's own. It is called at
+`prepare` once every command is allowed, as `(contracts, commands, defaults)`. `defaults.expected` is the rules'
+templates (those of `disclosed` included) and `defaults.accepts(list)` the default check. The list it returns is what
+the ledger gets (`replaceDisclosedContracts`). A throw, anything but an array, or an invalid list refuses with
+`DISCLOSED_CONTRACT_REFUSED`. Returning `contracts` unchanged forwards the caller's list unchecked, so keep the default
+check (call `defaults.accepts`) unless you mean that:
 
 <!-- docs-typecheck: prelude
 import { tokenStandardPolicy } from "@fairmint/canton-privy-sdk/server"; -->
@@ -178,9 +212,6 @@ tokenStandardPolicy({
   },
 });
 ```
-
-To accept another registry, check its templates yourself next to `defaults.accepts`, or return a list fetched from the
-registry on the server.
 
 The hook replaces the default check rather than running after it, by design. Only a replacing hook can drop a contract
 from the caller's list or swap it for one fetched on the server. A default that always ran first would refuse those
@@ -207,33 +238,59 @@ context names.
 - **Outside the choice context.** The factory or offer contract a choice runs on (`AllocationFactory`,
   `TransferPreapproval`, `ExternalPartyAmuletRules`) and holdings the party cannot see are disclosed outside it, so
   this check cannot confirm them. The lists keep them.
-- **Other registries.** Any other CIP-56 registry is refused by default. An app that uses one accepts its templates
-  with this hook.
 
 ## App rules
 
-`allowChoices(rules)` is a deny-by-default policy over the app's rules. `tokenStandardPolicy({ rules })` adds them to
-the token actions. A rule (`CantonRule`) has:
+Your own Daml templates are refused until a rule allows them. `allowChoices(rules)` is a deny-by-default policy over
+your rules alone. `tokenStandardPolicy({ rules })` adds them to the token actions. Write one rule per create and per
+choice your users sign. A rule (`CantonRule`) has:
 
 - `templateId`: the package-name reference `#pkg:Module:Entity`. The package-id form is refused: a rule names the
   package, which stays the same across its versions.
 - `choice` (an `ExerciseCommand`), or `create: true` (a `CreateCommand`). `kind` allows `CreateAndExerciseCommand` or
   `ExerciseByKeyCommand` instead.
 - `allows(input)`: only exactly `true` allows. Check the arguments here, including who acts: there is no `controller`
-  field, so compare the argument's party with `input.account.partyId`. A rule without `allows` allows every argument,
-  and one next to a published rule for the same choice throws.
+  field, so compare the argument's party with `input.account.partyId`. A throw refuses. A rule without `allows` allows
+  every argument, and one next to a published rule for the same choice throws.
 - `disclosed`: the `#pkg:Module:Entity` templates a submission of this command may disclose (default none).
-- `describe(argument)`: the approval prompt for the command (not used to allow or deny).
+- `describe(argument)`: the approval prompt for the command (not used to allow or deny). It makes the rule a
+  [describer](#describing-app-choices) too.
 
 Any non-empty `packageIdSelectionPreference` is refused.
 
-<!-- docs-typecheck: prelude
-import { createCantonPrivyServer, tokenStandardPolicy, type CantonRule } from "@fairmint/canton-privy-sdk/server";
-declare const options: Parameters<typeof createCantonPrivyServer>[0]; -->
+Import only types in the file that holds the rules, so the server and the browser load the same list:
 
 ```ts
+import type { CantonChoiceDescriber } from "@fairmint/canton-privy-sdk";
+import type { CantonRule } from "@fairmint/canton-privy-sdk/server";
+
 const NOTE = "#notes:Notes.Note:Note";
-const noteRules = [
+
+/** A note's create arguments, or a throw: a rule that throws refuses, and a describer that throws is not used. */
+function noteOf(argument: unknown): { owner: string; text: string } {
+  const { owner, text } = argument as { owner?: unknown; text?: unknown };
+  if (typeof owner !== "string" || typeof text !== "string" || text === "") {
+    throw new TypeError("Not a note.");
+  }
+  return { owner, text };
+}
+
+export const noteRules: readonly (CantonRule & CantonChoiceDescriber)[] = [
+  {
+    templateId: NOTE,
+    create: true,
+    allows: ({ account, argument }) =>
+      noteOf(argument).owner === account.partyId,
+    describe: (argument) => {
+      const { owner, text } = noteOf(argument);
+      return {
+        title: "Create note",
+        description: `Create a note with the text: ${text}`,
+        buttonText: "Create note",
+        details: [{ label: "Owner", value: owner }],
+      };
+    },
+  },
   {
     templateId: NOTE,
     choice: "Note_Archive",
@@ -244,8 +301,18 @@ const noteRules = [
       buttonText: "Archive",
     }),
   },
-] satisfies CantonRule[];
+];
+```
 
+Give the list to the server's command policy and to the dialog:
+
+<!-- docs-typecheck: prelude
+import { createCantonPrivyServer, tokenStandardPolicy, type CantonRule } from "@fairmint/canton-privy-sdk/server";
+import type { CantonChoiceDescriber } from "@fairmint/canton-privy-sdk";
+declare const noteRules: readonly (CantonRule & CantonChoiceDescriber)[];
+declare const options: Parameters<typeof createCantonPrivyServer>[0]; -->
+
+```ts
 // `options`: the rest of your server options.
 createCantonPrivyServer({
   ...options,
@@ -256,20 +323,41 @@ createCantonPrivyServer({
 });
 ```
 
+In the browser, pass `describers: noteRules` (next section). [`examples/daml`](../examples/daml/README.md) does the same
+for a real Daml package.
+
 ## Describing app choices
 
-`describeCantonPrivySigningIntent(intent, { describers })` (root entry) describes exercise commands in the app's words.
-A `CantonChoiceDescriber` is `{ templateId, choice, describe(argument) }`. `templateId` is a `#pkg:Module:Entity`
-reference (use this form) or `{ packageId, module, entity }` (a package id of 64 lowercase hex characters), matched
-exactly against the command's. The rule list above can be passed as it is (`{ describers: noteRules }`). The first
-matching describer that has a `describe` is used, so a rule list with entries that only `allows` still works.
+A describer (`CantonChoiceDescriber`) gives a command your own words in the approval dialog. It is one of:
+
+- `{ templateId, choice, describe }` for an `ExerciseCommand`. `describe` gets the `choiceArgument`.
+- `{ templateId, create: true, describe }` for a `CreateCommand`. `describe` gets the `createArguments`.
+
+A `CreateAndExerciseCommand` and an `ExerciseByKeyCommand` always show raw JSON. `describe` gets a copy of the argument.
+`templateId` is a `#pkg:Module:Entity` reference (use this form) or `{ packageId, module, entity }` (a package id of 64
+lowercase hex characters), matched exactly against the command's. The first matching describer that has a `describe` is
+used.
+
+Pass one list everywhere a person approves:
+
+| Where                                                                        | Option                                                     |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| The React hook, with `useConfirmQueue`                                       | `useCantonPrivy({ url, describers })`                      |
+| Your own confirm queue                                                       | `createCantonPrivyConfirmQueue({ describers })`            |
+| Your own dialog                                                              | `describeCantonPrivySigningIntent(intent, { describers })` |
+| [An organization member's approval](organizations.md#approving-by-signature) | `verifyCantonPrivyOrganizationTicket({ ..., describers })` |
+
+A command that nobody describes and whose raw JSON is over 16,384 characters cannot be approved: the provider refuses it
+with `-32602` and `submitted: false`, never as the user's decline. For an `ExerciseCommand` or a `CreateCommand`, a
+describer fixes it. The other two command kinds have no describer: make the argument smaller.
 
 `describe` must show amounts and parties in full: on the user path the app's dialog is the only consent (see
 [What the user sees](signing-boundary.md#what-the-user-sees)).
 
-**Which prompt wins.** A describer applies to any `ExerciseCommand` whose template and choice match exactly (a
-package-name reference is not resolved to a package id, nor the reverse). That includes Splice, Amulet, token-standard
-and DA Utility Registry choices: the SDK reserves none, and an app may describe a token transfer in its own words.
+**Which prompt wins.** A describer applies to any `ExerciseCommand` whose template and choice match exactly, or any
+`CreateCommand` whose template does (a package-name reference is not resolved to a package id, nor the reverse). That
+includes Splice, Amulet, token-standard and DA Utility Registry choices: the SDK reserves none, and an app may describe
+a token transfer in its own words.
 
 1. A matching app describer that returns a valid prompt is used.
 2. Otherwise (no match, or it throws or returns anything but a valid prompt), the SDK's own description applies: the
@@ -289,11 +377,11 @@ other invisible characters, as canton-protocol's `hasInvisibleCharacters` matche
 faithfully. The length limits keep a prompt bounded and renderable. A prompt that breaks any of
 these rules is not used, not partly: the SDK's own description applies, else the raw JSON.
 
-**What the SDK adds and guarantees.** It adds the `Template`, `Choice` and `Contract` lines itself, after the app's,
-and every line it adds to any prompt (external calls, disclosed contracts, the synchronizer, the package preference,
-the party and the expiry). Whatever describes the command, it shows every value losslessly. Hidden characters,
-look-alike and right-to-left characters, leading or trailing spaces, runs of spaces, unusual whitespace and invisible
-line breaks are marked `\u{XXXX}` with a `Warning` line, and nothing is trimmed or cut.
+**What the SDK adds and guarantees.** After the app's lines it adds the `Template` line itself, for an exercise also the
+`Choice` and `Contract` lines, and every line it adds to any prompt (external calls, disclosed contracts, the
+synchronizer, the package preference, the party and the expiry). Whatever describes the command, it shows every value
+losslessly. Hidden characters, look-alike and right-to-left characters, leading or trailing spaces, runs of spaces,
+unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a `Warning` line, and nothing is trimmed or cut.
 `details` opens with an `Action` line.
 
 **The SDK's own descriptions** show:
@@ -317,6 +405,120 @@ line breaks are marked `\u{XXXX}` with a `Warning` line, and nothing is trimmed 
   these, and by default then needs the instrument admin and every executor to settle it, and every executor to cancel
   it. V2 has no such key (its settlement names its `executors`, and Splice's `isValidSettlementInfoV2` refuses the key
   in a V2 settlement's metadata), so there it is shown as any other entry.
+
+## Testing your policy
+
+A command policy is an object with one method, `check(input)`. Call it with plain values: no Canton, Privy, server or
+network. Test one allowed case and every refusal you count on. This file runs as it is with `vitest`. Replace `rules`
+with your own list:
+
+```ts
+import type { Cip103Command } from "@fairmint/canton-privy-sdk";
+import {
+  tokenStandardPolicy,
+  type CantonPrivyCommandCheckInput,
+  type CantonRule,
+} from "@fairmint/canton-privy-sdk/server";
+import { expect, it } from "vitest";
+
+const NOTE = "#notes:Notes.Note:Note";
+const rules: readonly CantonRule[] = [
+  {
+    templateId: NOTE,
+    create: true,
+    allows: ({ account, argument }) =>
+      (argument as { owner?: unknown }).owner === account.partyId,
+  },
+];
+
+const NOW = Date.parse("2026-01-01T00:00:00Z");
+const policy = tokenStandardPolicy({ rules, now: () => NOW });
+
+// Any well-formed party ID will do: a hint, "::", "1220" and 64 hex characters.
+const alice = `alice::1220${"aa".repeat(32)}`;
+const bob = `bob::1220${"bb".repeat(32)}`;
+const admin = `registry::1220${"cc".repeat(32)}`;
+const contractId = `00${"d0".repeat(32)}`;
+
+/** Asks the policy as the server does at prepare, for commands that act as Alice. */
+const check = (
+  commands: readonly Cip103Command[],
+  more: Partial<CantonPrivyCommandCheckInput> = {},
+) =>
+  policy.check({
+    operation: "prepare",
+    caller: { userId: "user-1" }, // what your `authenticate` returns
+    account: { partyId: alice, publicKeyDer: "not read by these rules" },
+    commands,
+    disclosedContracts: [],
+    // Only preapproval.create reads the ledger. A read that fails refuses the command.
+    ledger: { read: () => Promise.reject(new Error("no ledger here")) },
+    ...more,
+  });
+
+const createNote = (owner: string, templateId = NOTE): Cip103Command => ({
+  CreateCommand: { templateId, createArguments: { owner, text: "Hello" } },
+});
+
+const transfer = (sender: string): Cip103Command => ({
+  ExerciseCommand: {
+    templateId:
+      "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
+    contractId,
+    choice: "TransferFactory_Transfer",
+    choiceArgument: {
+      expectedAdmin: admin,
+      transfer: {
+        sender,
+        receiver: bob,
+        amount: "10.0",
+        instrumentId: { admin, id: "Token" },
+        requestedAt: "2025-12-31T23:59:00Z",
+        executeBefore: "2026-01-02T00:00:00Z",
+        inputHoldingCids: [contractId],
+        meta: { values: {} },
+      },
+      extraArgs: { context: { values: {} }, meta: { values: {} } },
+    },
+  },
+});
+
+it("allows the caller's own note and nobody else's", async () => {
+  expect(await check([createNote(alice)])).toEqual({ allow: true });
+  expect(await check([createNote(bob)])).toMatchObject({ allow: false });
+});
+
+it("allows a transfer from the caller only", async () => {
+  expect(await check([transfer(alice)])).toEqual({ allow: true });
+  expect(await check([transfer(bob)])).toMatchObject({ allow: false });
+});
+
+it("refuses a submission when one of its commands is not allowed", async () => {
+  const other = createNote(alice, "#notes:Notes.Note:Other");
+  expect(await check([createNote(alice), other])).toMatchObject({
+    allow: false,
+  });
+});
+
+it("refuses a contract no rule expects disclosed", async () => {
+  const disclosed = {
+    templateId: "#acme-registry:Acme.Registry:TransferRule",
+    contractId,
+    createdEventBlob: "AA==",
+    synchronizerId: `global::1220${"ee".repeat(32)}`,
+  };
+  expect(
+    await check([transfer(alice)], { disclosedContracts: [disclosed] }),
+  ).toMatchObject({ allow: false, code: "DISCLOSED_CONTRACT_REFUSED" });
+});
+```
+
+- Copy real commands into the tests: log what your app passes to `prepareExecuteAndWait` once, on LocalNet or DevNet.
+- `operation: "execute"` asks the same question again when the signed operation comes back
+  ([signing boundary](signing-boundary.md)). For an organization, set `account.organization: true`.
+- Check the prompt the same way: call `describeCantonPrivySigningIntent` with your describers and compare the answer.
+- [`note.test.ts`](../test/unit/examples/note.test.ts) tests the rules and prompts of
+  [`examples/daml`](../examples/daml/README.md) this way.
 
 ## Fetching a registry's choice context
 
@@ -383,6 +585,6 @@ The DA Utility Registry's own actions use DA's endpoints, for example
 `POST /api/utilities/v0/registry/mint/v0/offer/{cid}/choice-contexts/accept` and
 `POST /api/utilities/v0/registry/burn/v0/request`. Pass their answer to `buildCntnRegistryCommand` (root entry,
 browser-safe; canton-protocol's builder, with its refusals as `INVALID_SIGNING_REQUEST`). It builds every CNTN action's
-one command exactly as node-sdk 0.0.301 does: see
+one command, tested against the output of node-sdk 0.0.301's own builders: see
 [organizations](organizations.md#token-actions-over-client-built-submissions). A transfer and a burn request take
 `requestedAt` (a `Date`, required): the builder reads no clock, so the app passes its own time.

@@ -48,6 +48,18 @@ export function classifyPrivySignRejection(error: unknown): PrivySignRejection {
 }
 
 /**
+ * Whether what `confirm` threw is the SDK's own approval queue saying what happened (a full queue, retryable, or a
+ * request it cannot show), to be passed on as it is rather than as the app's failure.
+ */
+export function isConfirmQueueError(error: unknown): error is CantonPrivyError {
+  return (
+    error instanceof CantonPrivyError &&
+    (error.code === "PRIVY_SIGNING_FAILED" ||
+      error.code === "INVALID_SIGNING_REQUEST")
+  );
+}
+
+/**
  * Privy's failures around `signRawHash` that the SDK names, by the codes and types Privy sets (never a message):
  *
  * - `@privy-io/react-auth`'s MFA errors (`type` `missing_or_invalid_mfa`, `mfa_timeout`,

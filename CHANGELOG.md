@@ -1,6 +1,195 @@
 # Changelog
 
+Newest first. Before 1.0, a patch or minor release can break an integration: pin an exact version, and read every section
+between your version and the one you upgrade to ([versioning](docs/versioning.md#before-10)). `Internal` entries are about
+developing the SDK; an integrator can skip them.
+
 ## Unreleased
+
+### Upgrading from 0.4.x
+
+Act on each line that names something your app does. Everything else in this section works without a change.
+
+- **You rely on the approval queue answering `false` while a dialog is open:** `createCantonPrivyConfirmQueue()` queues the
+  second request and asks it next. Check `getSnapshot()` before you ask when you want the refusal.
+- **You call `queue.confirm` yourself:** it can reject, and nothing is signed then: `INVALID_SIGNING_REQUEST` for a request
+  too large to show in full, `PRIVY_SIGNING_FAILED` (retryable) when 8 requests already wait. Catch both.
+- **You pass your own `confirm` or dialog:** its `signal` also aborts when the prepared operation expires. Close the dialog
+  then; the request ends with `SIGNING_REQUEST_EXPIRED` and nothing was submitted.
+- **You branch on signing errors:** a provider's Privy signing failures, expiry and timeout carry `data.backendCode`,
+  `data.category` and `data.retryable`. The code is `PRIVY_SIGNING_FAILED`, `PRIVY_SIGNATURE_INVALID`,
+  `SIGNING_REQUEST_EXPIRED` or `SIGNING_TIMEOUT`. A command too large to show is -32602 with `submitted: false`, not 4001.
+- **You read `data.backendCode` of a refused transaction:** a refusal the backend names carries that name
+  (`HASHING_SCHEME_CHANGED`, `EXTERNAL_CALL_REFUSED`, `PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`, `POLICY_DENIED`,
+  `DISCLOSED_CONTRACT_REFUSED`) where it was a number. The provider passes on no other string, so a backend of your own
+  that sends other names must use one of these, or `reason`.
+- **You use the dapp-sdk adapter:** a user who declines while connecting is 4001, not 4900. Every other connect failure is
+  4900, with `data.backendCode`, `data.retryable` and the failure's own `category` (a timeout is not `aborted`). When a party creation's answer was lost, its `outcome` is `unknown`
+  and it has no `data.submitted`: connect again, which finds the party if it was created.
+- **You treat -32002 from `execute` as the only Canton timeout or contention answer:** these final verdicts are -32003
+  (`LEDGER_REJECTED`, nothing executed): `LOCAL_VERDICT_LOCKED_CONTRACTS`, `INACTIVE_CONTRACTS`,
+  `LEDGER_TIME_OUT_OF_BOUND`, `PREPARATION_TIME_OUT_OF_BOUND`, `MAX_RECORD_TIME_EXCEEDED`, `LOCAL_VERDICT_TIMEOUT`,
+  `MEDIATOR_SAYS_TX_TIMED_OUT` and `NOT_SEQUENCED_TIMEOUT`.
+- **You set a transport `timeoutMs`:** it covers `getHeaders` on every `POST` too. Raise it if fetching tokens is slow.
+- **You call `session.connect()`:** it rejects `PRIVY_UNAVAILABLE` (retryable) when Privy is not ready within 30 seconds.
+  Offer a retry.
+- **You pass a new `storage` object to `useCantonPrivy` to start a new session:** it no longer does. Change `storageKey` or
+  `url`.
+- **You have your own rate limiter:** `execute` and `allocateParty` use a second key per subject (`execute`, a U+001F
+  separator, then the subject; at most 264 characters). Use the key whole: do not trim or split it.
+- **You read `CantonChoiceDescriber.choice`:** the type is a union, and a describer of a create has no `choice`.
+- **You copied the sweep of `examples/organization-approvals`:** wrap each `resumeByIntent` in its own `try`/`catch`, so one
+  failing proposal does not stop the others.
+- **You test the exact arguments of a ledger port:** they may include a `signal`.
+
+### Added: server
+
+- **`previousSecrets`** (at most 3, each at least 32 bytes) verifies operations prepared under a secret that `secret`
+  replaced, so rotating it no longer refuses operations in flight.
+- **`partyListing`** (with `ledgerApi`) sets the built-in party listing's `pageSize`, `maxPages`, `timeoutMs` and `cacheMs`.
+  Raise the bounds for a participant with more than 10,000 parties.
+- **`verifyPrivyRequest({ identityToken: false })`** authenticates with the access token alone, for an app without Privy
+  identity tokens.
+- **`onError` says why:** a 401 from `verifyPrivyRequest`, a refused signed submission, and a failure to issue a prepared
+  transaction or topology carry a `cause`. An event also carries `backendCode` when the answer does, so an alert can tell
+  `HASHING_SCHEME_CHANGED` from a failed check.
+- **Ledger ports get the caller's `AbortSignal`** for reads and prepares (the command policy's reads included), so they can
+  stop once the caller is gone. `executeSubmissionAndWait` and `allocate` never get it. A failure of an aborted request has
+  the category `aborted`.
+
+### Added: browser and React
+
+- **New `useCantonPrivy` options:** `maxPreparedTtlMs` (default 5 minutes; at least the server's `ttlMs`), `timeoutMs`
+  (unbounded by default), `describers` and `knownContracts` for the built-in approval queue, `hintBase` for a new party's
+  hint, and `partyPolicy` for the party your server stored. An `execute` that times out after it was sent is outcome
+  unknown: do not resubmit it.
+- **`excludedWalletAddresses: null`** tells `useCantonPrivy` that your server has not answered yet: no wallet is selected,
+  created or restored, and nothing is signed, until it is a list.
+- **`maxPreparedTtlMs`** on `createCantonPrivySession` and `connection.onboard`, so a new party follows a longer server
+  `ttlMs` too.
+- **An approval request carries its `intent`**, so a dialog can render its own view of what is signed.
+- **`CantonProviderError.cause`** holds what threw, for local logs. It is not enumerable and never sent.
+
+### Added: organizations and policy
+
+- **A describer or an `allowChoices` rule can describe a create:** `{ templateId, create: true, describe }`, with the create
+  arguments. A `CreateAndExerciseCommand` and an `ExerciseByKeyCommand` always show raw.
+- **`verifyCantonPrivyOrganizationTicket({ describers })`** shows members your own wording for your own templates.
+- **`tokenStandardPolicy({ disclosed })`** and the `commandPolicy({ disclosed })` of `cantonPrivyOrganizationTokenActions`
+  allow the contracts another CIP-56 registry discloses, without turning off the check.
+
+### Added: package
+
+- **CommonJS code can `require()` every entry** on Node 22.12 or later: each has a `default` export condition. The package is
+  still ESM only.
+- **Every type a public signature names is exported**, for example `CantonPrivyServerCommonOptions`,
+  `CantonPrivyServerLedgerApiOptions` and `PrivyPolicyIds` from `/server`, and `CantonHashingScheme` from `/browser` too.
+  The public options, results and errors have doc comments.
+- The package holds `CHANGELOG.md` and `THIRD_PARTY_NOTICES.md`; `LICENSE` is the MIT text only. The license has not
+  changed.
+
+### Changed: server
+
+- **`limits.writesPerMinute` counts prepares and executes apart**, so the default of 10 allows 10 transactions a minute, not
+  5, and preparing cannot use up the budget for submitting what a user signed.
+- **A Privy outage or rate limit is HTTP 503**, with `retry-after` when Privy gave one, when `authenticate`, a policy hook
+  or `organization.keyQuorum` throws it. It read as a signed-out or refused caller, or as a server error. At
+  `execute` it is -32002 when `policy.commands` throws it and the replay store does not declare `shared: true`.
+- **A refused `execute` of an organization's operation that was already claimed is -32002**, whatever refuses it now (the
+  actor policy, the command policy, the signers, a Privy outage). It read as "nothing was submitted", although the first
+  call may have executed it. This needs a replay store with `isClaimed`.
+- **A changed `hashingSchemeVersion` refuses operations prepared under the old one** with its own message,
+  and `data.backendCode: "HASHING_SCHEME_CHANGED"`, in the server's answer and in the browser provider's error. An
+  operation the replay store already claimed is -32002: look its outcome up. So is every such operation, and one with an
+  external call no longer allowed, when the store does not declare `shared: true` (the in-memory default): the server may
+  have executed it before the restart. An organization's operation needs only a store with `isClaimed`.
+- **`server.serverWallet` accepts operations up to the server's `ttlMs`** when `maxPreparedTtlMs` is left out, for server and
+  delegated wallets, so raising `ttlMs` no longer makes it refuse its own server's operations.
+- **Clearer errors:** missing options and a short `secret` at startup, `handle` given a Node or Express request, a body that
+  cannot be read (400, `submitted: false`), and each way a KMS authorization key can fail its probe.
+
+### Changed: browser and React
+
+- **Approval requests wait in line:** up to 8, first in, first out. When the open one closes, `getSnapshot()` is null for
+  600 ms before the next opens, one made in that moment included, so a double click cannot approve it unread.
+- **An approval left open ends when its operation expires** (5 minutes by default), not only when the user answers.
+- **`/react` starts with `"use client"`**, so a Next.js server component can render a component that uses it.
+- **Failures say what to fix:** a failing `getHeaders`, each way reading the route's config can fail (401, 404, another
+  service's answer, an answer that is not JSON), and an operation that outlives `maxPreparedTtlMs`.
+- **An `execute` refused by a rate limit keeps `retryAfterMs`.**
+- **The `CantonProviderError` constructor takes `outcome: "unknown"`**, for a failure whose code alone reads as not
+  submitted.
+
+### Changed: organizations
+
+- `WALLET_OWNERSHIP_MISMATCH` says to resume the ticket of a change the signers just approved, when that is the likely cause.
+- A describer gets a copy of the command's argument, so changing it has no effect.
+
+### Fixed
+
+- **`session.connect()` never creates a second party for a key** when the participant's party list was cut short: it scans
+  once more, then rejects with `STATE_CONFLICT` (retryable), as `onboard` does. Pass `partyHint`, set
+  `partyPolicy.storedPartyId`, or raise `partyListing`.
+- `session.connect()` connects again after the dApp sent the provider a CIP-0103 `disconnect`.
+- Two `connect()` calls at once share the setup; the second no longer fails with `STATE_CONFLICT`.
+- **A cancelled `submit` of the browser signer never executes.** Its `signal` was ignored while Privy signed. Aborting now
+  ends the call at once, also when Privy never answers.
+- **`connect({ signal })` stops when it aborts**, also while a step runs: an open approval closes and no party is created.
+  Once a creation was sent, the error's `outcome` is `unknown`: connect again, which finds the party.
+- A `connect()` rejects when its user logs out or another logs in, so it never asks the next user. A `createWallet()`
+  waiting for a shared latch ends too.
+- `restore()` waits for its retry when the shared latch was busy, instead of answering null. The dapp-sdk forgot the
+  connection on that null.
+- The dapp-sdk adapter's `teardown()` ends a connect still running, and no longer says nothing was submitted when a party
+  may exist.
+- `useCantonPrivy` reads the backend's config again when it had joined the previous user's read and that one failed.
+- **Failures keep their category and `retryable` through a provider:** a Privy or KMS outage while a server wallet signs, and
+  a prepare refused with an HTTP status alone (429, 502) or for an expired login, no longer read as invalid input.
+- An aborted approval or party creation is `SIGNING_ABORTED`, never the user declining or an outage to retry.
+- The approval queue's "too many waiting" error stays retryable through the browser signer, the key export and the signer
+  grant.
+- The `error` of `useCantonPrivy` clears on a login, a logout and a recovery.
+- `LEDGER_OUTCOME_UNKNOWN` (-32002) is never `retryable`.
+- A participant that never answers its ID no longer blocks onboarding for good: the read gives up after 10 seconds and is
+  asked again.
+- A Privy raw-sign intent over `bytes`, opened outside the SDK, no longer fails `listIntents`, the sweep, the adoption of a
+  signers change or the Wallet Gateway driver's `getTransactions({ publicKeys })`. It is left out.
+
+### Examples
+
+- `examples/outcome-lookup`: records each payment before it is signed and looks its outcome up on the ledger, so a lost
+  answer does not lead to a second payment
+  ([when the outcome is unknown](docs/integration-guide.md#when-the-outcome-is-unknown)).
+- `examples/devnet-reference`: the Postgres and Redis replay stores take `shared: true`, off by default. Set it only when
+  every condition in [replay stores](docs/replay-stores.md#when-to-set-shared-true) holds.
+- `examples/devnet-reference`: the page's development proxy follows a `PORT` set in `.env`, not only an exported one.
+
+### Internal
+
+- `package.json` no longer sets `publishConfig`, so a publish keeps the access level the package has on npm.
+- The publish workflow builds and tests in a job that cannot publish or write, then publishes and tags in two jobs that run
+  no dependency code. It retries npm's `E409` conflict, and refuses to publish from a commit that does not contain the
+  latest release.
+- The LocalNet smoke runs `examples/outcome-lookup` against a real participant.
+- CI jobs get a read-only token, and checkout does not leave it on disk.
+- The weekly Privy compatibility run fails, after its tests pass, when a latest Privy release is outside the peer range.
+- `check:docs-dts` also fails on a type a public signature names but no entry exports, and on a `{@link}` that does not
+  resolve.
+- An issue form, a pull request template, and how a contributor from a fork gets green checks (`CONTRIBUTING.md`).
+
+## 0.4.14 - 2026-12-16
+
+### Examples
+
+- `examples/devnet-reference`: evidence an outside reviewer can check. Each page `EVIDENCE` line now carries the
+  wallet's raw Ed25519 `publicKey` and the step's `signatures` (the bytes signed and Privy's signature). The recorder
+  adds a `signer` block to each row (the key's fingerprint against the party ID's namespace, each signature verified
+  with `node:crypto`) and, for a party step, `scanHosting` from Scan's public participant-id lookup. A logged key or
+  signature that does not check out fails the run; logs from before this change still parse (`absent`). The checks
+  live in `scripts/evidence.ts`, with unit tests. The README's Evidence section says how to check a run without
+  access to the participant.
+
+## 0.4.13 - 2026-12-15
 
 ### Fixed: execute ignores a replacement list, and keeps a coverage read's cause
 
@@ -8,6 +197,8 @@
   invalid one no longer refuses a signed submission with `-32603`. `prepare` still checks it.
 - An organization's `execute` refused because the default policy's preapproval coverage read failed now passes that
   failure to `onError` as the refusal's cause, as `prepare` and a personal `execute` already did.
+
+## 0.4.12 - 2026-12-15
 
 ### Changed: the command policy decides again at `execute`
 
@@ -26,7 +217,7 @@
   refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
   or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
   it does at `prepare`. At
-  `execute` a `replaceDisclosedContracts` is ignored, not checked: the transaction was prepared already, and
+  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already, and
   `tokenStandardPolicy`'s `disclosedContracts` hook is not called there (only the commands are decided again).
   This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
   policy's own reads plus the submission. It does not reach a transaction already on the ledger.
@@ -47,13 +238,51 @@
   the rollout plus one prepared lifetime, and rely on the new check only once older instances are drained; route by
   version or pause write traffic for the rollout where either matters.
 
-### CI: the test member's Canton wallet
+## 0.4.11 - 2026-12-15
+
+### Internal
+
+- Settings of the automated pull request review. No change to the package.
+
+## 0.4.10 - 2026-12-15
+
+### Internal
+
+- The playground uses Fairmint's colors. No change to the package.
+
+## 0.4.9 - 2026-12-15
+
+### Changed: the Wallet Gateway driver has no transaction limit
+
+- **`privySigningDriverMethods`' `getTransactions` returns every transaction** it is asked for, not at most 100: every
+  named `txId`, and for `publicKeys` every page of Privy's raw-sign intents of each matching key (it read only the first
+  page). The Gateway's interface has no cursor, so the driver pages through Privy itself. A listing whose cursor repeats
+  answers `PRIVY_INVALID_RESPONSE`. `subscribeTransactions` likewise watches every `txId` it is given.
+
+## 0.4.8 - 2026-12-15
+
+### Documented: shorter pages
+
+- README, `docs/` and the example READMEs are restructured for easier reading. No change to the package's code.
+
+## 0.4.7 - 2026-12-14
+
+### Documented: latest-release-only fixes, MainNet traffic
+
+- `docs/versioning.md`: older versions get no fixes and no backports; to get a fix, upgrade to the latest release.
+  Fairmint's maintenance covers the latest release only.
+- `docs/mainnet-checklist.md`: confirmation responses cost no traffic (since Splice 0.5.11); Canton's optional per-party
+  traffic accounts can refuse a submission; the traffic values are read from Scan.
+
+### Internal
 
 - Manual workflow **Pregenerate test Canton wallet** (`.github/workflows/pregenerate-test-canton-wallet.yml`,
   `npm run live:pregenerate-wallet`) gives the `live-checks` test member their own Privy `canton` embedded wallet, so
   `live-privy-user` can log that account in. It never runs on a push or a pull request. It resolves `PRIVY_TEST_EMAIL`
   (or an optional `email` / `user_id` input), does not create a user, and returns an existing personal `canton` wallet
   instead of making a second. Organization `canton` wallets linked to the member are ignored (`CONTRIBUTING.md`).
+
+## 0.4.6 - 2026-12-14
 
 ### Changed: hashing scheme V3 is the server's default
 
@@ -79,11 +308,6 @@
   field is now refused too. **Upgrading:** pass the `request_details` you already read from Privy for
   `verifyCantonPrivyOrganizationTicket`, and your app ID. The organization-approvals example shows both.
 
-### Changed: development needs npm 11 or later
-
-- **Working on the SDK needs npm 11 or later**: `devEngines` refuses npm 10 with `EBADDEVENGINES` instead of its
-  resolver crash, and CI pins npm 11.21.3. Consumers are unaffected: `devEngines` applies only to the SDK's own checkout.
-
 ### Documented: choices the app makes
 
 - **Organization wallets on the user route.** README and `docs/mainnet-checklist.md`: with `verifyPrivyRequest`'s
@@ -92,12 +316,27 @@
 - **Token packages.** `docs/mainnet-checklist.md`: transfer and allocation commands run the token factory contract's own
   code, so vet on your participant only the token packages you trust.
 
-### Documented: latest-release-only fixes, MainNet traffic
+### Internal
 
-- `docs/versioning.md`: older versions get no fixes and no backports; to get a fix, upgrade to the latest release.
-  Fairmint's maintenance covers the latest release only.
-- `docs/mainnet-checklist.md`: confirmation responses cost no traffic (since Splice 0.5.11); Canton's optional per-party
-  traffic accounts can refuse a submission; the traffic values are read from Scan.
+- **Working on the SDK needs npm 11 or later**: `devEngines` refuses npm 10 with `EBADDEVENGINES` instead of its
+  resolver crash, and CI pins npm 11.21.3. Consumers are unaffected: `devEngines` applies only to the SDK's own checkout.
+
+## 0.4.5 - 2026-12-11
+
+### Changed: `@fairmint/canton-protocol` 0.8.1
+
+- `@fairmint/canton-protocol` is 0.8.1 (was 0.8.0). No change to the API.
+- `examples/devnet-reference` uses `@fairmint/canton-node-sdk` 0.0.316 and `@fairmint/canton-protocol` 0.8.1.
+
+## 0.4.4 - 2026-12-10
+
+### Internal
+
+- `scripts/live-privy-browser-checks.mjs`: A second account outside the quorum must be refused the pending intent (404 or
+  403): the dev app's documented Playground test account, from `test/live/config.json` (not a secret), so the CI job
+  checks it with no extra secret. The check page creates no embedded wallet on login. No change to the package.
+
+## 0.4.3 - 2026-12-10
 
 ### Documented: checked live on Privy, 10 December 2026
 
@@ -119,6 +358,47 @@
   as naming another resource. A listed intent of another policy is still refused. A custom adapter's rule change
   record may name its policy or, for an update or delete, its rule as `resourceId` (`docs/organizations.md`).
 
+### Changed: the Wallet Gateway driver has no key limit
+
+- **`privySigningDriverMethods` reads every page of the gateway key's wallets** when it lists a user's keys
+  (`getKeys`, `getTransactions` by public key), with no page cap: past 10 pages of 100 it no longer refuses with
+  `PRIVY_UNAVAILABLE`. A listing whose cursor repeats throws `PRIVY_INVALID_RESPONSE`.
+- **A key named by public key is looked up by its address** (`signTransaction`, `signMessage`):
+  Privy's listing is filtered to the key's fingerprint, and the address, owner, external ID and public key are still
+  checked here.
+
+### Changed: wider Privy peer ranges
+
+- **`@privy-io/node` is `>=0.42.0 <0.44.0`** (was `<0.43.0`) and **`@privy-io/expo` is `>=0.80.0 <0.82.0`** (was
+  `<0.81.0`): the Privy compatibility job passed the suite and the typecheck on `@privy-io/node` 0.43.0,
+  `@privy-io/react-auth` 3.53.0 and `@privy-io/expo` 0.81.1. `@privy-io/react-auth` stays `>=3.51.4 <4`.
+
+### Docs and integrations
+
+- `docs/mainnet-checklist.md`: the traffic and fee wording follows Canton's synchronizer traffic docs. `prepare` is not
+  traffic (only what reaches the sequencers is: `execute`'s confirmation request and responses, party allocation); the
+  free base rate, extra traffic bought with CC at a USD price per MB, the validator app's top-ups, and pausing your own
+  writes before the balance runs out. The unsupported onboarding-fee claim is gone.
+- `docs/versioning.md`: fixes land on the latest release only; getting one may mean upgrading, across a major version
+  too. No backports to older minors or majors.
+- `docs/wallet-gateway.md`: the driver's content policy (it signs every transaction it can check) is the chosen
+  default and an accepted risk, no longer an open decision.
+
+### Internal
+
+- `scripts/live-privy-browser-checks.mjs` (`npm run live:privy-browser`, manual CI job `live-privy-browser`): the
+  organization member's browser half in Chromium with Privy's React SDK, on the dev app. The member reads its intent
+  from Privy with its own token (`readPrivyIntent`), and signs the server's approval request with
+  `useAuthorizationSignature` through `signCantonPrivyOrganizationApproval`; Privy must execute the intent. `playwright`
+  1.63.0 is a dev dependency.
+- `scripts/live-privy-checks.ts` also runs as the manual CI job `live-privy-owner` (every check but `window-*`, on the
+  SDK's Privy dev app; each run creates objects there that Privy cannot delete). It now exits 1 when a regression check
+  (live facts 3 to 7) no longer holds and prints that finding as `FAILED`; the open questions are still only reported.
+- The compatibility workflow's new `react-18` job typechecks and runs the React, Expo and browser session tests on
+  React 18, which the `react` peer range already allowed.
+
+## 0.4.2 - 2026-12-10
+
 ### Changed: the browser transport's failures are `TRANSPORT_FAILED`
 
 - **A call that timed out or could not reach the backend is `TRANSPORT_FAILED`** (was `BACKEND_REFUSED`, category
@@ -130,54 +410,11 @@
   call without `submitted: false` stays outcome `unknown`, not retryable. `connectCantonPrivy`'s config `GET` timeout
   reads the same as a read `POST`'s. `CantonProviderError.category` follows (`timeout` or `unavailable`).
   **Upgrading:** an app that branched on `BACKEND_REFUSED` for a timeout checks `TRANSPORT_FAILED`.
-  This ships in the next patch release, as every merge does (`docs/versioning.md`).
 - `docs/vectors/derivations/stable-ids.json`: the derivation vectors, recomputed by `npm run docs:vectors`. The ticket v1
   vectors stay in `test/vectors/tickets/`, which `wire-spec.md` links.
 
-### Changed: the Wallet Gateway driver has no key limit
-
-- **`privySigningDriverMethods` reads every page of the gateway key's wallets** when it lists a user's keys
-  (`getKeys`, `getTransactions` by public key), with no page cap: past 10 pages of 100 it no longer refuses with
-  `PRIVY_UNAVAILABLE`. A listing whose cursor repeats throws `PRIVY_INVALID_RESPONSE`.
-- **A key named by public key is looked up by its address** (`signTransaction`, `signMessage`):
-  Privy's listing is filtered to the key's fingerprint, and the address, owner, external ID and public key are still
-  checked here.
-
-### Changed: the Wallet Gateway driver has no transaction limit
-
-- **`privySigningDriverMethods`' `getTransactions` returns every transaction** it is asked for, not at most 100: every
-  named `txId`, and for `publicKeys` every page of Privy's raw-sign intents of each matching key (it read only the first
-  page). The Gateway's interface has no cursor, so the driver pages through Privy itself. A listing whose cursor repeats
-  answers `PRIVY_INVALID_RESPONSE`. `subscribeTransactions` likewise watches every `txId` it is given.
-
-### Changed: wider Privy peer ranges
-
-- **`@privy-io/node` is `>=0.42.0 <0.44.0`** (was `<0.43.0`) and **`@privy-io/expo` is `>=0.80.0 <0.82.0`** (was
-  `<0.81.0`): the Privy compatibility job passed the suite and the typecheck on `@privy-io/node` 0.43.0,
-  `@privy-io/react-auth` 3.53.0 and `@privy-io/expo` 0.81.1. `@privy-io/react-auth` stays `>=3.51.4 <4`.
-- The compatibility workflow's new `react-18` job typechecks and runs the React, Expo and browser session tests on
-  React 18, which the `react` peer range already allowed.
-
 ### Docs and integrations
 
-- `docs/mainnet-checklist.md`: the traffic and fee wording follows Canton's synchronizer traffic docs. `prepare` is not
-  traffic (only what reaches the sequencers is: `execute`'s confirmation request and responses, party allocation); the
-  free base rate, extra traffic bought with CC at a USD price per MB, the validator app's top-ups, and pausing your own
-  writes before the balance runs out. The unsupported onboarding-fee claim is gone.
-- `scripts/live-privy-browser-checks.mjs` (`npm run live:privy-browser`, manual CI job `live-privy-browser`): the
-  organization member's browser half in Chromium with Privy's React SDK, on the dev app. The member reads its intent
-  from Privy with its own token (`readPrivyIntent`), and signs the server's approval request with
-  `useAuthorizationSignature` through `signCantonPrivyOrganizationApproval`; Privy must execute the intent. A second
-  account outside the quorum must be refused the pending intent (404 or 403): the dev app's documented Playground test account,
-  from `test/live/config.json` (not a secret), so the CI job checks it with no extra secret. The check page creates no
-  embedded wallet on login. `playwright` 1.63.0 is a dev dependency.
-- `scripts/live-privy-checks.ts` also runs as the manual CI job `live-privy-owner` (every check but `window-*`, on the
-  SDK's Privy dev app; each run creates objects there that Privy cannot delete). It now exits 1 when a regression check
-  (live facts 3 to 7) no longer holds and prints that finding as `FAILED`; the open questions are still only reported.
-- `docs/versioning.md`: fixes land on the latest release only; getting one may mean upgrading, across a major version
-  too. No backports to older minors or majors.
-- `docs/wallet-gateway.md`: the driver's content policy (it signs every transaction it can check) is the chosen
-  default and an accepted risk, no longer an open decision.
 - `docs/wallet-gateway.md`: the Privy signing driver for Canton's Wallet Gateway, its setup and limits.
   `integrations/wallet-gateway-privy-driver/` holds the driver package prepared for `canton-network/wallet`, its
   wiring patch and the upstream PR steps (`npm run check:gateway-driver`; a non-blocking CI job). It is not in a
@@ -194,13 +431,12 @@
   created and edited, and one owned by another party refused), and its CI job builds and uploads the DAR; both ran
   green on LocalNet on both wirings.
 - `examples/dapp-sdk-browser`: the sample command creates that `Note`.
-- `examples/devnet-reference`: evidence an outside reviewer can check. Each page `EVIDENCE` line now carries the
-  wallet's raw Ed25519 `publicKey` and the step's `signatures` (the bytes signed and Privy's signature). The recorder
-  adds a `signer` block to each row (the key's fingerprint against the party ID's namespace, each signature verified
-  with `node:crypto`) and, for a party step, `scanHosting` from Scan's public participant-id lookup. A logged key or
-  signature that does not check out fails the run; logs from before this change still parse (`absent`). The checks
-  live in `scripts/evidence.ts`, with unit tests. The README's Evidence section says how to check a run without
-  access to the participant.
+
+## 0.4.1 - 2026-12-09
+
+### Examples
+
+- `examples/devnet-reference`: `NETWORK_ID` selects any Canton network. No change to the package.
 
 ## 0.4.0
 

@@ -201,6 +201,8 @@ export interface CantonPrivyExpectedOperation {
 }
 
 const MIN_SECRET_BYTES = 32;
+/** The most `previousSecrets` a verifier tries, so a forged token costs a bounded number of HMACs. */
+const MAX_PREVIOUS_SECRETS = 3;
 /**
  * The longest a party topology operation (`external-party-topology`) may live, for an organization's party proposal.
  * A topology carries no time: Canton's `generateExternalPartyTopology` builds a serial-1 `Replace` transaction for the
@@ -223,12 +225,18 @@ function verifiableLifetime(purpose: CantonSigningPurpose): number {
 
 /**
  * Creates the server half of the canton-privy protocol for one audience. The binding token is stateless: an HMAC-SHA256
- * over the operation and the backend's state, so any instance holding `secret` can verify a submission.
+ * over the operation and the backend's state, so any instance holding `secret` can verify a submission. `secret` signs
+ * every token; `previousSecrets` only verify.
  */
 export async function createCantonPrivyOperationIssuer(options: {
   readonly audience: string;
   /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
   readonly secret: string | Uint8Array;
+  /**
+   * Secrets `secret` replaced, still accepted when verifying a token and never used to issue one. Defaults to none; at
+   * most {@link MAX_PREVIOUS_SECRETS}, each at least 32 bytes and different from `secret` and from each other.
+   */
+  readonly previousSecrets?: readonly (string | Uint8Array)[];
   readonly replayStore: ReplayStore;
   /**
    * How long a prepared operation stays signable. Defaults to {@link DEFAULT_PREPARED_TTL_MS} (5 minutes); at
@@ -252,17 +260,12 @@ export async function createCantonPrivyOperationIssuer(options: {
   readonly now?: () => number;
 }): Promise<CantonPrivyOperationIssuer> {
   const audience = validateRequiredString(options.audience, "audience");
-  const secret =
-    typeof options.secret === "string"
-      ? new TextEncoder().encode(options.secret)
-      : Uint8Array.from(options.secret);
-  if (secret.length < MIN_SECRET_BYTES) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      `The binding secret must hold at least ${String(MIN_SECRET_BYTES)} bytes.`,
-    );
-  }
+  const secret = readSecret(
+    options.secret,
+    `secret is required: at least ${String(MIN_SECRET_BYTES)} random bytes (a string or Uint8Array), the same on every instance.`,
+    `The binding secret must hold at least ${String(MIN_SECRET_BYTES)} bytes.`,
+  );
+  const previousSecrets = readPreviousSecrets(options.previousSecrets, secret);
   const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
   if (
     !Number.isSafeInteger(ttlMs) ||
@@ -305,13 +308,22 @@ export async function createCantonPrivyOperationIssuer(options: {
       ? maxTtlMs
       : Math.min(maxTtlMs, MAX_PREPARED_TTL_MS);
   const now = options.now ?? Date.now;
-  const key = await globalThis.crypto.subtle.importKey(
-    "raw",
-    secret.buffer as ArrayBuffer,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"],
-  );
+  const importKey = (bytes: Uint8Array, usages: readonly KeyUsage[]) =>
+    globalThis.crypto.subtle.importKey(
+      "raw",
+      bytes.buffer as ArrayBuffer,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      [...usages],
+    );
+  const key = await importKey(secret, ["sign", "verify"]);
+  // The key issues first, then the replaced ones, which cannot sign.
+  const verifyKeys: readonly CryptoKey[] = [
+    key,
+    ...(await Promise.all(
+      previousSecrets.map((bytes) => importKey(bytes, ["verify"])),
+    )),
+  ];
 
   return {
     audience,
@@ -637,12 +649,18 @@ export async function createCantonPrivyOperationIssuer(options: {
     } catch {
       throw invalid("The binding token is malformed.");
     }
-    const authentic = await globalThis.crypto.subtle.verify(
-      "HMAC",
-      key,
-      Uint8Array.from(mac).buffer,
-      new TextEncoder().encode(`${BINDING_TOKEN_PREFIX}.${body}`),
-    );
+    const signature = Uint8Array.from(mac).buffer;
+    const signed = new TextEncoder().encode(`${BINDING_TOKEN_PREFIX}.${body}`);
+    let authentic = false;
+    for (const verifyKey of verifyKeys) {
+      authentic = await globalThis.crypto.subtle.verify(
+        "HMAC",
+        verifyKey,
+        signature,
+        signed,
+      );
+      if (authentic) break;
+    }
     if (!authentic) {
       throw invalid("The binding token was not issued by this backend.");
     }
@@ -719,6 +737,65 @@ function bytesToBase64Url(bytes: Uint8Array): string {
     .replace(/\+/gu, "-")
     .replace(/\//gu, "_")
     .replace(/=+$/u, "");
+}
+
+/** A binding secret's bytes, copied. A missing one (an unset environment variable) is refused by name. */
+function readSecret(
+  value: unknown,
+  missing: string,
+  tooShort: string,
+): Uint8Array {
+  const invalid = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (typeof value !== "string" && !isByteArray(value)) throw invalid(missing);
+  const bytes =
+    typeof value === "string"
+      ? new TextEncoder().encode(value)
+      : Uint8Array.from(value);
+  if (bytes.length < MIN_SECRET_BYTES) throw invalid(tooShort);
+  return bytes;
+}
+
+/** `previousSecrets`, checked: at most {@link MAX_PREVIOUS_SECRETS}, each a full secret and none listed twice. */
+function readPreviousSecrets(
+  value: unknown,
+  secret: Uint8Array,
+): readonly Uint8Array[] {
+  if (value === undefined) return [];
+  const invalid = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (!Array.isArray(value) || value.length > MAX_PREVIOUS_SECRETS) {
+    throw invalid(
+      `previousSecrets must be a list of at most ${String(MAX_PREVIOUS_SECRETS)} secrets.`,
+    );
+  }
+  const refused = `Each previous secret must hold at least ${String(MIN_SECRET_BYTES)} bytes (a string or Uint8Array).`;
+  const seen = [secret];
+  // Array.from: a hole reads as undefined, so it is refused too.
+  for (const entry of Array.from(value as readonly unknown[])) {
+    const bytes = readSecret(entry, refused, refused);
+    if (seen.some((other) => sameBytes(other, bytes))) {
+      throw invalid(
+        "previousSecrets must not repeat secret or list a secret twice.",
+      );
+    }
+    seen.push(bytes);
+  }
+  return seen.slice(1);
+}
+
+/** A `Uint8Array` (a `Buffer` included), of this realm or another. */
+function isByteArray(value: unknown): value is Uint8Array {
+  return Object.prototype.toString.call(value) === "[object Uint8Array]";
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    difference |= (left[index] as number) ^ (right[index] as number);
+  }
+  return difference === 0;
 }
 
 function validateRequiredString(value: unknown, label: string): string {

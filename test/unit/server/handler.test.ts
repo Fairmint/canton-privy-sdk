@@ -1,9 +1,12 @@
 /** createCantonPrivyServer: the fetch-style handler over the backend, with Node's own Request and Response. */
+import { inspect } from "node:util";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CantonPrivyError,
   PROTOCOL_VERSION,
+  type CantonPrivyPreparedOperation,
   type CantonPrivyRpcRequest,
   type Cip103Account,
   type Cip103Command,
@@ -19,9 +22,11 @@ import {
   assertPrivyIdentityLinkedCantonKey,
   createCantonPrivyServer,
   createInMemoryCantonPrivyRateLimiter,
+  createInMemoryCantonPrivyReplayStore,
   tokenStandardPolicy,
   type CantonLedgerApi,
   type CantonPartyPort,
+  type CantonPrivyPartyListingOptions,
   type CantonPrivyPolicy,
   type CantonPrivyRateLimiter,
   type CantonPrivyServerErrorEvent,
@@ -114,7 +119,12 @@ async function setup(
   options: Partial<
     Omit<
       ServerOptions,
-      "policy" | "parties" | "ledgerApi" | "userId" | "identityProviderId"
+      | "policy"
+      | "parties"
+      | "ledgerApi"
+      | "userId"
+      | "identityProviderId"
+      | "partyListing"
     >
   > & {
     readonly keys?: TestKey[];
@@ -319,6 +329,59 @@ describe("createCantonPrivyServer request pipeline", () => {
       error: { code: -32700, data: { submitted: false } },
     });
     expect(authenticate).not.toHaveBeenCalled();
+  });
+
+  it("answers a body that could not be read with 400, not submitted, and keeps why for onError", async () => {
+    const { server, events, authenticate } = await setup();
+    const reset = new Error("connection reset");
+    const response = await server.handle(
+      new Request(URL_, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(reset);
+          },
+        }),
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(response.status).toBe(400);
+    expect(await bodyOf(response)).toEqual({
+      error: {
+        code: -32600,
+        message: "The request body could not be read.",
+        data: { submitted: false },
+      },
+    });
+    expect(events).toEqual([
+      {
+        code: -32600,
+        message: "The request body could not be read.",
+        status: 400,
+        cause: reset,
+      },
+    ]);
+    expect(authenticate).not.toHaveBeenCalled();
+  });
+
+  it("rejects anything but a Fetch API Request by name", async () => {
+    const { server, events } = await setup();
+    // A Node or Express request: its headers are a plain object.
+    const nodeRequest = {
+      method: "POST",
+      url: "/api/canton",
+      headers: { "content-type": "application/json" },
+    };
+    for (const request of [nodeRequest, {}, undefined, null]) {
+      await expect(server.handle(request as never)).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(
+          /^handle takes a Fetch API Request/u,
+        ) as unknown,
+      });
+    }
+    expect(events).toEqual([]);
   });
 
   it("refuses an unknown operation before authentication and budgets", async () => {
@@ -747,6 +810,85 @@ describe("createCantonPrivyServer rate limits", () => {
   });
 });
 
+describe("createCantonPrivyServer budgets of signed operations", () => {
+  it("keeps execute and allocateParty out of the budget that preparing spends", async () => {
+    const { server, key, ledger } = await setup({
+      writes: () => true,
+      limits: { writesPerMinute: 2 },
+    });
+    const first = (await bodyOf(
+      await server.handle(post(prepareBody(key, "cmd-1"))),
+    )) as { result: CantonPrivyPreparedOperation };
+    expect((await server.handle(post(prepareBody(key, "cmd-2")))).status).toBe(
+      200,
+    );
+    expect((await server.handle(post(prepareBody(key, "cmd-3")))).status).toBe(
+      429,
+    );
+    const operation = first.result;
+    const executeBody = envelope("execute", accountOf(key), {
+      operationId: operation.operationId,
+      requestId: operation.requestId,
+      bindingToken: operation.bindingToken,
+      publicKeyDer: key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(operation.payloadHex)),
+      ),
+    });
+    // Signed before the budget ran out: it still reaches the ledger.
+    expect((await server.handle(post(executeBody))).status).toBe(200);
+    expect(ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    // Submitting is limited too, on its own: this second one is a replay, the third is over.
+    expect(await bodyOf(await server.handle(post(executeBody)))).toMatchObject({
+      error: { code: -32002 },
+    });
+    expect((await server.handle(post(executeBody))).status).toBe(429);
+  });
+
+  it("gives the limiter one key per caller and budget, which no subject can name", async () => {
+    const consume = vi.fn<CantonPrivyRateLimiter["consume"]>(() => false);
+    const longest = "s".repeat(256);
+    const { server, key } = await setup({
+      limits: { limiter: { consume } },
+      party: { onAllocated: async () => undefined },
+    });
+    for (const op of [
+      "prepare",
+      "prepareParty",
+      "findParty",
+      "execute",
+      "allocateParty",
+      "ledgerApi",
+    ]) {
+      const response = await server.handle(
+        post(envelope(op, accountOf(key), {}), { token: longest }),
+      );
+      expect(response.status).toBe(429);
+    }
+    expect(
+      consume.mock.calls.map(([input]) => [input.kind, input.key]),
+    ).toEqual([
+      ["write", longest],
+      ["write", longest],
+      ["write", longest],
+      ["write", `execute\u001F${longest}`],
+      ["write", `execute\u001F${longest}`],
+      ["read", longest],
+    ]);
+    expect(`execute\u001F${longest}`).toHaveLength(264);
+    // A subject that spells another caller's key is no subject.
+    const forged = await setup({
+      limits: { limiter: { consume } },
+      subjectOf: () => "execute\u001Fuser-1",
+    });
+    consume.mockClear();
+    expect(
+      (await forged.server.handle(post(prepareBody(forged.key)))).status,
+    ).toBe(401);
+    expect(consume).not.toHaveBeenCalled();
+  });
+});
+
 describe("createCantonPrivyServer end to end", () => {
   it("onboards, recovers and transacts through the linked-key check", async () => {
     const key = await createEd25519Key();
@@ -1068,6 +1210,154 @@ describe("createCantonPrivyServer secrets", () => {
     for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
   });
 
+  it("tells onError why a submission failed its checks or claim, with no token, signature or secret in the cause chain", async () => {
+    const key = await createEd25519Key();
+    const secret = "T".repeat(32);
+    const outage = new Error("store down");
+    let storeDown = false;
+    const memory = createInMemoryCantonPrivyReplayStore();
+    let clock = Date.now();
+    const { server, events } = await setup({
+      keys: [key],
+      secret,
+      writes: () => true,
+      now: () => clock,
+      limits: { writesPerMinute: 1_000 },
+      replayStore: {
+        claim: async (input: { readonly operationId: string }) => {
+          if (storeDown) throw outage;
+          return memory.claim(input);
+        },
+      },
+    });
+    const sign = async (commandId: string) => {
+      const { result } = (await bodyOf(
+        await server.handle(post(prepareBody(key, commandId))),
+      )) as { result: CantonPrivyPreparedOperation };
+      return {
+        operationId: result.operationId,
+        requestId: result.requestId,
+        bindingToken: result.bindingToken,
+        publicKeyDer: key.publicKeyDer,
+        signatureBase64: bytesToBase64(
+          await key.sign(fromHex(result.payloadHex)),
+        ),
+      };
+    };
+    const execute = async (submission: Record<string, string>) => {
+      events.length = 0;
+      const response = await server.handle(
+        post(envelope("execute", accountOf(key), submission)),
+      );
+      expect(response.status).toBe(
+        events.length === 0 ? 200 : events[0]?.status,
+      );
+      return {
+        code: events[0]?.code,
+        cause: events[0]?.cause as CantonPrivyError,
+      };
+    };
+    const leaks: string[] = [secret];
+    const first = await sign("cmd-1");
+    leaks.push(first.bindingToken, first.signatureBase64);
+
+    // The store is down: its own error is the cause's cause, so an outage never reads as a replay.
+    storeDown = true;
+    const down = await execute(first);
+    expect(down).toMatchObject({
+      code: -32002,
+      cause: { code: "STATE_CONFLICT", cause: outage },
+    });
+    storeDown = false;
+    expect((await execute(first)).code).toBeUndefined();
+    const replayed = await execute(first);
+    expect(replayed).toMatchObject({
+      code: -32002,
+      cause: { code: "STATE_CONFLICT" },
+    });
+    expect(replayed.cause.cause).toBeUndefined();
+
+    const second = await sign("cmd-2");
+    leaks.push(second.bindingToken, second.signatureBase64);
+    const badSignature = await execute({
+      ...second,
+      signatureBase64: first.signatureBase64,
+    });
+    expect(badSignature).toMatchObject({
+      code: -32602,
+      cause: { code: "PRIVY_SIGNATURE_INVALID" },
+    });
+    const altered = await execute({
+      ...second,
+      bindingToken: `${second.bindingToken}x`,
+    });
+    expect(altered).toMatchObject({
+      code: 4100,
+      cause: { code: "INVALID_SIGNING_REQUEST" },
+    });
+    const otherOperation = await execute({
+      ...second,
+      operationId: first.operationId,
+    });
+    expect(otherOperation).toMatchObject({
+      code: 4100,
+      cause: { code: "INVALID_SIGNING_REQUEST" },
+    });
+    // A token this server's secret signs, over an operation it would never issue: the schema's own error.
+    const forgedBody = bytesToBase64(
+      new TextEncoder().encode(
+        JSON.stringify({ operation: { operationId: 7, partyId: key.partyId } }),
+      ),
+    )
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+    const hmac = await crypto.subtle.sign(
+      "HMAC",
+      await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(secret),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      ),
+      new TextEncoder().encode(`cpb1.${forgedBody}`),
+    );
+    const forgedToken = `cpb1.${forgedBody}.${bytesToBase64(new Uint8Array(hmac))}`;
+    leaks.push(forgedToken, forgedBody);
+    const forged = await execute({ ...second, bindingToken: forgedToken });
+    expect(forged.code).toBe(4100);
+    expect(forged.cause.cause).toBeInstanceOf(Error);
+    clock += 6 * 60_000;
+    const expired = await execute(second);
+    expect(expired).toMatchObject({
+      code: -32002,
+      cause: { code: "SIGNING_REQUEST_EXPIRED" },
+    });
+
+    for (const { cause } of [
+      down,
+      replayed,
+      badSignature,
+      altered,
+      otherOperation,
+      forged,
+      expired,
+    ]) {
+      let depth = 0;
+      for (
+        let next: unknown = cause;
+        next !== undefined;
+        next = (next as Error).cause
+      ) {
+        depth += 1;
+        expect(depth).toBeLessThan(5);
+        const text = inspect(next, { depth: 10, maxStringLength: Infinity });
+        for (const leak of leaks) expect(text).not.toContain(leak);
+      }
+    }
+  });
+
   it("ignores an onError that throws or rejects", async () => {
     const throwing = await setup({
       onError: () => {
@@ -1191,6 +1481,7 @@ describe("createCantonPrivyServer construction", () => {
       { userId: "u" },
       { identityProviderId: "idp" },
       { ledger: createTestLedger(), userId: "u" },
+      { ledger: createTestLedger(), partyListing: { maxPages: 20 } },
     ]) {
       await expect(
         createCantonPrivyServer({ ...base, ...withoutLedgerApi } as never),
@@ -1263,6 +1554,118 @@ describe("createCantonPrivyServer construction", () => {
     expect(await (await off.handle(get())).json()).toMatchObject({
       onboarding: false,
     });
+  });
+
+  it("bounds the built-in party listing with partyListing", async () => {
+    const key = await createEd25519Key();
+    /** A participant with three parties, listed over as many pages as `pageSize` asks for. */
+    const listing = async (
+      partyListing?: CantonPrivyPartyListingOptions,
+      requests: unknown[] = [],
+    ) => {
+      const parties = ["a", "b", "c"].map((hint) => ({
+        party: `${hint}::${key.fingerprint}`,
+        isLocal: true,
+      }));
+      const server = await createCantonPrivyServer<{ subject: string }>({
+        ...base,
+        policy: {
+          ...base.policy,
+          account: async (_caller, claimed) => claimed,
+        },
+        userId: "app-user",
+        ledgerApi: {
+          request: async ({ params }) => {
+            const query = params.query as {
+              pageSize: number;
+              pageToken?: string;
+            };
+            requests.push(query);
+            const from = Number(query.pageToken ?? "0");
+            const next = from + query.pageSize;
+            return {
+              partyDetails: parties.slice(from, next),
+              nextPageToken: next < parties.length ? String(next) : "",
+            };
+          },
+        },
+        ...(partyListing !== undefined ? { partyListing } : {}),
+      });
+      const list = () =>
+        server.call(
+          envelope("listParties", accountOf(key), {}) as CantonPrivyRpcRequest,
+          { subject: "s" },
+        );
+      const { body } = await list();
+      await list();
+      return (body as { result: { parties: unknown[]; complete: boolean } })
+        .result;
+    };
+    const defaults: unknown[] = [];
+    await expect(listing(undefined, defaults)).resolves.toMatchObject({
+      complete: true,
+    });
+    // One page of 1,000, cached for the second listing.
+    expect(defaults).toEqual([{ pageSize: 1_000 }]);
+    const cut = await listing({ pageSize: 1, maxPages: 2 });
+    expect(cut.complete).toBe(false);
+    expect(cut.parties).toHaveLength(2);
+    const uncached: unknown[] = [];
+    await expect(
+      listing({ pageSize: 1, maxPages: 3, cacheMs: 0 }, uncached),
+    ).resolves.toMatchObject({ complete: true });
+    expect(uncached).toHaveLength(6);
+  });
+
+  it("refuses an invalid partyListing, and one the app's own party port would ignore", async () => {
+    const shape =
+      "partyListing takes { pageSize?, maxPages?, timeoutMs?, cacheMs? }.";
+    for (const [partyListing, message] of [
+      [null, shape],
+      [[], shape],
+      [20, shape],
+      [{ listMaxPages: 20 }, shape],
+      [
+        { pageSize: 0 },
+        "partyListing.pageSize must be an integer from 1 to 10000.",
+      ],
+      [
+        { maxPages: 1_001 },
+        "partyListing.maxPages must be an integer from 1 to 1000.",
+      ],
+      [
+        { timeoutMs: 99 },
+        "partyListing.timeoutMs must be an integer from 100 to 120000.",
+      ],
+      [
+        { cacheMs: 1.5 },
+        "partyListing.cacheMs must be an integer from 0 to 600000.",
+      ],
+    ] as const) {
+      await expect(
+        createCantonPrivyServer({
+          ...base,
+          ledgerApi,
+          userId: "u",
+          partyListing: partyListing as never,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST", message });
+    }
+    for (const parties of [createTestPartyLedger(), false] as const) {
+      await expect(
+        createCantonPrivyServer({
+          ...base,
+          ledgerApi,
+          userId: "u",
+          parties,
+          partyListing: { maxPages: 20 },
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          "partyListing bounds the built-in party port: leave it out when parties is given.",
+      });
+    }
   });
 
   it("refuses a hashingSchemeVersion other than V2, V3 or V4", async () => {

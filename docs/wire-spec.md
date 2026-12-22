@@ -47,7 +47,8 @@ Every SDK error code is in [errors.md](errors.md).
 ## Transport
 
 - One HTTP route (for example `/api/canton`). `GET` returns the configuration; `POST` carries one call. Any other
-  method is `405` with `Allow: GET, POST` and error `-32600`.
+  method is `405` with `Allow: GET, POST` and error `-32600`, `OPTIONS` included: a page on another origin needs CORS
+  answers from the app ([how](integration-guide.md#a-frontend-on-another-origin)).
 - Request and response bodies are JSON in UTF-8. A `POST` MUST have `Content-Type: application/json` (parameters such
   as `; charset=utf-8` allowed); otherwise `415` and `-32600`.
 - Every response has `Content-Type: application/json; charset=utf-8` and SHOULD have `Cache-Control: no-store`.
@@ -56,14 +57,23 @@ Every SDK error code is in [errors.md](errors.md).
 - Authentication is the app's: the SDK's browser transport sends whatever headers the app gives it (for example
   `Authorization: Bearer <Privy access token>` and an identity-token header). A request the backend cannot
   authenticate is `401` and `4100`. Every authenticated caller has a stable subject (for example the Privy DID).
-- Rate limits are per subject and per minute: 120 reads and 10 writes by default. Writes are `prepare`, `execute`,
-  `prepareParty`, `allocateParty`, and `findParty` when the backend records found parties. A refused call is `429`,
-  `-32005`, `Retry-After: 60` and `data: { category: "rate-limited", retryAfterMs: 60000, submitted: false }`. A
-  limiter that cannot answer refuses (`503`, `-32603`, `submitted: false`).
+- Rate limits are per subject and per minute. The TypeScript server has three budgets: 120 reads; 10 writes that prepare
+  (`prepare`, `prepareParty`, and `findParty` when the backend records found parties); and 10 writes that finish
+  (`execute`, `allocateParty`), so preparing never uses up the budget a signed operation needs. `GET` is not limited. A
+  refused call is `429`, `-32005`, `Retry-After: 60` and
+  `data: { category: "rate-limited", retryAfterMs: 60000, submitted: false }`. A limiter that cannot answer refuses
+  (`503`, `-32603`, `submitted: false`).
+- A backend that could not ask Privy who the caller is, what they may do, or who an organization's signers are answers
+  `503`, not `401` or a denial: `-32603` with `category: "unavailable"` and `backendCode: "PRIVY_UNAVAILABLE"`, or
+  `-32005` with `category: "rate-limited"` and `backendCode: "PRIVY_RATE_LIMITED"`. Both carry `submitted: false`, and
+  `retryAfterMs` with a `Retry-After` header when Privy gave a wait. At `execute`, two cases answer `-32002` instead
+  ([Binding token](#binding-token), step 9).
 
 A `POST` is checked in this order. The first failure answers.
 
-1. Method (`405`), body size (`413`), content type (`415`), JSON (`400`, `-32700`).
+1. Method (`405`), declared body size (`413`), content type (`415`), the body itself (`400`, `-32600` "The request body
+   could not be read."; `413` when it proves too large as it is read), JSON (`400`, `-32700`). Each carries
+   `submitted: false`.
 2. `op` is one of the callable operations (`404`, `-32601`). `organizationAction` is not callable over HTTP.
 3. Authentication (`401`, `4100`).
 4. Rate limit (`429`, `-32005`), then the app's write gate for writes (`400`, `-32000`, `category: "not-allowed"`).
@@ -159,26 +169,30 @@ Failure is the HTTP status from the table in [Error codes on the wire](#error-co
 - `message`: one line, at most 300 characters, safe to show. Never a secret, a token, a signature or a key.
 - `data` (optional object). The fields a client reads:
 
-| Field           | Meaning                                                                                                                                                                                                                                                  |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `submitted`     | `false`: nothing reached the ledger; preparing again is safe. Never sent after the ledger was handed the operation, and never with `-32002`.                                                                                                             |
-| `category`      | One of the categories in [errors.md](errors.md) (for example `not-allowed`, `integrity`, `ledger-rejected`).                                                                                                                                             |
-| `backendCode`   | A finer reason: `MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, `PRIVY_RATE_LIMITED`, `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`, `EXTERNAL_CALL_REFUSED`, or (from a provider) the backend's numeric code. |
-| `cantonErrorId` | The Canton error ID the participant named (`[A-Z][A-Z0-9_]{2,79}`), for example `CONTRACT_NOT_FOUND`.                                                                                                                                                    |
-| `reason`        | The app's own reason for a refusal: one line, at most 300 characters.                                                                                                                                                                                    |
-| `retryAfterMs`  | How long to wait before retrying (0 to 86,400,000).                                                                                                                                                                                                      |
-| `commandId`     | The command a transaction failure is about.                                                                                                                                                                                                              |
-| `superseded`    | `true` when an organization's signers changed after the operation was prepared (then `submitted: false`).                                                                                                                                                |
-| `transport`     | Client side only: `network` or `timeout` (see [Retry and timeout](#retry-and-timeout)).                                                                                                                                                                  |
+| Field           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `submitted`     | `false`: this call handed nothing to the ledger; preparing again is safe, unless the outcome of an earlier send of the same action is still unknown. Never sent after the ledger was handed the operation, and never with `-32002`.                                                                                                                                                                                                                                                                                 |
+| `category`      | One of the categories in [errors.md](errors.md) (for example `not-allowed`, `integrity`, `ledger-rejected`).                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `backendCode`   | A finer reason: `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`, `EXTERNAL_CALL_REFUSED`, `HASHING_SCHEME_CHANGED`, `PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`. A provider passes on no other name for a transaction. It sets its own for a signature it did not get (`MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, `PRIVY_RATE_LIMITED`, `PRIVY_SIGNING_FAILED`, `PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`, `SIGNING_TIMEOUT`), or the backend's numeric code. |
+| `cantonErrorId` | The Canton error ID the participant named (`[A-Z][A-Z0-9_]{2,79}`), for example `CONTRACT_NOT_FOUND`.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `reason`        | The app's own reason for a refusal: one line, at most 300 characters.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `retryAfterMs`  | How long to wait before retrying (0 to 86,400,000).                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `commandId`     | The command a transaction failure is about.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `superseded`    | `true` when an organization's signers changed after the operation was prepared (then `submitted: false`).                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `transport`     | Client side only: `network` or `timeout` (see [Retry and timeout](#retry-and-timeout)).                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 What happened to the operation (the **outcome**) is read from the code and `submitted`:
 
 - `-32003`: `rejected`. The ledger refused it; nothing executed.
-- `-32002`: `unknown`. **It may have executed.** Never resubmit it automatically; look the outcome up (by command ID,
-  on the ledger's completions or updates). A server answers `-32002` for an operation already claimed (a replay), a
-  replay store that could not answer, an expired binding token at `execute` (expiry is checked before the claim, so the
-  server cannot know that an earlier submission did not execute), a lost or unreadable ledger answer, and a
-  `DUPLICATE_COMMAND`.
+- `-32002`: `unknown`. **It may have executed.** Never resubmit it automatically; look the outcome up by command ID
+  ([how](integration-guide.md#when-the-outcome-is-unknown)). A browser reads `/v2/updates` through
+  [`ledgerApi`](#ledgerapi); the participant's completions are for server code only. A server answers `-32002` for:
+  - an operation already claimed (a replay), or a replay store that could not answer;
+  - an expired binding token at `execute` (expiry is checked before the claim, so the server cannot know that an earlier
+    submission did not execute);
+  - a command policy's refusal at `execute`, or an operation that no longer fits the server's settings, when the replay
+    store does not declare `shared: true`;
+  - a lost or unreadable ledger answer, and a duplicate command.
 - `4001`, `4100`, `4200`, `4900`, `4901`, `-32700`, `-32600`, `-32601`, `-32602`, `-32000`, `-32001`, `-32004`,
   `-32005`: `not-submitted`.
 - Any other code (in practice `-32603`): `not-submitted` when `data.submitted` is `false`, else `unknown`.
@@ -199,14 +213,14 @@ Prepares one interactive submission as the account's party. Params:
 
 | Param                          | Type             | Rule                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------------ | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `commandId`                    | string           | Required. 1-255 of `[A-Za-z0-9._:-#/ ]`, no leading or trailing space. The idempotency key.                                                                                                                                                                                                                                                                                                         |
+| `commandId`                    | string           | Required. 1-255 of `[A-Za-z0-9._:-#/ ]`, no leading or trailing space. Names the action; the ledger deduplicates on it for a [limited time](#times-expiry-clock-skew-and-deduplication).                                                                                                                                                                                                            |
 | `commands`                     | array            | Required. 1 to 8 commands, in order, prepared as one transaction (for an `organization` operation too: an action proposal carries exactly one, a raw submission 1 to 8). Each is exactly one of `CreateCommand`, `ExerciseCommand`, `CreateAndExerciseCommand`, `ExerciseByKeyCommand`, whose value is a JSON object (Ledger JSON API form), at most 262,144 characters of JSON and 64 levels deep. |
 | `disclosedContracts`           | array            | Optional. At most 100 of `{ contractId, createdEventBlob, templateId?, synchronizerId? }`; each blob at most 1 MiB, all blobs at most 2 MiB.                                                                                                                                                                                                                                                        |
 | `synchronizerId`               | string           | Optional. Else the synchronizer the disclosed contracts name (one only), else the backend's.                                                                                                                                                                                                                                                                                                        |
 | `packageIdSelectionPreference` | array of strings | Optional. At most 100 package IDs.                                                                                                                                                                                                                                                                                                                                                                  |
 | `organization`                 | `{ ttlMs? }`     | Optional. An organization (key-quorum) wallet's operation; `ttlMs` from 1 s to the backend's `organization.maxTtlMs` (24 h at most). `-32602` on a backend without organization support.                                                                                                                                                                                                            |
 
-A body with `command` instead of `commands` (a client from before 0.2.0) is `-32602`.
+A body with `command` instead of `commands` is `-32602`.
 
 The backend MUST:
 
@@ -224,7 +238,8 @@ The backend MUST:
    [External calls](#external-calls)).
 
 A ledger failure during prepare is `-32602` (the command is invalid), `-32003` (the ledger refused it), `-32005`
-(rate-limited) or `-32603`, each with `submitted: false` and the ledger's `category` and `cantonErrorId`.
+(rate-limited) or `-32603`, each with `submitted: false` and the ledger's `category` and `cantonErrorId`. One caused by
+the caller closing the request has `category: "aborted"`.
 
 ### `execute`
 
@@ -256,8 +271,13 @@ token's state, the signature, the key's fingerprint, `submissionId` = `operation
 `updateId` is a non-empty string and `completionOffset` a non-negative safe integer; anything else is `-32002`. The
 browser refuses a result whose `commandId` is not its own (`-32603`).
 
-After the claim, a definite ledger refusal (an invalid command, a contract not found, a Daml error) is `-32003` with
-`commandId`, `category` and `cantonErrorId`; a duplicate or any other failure is `-32002`.
+After the claim, a definite ledger refusal is `-32003` with `commandId`, `category` and `cantonErrorId`; a duplicate or
+any other failure is `-32002`. Definite refusals are an invalid command, a contract not found, a Daml error, and
+Canton's final verdicts on a sequenced transaction: `LOCAL_VERDICT_LOCKED_CONTRACTS`,
+`LOCAL_VERDICT_INACTIVE_CONTRACTS`, `LOCAL_VERDICT_LEDGER_TIME_OUT_OF_BOUND`,
+`LOCAL_VERDICT_PREPARATION_TIME_OUT_OF_BOUND`, `LOCAL_VERDICT_MAX_RECORD_TIME_EXCEEDED`, `LOCAL_VERDICT_TIMEOUT`,
+`MEDIATOR_SAYS_TX_TIMED_OUT` and `NOT_SEQUENCED_TIMEOUT`. Canton marks some of these `definiteAnswer: false`; they are
+final all the same. An answer the transport itself lost (an HTTP 5xx, say) stays `-32002`, whatever it names.
 
 ### `ledgerApi`
 
@@ -273,12 +293,12 @@ A read relayed to the participant, filtered to the account's party. Params `{ re
 | `post` | `/v2/updates`                     | `{ beginExclusive, endInclusive?, updateFormat: { includeTransactions?, includeReassignments? } }`         | Optional `limit` (always sent), `stream_idle_timeout_ms`. |
 
 `activeAtOffset` and `beginExclusive` are required (non-negative integers); `endInclusive` is not before
-`beginExclusive`. `query` holds only `limit` (1 to the backend's maximum page size) and `stream_idle_timeout_ms` (at most
-30,000), each an integer or its digits; the updates read always sends a `limit` (the maximum when the caller gave none).
-Every event format is rebuilt for the account's party alone: a filter for any party (`filtersForAnyParty`) becomes the
-account's, a filter for any other party is `4100`, and the deprecated `filter` field is `4100`. Unknown body fields are
-`-32602`. A participant answering `404`, `405` or `501` is `4200` (Canton 3.5 serves the paged read as `GET` only, so
-clients fall back to the unpaged read). The result is the participant's JSON, unchanged.
+`beginExclusive`. `query` holds only `limit` (1 to the backend's maximum page size) and `stream_idle_timeout_ms` (at
+most 30,000), each an integer or its digits; the updates read always sends a `limit` (the maximum when the caller gave
+none). Every event format is rebuilt for the account's party alone: a filter for any party (`filtersForAnyParty`)
+becomes the account's, a filter for any other party is `4100`, and the deprecated `filter` field is `4100`. Unknown body
+fields are `-32602`. A participant answering `404`, `405` or `501` is `4200` (Canton 3.5 serves the paged read as `GET`
+only, so clients fall back to the unpaged read). The result is the participant's JSON, unchanged.
 
 ### `findParty`
 
@@ -335,12 +355,20 @@ store: the ledger's allocation of the same party is idempotent, so a retry learn
 ### `organizationAction`
 
 In process only (the organization functions call it; over HTTP it is `404`, `-32601`). Params
-`{ action, kind?, operationId, requestId, bindingToken, payloadHex?, intentStatus? }`, where `action` is `approve`,
-`reject`, `inspect` or `close`, `kind` is `party` for a party proposal, and `payloadHex` and `intentStatus` are for
-`close` only. The backend checks the binding token (this backend's, this account's, an organization operation; not
-expired unless `inspect` or `close`) and then the app's organization actor policy. `close` claims the operation in the
-replay store and answers only when that claim was the first (else `-32002`). Result
-`{ operationId, action, operation, claimed? }`, where `operation` is the prepared operation the token authenticates.
+`{ action, kind?, operationId, requestId, bindingToken, ... }`, where `kind` is `party` for a party proposal. The
+backend checks the binding token: this backend's, this account's, an organization operation, and not expired unless
+`action` is `inspect`, `close` or `release`.
+
+- `approve` (with `approver?`) and `reject` ask the app's organization actor policy. They claim and sign nothing.
+- `inspect` reads the operation and decides nothing.
+- `close` (with `payloadHex` and `intentStatus`) claims the operation in the replay store and answers only when that
+  claim was the first (else `-32002`). It asks the actor policy unless the operation expired.
+- `hold` and `release` (with `approver`; `release` also with `attempt`) bracket a member's signature approval: `execute`
+  and `allocateParty` refuse the operation while a hold is undecided. `close` with `reason: "attribution-mismatch"`
+  records that Privy counted another member, and the operation never executes.
+
+Result `{ operationId, action, operation, claimed?, attempt? }`, where `operation` is the prepared operation the token
+authenticates.
 
 ## Prepared operation
 
@@ -394,6 +422,10 @@ mac          = base64url( HMAC-SHA256( secret, ASCII( "cpb1" "." body ) ) )
 
 - base64url is RFC 4648 section 5, without padding.
 - `secret` is at least 32 bytes, shared by every instance of the backend. A string secret is its UTF-8 bytes.
+- A verifier MAY also accept the MAC of a replaced secret, so that a rotation does not refuse operations waiting for a
+  signature (the TypeScript server's `previousSecrets`, 3 at most). It issues under `secret` alone. Once a secret is no
+  longer accepted, its tokens are `4100` with `submitted: false`, even for an operation that already executed: look the
+  outcome up before you prepare that one again.
 - The MAC input is the first two parts **exactly as sent**, joined by `.`. JSON key order and spacing do not matter
   to a verifier, which MACs the received text.
 - `operation` is the prepared operation without `bindingToken`: exactly the other fields of the table above.
@@ -421,21 +453,28 @@ carries `submitted: false`):
    cover the prepared operation.".
 7. The operation's purpose, party and key are the account's. Else `4100` "The prepared operation belongs to another
    account.".
-8. Defense in depth: the token's transaction (or topology) still hashes to `payloadHex` and still matches the
-   operation (party, command, synchronizer, times). Else `-32603`, `category: "integrity"`.
+8. The token's transaction (or topology) still hashes to `payloadHex` and still matches the operation (party, command,
+   synchronizer, times). Else `-32603`, `category: "integrity"`. At `execute` it must also still fit the server's
+   settings: a transaction prepared under another hashing scheme than the server now uses is `-32603`,
+   `category: "conflict"`, `backendCode: "HASHING_SCHEME_CHANGED"`, and one making an external call the server no longer
+   allows is `-32000`, `backendCode: "EXTERNAL_CALL_REFUSED"`. Before any of these answers at `execute`, a server whose
+   replay store can look a claim up without claiming does so: already claimed, or no clear answer, is `-32002`. An
+   operation that no longer fits the settings is also `-32002` when the store cannot look claims up or, except for an
+   organization's operation, does not declare `shared: true`: the server may have executed it under its earlier settings.
 9. At `execute`, the app's command policy is asked again (`operation: "execute"`, or `"organization.execute"` after
    the organization's checks) with the commands, disclosed contracts, synchronizer and package preference the token
    kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an
-   organization operation). A token that kept no commands (issued by an earlier version) is refused the same way (`4100`, "prepare it again", where that refusal is final).
-   For an operation that is not an organization's, either refusal claims the operation first (step 10): already
-   claimed answers `-32002` instead, and a first claim closes it, so the refusal is final. A backend whose replay
-   store does not declare `shared: true` (the in-memory default among them) cannot tell another instance's or an
-   earlier process's execute from none, so it answers that refusal `-32002` too, keeping its `category`, `backendCode`
-   and `reason`; only with a store that declares it is the refusal `submitted: false`. A store declares it only once it
-   holds every claim whose payload the ledger could still accept: moving from another store, copy those claims or
-   leave `shared` unset (waiting does not help: the same payload can be prepared again under the same operation ID).
-   The operation ID includes the audience, so after an audience change leave `shared` unset too, for as long as the
-   ledger could accept a payload signed under the old one.
+   organization operation). A token that kept no commands (issued by an earlier version) is refused with `4100`.
+   - **An organization's operation** stays unclaimed on a refusal. When a hook could not ask Privy (`503`), send the same
+     `execute` again; do not propose a second operation. Every refusal of one here is `-32002` when the operation is
+     already claimed, as in step 8.
+   - **Any other operation** is claimed first (step 10). Already claimed answers `-32002`. A first claim closes the
+     operation in that store, for good. The refusal carries `submitted: false` only when the replay store declares
+     `shared: true` ([when it may](replay-stores.md#when-to-set-shared-true)): preparing again is then safe. Any other
+     store (the in-memory default among them) cannot rule out that another instance or an earlier process executed the
+     operation, so the answer is `-32002`: look the outcome up first. A denial keeps its `category`, `backendCode` and
+     `reason` there. A policy that could not ask Privy is `503` "Privy could not be asked; nothing was submitted.
+     Prepare the operation again." with a shared store, and `-32002` with only `commandId` otherwise.
 10. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
     `-32002`.
 
@@ -444,31 +483,40 @@ genuine submission still executes afterwards.
 
 ## Identifiers and idempotency keys
 
-- **`requestId` / `commandId`.** The client's idempotency key. `prepare` binds `requestId` = `commandId`; the
-  participant's transaction carries the same command ID, which the ledger deduplicates.
+- **`requestId` / `commandId`.** The client's name for one action. `prepare` binds `requestId` = `commandId`; the
+  participant's transaction carries the same command ID, which the ledger deduplicates, but only for the
+  [deduplication period](#times-expiry-clock-skew-and-deduplication).
 - **Stable ID.** `stableId(prefix, parts)` = normalized prefix + `_` + base64url(SHA-256(for each part: its UTF-8
   length as a 4-byte big-endian unsigned integer, then its UTF-8 bytes)). The prefix is trimmed, each run of
   characters outside `[A-Za-z0-9_-]` becomes `_`, and it is cut to its first 20 characters. Vectors:
   [`vectors/stable-ids.json`](vectors/stable-ids.json).
 - **`operationId`** = `stableId("op", [audience, purpose, partyId, payloadHex])`. It does not depend on the request ID:
   the signature covers only the payload, so one payload is one operation (one claim) however many requests name it.
-  Preparing the same `commandId` again therefore gives the same `operationId` with a new token.
+  A token issued again for the same payload (a party's topology, for example) has the same `operationId`. A new
+  `prepare` of a transaction is another operation, even with the same `commandId`: its payload is new (a new preparation
+  time, for one), so its `operationId` is too, and the claim on the first does not refuse it. Only the ledger's
+  deduplication of the command ID stands between the two, for a limited time.
 - **Privy idempotency keys.** The server-side wallets derive the key they send with every Privy raw-sign request
   and wallet creation (`idempotency_key`), so a retry after a lost answer is the same request at Privy:
-  - server wallet, transaction: `stableId("privy_raw_sign", [walletId, operationId, purpose, partyId, publicKeyFingerprint, synchronizerId, policyId, payloadHex, expiresAt, ...approvers])`;
-  - server wallet, message: `stableId("privy_raw_sign_message", [walletId, policyId, payloadHex, expiresAt, ...approvers])`;
+  - server wallet, transaction:
+    `stableId("privy_raw_sign", [walletId, operationId, purpose, partyId, publicKeyFingerprint, synchronizerId, policyId, payloadHex, expiresAt, ...approvers])`;
+  - server wallet, message:
+    `stableId("privy_raw_sign_message", [walletId, policyId, payloadHex, expiresAt, ...approvers])`;
   - wallet creation: `stableId("privy_wallet", [resourceKey, externalId])`;
-  - a user's canton wallet (`pregenerateCantonPrivyUserWallet`): `stableId("privy_user_wallet", [userId, signerId, ...overridePolicyIds])`,
-    with the canonical user ID (no `did:privy:`), `""` for no signer, and the policy IDs sorted. A user whose canton
-    wallet is archived gets no new one (`WALLET_OWNERSHIP_MISMATCH`: restore it in Privy).
+  - a user's canton wallet (`pregenerateCantonPrivyUserWallet`):
+    `stableId("privy_user_wallet", [userId, signerId, ...overridePolicyIds])`, with the canonical user ID (no
+    `did:privy:`), `""` for no signer, and the policy IDs sorted. A user whose canton wallet is archived gets no new one
+    (`WALLET_OWNERSHIP_MISMATCH`: restore it in Privy).
 
   `expiresAt` is the ISO form, so a retry derives the same key. `approvers` is empty, or `"quorum"`, one `"app-key"`
   per authorization key and the sorted user IDs.
 
 - **Organization intent keys.** The organization core also derives a key for each intent it opens. These keys are
   the SDK's own (they are in [`vectors/stable-ids.json`](vectors/stable-ids.json)) and are **not** sent to Privy:
-  - organization transaction intent: `stableId("privy_raw_sign_intent", [walletId, operationId, policyId, payloadHex, expiresAt])`;
-  - organization party intent: `stableId("privy_raw_sign_party_intent", [walletId, operationId, requestId, policyId, payloadHex, expiresAt])`.
+  - organization transaction intent:
+    `stableId("privy_raw_sign_intent", [walletId, operationId, policyId, payloadHex, expiresAt])`;
+  - organization party intent:
+    `stableId("privy_raw_sign_party_intent", [walletId, operationId, requestId, policyId, payloadHex, expiresAt])`.
 
   Privy offers no idempotency key for intent creation, so opening the same draft twice opens two intents over the
   same hash. Both sign one operation, which executes at most once, but
@@ -483,7 +531,7 @@ genuine submission still executes afterwards.
 - Claims MUST NOT lapse when a token expires: a token issued later for the same payload would accept the old
   signature again. Keep claims permanently, or at least while the ledger could still accept the payload.
 - A refusal before the claim (any step 1-8 above, and step 9 for an organization operation) leaves the operation
-  unclaimed, so a correct submission still works.
+  unclaimed, so a correct submission still works. Step 9 for any other operation claims it.
 - On several instances, use one shared store (a unique database row, Redis `SET NX` without expiry), or rely on the
   ledger's deduplication (below).
 - `allocateParty` without `organization` is not claimed (allocation is idempotent). An organization's party proposal
@@ -543,10 +591,10 @@ recomputed hash.
 
 Under hashing scheme V4 (Canton 3.6, a synchronizer on protocol version 36 or later; external calls currently need a
 dev-protocol synchronizer, see [supported-versions.md](supported-versions.md#v4-and-external-calls)) an exercise can
-call an extension service of the participant; the transaction carries each call's result so validators replay it, and the V4 hash covers
-it. The commands do not show them, so the backend reads every call of every exercise node, root or not, in node order
-(`@fairmint/canton-protocol/transaction`'s `decodePreparedTransaction`) from the bytes it hashed, and returns them in
-the prepared operation, signed with it in the binding token:
+call an extension service of the participant; the transaction carries each call's result so validators replay it, and
+the V4 hash covers it. The commands do not show them, so the backend reads every call of every exercise node, root or
+not, in node order (`@fairmint/canton-protocol/transaction`'s `decodePreparedTransaction`) from the bytes it hashed, and
+returns them in the prepared operation, signed with it in the binding token:
 
 | Field         | Type   | Value                                                                     |
 | ------------- | ------ | ------------------------------------------------------------------------- |
@@ -589,29 +637,33 @@ Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomp
 
 What to do after a failure:
 
-| Answer                           | Meaning                  | Do                                                                                                                                                                                        |
-| -------------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not-submitted`                  | Nothing was submitted.   | Preparing again is safe. A new prepare gives a new token and, for the same payload, the same `operationId`.                                                                               |
-| `-32002`                         | The outcome is unknown.  | Never resubmit automatically. Preparing the same `commandId` again is safe: the payload has the same `operationId`, which stays claimed (`-32002` again), and the ledger deduplicates it. |
-| `-32005` / `429`                 | Rate limited.            | Retry after `retryAfterMs`.                                                                                                                                                               |
-| Privy failure on the server side | Privy refused or failed. | Retry a connection failure, 408, 429 and 5xx. A Privy 415, a 400 on intent creation and a 400 on raw signing are not retryable ([errors.md](errors.md#privy-failures)).                   |
+| Answer                           | Meaning                                                                  | Do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-submitted`                  | This call submitted nothing.                                             | Preparing again is safe, unless the outcome of an earlier send of the same action is still unknown. A new prepare of a transaction gets a new payload, so a new `operationId` and token.                                                                                                                                                                                                                                                                                                                                                          |
+| `-32003`                         | The ledger refused this submission; it did not execute.                  | Fix the cause (`cantonErrorId` names it when known), then preparing again is safe, with the same exception: an earlier send that did execute may be the cause, having spent the contracts.                                                                                                                                                                                                                                                                                                                                                        |
+| `-32002`                         | The outcome is unknown.                                                  | Never resubmit automatically. Look the `commandId` up on the ledger ([how](integration-guide.md#when-the-outcome-is-unknown)). Send again only when the first transaction can no longer execute, and only with the **same** `commandId`. A new prepare is a new operation, which the replay claim does not cover: the ledger refuses the repeated `commandId` within the [deduplication period](#times-expiry-clock-skew-and-deduplication) and not after it. A party is the exception: `allocateParty` without `organization` may be sent again. |
+| `-32603` / `503`                 | The backend could not ask Privy or its rate limiter. `submitted: false`. | Send the same call again after `retryAfterMs`, or a few seconds. When the message says to prepare again, do that.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `-32005` / `429` or `503`        | Rate limited.                                                            | Retry after `retryAfterMs`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Privy failure on the server side | Privy refused or failed.                                                 | Retry a connection failure, 408, 429 and 5xx. A Privy 415, a 400 on intent creation and a 400 on raw signing are not retryable ([errors.md](errors.md#privy-failures)).                                                                                                                                                                                                                                                                                                                                                                           |
 
 Browser transport failures:
 
-- `timeoutMs` bounds one call from dispatch to the answer; the transport has no deadline by default. A call that runs
-  out is aborted and is `-32603` with `data.transport: "timeout"`. It was sent, so a write's outcome is unknown.
-- The config `GET` (`connectCantonPrivy`) has the same `timeoutMs`, from the start of the read (`getHeaders`
-  included) to the answer. It runs out as the same `-32603` with `data.transport: "timeout"` and `submitted: false`,
-  since a read submits nothing, as does a read `POST` of `onboard`. Concurrent callers share one read; each caller's
-  signal ends only its own wait, as an abort before dispatch.
-- A network failure before the request was sent is `-32603` with `transport: "network"` and `submitted: false`. After
-  it was sent, `submitted` is absent (unknown).
+- `timeoutMs` bounds one call from its start, the app's `getHeaders` included, to the answer, for `GET` and `POST`
+  alike. There is no deadline by default. A call that runs out is aborted and is `-32603` with
+  `data.transport: "timeout"`. When it ran out before it was sent, it also has `submitted: false`. When it was sent, a
+  write's outcome is unknown.
+- The config `GET` (`connectCantonPrivy`) and a read `POST` of `onboard` always have `submitted: false`, since a read
+  submits nothing. Concurrent callers share one config read; each caller's signal ends only its own wait, as an abort
+  before dispatch.
+- A `getHeaders` that throws is `-32603` "getHeaders failed; nothing was sent." with `transport: "network"` and
+  `submitted: false`. A network failure after the request was sent has no `submitted` (unknown).
 - An abort before dispatch is not submitted (`4900` when the provider disconnected).
 - The SDK reads a timeout and a network failure as `TRANSPORT_FAILED` (category `timeout` for a timeout,
   `unavailable` for a network failure), retryable only when `submitted` is false: a call never sent, or one that
   submits nothing.
 - A provider's `execute` that times out or loses its answer is `-32002` (outcome unknown,
-  `LEDGER_OUTCOME_UNKNOWN`), as is onboarding's `allocateParty`: never resubmit automatically.
+  `LEDGER_OUTCOME_UNKNOWN`): never resubmit automatically. Onboarding's `allocateParty` answers the same, but the
+  allocation is idempotent: onboarding again finds the party or creates that same one.
 - The provider marks `submitted: false` on its `ledgerApi` reads (`-32603`), and reports a failed prepare, or an
   `execute` that failed before it was sent (its `getHeaders` threw), as `-32000` with `submitted: false`, keeping
   `data.transport`. Onboarding marks `prepareParty`, `listParties` and `findParty` the same way. Any other sent call
@@ -619,10 +671,11 @@ Browser transport failures:
 
 ## Error codes on the wire
 
-Each code's HTTP status, and what the SDK's client reads from it when `data` adds nothing. A server MUST use these
-HTTP statuses, except the transport refusals in [Transport](#transport) (405, 413, 415, and 503 for an unavailable
-rate limiter). The table is generated from the built package into [`vectors/rpc-codes.json`](vectors/rpc-codes.json).
-The SDK codes, with their outcome, category, wire code and retry rule, are in [errors.md](errors.md).
+Each code's HTTP status, and what the SDK's client reads from it when `data` adds nothing. A server MUST use these HTTP
+statuses, except the transport refusals in [Transport](#transport) (405, 413, 415, and 503 for an unavailable rate
+limiter or Privy). The table is generated from the built package into
+[`vectors/rpc-codes.json`](vectors/rpc-codes.json). The SDK codes, with their outcome, category, wire code and retry
+rule, are in [errors.md](errors.md).
 
 <!-- generated:rpc-codes (npm run docs:vectors) -->
 

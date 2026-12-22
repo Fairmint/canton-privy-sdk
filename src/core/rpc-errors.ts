@@ -2,6 +2,7 @@
 
 import { readCip103Reason } from "../internal/reason.js";
 import {
+  CANTON_PRIVY_ERROR_CODES,
   CantonPrivyError,
   type CantonPrivyErrorCategory,
   type CantonPrivyErrorCode,
@@ -148,26 +149,49 @@ function readRetryAfterMs(value: unknown): number | undefined {
  *   `CantonPrivyPartyRefusedError` with a `reason`): a non-empty single-line string of at most 300 characters, else
  *   left out. It is the app's value (a code or a sentence), shown or mapped by the app; the SDK never writes one.
  * - `retryAfterMs`: how long to wait before retrying (`data.retryAfterMs`, for example on a rate limit).
+ * - `cause`: what threw behind the failure in this process (the app's `confirm`, Privy, `getHeaders`), for the app's own
+ *   logs. Not enumerable, never sent on the wire and never in a provider event.
  */
 export class CantonProviderError extends Error {
+  /** The CIP-0103 (or JSON-RPC) numeric code: see {@link CIP103_ERROR_CODES}. */
   readonly code: number;
+  /** Whether anything may have been submitted: on `unknown`, look the outcome up and never resubmit automatically. */
   readonly outcome: CantonPrivyErrorOutcome;
+  /** What kind of failure it was, across codes. */
   readonly category: CantonPrivyErrorCategory;
+  /** The error's CIP-0103 `data`, when it has any. */
   declare readonly data?: Readonly<Record<string, unknown>>;
+  /** The Canton error ID the ledger answered, when it named one. */
   declare readonly cantonErrorId?: string;
+  /** The app's own reason for a refusal, when its backend sent one (bounded, safe to show). */
   declare readonly reason?: string;
+  /** How long to wait before retrying, in milliseconds, when the refusing service said. */
   declare readonly retryAfterMs?: number;
+  /** What threw, when something did. Not enumerable and never sent: for local logs only. */
+  declare readonly cause?: unknown;
 
   constructor(
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
+    options: {
+      readonly cause?: unknown;
+      /** Says the outcome is unknown where the code and `data` alone read as not submitted. */
+      readonly outcome?: "unknown";
+    } = {},
   ) {
     super(message);
     this.name = "CantonProviderError";
     this.code = code;
-    this.outcome = rpcOutcome(code, data);
+    this.outcome = options.outcome ?? rpcOutcome(code, data);
     this.category = rpcCategory(code, data);
+    if (options.cause !== undefined) {
+      Object.defineProperty(this, "cause", {
+        configurable: true,
+        enumerable: false,
+        value: options.cause,
+      });
+    }
     if (data === undefined) return;
     const frozen = Object.freeze({ ...data });
     const cantonErrorId = frozen["cantonErrorId"];
@@ -209,16 +233,21 @@ function codeForRpc(error: CantonProviderError): CantonPrivyErrorCode {
   if (error.code === CODES.userRejected) return "USER_REJECTED";
   if (error.code === CODES.resourceUnavailable) return "LEDGER_OUTCOME_UNKNOWN";
   if (error.code === CODES.transactionRejected) return "LEDGER_REJECTED";
-  if (error.code === CODES.disconnected) return "SIGNING_ABORTED";
+  if (error.code === CODES.disconnected) {
+    // The dapp-sdk adapter's failure to connect names the SDK code behind it.
+    const named = error.data?.["backendCode"];
+    return (
+      CANTON_PRIVY_ERROR_CODES.find((code) => code === named) ??
+      "SIGNING_ABORTED"
+    );
+  }
   if (transportFailure(error.code, error.data) !== undefined) {
     return "TRANSPORT_FAILED";
   }
   const backendCode = error.data?.["backendCode"];
   if (backendCode === "MANAGED_POLICY_DENIED") return "MANAGED_POLICY_DENIED";
-  if (backendCode === "PRIVY_POLICY_DENIED") return "PRIVY_POLICY_DENIED";
-  if (backendCode === "PRIVY_MFA_REQUIRED") return "PRIVY_MFA_REQUIRED";
-  if (backendCode === "PRIVY_MFA_FAILED") return "PRIVY_MFA_FAILED";
-  if (backendCode === "PRIVY_RATE_LIMITED") return "PRIVY_RATE_LIMITED";
+  const signingCode = signingFailureCode(error);
+  if (signingCode !== undefined) return signingCode;
   switch (error.category) {
     case "not-allowed":
       return "POLICY_DENIED";
@@ -250,24 +279,56 @@ function safeData(
   return context;
 }
 
-/** Privy's named signing failures, which carry their own `retryable` on the wire (see the provider's `signingError`). */
-const PRIVY_BACKEND_CODES: ReadonlySet<unknown> = new Set([
+/**
+ * The named failures of approving and signing, before anything reached the backend, which carry their own `retryable`
+ * in `data` (see the provider's `signingError`).
+ */
+const PRIVY_BACKEND_CODES: readonly CantonPrivyErrorCode[] = [
   "PRIVY_MFA_REQUIRED",
   "PRIVY_MFA_FAILED",
   "PRIVY_POLICY_DENIED",
   "PRIVY_RATE_LIMITED",
-]);
+  "PRIVY_SIGNING_FAILED",
+  "PRIVY_SIGNATURE_INVALID",
+  "SIGNING_REQUEST_EXPIRED",
+  "SIGNING_TIMEOUT",
+];
+
+/** Failures of the service behind a server wallet's signature. A backend sends the first one too, without `retryable`. */
+const SIGNING_SERVICE_CODES: readonly CantonPrivyErrorCode[] = [
+  "PRIVY_UNAVAILABLE",
+  "PRIVY_INVALID_RESPONSE",
+  "AUTHORIZATION_KEY_UNAVAILABLE",
+];
+
+/** The named signing failure `error` carries, when it is one. */
+function signingFailureCode(
+  error: CantonProviderError,
+): CantonPrivyErrorCode | undefined {
+  const named = error.data?.["backendCode"];
+  return (
+    PRIVY_BACKEND_CODES.find((code) => code === named) ??
+    (typeof error.data?.["retryable"] === "boolean"
+      ? SIGNING_SERVICE_CODES.find((code) => code === named)
+      : undefined)
+  );
+}
 
 /**
- * Whether a wrapped backend failure may be retried: a Privy signing failure says so itself (`data.retryable`, true only
- * when exactly true); a transport failure only when nothing was submitted (a read, or a call never sent), since a sent
+ * Whether a wrapped backend failure may be retried: a signing failure says so itself (`data.retryable`, true only
+ * when exactly true), and so does a failure to connect (4900); a transport failure only when nothing was submitted (a read, or a call never sent), since a sent
  * write's outcome is unknown; anything else is retryable when its category is a rate limit, a timeout or an outage.
+ * -32002 never is, whatever its `data` says: the ledger may have executed the operation.
  */
 function rpcRetryable(error: CantonProviderError): boolean {
+  if (error.code === CODES.resourceUnavailable) return false;
   if (transportFailure(error.code, error.data) !== undefined) {
     return error.outcome === "not-submitted";
   }
-  if (PRIVY_BACKEND_CODES.has(error.data?.["backendCode"])) {
+  if (
+    error.code === CODES.disconnected ||
+    signingFailureCode(error) !== undefined
+  ) {
     return (
       error.data?.["retryable"] === true || error.category === "rate-limited"
     );

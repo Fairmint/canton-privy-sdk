@@ -23,6 +23,7 @@ import {
   CantonPrivyPartyRefusedError,
   ledgerFailure,
   partyRefusalData,
+  privyOutageFailure,
 } from "./errors.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
 import { recordDecision, tracedStep } from "./decisions.js";
@@ -72,6 +73,7 @@ export async function prepareParty<TAuth>(
   account: Cip103Account,
   params: unknown,
   auth: TAuth,
+  signal: AbortSignal | undefined,
 ): Promise<CantonPrivyRpcOps["prepareParty"]["result"]> {
   const {
     organization,
@@ -159,11 +161,9 @@ export async function prepareParty<TAuth>(
       );
     }
     recordDecision(ctx, "party.allow", { code: "THREW" });
-    throw fail(
-      CODES.internalError,
-      "The party policy failed.",
-      undefined,
-      error,
+    throw (
+      privyOutageFailure(ctx, error) ??
+      fail(CODES.internalError, "The party policy failed.", undefined, error)
     );
   }
   if (allowed !== true) {
@@ -171,7 +171,13 @@ export async function prepareParty<TAuth>(
     throw fail(CODES.invalidInput, "Party not allowed.");
   }
   recordDecision(ctx, "party.allow");
-  const synchronizerId = await resolveSynchronizer(ctx, undefined, []);
+  const synchronizerId = await resolveSynchronizer(
+    ctx,
+    undefined,
+    [],
+    undefined,
+    signal,
+  );
   let topology: Awaited<ReturnType<CantonPartyPort["generateTopology"]>>;
   try {
     topology = await party.ledger.generateTopology({
@@ -179,11 +185,17 @@ export async function prepareParty<TAuth>(
       publicKeyDer: account.publicKeyDer,
       publicKeyFingerprint: cantonPublicKeyFingerprint(account.publicKeyDer),
       synchronizerId,
+      ...(signal !== undefined ? { signal } : {}),
     });
   } catch (error) {
-    throw ledgerFailure(ctx, error, "The ledger could not prepare the party.", {
-      submitted: false,
-    });
+    throw ledgerFailure(
+      ctx,
+      error,
+      "The ledger could not prepare the party.",
+      { submitted: false },
+      false,
+      signal,
+    );
   }
   if (
     !isRecord(topology) ||
@@ -242,8 +254,13 @@ export async function prepareParty<TAuth>(
       },
       ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
     });
-  } catch {
-    throw fail(CODES.internalError, "The party topology could not be issued.");
+  } catch (error) {
+    throw fail(
+      CODES.internalError,
+      "The party topology could not be issued.",
+      undefined,
+      error,
+    );
   }
 }
 
@@ -257,6 +274,7 @@ export async function findParty<TAuth>(
   account: Cip103Account,
   params: unknown,
   auth: TAuth,
+  signal: AbortSignal | undefined,
 ): Promise<CantonPrivyRpcOps["findParty"]["result"]> {
   const { fail, badParams } = ctx;
   if (
@@ -280,6 +298,7 @@ export async function findParty<TAuth>(
       partyId: account.partyId,
       publicKeyDer: account.publicKeyDer,
       publicKeyFingerprint,
+      ...(signal !== undefined ? { signal } : {}),
     });
   } catch (error) {
     throw ledgerFailure(
@@ -288,6 +307,7 @@ export async function findParty<TAuth>(
       "The ledger could not look up the party.",
       undefined,
       true,
+      signal,
     );
   }
   if (
@@ -380,12 +400,13 @@ export async function listParties<TAuth>(
           publicKeyFingerprint,
           ...(request.signal ? { signal: request.signal } : {}),
         }),
-      // A port's lookup takes no signal; discovery still checks it before each lookup and races it.
+      // Discovery hands its lookups no signal, so the port gets the request's own.
       findParty: async (request) =>
         ledger.findParty({
           partyId: request.partyId,
           publicKeyDer,
           publicKeyFingerprint,
+          ...(signal !== undefined ? { signal } : {}),
         }),
     });
   } catch (error) {
@@ -412,6 +433,7 @@ export async function listParties<TAuth>(
             : "The ledger could not look up the party.",
           undefined,
           true,
+          signal,
         );
       case "LIST_FAILED":
         throw ledgerFailure(
@@ -420,6 +442,7 @@ export async function listParties<TAuth>(
           "The ledger could not list the parties.",
           undefined,
           true,
+          signal,
         );
       case "LOOKUP_FAILED":
         throw ledgerFailure(
@@ -428,6 +451,7 @@ export async function listParties<TAuth>(
           "The ledger could not look up the party.",
           undefined,
           true,
+          signal,
         );
       default:
         throw error;

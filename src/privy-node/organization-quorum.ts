@@ -16,7 +16,7 @@ import {
 } from "./policy.js";
 import { isRecord } from "./records.js";
 
-/** {@link createPrivyNodeOrganizationQuorum}'s answer, ready for a {@link CantonPrivyServerWalletSpec}. */
+/** {@link createPrivyNodeOrganizationQuorum}'s answer, ready for a `CantonPrivyOrganizationWalletSpec`. */
 export interface PrivyNodeOrganizationQuorum {
   /** The wallet's `keyQuorum`. */
   readonly keyQuorum: PrivyKeyQuorumOwner;
@@ -34,6 +34,7 @@ const ORGANIZATION_SUFFIX_LENGTH = 10;
 
 /** The options of {@link createPrivyNodeOrganizationQuorum}. */
 export interface PrivyNodeOrganizationQuorumOptions {
+  /** The app's `PrivyClient`: `keyQuorums()` and `policies()`. */
   readonly client: Pick<PrivyNodeClient, "keyQuorums" | "policies">;
   /** The member users' Privy user IDs, distinct, with or without `did:privy:`. */
   readonly userIds: readonly string[];
@@ -69,7 +70,7 @@ export interface PrivyNodeOrganizationQuorumOptions {
  * including the app's own) and the `canton` policy that quorum owns ({@link createPrivyCantonPolicy}: allow every
  * signature, deny private key export). Privy cannot judge a canton signature, so the content check is the wallet's
  * `policy` and the backend's command policy; owning the policy means the app secret alone cannot change it. Returns the
- * `keyQuorum` and the policy ID for the organization's `CantonPrivyServerWalletSpec` (`keyQuorum`,
+ * `keyQuorum` and the policy ID for the organization's `CantonPrivyOrganizationWalletSpec` (`keyQuorum`,
  * `policy.privyPolicyIds: [policyId]`), whose wallet `server.organization(spec)` then creates.
  *
  * `threshold` is from 1 to the number of users plus keys. **A quorum whose keys alone meet the threshold lets the app

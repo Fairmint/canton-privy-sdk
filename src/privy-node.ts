@@ -10,7 +10,7 @@
  * The app passes its own `PrivyClient`, so this entry must import `@privy-io/node` (an optional peer, >= 0.42.0) for
  * its types only: it loads without the package.
  *
- * The adapter maps Privy's wallets and intents onto {@link PrivyServerWalletRecord} and {@link PrivyIntentRecord},
+ * The adapter maps Privy's wallets and intents onto `PrivyServerWalletRecord` and `PrivyIntentRecord`,
  * refuses answers it cannot read, and leaves every other check to the core. Its errors never carry Privy's error (whose
  * message echoes the response body), the request headers, the app secret, a member's access token or the authorization
  * key: only `safeContext.privyStatus`.

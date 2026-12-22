@@ -21,9 +21,12 @@
  * 6. the non-CC example (examples/daml's Note, its DAR uploaded first): the policy refuses a Note owned by another
  *    party before the ledger, then the party creates a Note and exercises `Note_Edit` on it (each prepared, signed RAW
  *    and executed as in step 4), and the party's active notes show the edited text only.
+ * 7. never pays twice (examples/outcome-lookup, a Note standing in for the payment): an execute whose answer was lost is
+ *    found on the ledger and its payment refused after; two signed transactions of one command ID execute once; one that
+ *    was never sent is `unknown` until a checkpoint passes its signed expiry, then `not-executed`, and is paid once.
  *
  * It prints each step's ids and offsets (never a token or a key) and exits non-zero on any failure. A step the later
- * ones need stops the wiring's run; the others (1b, 2b, 5a, 5b, 6) are reported and the run goes on.
+ * ones need stops the wiring's run; the others (1b, 2b, 5a, 5b, 6, 7) are reported and the run goes on.
  *
  *   npm run smoke:localnet               # both wirings
  *   npm run smoke:localnet -- node-sdk   # one wiring
@@ -48,6 +51,13 @@ import {
   type CantonPrivyServer,
 } from "@fairmint/canton-privy-sdk/server";
 
+import {
+  type Attempt,
+  AttemptRefused,
+  type AttemptStore,
+  recordAttempt,
+  settleAttempt,
+} from "../../outcome-lookup/attempts.js";
 import { createCommandBuilder } from "../commands.js";
 import {
   readReferenceEnv,
@@ -233,10 +243,64 @@ function losingExecuteAnswers(inner: CantonLedgerApi): {
   };
 }
 
-/** server.ts's `createCantonPrivyServer` options over another transport (step 5's lost-answer transport). */
+/** The wiring's transport, except that the participant's answer to each `executeAndWait` never arrives. */
+function droppingExecuteAnswers(inner: CantonLedgerApi): CantonLedgerApi {
+  return {
+    async request(args, options) {
+      const answer = await inner.request(args, options);
+      if (
+        args.params.resource === "/v2/interactive-submission/executeAndWait"
+      ) {
+        throw new Error("socket hang up");
+      }
+      return answer;
+    },
+  };
+}
+
+/** The outcome-lookup example's rows, in memory: one per command ID (this run has one party per wiring). */
+function memoryAttempts(): AttemptStore {
+  const rows = new Map<string, Attempt>();
+  return {
+    find: async (_partyId, commandId) => rows.get(commandId),
+    save: async (attempt) => {
+      const open = rows.get(attempt.commandId);
+      if (
+        open !== undefined &&
+        (open.updateId !== undefined ||
+          open.synchronizerId !== attempt.synchronizerId ||
+          !open.deduplicated ||
+          !attempt.deduplicated)
+      ) {
+        return false;
+      }
+      rows.set(attempt.commandId, {
+        ...attempt,
+        beginExclusive: Math.min(
+          attempt.beginExclusive,
+          open?.beginExclusive ?? Infinity,
+        ),
+        expiresAt:
+          open !== undefined && open.expiresAt > attempt.expiresAt
+            ? open.expiresAt
+            : attempt.expiresAt,
+      });
+      return true;
+    },
+    setExecuted: async (attempt, updateId) => {
+      rows.set(attempt.commandId, { ...attempt, updateId });
+    },
+    remove: async (attempt) => {
+      rows.delete(attempt.commandId);
+    },
+  };
+}
+
+/** server.ts's `createCantonPrivyServer` options over another transport (steps 5 and 7), or with another `ttlMs`. */
 function referenceServerOver(
   env: ReferenceEnv,
   ledgerApi: CantonLedgerApi,
+  ttlMs?: number,
 ): Promise<CantonPrivyServer<ReferenceCaller>> {
   return createCantonPrivyServer<ReferenceCaller>({
     ledgerApi,
@@ -248,6 +312,7 @@ function referenceServerOver(
     audience: env.audience,
     networkId: env.networkId,
     secret: env.bindingSecret,
+    ...(ttlMs !== undefined ? { ttlMs } : {}),
     policy: referencePolicy(env),
   });
 }
@@ -583,6 +648,140 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
     }
     log(
       `6 Note created (update ${createdNote.updateId}) and edited with Note_Edit (update ${edited.updateId}).`,
+    );
+  });
+
+  // 7. The outcome-lookup example on a real ledger: a Note stands in for the payment, and its text counts the payments.
+  const attempts = memoryAttempts();
+  const preparePayment = async (
+    target: CantonPrivyServer<ReferenceCaller>,
+    commandId: string,
+  ) => {
+    const prepared = await rpc(target, caller, "prepare", account, {
+      commandId,
+      commands: [noteCreateCommand(partyId, commandId)],
+      disclosedContracts: [],
+    });
+    await recordAttempt(ledgerApi, attempts, prepared);
+    return key.sign(prepared);
+  };
+  const settle = async (commandId: string) => {
+    const open = await attempts.find(partyId, commandId);
+    if (open === undefined) fail("the payment has no row.");
+    return settleAttempt(ledgerApi, attempts, open);
+  };
+  const paidOnce = async (commandId: string) => {
+    const { notes, truncated } = await readActiveNotes(ledgerApi, partyId);
+    const paid = notes.filter(({ text }) => text === commandId).length;
+    if (truncated || paid !== 1) fail(`paid ${String(paid)} times, not once.`);
+  };
+  /** The next transaction of a payment that was made is refused before anyone signs it. */
+  const refusedAsPaid = async (commandId: string) => {
+    try {
+      await preparePayment(server, commandId);
+    } catch (error) {
+      if (
+        error instanceof AttemptRefused &&
+        error.message === "This payment was already made."
+      ) {
+        return;
+      }
+      throw error;
+    }
+    fail("a payment that was made may be signed again.");
+  };
+
+  await check("7a lost execute answer, looked up", async () => {
+    const commandId = randomUUID();
+    const losing = await referenceServerOver(
+      env,
+      droppingExecuteAnswers(ledgerApi),
+    );
+    const signed = await preparePayment(losing, commandId);
+    try {
+      await rpc(losing, caller, "execute", account, signed);
+      fail("an execute whose answer was lost answered a result.");
+    } catch (error) {
+      if (!(error instanceof RpcError)) throw error;
+      if (error.error.code !== -32002) {
+        fail(`a lost answer is not an unknown outcome: ${error.message}`);
+      }
+    }
+    const outcome = await settle(commandId);
+    if (outcome.status !== "executed") {
+      fail(`the lookup answered ${outcome.status}, not executed.`);
+    }
+    await readTransaction(ledgerApi, outcome.updateId, partyId);
+    await refusedAsPaid(commandId);
+    await paidOnce(commandId);
+    log(
+      `7a lost answer (-32002) found as update ${outcome.updateId}; a second payment refused.`,
+    );
+  });
+
+  await check("7b two signed transactions of one payment", async () => {
+    const commandId = randomUUID();
+    const signed = [
+      await preparePayment(server, commandId),
+      await preparePayment(server, commandId),
+    ] as const;
+    const paid = await rpc(server, caller, "execute", account, signed[0]);
+    try {
+      await rpc(server, caller, "execute", account, signed[1]);
+      fail("the ledger executed both.");
+    } catch (error) {
+      if (!(error instanceof RpcError)) throw error;
+      const data = isRecord(error.error.data) ? error.error.data : {};
+      if (data["category"] !== "duplicate") {
+        fail(
+          `the second was refused, but not as a duplicate: ${error.message}`,
+        );
+      }
+    }
+    const outcome = await settle(commandId);
+    if (outcome.status !== "executed" || outcome.updateId !== paid.updateId) {
+      fail("the lookup does not answer the update that executed.");
+    }
+    await paidOnce(commandId);
+    log(`7b two signed, one executed (update ${paid.updateId}).`);
+  });
+
+  await check("7c a payment that was never sent", async () => {
+    const commandId = randomUUID();
+    const brief = await referenceServerOver(env, ledgerApi, 20_000);
+    await preparePayment(brief, commandId);
+    const { expiresAt } = (await attempts.find(partyId, commandId))!;
+    const early = await settle(commandId);
+    if (early.status !== "unknown") {
+      fail(`before the expiry the lookup answered ${early.status}.`);
+    }
+    // Final only when a checkpoint's record time is past the expiry. Other traffic moves an idle LocalNet on.
+    await new Promise((resolve) =>
+      setTimeout(resolve, Date.parse(expiresAt) - Date.now() + 1_000),
+    );
+    await poll(
+      "the ledger's final answer",
+      async () => {
+        const traffic = await rpc(server, caller, "prepare", account, {
+          commandId: randomUUID(),
+          commands: [noteCreateCommand(partyId, "traffic")],
+          disclosedContracts: [],
+        });
+        await rpc(server, caller, "execute", account, await key.sign(traffic));
+        const outcome = await settle(commandId);
+        if (outcome.status === "executed")
+          fail("a payment never sent executed.");
+        return outcome.status === "not-executed" ? true : undefined;
+      },
+      180_000,
+    );
+    const waited = Math.round((Date.now() - Date.parse(expiresAt)) / 1_000);
+    const again = await preparePayment(server, commandId);
+    await rpc(server, caller, "execute", account, again);
+    await refusedAsPaid(commandId);
+    await paidOnce(commandId);
+    log(
+      `7c never sent: unknown before its expiry, not-executed ${String(waited)} s after it, then paid once.`,
     );
   });
   return problems;

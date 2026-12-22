@@ -17,6 +17,7 @@ import {
 import { MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
 import type { BackendContext } from "./context.js";
 import { recordDecision } from "./decisions.js";
+import { privyOutageFailure } from "./errors.js";
 import type { CantonPrivyOperation } from "../../core/policy-types.js";
 
 export async function authenticate<TAuth>(
@@ -70,7 +71,7 @@ export async function authenticateAccount<TAuth>(
     resolved = await options.policy.account(auth, claimed, op);
   } catch (error) {
     recordDecision(ctx, "account", { code: "THREW" });
-    throw unauthorized(undefined, error);
+    throw privyOutageFailure(ctx, error) ?? unauthorized(undefined, error);
   }
   if (
     !isRecord(resolved) ||

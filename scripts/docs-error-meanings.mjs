@@ -10,12 +10,16 @@ export const ERROR_MEANINGS = {
     rpc: { code: -32602 },
     retryable: "no",
     meaning:
-      "A request, an option, a prepared operation or a binding token is malformed or out of range. Also a Privy HTTP 415 (category `schema`: a request shape Privy does not accept) and a Privy HTTP 400 on intent creation (for example an expiry beyond 72 hours). Never transient.",
+      "A request, an option, a prepared operation or a binding token is malformed or out of range. Also a Privy HTTP 415 (category `schema`: a request shape Privy does not accept) and a Privy HTTP 400 on intent creation (for example an expiry beyond 72 hours), and a command nobody describes whose JSON is too large to show in the approval (over 16,384 characters). Never transient.",
   },
   SIGNING_REQUEST_EXPIRED: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "SIGNING_REQUEST_EXPIRED" },
+    },
     retryable: "no: prepare a new operation",
     meaning:
-      "The prepared operation expired before it was signed. A backend answers an expired binding token at `execute` with -32002, not with this code: the operation may have executed earlier.",
+      "The prepared operation expired before the user approved it or before it was signed. A provider rejects with -32000 and `data.backendCode`. A backend answers an expired binding token at `execute` with -32002, not with this code: the operation may have executed earlier.",
   },
   SIGNER_PARTY_MISMATCH: {
     retryable: "no",
@@ -42,22 +46,34 @@ export const ERROR_MEANINGS = {
     rpc: { code: 4900 },
     retryable: "no",
     meaning:
-      "The caller cancelled (its signal aborted) or the provider disconnected.",
+      "The caller cancelled (its signal aborted) or the provider disconnected. From the session's `connect()`, `outcome` is `unknown` once a party creation was sent: connect again, which finds the party.",
   },
   SIGNING_TIMEOUT: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "SIGNING_TIMEOUT" },
+    },
     retryable: "yes",
     meaning:
-      "Privy did not sign within the signing timeout (120 seconds by default).",
+      "Privy did not sign within the signing timeout (120 seconds by default). A provider rejects a transaction with -32000 and a message with -32603, both with `data.backendCode`.",
   },
   PRIVY_SIGNING_FAILED: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "PRIVY_SIGNING_FAILED" },
+    },
     retryable: "per throw site (`retryable` says)",
     meaning:
-      "Privy did not sign: a raw-sign request failed, or a raw-sign intent ended `failed` or `dismissed` for another reason than Privy's policy.",
+      "Privy did not sign: a raw-sign request failed, or a raw-sign intent ended `failed` or `dismissed` for another reason than Privy's policy. Also the app's `confirm` failing (it threw, or resolved something other than a boolean). `cause` holds what threw. A provider rejects a transaction with -32000 and a message with -32603, both with `data.backendCode`.",
   },
   PRIVY_SIGNATURE_INVALID: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "PRIVY_SIGNATURE_INVALID" },
+    },
     retryable: "no",
     meaning:
-      "The signature does not verify against the party's key and the prepared payload. A backend answers it with -32602.",
+      "The signature does not verify against the party's key and the prepared payload. A provider rejects a transaction with -32000 and a message with -32603, both with `data.backendCode`; a backend answers a submitted signature that does not verify with -32602.",
   },
   MANAGED_POLICY_DENIED: {
     rpc: {
@@ -79,14 +95,21 @@ export const ERROR_MEANINGS = {
       "The server wallet is missing or not in the state its record says; recover it before signing.",
   },
   AUTHORIZATION_KEY_UNAVAILABLE: {
+    rpc: {
+      code: -32000,
+      data: {
+        backendCode: "AUTHORIZATION_KEY_UNAVAILABLE",
+        retryable: true,
+      },
+    },
     retryable: "per throw site (`retryable` says)",
     meaning:
-      "The authorization key a server or organization wallet signs with is missing or cannot be read. Nothing reaches Privy.",
+      "The authorization key a server, organization or delegated wallet signs with is missing, cannot be read, or (a KMS key) does not sign for its `publicKeyDer`. Retryable when a KMS `sign()` threw. Nothing reaches Privy.",
   },
   WALLET_OWNERSHIP_MISMATCH: {
     retryable: "no",
     meaning:
-      "The Privy wallet is owned by someone other than the expected owner or key quorum.",
+      "The Privy wallet's owner, signers or additional signers are not the declared ones, or its key was exported. Also an organization whose approved signers, owner or additional-signers change the app has not adopted yet.",
   },
   WALLET_POLICY_MISMATCH: {
     retryable: "no",
@@ -102,11 +125,22 @@ export const ERROR_MEANINGS = {
       "The state changed under the operation: already claimed, closed or superseded, or a party list that came back incomplete.",
   },
   PRIVY_UNAVAILABLE: {
-    retryable: "yes for a connection failure, 408, 429 and 5xx; no otherwise",
+    rpc: {
+      code: -32000,
+      data: { backendCode: "PRIVY_UNAVAILABLE", retryable: true },
+    },
+    outcome:
+      "`unknown` for a request to Privy; `not-submitted` when Privy's SDK was not ready",
+    retryable:
+      "yes for a connection failure, 408, 429, 5xx and a Privy SDK not ready; no otherwise",
     meaning:
-      "A Privy request failed. Privy may have acted, so the outcome is `unknown`. `safeContext.privyStatus` holds the HTTP status.",
+      "A Privy request failed. Privy may have acted, so the outcome is `unknown`. `safeContext.privyStatus` holds the HTTP status. Also a browser `connect()` whose Privy SDK was not ready within 30 seconds (outcome `not-submitted`, category `timeout`): check `PrivyProvider`, its app id and the origins the Privy app allows.",
   },
   PRIVY_INVALID_RESPONSE: {
+    rpc: {
+      code: -32000,
+      data: { backendCode: "PRIVY_INVALID_RESPONSE", retryable: true },
+    },
     retryable: "per throw site (`retryable` says)",
     meaning:
       "Privy answered something the SDK cannot read. Privy may have acted, so the outcome is `unknown`.",
@@ -205,7 +239,7 @@ export const ERROR_MEANINGS = {
     rpc: { code: -32003 },
     retryable: "no",
     meaning:
-      "The ledger refused the operation; nothing executed. `cantonErrorId` names Canton's error when known.",
+      "The ledger refused this submission; it did not execute. `cantonErrorId` names Canton's error when known. A contract another transaction took first (`LOCAL_VERDICT_LOCKED_CONTRACTS`, `LOCAL_VERDICT_INACTIVE_CONTRACTS`) and a time bound that passed are here too: prepare again, unless the outcome of an earlier send of the same payment is unknown. It may have executed and spent the contracts: look it up first.",
   },
   RATE_LIMITED: {
     rpc: {
@@ -217,9 +251,10 @@ export const ERROR_MEANINGS = {
   },
   BACKEND_REFUSED: {
     rpc: { code: -32603 },
-    retryable: "no",
+    retryable:
+      "yes when `category` is `rate-limited`, `timeout` or `unavailable`; no otherwise",
     meaning:
-      "Any other backend refusal; `rpcCode` and `category` say which. The outcome is `unknown` unless `data.submitted` is false.",
+      "Any other backend refusal; `rpcCode` and `category` say which (`unavailable`: the backend could not ask Privy). The outcome is `unknown` unless `data.submitted` is false. Also a config `GET` the server refused: `safeContext.status` holds the HTTP status, and nothing was submitted.",
   },
   APPROVAL_ATTRIBUTION_MISMATCH: {
     retryable: "no: propose the action again",

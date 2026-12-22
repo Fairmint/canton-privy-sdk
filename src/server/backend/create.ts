@@ -22,7 +22,12 @@ import {
 } from "../../internal/issuer.js";
 import { DEFAULT_PREPARED_TTL_MS } from "../../internal/lifetime.js";
 import { tokenStandardPolicy } from "../../internal/rules.js";
-import { createBuiltInPartyPort } from "../ledger/party-directory.js";
+import {
+  type BuiltInPartyPortOptions,
+  PARTY_LISTING_BOUNDS,
+  boundedListing,
+  createBuiltInPartyPort,
+} from "../ledger/party-directory.js";
 import { createBuiltInLedgerPort } from "../ledger/ports.js";
 import { HASHING_SCHEMES, validateRequiredString } from "../ledger-shared.js";
 import { createServerWalletFacade } from "../managed/facade.js";
@@ -85,6 +90,11 @@ export async function createCantonPrivyServer<TCaller>(
 ): Promise<CantonPrivyServer<TCaller>> {
   const invalidOption = (message: string): CantonPrivyError =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (!isRecord(options)) {
+    throw invalidOption(
+      "createCantonPrivyServer takes an options object: audience, networkId, secret, policy and ledgerApi (or ledger).",
+    );
+  }
   const replayStore =
     options.replayStore ?? createInMemoryCantonPrivyReplayStore();
   if (
@@ -248,10 +258,17 @@ export async function createCantonPrivyServer<TCaller>(
   ) {
     throw invalidOption("maxPageSize must be an integer from 200 to 100000.");
   }
+  // One set for all three issuers: `secret` signs, `previousSecrets` only verify.
+  const secrets = {
+    secret: options.secret,
+    ...(options.previousSecrets !== undefined
+      ? { previousSecrets: options.previousSecrets }
+      : {}),
+  };
   const issuer: CantonPrivyOperationIssuer =
     await createCantonPrivyOperationIssuer({
       audience: options.audience,
-      secret: options.secret,
+      ...secrets,
       replayStore,
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       // An organization operation may ask for up to organization.maxTtlMs; any other lives exactly `ttlMs`.
@@ -273,7 +290,7 @@ export async function createCantonPrivyServer<TCaller>(
   const topologyIssuer: CantonPrivyOperationIssuer =
     await createCantonPrivyOperationIssuer({
       audience: options.audience,
-      secret: options.secret,
+      ...secrets,
       replayStore: { claim: async () => true },
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
@@ -285,7 +302,7 @@ export async function createCantonPrivyServer<TCaller>(
   const organizationPartyIssuer: CantonPrivyOperationIssuer =
     await createCantonPrivyOperationIssuer({
       audience: options.audience,
-      secret: options.secret,
+      ...secrets,
       replayStore,
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       // A party proposal may ask for up to organization.maxPartyTtlMs (and never less than the backend's `ttlMs`).
@@ -525,9 +542,12 @@ function resolvePorts<TCaller>(
   if (ledgerApi === undefined) {
     if (
       options.userId !== undefined ||
-      options.identityProviderId !== undefined
+      options.identityProviderId !== undefined ||
+      options.partyListing !== undefined
     ) {
-      throw invalidOption("userId and identityProviderId go with ledgerApi.");
+      throw invalidOption(
+        "userId, identityProviderId and partyListing go with ledgerApi.",
+      );
     }
     if (given === undefined) {
       throw invalidOption(
@@ -548,6 +568,15 @@ function resolvePorts<TCaller>(
       "ledgerApi is not used when both ledger and parties are given: leave it out.",
     );
   }
+  if (options.partyListing !== undefined && givenParties !== undefined) {
+    throw invalidOption(
+      "partyListing bounds the built-in party port: leave it out when parties is given.",
+    );
+  }
+  const partyListing = readPartyListingOption(
+    options.partyListing,
+    invalidOption,
+  );
   const userId = validateRequiredString(options.userId, "userId");
   const identityProviderId = options.identityProviderId ?? "";
   if (
@@ -574,7 +603,39 @@ function resolvePorts<TCaller>(
         ledgerApi,
         userId,
         ...(identityProviderId !== "" ? { identityProviderId } : {}),
+        ...partyListing,
       }),
+  };
+}
+
+/** `partyListing`, checked, as the built-in party port's own options. */
+function readPartyListingOption(
+  given: unknown,
+  invalidOption: (message: string) => CantonPrivyError,
+): Pick<
+  BuiltInPartyPortOptions,
+  "listPageSize" | "listMaxPages" | "listTimeoutMs" | "listCacheMs"
+> {
+  if (given === undefined) return {};
+  if (
+    !isRecord(given) ||
+    !hasOnlyKeys(given, ["pageSize", "maxPages", "timeoutMs", "cacheMs"])
+  ) {
+    throw invalidOption(
+      "partyListing takes { pageSize?, maxPages?, timeoutMs?, cacheMs? }.",
+    );
+  }
+  const bound = (key: keyof typeof PARTY_LISTING_BOUNDS) =>
+    boundedListing(
+      given[key] as number | undefined,
+      key,
+      `partyListing.${key}`,
+    );
+  return {
+    listPageSize: bound("pageSize"),
+    listMaxPages: bound("maxPages"),
+    listTimeoutMs: bound("timeoutMs"),
+    listCacheMs: bound("cacheMs"),
   };
 }
 

@@ -29,8 +29,9 @@ const initialState = () => INITIAL_STATE;
 
 /**
  * `useCantonPrivy` over one Privy SDK's `inputs` (this render's). Every option and input is read through a ref, so the
- * session always sees the latest render's `getHeaders`, `fetch`, `confirm` and Privy state; a new `url`, `storageKey`
- * or `storage` starts a new session. `connect` and `onboard` are stable, and a call before the session exists (a mount
+ * session always sees the latest render's `getHeaders`, `fetch`, `confirm`, `storage` and Privy state. Only a new `url`,
+ * `storageKey`, `hintBase`, `maxPreparedTtlMs` or `timeoutMs` (strings and numbers, compared by value) starts a new
+ * session, never an object made inline. `connect` and `onboard` are stable, and a call before the session exists (a mount
  * effect) waits for it.
  */
 export function useCantonPrivyWith(
@@ -45,7 +46,7 @@ export function useCantonPrivyWith(
 
   const [controller, setController] =
     useState<CantonPrivyHookController | null>(null);
-  const { url, storageKey, storage } = options;
+  const { url, storageKey, hintBase, maxPreparedTtlMs, timeoutMs } = options;
   useEffect(() => {
     const created = createCantonPrivyHookController(
       () => optionsRef.current,
@@ -61,7 +62,7 @@ export function useCantonPrivyWith(
       detach();
       created.dispose();
     };
-  }, [actions, url, storageKey, storage]);
+  }, [actions, url, storageKey, hintBase, maxPreparedTtlMs, timeoutMs]);
 
   // Privy's state, every render: the session publishes only what changed.
   useEffect(() => {

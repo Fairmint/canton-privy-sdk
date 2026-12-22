@@ -1,0 +1,78 @@
+name: Bug report
+description: Something in the SDK does not work as the documentation says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public. Never paste a secret**: no Privy app secret, authorization key, private key, access or
+        identity token, binding token, one-time code, or `.env` file. Leave out real party IDs, emails and amounts too.
+
+        A security problem? Do not open an issue. [Report it privately](https://github.com/Fairmint/canton-privy-sdk/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. The smallest code that shows it helps most.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SDK version
+      description: The output of `npm ls @fairmint/canton-privy-sdk`
+      placeholder: 0.5.0
+    validations:
+      required: true
+  - type: dropdown
+    id: entry
+    attributes:
+      label: Entry
+      description: The entry the problem is in
+      multiple: true
+      options:
+        - "@fairmint/canton-privy-sdk (root)"
+        - /browser
+        - /server
+        - /privy-node
+        - /react
+        - /expo
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: wallet
+    attributes:
+      label: Wallet
+      options:
+        - User wallet
+        - Server wallet
+        - Delegated wallet
+        - Organization wallet (key quorum)
+        - Not about a wallet
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error
+      description: >-
+        The error's `code`, `category` and `submitted` (or `outcome`), and its message. `submitted` says whether the
+        transaction may have reached the ledger. Remove tokens, keys and party IDs first.
+      render: text
+  - type: textarea
+    id: versions
+    attributes:
+      label: Other versions
+      description: Those that apply
+      value: |
+        - Privy package and version:
+        - Canton or Splice version, and network (LocalNet, DevNet, TestNet, MainNet):
+        - Node version, or browser:
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before you submit
+      options:
+        - label: This report holds no secret, token, key or real party ID.
+          required: true

@@ -15,6 +15,7 @@ import type { Cip103Command } from "../core/cip103-types.js";
 import { base64ToBytes } from "../core/encoding.js";
 import { CantonPrivyError, type CantonPrivyErrorCode } from "../core/errors.js";
 import {
+  type CantonChoiceDescriber,
   type CantonPrivyIntentDescription,
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
@@ -34,7 +35,7 @@ import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { checkPartyTopology } from "./party-topology.js";
 import {
   isPrivyHashingScheme,
-  type PrivyHashingScheme,
+  type CantonHashingScheme,
 } from "./hashing-schemes.js";
 import { readPreparedCommands } from "./prepared-command.js";
 import {
@@ -77,6 +78,7 @@ export type CantonPrivyOrganizationTicketRefusal =
  * not from the server that built the proposal, or the check defends against nothing.
  */
 export interface CantonPrivyOrganizationIntent {
+  /** Privy's `intent_id`. */
   readonly intentId: string;
   /** The wallet the intent signs with (Privy's `resource_id`). */
   readonly walletId: string;
@@ -90,13 +92,16 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly kind: "transaction";
       readonly walletId: string;
       readonly intentId: string;
+      /** The party the transaction acts as. */
       readonly partyId: string;
+      /** The submission's command ID: the ledger's completion names it. */
       readonly commandId: string;
       /** The synchronizer the transaction names (its physical form, `<id>::<protocol version>-<serial>`). */
       readonly synchronizerId: string;
       /** The recomputed hash, lowercase hex: what the member's approval lets Privy sign. */
       readonly hashHex: string;
-      readonly hashingScheme: PrivyHashingScheme;
+      /** The scheme `hashHex` was computed under. */
+      readonly hashingScheme: CantonHashingScheme;
       /** When the proposal (and its Privy intent) expire, in Unix milliseconds. */
       readonly expiresAtMs: number;
       /** The ledger's own deadline for the transaction (hashing scheme V3 or V4), in Unix milliseconds. */
@@ -122,6 +127,7 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly intentId: string;
       /** The party being created: `partyHint::fingerprint` of the wallet's key. */
       readonly partyId: string;
+      /** The party ID's hint, the part before `::`: public and permanent on the ledger. */
       readonly partyHint: string;
       /** The wallet's key, base64 DER: the party's only signing key. */
       readonly publicKeyDer: string;
@@ -129,6 +135,7 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly multiHashHex: string;
       /** When the proposal (and its Privy intent) expire, in Unix milliseconds. */
       readonly expiresAtMs: number;
+      /** The approval prompt (`describeCantonPrivySigningIntent`). */
       readonly description: CantonPrivyIntentDescription;
     };
 
@@ -178,6 +185,16 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
   readonly partyId: string;
   /** The participant that must host a party being created (`name::1220…`): required for a party ticket. */
   readonly participantUid?: string;
+  /**
+   * The app's describers, as `describeCantonPrivySigningIntent` and `createCantonPrivyConfirmQueue` take them (pass the
+   * same list): `description` shows a command a describer matches in the app's words. They are given the commands read
+   * from the hashed transaction, never the ticket's own copy, and the SDK still writes the template, choice, contract,
+   * external call, party and expiry lines. The transaction names its templates by package name (use the
+   * `#name:Module:Entity` form), and the app's own interfaces by package ID (`{ packageId, module, entity }`).
+   * Transaction tickets only. Default: none (the SDK's own descriptions, else raw JSON).
+   */
+  readonly describers?: readonly CantonChoiceDescriber[];
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -213,6 +230,9 @@ export async function verifyCantonPrivyOrganizationTicket(
 ): Promise<CantonPrivyOrganizationTicketCheck> {
   const walletId = identifier(input.walletId, "walletId");
   const partyId = identifier(input.partyId, "partyId");
+  if (input.describers !== undefined && !Array.isArray(input.describers)) {
+    throw invalid("input", "describers must be an array.");
+  }
   const intent = readIntent(input.intent);
   const { kind, ticket } = readTicket(input.ticket);
   const { operation, state } = readBindingToken(ticket.prepared);
@@ -258,7 +278,7 @@ export async function verifyCantonPrivyOrganizationTicket(
 }
 
 async function checkTransaction(
-  input: { readonly now?: () => number },
+  input: Pick<VerifyCantonPrivyOrganizationTicketOptions, "describers" | "now">,
   operation: CantonPrivyPreparedOperation,
   state: Record<string, unknown>,
   intent: CantonPrivyOrganizationIntent,
@@ -376,7 +396,12 @@ async function checkTransaction(
         ...(externalCalls.length > 0 ? { externalCalls } : {}),
       },
     },
-    { knownContracts: read.knownContracts },
+    {
+      knownContracts: read.knownContracts,
+      ...(input.describers !== undefined
+        ? { describers: input.describers }
+        : {}),
+    },
   );
   const maxRecordTime = checked.metadata.maxRecordTimeMicros;
   return Object.freeze({
@@ -637,7 +662,7 @@ function readBindingToken(prepared: CantonPrivyPreparedOperation): {
   return { operation, state: decoded["state"] };
 }
 
-function isHashingScheme(value: unknown): value is PrivyHashingScheme {
+function isHashingScheme(value: unknown): value is CantonHashingScheme {
   return isPrivyHashingScheme(value);
 }
 

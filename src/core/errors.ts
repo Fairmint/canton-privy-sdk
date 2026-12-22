@@ -22,6 +22,7 @@ export const CANTON_PRIVY_ERROR_PHASES = [
   "backend",
 ] as const;
 
+/** Where an SDK operation failed: one of `CANTON_PRIVY_ERROR_PHASES`. */
 export type CantonPrivyErrorPhase = (typeof CANTON_PRIVY_ERROR_PHASES)[number];
 
 /**
@@ -31,7 +32,7 @@ export type CantonPrivyErrorPhase = (typeof CANTON_PRIVY_ERROR_PHASES)[number];
  * - `HASH_MISMATCH`: a prepared transaction's or topology's hash or content is not what was requested (category
  *   `integrity`).
  * - `LEDGER_OUTCOME_UNKNOWN`: the ledger may have executed the operation: never resubmit automatically.
- * - `LEDGER_REJECTED`: the ledger refused the operation; nothing executed.
+ * - `LEDGER_REJECTED`: the ledger refused this submission; it did not execute.
  * - `POLICY_DENIED`: a backend policy (writes, account, command, party, organization actor) refused the call.
  * - `RATE_LIMITED`: the backend refused the call for now; retry after `retryAfterMs` when given.
  * - `BACKEND_REFUSED`: any other backend refusal; `rpcCode` and `category` say which.
@@ -84,6 +85,7 @@ export const CANTON_PRIVY_ERROR_CODES = [
   "APPROVAL_ATTRIBUTION_MISMATCH",
 ] as const;
 
+/** One of `CANTON_PRIVY_ERROR_CODES`: branch on it, never on the message. */
 export type CantonPrivyErrorCode = (typeof CANTON_PRIVY_ERROR_CODES)[number];
 
 /**
@@ -125,15 +127,18 @@ export const CANTON_PRIVY_ERROR_CATEGORIES = [
   "unknown",
 ] as const;
 
+/** What kind of failure it was, across codes: one of `CANTON_PRIVY_ERROR_CATEGORIES`. */
 export type CantonPrivyErrorCategory =
   (typeof CANTON_PRIVY_ERROR_CATEGORIES)[number];
 
 /**
  * What happened to the operation:
  *
- * - `not-submitted`: nothing reached the ledger; it is safe to prepare again.
+ * - `not-submitted`: this call submitted nothing. It is safe to prepare again, unless the outcome of an earlier send of
+ *   the same payment is unknown: look that one up first.
  * - `unknown`: the ledger may have executed it; never resubmit automatically (look the outcome up instead).
- * - `rejected`: the ledger refused it; nothing executed.
+ * - `rejected`: the ledger refused this submission; it did not execute. The same exception applies: an earlier send that
+ *   did execute may be the cause, having spent the contracts.
  */
 export const CANTON_PRIVY_ERROR_OUTCOMES = [
   "not-submitted",
@@ -141,6 +146,7 @@ export const CANTON_PRIVY_ERROR_OUTCOMES = [
   "rejected",
 ] as const;
 
+/** What the failure means for the ledger: one of `CANTON_PRIVY_ERROR_OUTCOMES`. */
 export type CantonPrivyErrorOutcome =
   (typeof CANTON_PRIVY_ERROR_OUTCOMES)[number];
 
@@ -224,14 +230,18 @@ function defaultOutcome(code: CantonPrivyErrorCode): CantonPrivyErrorOutcome {
   return OUTCOME_UNKNOWN_CODES.has(code) ? "unknown" : "not-submitted";
 }
 
+/** Extra facts about a failure, safe to log and to show: never a secret, a token, a signature or a key. */
 export type CantonPrivySafeContext = Readonly<
   Record<string, string | number | boolean>
 >;
 
 /** The options of {@link CantonPrivyError}'s constructor. */
 export interface CantonPrivyErrorOptions {
+  /** Whether the same call may succeed later. Defaults to false. */
   readonly retryable?: boolean;
+  /** Defaults to `{}`. */
   readonly safeContext?: CantonPrivySafeContext;
+  /** What threw, for local logs only; not enumerable, and left out of `toSafe()`. */
   readonly cause?: unknown;
   /**
    * Defaults to the code's outcome: `unknown` for `LEDGER_OUTCOME_UNKNOWN`, `PRIVY_UNAVAILABLE`,
@@ -256,16 +266,27 @@ export interface CantonPrivyErrorOptions {
  * enumerable) holds what threw, for the app's server logs only.
  */
 export class CantonPrivyError extends Error {
+  /** What failed. Branch on it, never on `message`. */
   readonly code: CantonPrivyErrorCode;
+  /** Where it failed. */
   readonly phase: CantonPrivyErrorPhase;
+  /** Whether the same call may succeed later. It does not say that resubmitting is safe: read `outcome` first. */
   readonly retryable: boolean;
+  /** Extra facts about the failure, safe to log and to show; `{}` when there are none. */
   readonly safeContext: CantonPrivySafeContext;
+  /** Whether anything may have been submitted: on `unknown`, look the outcome up and never resubmit automatically. */
   readonly outcome: CantonPrivyErrorOutcome;
+  /** What kind of failure it was, across codes. */
   readonly category: CantonPrivyErrorCategory;
+  /** The CIP-0103 code of the backend failure this error wraps, when there is one. */
   declare readonly rpcCode?: number;
+  /** The Canton error ID the ledger answered, when it named one. */
   declare readonly cantonErrorId?: string;
+  /** The app's own reason for a refusal, when its backend sent one (bounded, safe to show). */
   declare readonly reason?: string;
+  /** How long to wait before retrying, in milliseconds, when the refusing service said. */
   declare readonly retryAfterMs?: number;
+  /** What threw, when something did. Not enumerable: for local logs only. */
   declare readonly cause?: unknown;
 
   constructor(
@@ -309,22 +330,34 @@ export class CantonPrivyError extends Error {
   }
 }
 
+/** Whether `value` is a {@link CantonPrivyError}. */
 export function isCantonPrivyError(value: unknown): value is CantonPrivyError {
   return value instanceof CantonPrivyError;
 }
 
 /** What {@link toSafeCantonPrivyError} returns: an error's fields that are safe to log or show. */
 export interface CantonPrivySafeError {
+  /** As {@link CantonPrivyError.code}. */
   readonly code: CantonPrivyErrorCode;
+  /** As {@link CantonPrivyError.phase}. */
   readonly phase: CantonPrivyErrorPhase;
+  /** As {@link CantonPrivyError.retryable}. */
   readonly retryable: boolean;
+  /** The error's message: it never carries a secret, a token, a signature or a key. */
   readonly message: string;
+  /** As {@link CantonPrivyError.safeContext}. */
   readonly safeContext: CantonPrivySafeContext;
+  /** As {@link CantonPrivyError.outcome}. */
   readonly outcome: CantonPrivyErrorOutcome;
+  /** As {@link CantonPrivyError.category}. */
   readonly category: CantonPrivyErrorCategory;
+  /** As {@link CantonPrivyError.rpcCode}. */
   readonly rpcCode?: number;
+  /** As {@link CantonPrivyError.cantonErrorId}. */
   readonly cantonErrorId?: string;
+  /** As {@link CantonPrivyError.reason}. */
   readonly reason?: string;
+  /** As {@link CantonPrivyError.retryAfterMs}. */
   readonly retryAfterMs?: number;
 }
 

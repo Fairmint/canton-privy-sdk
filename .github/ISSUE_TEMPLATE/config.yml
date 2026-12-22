@@ -1,0 +1,6 @@
+# Questions and ideas use a blank issue.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/Fairmint/canton-privy-sdk/security/advisories/new
+    about: Privately, never in a public issue. See SECURITY.md.

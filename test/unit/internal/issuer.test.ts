@@ -387,6 +387,166 @@ describe("operation issuer", () => {
   });
 });
 
+describe("binding secret", () => {
+  const PREVIOUS = "previous-binding-secret-of-32-bytes!";
+  const MISSING =
+    "secret is required: at least 32 random bytes (a string or Uint8Array), the same on every instance.";
+
+  function issuerOf(options: {
+    readonly secret?: unknown;
+    readonly previousSecrets?: unknown;
+  }) {
+    return createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      now: () => START,
+      ...options,
+    } as Parameters<typeof createCantonPrivyOperationIssuer>[0]);
+  }
+
+  it("names a missing secret, and one that is not a string or bytes", async () => {
+    for (const secret of [
+      undefined,
+      null,
+      42,
+      {},
+      Array.from({ length: 32 }, () => 1),
+      new ArrayBuffer(32),
+    ]) {
+      await expect(issuerOf({ secret })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: MISSING,
+      });
+    }
+    for (const secret of ["", "short", new Uint8Array(31)]) {
+      await expect(issuerOf({ secret })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: "The binding secret must hold at least 32 bytes.",
+      });
+    }
+    await expect(issuerOf({ secret: Buffer.alloc(32, 7) })).resolves.toBeTypeOf(
+      "object",
+    );
+  });
+
+  it("verifies a token issued under a previous secret, and issues only under secret", async () => {
+    const key = await createKey();
+    const before = await issuerOf({ secret: PREVIOUS });
+    const rotated = await issuerOf({
+      previousSecrets: ["another-replaced-secret-of-32-bytes", PREVIOUS],
+    });
+    const old = await submissionFor(key, await issueFor(before, key));
+    await expect(rotated.verifySubmission(old)).resolves.toMatchObject({
+      operation: { partyId: key.partyId },
+    });
+    const fresh = await submissionFor(key, await issueFor(rotated, key));
+    await expect(before.verifySubmission(fresh)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+    const current = await issuerOf({});
+    await expect(current.verifySubmission(fresh)).resolves.toMatchObject({
+      operation: { partyId: key.partyId },
+    });
+    // Once the previous secret is dropped, its tokens are refused.
+    await expect(current.verifySubmission(old)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+  });
+
+  it("refuses an altered token and one under an unlisted secret, whatever previous secrets it tries", async () => {
+    const key = await createKey();
+    const rotated = await issuerOf({ previousSecrets: [PREVIOUS] });
+    const before = await issuerOf({ secret: PREVIOUS });
+    const submission = await submissionFor(key, await issueFor(before, key));
+    const [prefix, body, mac] = submission.bindingToken.split(".");
+    const flipped = `${mac?.startsWith("A") ? "B" : "A"}${mac?.slice(1) ?? ""}`;
+    await expect(
+      rotated.verifySubmission({
+        ...submission,
+        bindingToken: [prefix, body, flipped].join("."),
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    const unlisted = await issuerOf({
+      secret: "unlisted-binding-secret-of-32-bytes!",
+    });
+    await expect(
+      rotated.verifySubmission(
+        await submissionFor(key, await issueFor(unlisted, key)),
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+  });
+
+  it("claims an operation once, whichever secret its token was issued under", async () => {
+    const key = await createKey();
+    const replayStore = createInMemoryCantonPrivyReplayStore();
+    const options = { audience: "explorer", replayStore, now: () => START };
+    const before = await createCantonPrivyOperationIssuer({
+      ...options,
+      secret: PREVIOUS,
+    });
+    const rotated = await createCantonPrivyOperationIssuer({
+      ...options,
+      secret: SECRET,
+      previousSecrets: [PREVIOUS],
+    });
+    const submission = await submissionFor(key, await issueFor(before, key));
+    await before.verifySubmission(submission);
+    await expect(rotated.verifySubmission(submission)).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+  });
+
+  it("copies the previous secrets at construction", async () => {
+    const key = await createKey();
+    const bytes = new TextEncoder().encode(PREVIOUS);
+    const previousSecrets = [bytes];
+    const rotated = await issuerOf({ previousSecrets });
+    bytes.fill(0);
+    previousSecrets.length = 0;
+    const before = await issuerOf({ secret: PREVIOUS });
+    await expect(
+      rotated.verifySubmission(
+        await submissionFor(key, await issueFor(before, key)),
+      ),
+    ).resolves.toMatchObject({ operation: { partyId: key.partyId } });
+  });
+
+  it("refuses previous secrets that are not a short list of distinct full secrets, never quoting one", async () => {
+    const other = (index: number) => `${String(index)}${"x".repeat(31)}`;
+    const list = "previousSecrets must be a list of at most 3 secrets.";
+    const each =
+      "Each previous secret must hold at least 32 bytes (a string or Uint8Array).";
+    const repeated =
+      "previousSecrets must not repeat secret or list a secret twice.";
+    for (const [previousSecrets, message] of [
+      [null, list],
+      [PREVIOUS, list],
+      [new Uint8Array(32), list],
+      [[1, 2, 3, 4].map(other), list],
+      [["short"], each],
+      [[undefined], each],
+      // eslint-disable-next-line no-sparse-arrays
+      [[, PREVIOUS], each],
+      [[42], each],
+      [[SECRET], repeated],
+      [[new TextEncoder().encode(SECRET)], repeated],
+      [[PREVIOUS, new TextEncoder().encode(PREVIOUS)], repeated],
+    ] as const) {
+      await expect(issuerOf({ previousSecrets })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message,
+      });
+    }
+    await expect(issuerOf({ previousSecrets: [] })).resolves.toBeTypeOf(
+      "object",
+    );
+    await expect(
+      issuerOf({ previousSecrets: [1, 2, 3].map(other) }),
+    ).resolves.toBeTypeOf("object");
+  });
+});
+
 describe("prepared-operation lifetime", () => {
   async function issuerWith(clock: { now: number }, ttlMs?: number) {
     return createCantonPrivyOperationIssuer({

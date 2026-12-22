@@ -22,10 +22,12 @@ import { MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
 import { readPreparedExternalCalls } from "../../internal/prepared-transaction.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import { checkPreparedTransaction, microsOf } from "../prepared-hash.js";
+import { isClaimedStrict } from "./attribution.js";
 import { readSubmission } from "./authenticate.js";
 import type { BackendContext, Cip103SubmissionState } from "./context.js";
 import {
   executeFailure,
+  isPrivyOutageFailure,
   outcomeUnknown,
   verificationFailure,
 } from "./errors.js";
@@ -112,12 +114,17 @@ export async function transactionMismatch<TAuth>(
   const commandId = state.commandId;
   // Deny by default: only an operation prepared under this backend's scheme. A token from an instance configured for
   // another scheme (a V2 one carries no signed maxRecordTime) fails closed, in-flight operations during a scheme
-  // change included.
+  // change included. Named apart from a failed check: it is the server's configuration, not a tampered operation.
   if (state.hashingSchemeVersion !== hashingSchemeVersion) {
     return fail(
       CODES.internalError,
-      "The prepared operation does not match its transaction.",
-      { commandId, submitted: false, category: "integrity" },
+      "The operation was prepared under another hashing scheme than this server uses; it cannot be executed here.",
+      {
+        commandId,
+        submitted: false,
+        category: "conflict",
+        backendCode: "HASHING_SCHEME_CHANGED",
+      },
       new Error(
         "The prepared operation's hashingSchemeVersion differs from the backend's.",
       ),
@@ -233,6 +240,57 @@ export function executeCommandInput<TAuth>(
   };
 }
 
+/** The `backendCode` of {@link transactionMismatch}'s refusals that the server's settings decide, not the operation. */
+const SETTINGS_REFUSALS: ReadonlySet<unknown> = new Set([
+  "HASHING_SCHEME_CHANGED",
+  "EXTERNAL_CALL_REFUSED",
+]);
+
+/**
+ * Whether the replay store says the operation was claimed, or did not answer. False for a store without `isClaimed`,
+ * which cannot be asked without claiming.
+ */
+async function mayBeClaimed<TAuth>(
+  ctx: BackendContext<TAuth>,
+  claimKey: string,
+): Promise<boolean> {
+  if (ctx.replayStore.isClaimed === undefined) return false;
+  try {
+    return await isClaimedStrict(ctx, claimKey);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * `refusal` (`submitted: false`), or outcome unknown when the operation may already have been submitted: a replay never
+ * reads as safe to prepare again.
+ */
+async function unlessClaimed<TAuth>(
+  ctx: BackendContext<TAuth>,
+  refusal: CantonProviderError,
+  claimKey: string,
+  commandId: string,
+): Promise<CantonProviderError> {
+  if (!(await mayBeClaimed(ctx, claimKey))) return refusal;
+  return mayHaveRun(ctx, refusal, commandId);
+}
+
+/** Outcome unknown in place of `refusal`, which `onError` still gets the cause of. */
+function mayHaveRun<TAuth>(
+  ctx: BackendContext<TAuth>,
+  refusal: CantonProviderError,
+  commandId: string,
+): CantonProviderError {
+  return outcomeUnknown(
+    ctx,
+    commandId,
+    "This operation may already have been submitted; its outcome is unknown.",
+    undefined,
+    ctx.causes.get(refusal),
+  );
+}
+
 export async function execute<TAuth>(
   ctx: BackendContext<TAuth>,
   account: Cip103Account,
@@ -282,25 +340,50 @@ export async function execute<TAuth>(
       },
       {
         beforeClaim: async ({ operation, state }) => {
+          // Every refusal here goes through this: the operation may have executed already (another call, an instance
+          // with other settings), and then no hook's answer of today may read as "nothing was submitted".
+          const refuse = async (
+            refusal: CantonProviderError,
+          ): Promise<CantonProviderError> => {
+            actorRefusal = await unlessClaimed(
+              ctx,
+              refusal,
+              issuer.claimKeyOf(operation),
+              state.commandId,
+            );
+            return actorRefusal;
+          };
           // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
-          actorRefusal = await transactionMismatch(ctx, operation, state);
-          if (actorRefusal !== undefined) throw actorRefusal;
+          const mismatch = await transactionMismatch(ctx, operation, state);
+          if (mismatch !== undefined) {
+            // Under its earlier settings the server may have executed it, and changing them restarts the process: a
+            // store that cannot look a claim up, or does not say it keeps them (an organization's always must), does
+            // not know. An operation that does not match its transaction never ran under any settings.
+            if (
+              SETTINGS_REFUSALS.has(mismatch.data?.["backendCode"]) &&
+              (ctx.replayStore.isClaimed === undefined ||
+                (state.organization !== true &&
+                  ctx.replayStore.shared !== true))
+            ) {
+              actorRefusal = mayHaveRun(ctx, mismatch, state.commandId);
+              throw actorRefusal;
+            }
+            throw await refuse(mismatch);
+          }
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           if (state.organization !== true) {
             if (requireOrganization) {
-              actorRefusal = badParams(
-                "The prepared operation is not an organization's.",
+              throw await refuse(
+                badParams("The prepared operation is not an organization's."),
               );
-              throw actorRefusal;
             }
             return;
           }
           if (!organization) {
-            actorRefusal = unauthorized(
-              "Organization approval is not offered.",
+            throw await refuse(
+              unauthorized("Organization approval is not offered."),
             );
-            throw actorRefusal;
           }
           // Whose approval the signature carries is Privy's record, which the backend cannot read: only the signers
           // it was prepared under may have approved it, so a signers change since then closes it (below), whoever
@@ -316,11 +399,11 @@ export async function execute<TAuth>(
               state,
             );
           } catch (error) {
-            actorRefusal =
+            throw await refuse(
               error instanceof CantonProviderError
                 ? error
-                : unauthorized(undefined, error);
-            throw actorRefusal;
+                : unauthorized(undefined, error),
+            );
           }
           if (changed) {
             superseded = badParams("superseded");
@@ -358,11 +441,11 @@ export async function execute<TAuth>(
                 ),
             );
           } catch (error) {
-            actorRefusal =
+            throw await refuse(
               error instanceof CantonProviderError
                 ? error
-                : unauthorized(undefined, error);
-            throw actorRefusal;
+                : unauthorized(undefined, error),
+            );
           }
         },
       },
@@ -409,9 +492,11 @@ export async function execute<TAuth>(
         // claims only: an operation another instance (or this one before a restart) executed is claimed afresh here,
         // so the refusal cannot say nothing was submitted. A
         // policy's denial keeps its message and reason, as outcome unknown; any other refusal (a token without commands,
-        // a policy that threw) gets the plain outcome-unknown message, never "prepare it again". The cause is kept for
-        // `onError`.
-        const { submitted: _submitted, ...data } = refusal.data ?? {};
+        // a policy that threw) gets the plain outcome-unknown message, never "prepare it again", and a Privy outage none
+        // of its "try again" data. The cause is kept for `onError`.
+        const { submitted: _submitted, ...data } = isPrivyOutageFailure(refusal)
+          ? {}
+          : (refusal.data ?? {});
         throw outcomeUnknown(
           ctx,
           state.commandId as string,

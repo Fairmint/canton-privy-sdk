@@ -26,9 +26,12 @@ import {
   MAX_EXTERNAL_CALLS,
 } from "./wire.js";
 
+/** What an approval dialog shows: a title, one sentence, a button label and, when given, labelled lines. */
 export interface CantonPrivyApprovalPrompt {
   readonly title: string;
+  /** What the user approves, in one sentence. */
   readonly description: string;
+  /** The label of the button that approves. */
   readonly buttonText: string;
   /** The description's facts as labelled lines, for the app's own dialog. */
   readonly details?: readonly CantonPrivyApprovalDetail[];
@@ -42,10 +45,13 @@ export interface CantonPrivyApprovalPrompt {
 export type CantonPrivySigningIntent =
   | {
       readonly kind: "transaction";
+      /** The party the transaction acts as. */
       readonly partyId: string;
+      /** The submission's command ID: the ledger's completion names it. */
       readonly commandId: string;
-      /** The submission's commands, in order: at least one, at most 8. Today's backend submits exactly one. */
+      /** The submission's commands, in order: 1 to 8, all in one transaction. */
       readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+      /** The contracts disclosed with the submission. */
       readonly disclosedContracts: readonly Cip103DisclosedContract[];
       /** The synchronizer the caller asked for, when it named one. */
       readonly synchronizerId?: string;
@@ -54,19 +60,25 @@ export type CantonPrivySigningIntent =
        * vetted version a `#pkg:Module:Entity` reference resolves to, so a policy that does not expect one should deny.
        */
       readonly packageIdSelectionPreference?: readonly string[];
+      /** The prepared operation the signature is for, without its binding token. */
       readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
     }
   | {
       readonly kind: "message";
+      /** The party whose key signs the message. */
       readonly partyId: string;
+      /** The exact text signed, as its UTF-8 bytes. */
       readonly message: string;
     }
   | {
       readonly kind: "party";
       /** The party being created: `partyHint::fingerprint`. */
       readonly partyId: string;
+      /** The new party's hint, the part before `::`: public and permanent on the ledger. */
       readonly partyHint: string;
+      /** The wallet's Ed25519 key, base64 DER: the party's only signing key. */
       readonly publicKeyDer: string;
+      /** The prepared topology the signature is for, without its binding token. */
       readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
     }
   | {
@@ -105,7 +117,9 @@ export interface CantonPrivyApprovalDetail {
  * fixed.
  */
 export interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt {
+  /** Every line of the prompt, in a fixed order. */
   readonly details: readonly CantonPrivyApprovalDetail[];
+  /** The same lines as `[label, value]` pairs. */
   readonly lines: readonly (readonly [label: string, value: string])[];
 }
 
@@ -115,25 +129,32 @@ export interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt 
  * left out.
  */
 export interface CantonKnownContracts {
+  /** The mint offers made to the party. */
   readonly mintOffers?: readonly {
     readonly contractId: string;
     readonly amount: string;
     readonly instrumentId: CantonInstrumentId;
     readonly reference?: string;
   }[];
+  /** The transfers waiting for the receiver to accept them. */
   readonly transferOffers?: {
+    /** Offers the party may accept or reject. */
     readonly incoming?: readonly CantonKnownTransferOffer[];
+    /** Offers the party may withdraw. */
     readonly outgoing?: readonly CantonKnownTransferOffer[];
   };
+  /** The party's open burn requests. */
   readonly burnRequests?: readonly {
     readonly contractId: string;
     readonly amount: string;
     readonly instrumentId: CantonInstrumentId;
     readonly reference: string;
   }[];
+  /** The party's transfer preapprovals. */
   readonly transferPreapprovals?: readonly {
     readonly contractId: string;
     readonly instrumentAdmin: string;
+    /** Empty: every instrument of `instrumentAdmin`. */
     readonly instrumentIds: readonly string[];
   }[];
   /**
@@ -142,36 +163,47 @@ export interface CantonKnownContracts {
    */
   readonly holdings?: readonly {
     readonly contractId: string;
+    /** The party that holds it. */
     readonly owner: string;
     readonly amount: string;
     readonly instrumentId: CantonInstrumentId;
+    /** Whether a lock holds it. */
     readonly locked: boolean;
+    /** When the lock expires, ISO-8601. */
     readonly lockExpiresAt?: string;
   }[];
 }
 
+/** A transfer offer the app already read (see {@link CantonKnownContracts}). */
 export interface CantonKnownTransferOffer {
+  /** The transfer instruction's contract ID. */
   readonly contractId: string;
   readonly sender: string;
   readonly receiver: string;
+  /** A decimal string. */
   readonly amount: string;
   readonly instrumentId: CantonInstrumentId;
   readonly memo?: string | null;
 }
 
 /**
- * An app's own words for a choice: when an exercise command names this template and choice, the approval shows what
- * `describe` returns for its choice argument instead of the SDK's description or the raw command. Any template may be
- * described, Splice, Amulet, the token standard and the DA Utility Registry included. An `allowChoices` rule with a
- * `templateId`, a `choice` and a `describe` is also a describer (extra fields are ignored); a rule's `choice` is
- * optional, so a whole rules array is not one at the type level: pass the exercise rules that carry `describe`.
+ * An app's own words for a command: `{ templateId, choice, describe }` for an `ExerciseCommand` of that template and
+ * choice, or `{ templateId, create: true, describe }` for a `CreateCommand` of that template. The approval shows what
+ * `describe` returns for the command's argument (`choiceArgument`, or `createArguments` of a create) instead of the
+ * SDK's description or the raw command, always followed by the lines the SDK writes: the template, and for an exercise
+ * the choice and contract. Any template may be described, Splice, Amulet, the token standard and the DA Utility
+ * Registry included. A `CreateAndExerciseCommand` and an `ExerciseByKeyCommand` are never described: they show raw.
+ *
+ * An `allowChoices` rule with a `describe` and a `choice` or `create: true` is also a describer (extra fields are
+ * ignored). `CantonRule` leaves all three optional, so type a rule that is both as `CantonRule & CantonChoiceDescriber`.
  *
  * `templateId` is matched exactly against the command's: the package-name reference (`#name:Module:Entity`, the form
  * to use: a package id changes with every package version) matches only a command written with that reference, and
  * `{ packageId, module, entity }` (a package id of 64 lowercase hex characters) only a command written with that
  * package id. `describe` must be lossless for amounts and parties: the app's dialog is the only consent.
  */
-export interface CantonChoiceDescriber {
+export type CantonChoiceDescriber = {
+  /** The template whose commands it describes, matched exactly as the command writes it. */
   readonly templateId:
     | `#${string}:${string}:${string}`
     | {
@@ -179,20 +211,35 @@ export interface CantonChoiceDescriber {
         readonly module: string;
         readonly entity: string;
       };
-  readonly choice: string;
+  /**
+   * Returns the prompt for the command's argument, as Ledger API JSON. The raw command is shown when it throws or
+   * answers no valid prompt.
+   */
   describe(argument: unknown): CantonPrivyApprovalPrompt;
-}
+} & (
+  | {
+      /** The choice an `ExerciseCommand` exercises. */
+      readonly choice: string;
+      readonly create?: never;
+    }
+  | {
+      /** Describes a `CreateCommand` of the template. */
+      readonly create: true;
+      readonly choice?: never;
+    }
+);
 
 /** The options of {@link describeCantonPrivySigningIntent}. */
 export interface DescribeCantonPrivySigningIntentOptions {
+  /** The contracts the app already read, so an approval that only names a contract can say what it is. */
   readonly knownContracts?: CantonKnownContracts;
   /**
-   * The app's describers (see {@link CantonChoiceDescriber}). They apply to any exercise command, Splice, Amulet, the
-   * token standard and the DA Utility Registry included, and take precedence: a command an app describer describes
-   * shows the app's words. The first describer whose template and choice match is used. One that throws or returns
-   * anything but a valid prompt is not used: the SDK's own description applies (a token-wallet action), else the raw
-   * JSON. The SDK always adds its own lines after the app's (template, choice, contract, external calls, the
-   * submission, party and expiry).
+   * The app's describers (see {@link CantonChoiceDescriber}). They apply to any exercise or create command, Splice,
+   * Amulet, the token standard and the DA Utility Registry included, and take precedence: a command an app describer
+   * describes shows the app's words. The first describer whose template and choice (or `create: true`) match is used.
+   * One that throws or returns anything but a valid prompt is not used: the SDK's own description applies (a
+   * token-wallet action), else the raw JSON. The SDK always adds its own lines after the app's (the template, an
+   * exercise's choice and contract, external calls, the submission, party and expiry). Default: none.
    */
   readonly describers?: readonly CantonChoiceDescriber[];
 }
@@ -203,7 +250,7 @@ export interface DescribeCantonPrivySigningIntentOptions {
  * described with what it moves and to whom: amounts, instruments (with their admin), the sender or receiver in full,
  * the memo or burn reference, a preapproval's admin and instruments. Pass `knownContracts` (node-sdk's
  * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.
- * Pass `describers` to describe any exercise command in the app's own words; an app describer's prompt takes
+ * Pass `describers` to describe any exercise or create command in the app's own words; an app describer's prompt takes
  * precedence over the SDK's own description. Any other command shows its raw JSON, so an unrecognized command is never
  * shown as something harmless. A transaction of several commands (at most 8) shows one
  * section per command, in order, each opening with a `Command i of n` line. Every external call the prepared
@@ -396,9 +443,9 @@ function describeCommand(
   show: Show,
   marks: Marks,
 ): CommandSection {
-  // The app's own words come first, for any exercise command (Splice, Amulet, the token standard and the DA Utility
-  // Registry included): an app describes its commands however it likes. Without a prompt from the app, the SDK's own
-  // description of a token-wallet action applies, else the raw JSON.
+  // The app's own words come first, for any exercise or create command (Splice, Amulet, the token standard and the DA
+  // Utility Registry included): an app describes its commands however it likes. Without a prompt from the app, the
+  // SDK's own description of a token-wallet action applies, else the raw JSON.
   const app = describeAppChoice(command, options.describers, marks);
   if (app) return { kind: "described", ...app };
   const builtIn = describeTokenWalletCommand(
@@ -426,7 +473,7 @@ function describeCommand(
   };
 }
 
-/** The app's description of an exercise command, or null (no matching describer, a bad prompt). */
+/** The app's description of an exercise or create command, or null (no matching describer, a bad prompt). */
 function describeAppChoice(
   command: Cip103Command,
   describers: readonly CantonChoiceDescriber[] | undefined,
@@ -435,45 +482,43 @@ function describeAppChoice(
   if (!Array.isArray(describers) || describers.length === 0) return null;
   // Everything here is the app's or the caller's: a throwing getter or proxy is a command (or describer) shown raw.
   try {
-    const kinds = Object.keys(command);
-    if (kinds.length !== 1 || kinds[0] !== "ExerciseCommand") return null;
-    const body: unknown = command.ExerciseCommand;
-    if (typeof body !== "object" || body === null) return null;
-    const { templateId, choice, contractId, choiceArgument } = body as Record<
-      string,
-      unknown
-    >;
-    if (
-      typeof templateId !== "string" ||
-      typeof choice !== "string" ||
-      typeof contractId !== "string"
-    ) {
-      return null;
-    }
+    const target = describedCommand(command);
+    if (target === null) return null;
     const describer = (describers as readonly unknown[]).find(
       (candidate): candidate is CantonChoiceDescriber =>
         typeof candidate === "object" &&
         candidate !== null &&
         typeof (candidate as { describe?: unknown }).describe === "function" &&
-        (candidate as { choice?: unknown }).choice === choice &&
+        (target.create
+          ? (candidate as { create?: unknown }).create === true &&
+            (candidate as { choice?: unknown }).choice === undefined
+          : (candidate as { choice?: unknown }).choice === target.choice) &&
         describerTemplateId(
           (candidate as { templateId?: unknown }).templateId,
-        ) === templateId,
+        ) === target.templateId,
     );
     if (!describer) return null;
     // The prompt is checked on a scratch set of marks and used only whole: a prompt with one bad part is not used.
     const scratch: Marks = { hidden: false, escaped: false, marked: false };
-    const checked = appPrompt(describer.describe(choiceArgument), scratch);
+    const checked = appPrompt(
+      describer.describe(jsonCopy(target.argument)),
+      scratch,
+    );
     if (!checked) return null;
     const show: Show = (value, options) => lossless(value, scratch, options);
     const described: DescribedCommand = {
       ...checked,
-      // What is exercised, written by the SDK: the app's words never replace the template, choice or contract.
+      // What is created or exercised, written by the SDK: the app's words never replace the template, choice or
+      // contract.
       details: [
         ...checked.details,
-        { label: "Template", value: show(templateId) },
-        { label: "Choice", value: show(choice) },
-        { label: "Contract", value: show(contractId) },
+        { label: "Template", value: show(target.templateId) },
+        ...(target.create
+          ? []
+          : [
+              { label: "Choice", value: show(target.choice) },
+              { label: "Contract", value: show(target.contractId) },
+            ]),
       ],
     };
     marks.hidden ||= scratch.hidden;
@@ -483,6 +528,45 @@ function describeAppChoice(
   } catch {
     return null;
   }
+}
+
+/** The argument as a describer gets it: a copy, so one that changes it never changes the command shown or returned. */
+function jsonCopy(argument: unknown): unknown {
+  return argument === undefined
+    ? undefined
+    : JSON.parse(JSON.stringify(argument));
+}
+
+/** What a describer judges of a command: an exercise, or a create; null for any other command, shown raw. */
+type DescribedTarget =
+  | {
+      readonly create: false;
+      readonly templateId: string;
+      readonly choice: string;
+      readonly contractId: string;
+      readonly argument: unknown;
+    }
+  | {
+      readonly create: true;
+      readonly templateId: string;
+      readonly argument: unknown;
+    };
+
+function describedCommand(command: Cip103Command): DescribedTarget | null {
+  const kinds = Object.keys(command);
+  if (kinds.length !== 1) return null;
+  const create = kinds[0] === "CreateCommand";
+  if (!create && kinds[0] !== "ExerciseCommand") return null;
+  const body: unknown = create
+    ? command.CreateCommand
+    : command.ExerciseCommand;
+  if (typeof body !== "object" || body === null) return null;
+  const { templateId, choice, contractId, choiceArgument, createArguments } =
+    body as Record<string, unknown>;
+  if (typeof templateId !== "string") return null;
+  if (create) return { create, templateId, argument: createArguments };
+  if (typeof choice !== "string" || typeof contractId !== "string") return null;
+  return { create, templateId, choice, contractId, argument: choiceArgument };
 }
 
 /**

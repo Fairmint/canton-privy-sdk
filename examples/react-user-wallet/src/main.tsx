@@ -1,11 +1,17 @@
+import {
+  isCantonPrivyUserRejection,
+  type CantonProviderError,
+} from "@fairmint/canton-privy-sdk";
 import { PrivyProvider } from "@privy-io/react-auth";
+import { useState } from "react";
 import {
   useCantonPrivy,
   useConfirmQueue,
 } from "@fairmint/canton-privy-sdk/react";
 import { createRoot } from "react-dom/client";
 
-// The backend mounts `server.handle` here (see the README). Privy's tokens are sent by the hook.
+// The backend mounts `server.handle` here. The dev server proxies /api to it (vite.config.ts). Set VITE_CANTON_URL for a
+// backend on another origin that answers CORS. The hook sends Privy's tokens.
 const CANTON_URL = import.meta.env.VITE_CANTON_URL ?? "/api/canton";
 
 /** The approval dialog. Every line is shown in full: this dialog is the user's only consent. */
@@ -31,15 +37,38 @@ function ApprovalDialog() {
 }
 
 function Wallet() {
-  // Login, the user's `canton` wallet, the party and the CIP-0103 provider in one hook.
+  // Login, the user's `canton` wallet, the party and the CIP-0103 provider in one hook. Call it once: a larger app shares
+  // the result through a React context.
   const { snapshot, connect, onboard, provider, error } = useCantonPrivy({
     url: CANTON_URL,
   });
 
-  async function whoAmI() {
-    // Any CIP-0103 call works. `listAccounts` needs no signature.
-    const accounts = await provider?.request({ method: "listAccounts" });
-    console.log("accounts", accounts);
+  const [result, setResult] = useState("");
+
+  // One transaction: the user approves it in the dialog, their Privy wallet signs it, the backend submits it.
+  async function createNote() {
+    if (!provider) return;
+    try {
+      const { tx } = await provider.request({
+        method: "prepareExecuteAndWait",
+        params: {
+          commands: [
+            {
+              CreateCommand: {
+                templateId: "#canton-privy-note:Note:Note",
+                createArguments: { owner: snapshot.partyId, text: "Hello" },
+              },
+            },
+          ],
+        },
+      });
+      setResult(`Executed: ${tx.payload.updateId}`);
+    } catch (cause) {
+      if (isCantonPrivyUserRejection(cause)) return;
+      const { message, outcome } = cause as CantonProviderError;
+      // `unknown`: it may have executed. Look it up before sending it again.
+      setResult(`${message} (${outcome})`);
+    }
   }
 
   return (
@@ -51,18 +80,24 @@ function Wallet() {
           {error.code}: {error.message}
         </p>
       )}
-      {snapshot.phase === "choose-party" && !snapshot.parties?.length && (
-        <button onClick={() => onboard({ partyHint: "me" })}>
-          Create party
-        </button>
-      )}
+      {snapshot.phase === "choose-party" &&
+        !snapshot.busy &&
+        !snapshot.parties?.length && (
+          <button onClick={() => onboard({ partyHint: "me" })}>
+            Create party
+          </button>
+        )}
       {snapshot.phase === "ready" ? (
-        <button onClick={whoAmI}>List accounts</button>
+        <>
+          <p style={{ overflowWrap: "anywhere" }}>Party: {snapshot.partyId}</p>
+          <button onClick={createNote}>Create a note</button>
+        </>
       ) : (
         <button onClick={connect} disabled={snapshot.busy}>
           Connect with Privy
         </button>
       )}
+      <p role="status">{result}</p>
       <ApprovalDialog />
     </main>
   );

@@ -16,7 +16,10 @@ import {
   tokenStandardPolicy,
   type CantonBurnPolicy,
 } from "../../internal/rules.js";
-import type { CantonDisclosedContractsHook } from "../../internal/disclosed-contracts.js";
+import type {
+  CantonDisclosedContractsHook,
+  CantonTemplateReference,
+} from "../../internal/disclosed-contracts.js";
 import {
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
@@ -29,7 +32,7 @@ import {
   type CantonTokenCommandOf,
 } from "../../core/token-actions.js";
 import type {
-  NonEmptyStrings,
+  PrivyPolicyIds,
   PrivyServerWalletPolicy,
 } from "../managed/types.js";
 
@@ -76,7 +79,7 @@ export interface CantonPrivyOrganizationTokenActions<
    */
   walletPolicy(input: {
     readonly id: string;
-    readonly privyPolicyIds: NonEmptyStrings;
+    readonly privyPolicyIds: PrivyPolicyIds;
     /** The organization party's hint (`partyHint::fingerprint`). */
     readonly partyHint: string;
     /** The organization's party, or null before it was allocated (every transaction and message is then denied). */
@@ -98,9 +101,13 @@ export interface CantonPrivyOrganizationTokenActions<
     readonly burn?: CantonBurnPolicy;
     readonly now?: () => number;
     /**
-     * The organization's disclosure decision, as `tokenStandardPolicy({ disclosedContracts })`: for a registry other
-     * than Canton Coin's or the DA Utility Registry's. It turns the default template check off unless it calls
-     * `defaults.accepts`.
+     * More templates the organization's registry-backed actions may disclose, as `tokenStandardPolicy({ disclosed })`:
+     * for a registry other than Canton Coin's or the DA Utility Registry's. Default: none.
+     */
+    readonly disclosed?: readonly CantonTemplateReference[];
+    /**
+     * The organization's disclosure decision, as `tokenStandardPolicy({ disclosedContracts })`. It turns the default
+     * template check off unless it calls `defaults.accepts`; to add a registry's templates, use `disclosed`.
      */
     readonly disclosedContracts?: CantonDisclosedContractsHook;
     /**
@@ -269,13 +276,14 @@ export function cantonPrivyOrganizationTokenActions<
       input: {
         readonly burn?: CantonBurnPolicy;
         readonly now?: () => number;
+        readonly disclosed?: readonly CantonTemplateReference[];
         readonly disclosedContracts?: CantonDisclosedContractsHook;
         readonly personal?: CantonPrivyCommandPolicy<TCaller>;
       } = {},
     ): CantonPrivyCommandPolicy<TCaller> {
       if (!isRecord(input as unknown)) {
         throw invalid(
-          "commandPolicy takes { burn?, now?, disclosedContracts?, personal? }.",
+          "commandPolicy takes { burn?, now?, disclosed?, disclosedContracts?, personal? }.",
         );
       }
       const { personal } = input;
@@ -289,6 +297,9 @@ export function cantonPrivyOrganizationTokenActions<
         actions,
         ...(input.burn !== undefined ? { burn: input.burn } : {}),
         ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.disclosed !== undefined
+          ? { disclosed: input.disclosed }
+          : {}),
         ...(input.disclosedContracts !== undefined
           ? { disclosedContracts: input.disclosedContracts }
           : {}),

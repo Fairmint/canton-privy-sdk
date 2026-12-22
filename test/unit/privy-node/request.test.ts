@@ -6,6 +6,7 @@ import { PrivyClient, type User, type Wallet } from "@privy-io/node";
 import { describe, expect, it, vi } from "vitest";
 
 import { CantonPrivyError } from "../../../src/index.js";
+import { authRefusalOf } from "../../../src/internal/auth-refusal.js";
 import {
   verifyPrivyRequest,
   type PrivyNodeAuth,
@@ -14,9 +15,18 @@ import {
 } from "../../../src/privy-node.js";
 import {
   assertPrivyIdentityLinkedCantonKey,
+  createCantonPrivyServer,
+  type CantonPrivyServerErrorEvent,
   type CantonPrivyServerOptions,
 } from "../../../src/server.js";
-import { createEd25519Key, type TestKey } from "../../support/index.js";
+import {
+  AUDIENCE,
+  SECRET,
+  SYNCHRONIZER,
+  createEd25519Key,
+  createTestLedger,
+  type TestKey,
+} from "../../support/index.js";
 import {
   API_URL,
   APP_ID,
@@ -262,6 +272,127 @@ describe("verifyPrivyRequest with a fake client", () => {
       },
     });
     await expect(throwing(request())).resolves.toBeNull();
+  });
+
+  it("verifies the access token alone with identityToken: false, and always lists the wallets", async () => {
+    const key = await createEd25519Key();
+    const fake = fakeClient({ pages: [{ data: [walletOf(key)] }] });
+    const verify = verifyPrivyRequest({
+      client: fake.client,
+      identityToken: false,
+    });
+    await expect(
+      verify(request({ authorization: `Bearer ${ACCESS}` })),
+    ).resolves.toEqual({
+      subject: "alice",
+      identity: {
+        userId: "alice",
+        cantonWallets: [{ address: key.address, walletId: "wallet-listed" }],
+      },
+    });
+    // An identity token sent anyway is not read.
+    await expect(verify(request())).resolves.toMatchObject({
+      subject: "alice",
+    });
+    expect(fake.verifyIdentityToken).not.toHaveBeenCalled();
+    expect(fake.list).toHaveBeenCalledTimes(2);
+    // The access token is still required.
+    await expect(
+      verify(request({ "privy-id-token": IDENTITY })),
+    ).resolves.toBeNull();
+    expect(() =>
+      verifyPrivyRequest({ client: fake.client, identityToken: true as never }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }));
+  });
+
+  it("tells the server's onError which check refused a request, never the caller", async () => {
+    const access = { authorization: `Bearer ${ACCESS}` };
+    const both = { ...access, "privy-id-token": IDENTITY };
+    const badAccess = async () => {
+      throw new Error(`expired: ${ACCESS}`);
+    };
+    const rows: readonly [
+      Record<string, string>,
+      Parameters<typeof fakeClient>[0],
+      RegExp,
+    ][] = [
+      [{ "privy-id-token": IDENTITY }, {}, /no access token/u],
+      [{ ...both, authorization: `Basic ${ACCESS}` }, {}, /no access token/u],
+      [
+        access,
+        {},
+        /no identity token.*"Return user data in an identity token"/u,
+      ],
+      [
+        both,
+        { verifyAccess: badAccess },
+        /access token could not be verified.*jwtVerificationKey/u,
+      ],
+      [
+        { ...access, "privy-id-token": "another-token" },
+        {},
+        /identity token could not be verified.*jwtVerificationKey/u,
+      ],
+      [both, { accessUserId: "did:privy:mallory" }, /different users/u],
+      [both, { identity: { id: 7 as never } }, /names no user/u],
+      [
+        both,
+        { verifyAccess: async () => ({ user_id: 7 }) as never },
+        /names no user/u,
+      ],
+    ];
+    for (const [headers, options, reason] of rows) {
+      const events: CantonPrivyServerErrorEvent[] = [];
+      const server = await createCantonPrivyServer<PrivyVerifiedCaller>({
+        audience: AUDIENCE,
+        networkId: "canton:devnet",
+        secret: SECRET,
+        synchronizerId: SYNCHRONIZER,
+        ledger: createTestLedger(),
+        authenticate: verifyPrivyRequest({
+          client: fakeClient(options).client,
+        }),
+        policy: { writes: () => true, account: async (_c, claimed) => claimed },
+        onError: (event) => events.push(event),
+      });
+      const response = await server.handle(
+        new Request("https://app.test/canton", { headers }),
+      );
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({
+        error: {
+          code: 4100,
+          message: "Unauthorized.",
+          data: { submitted: false },
+        },
+      });
+      const cause = events[0]?.cause as Error;
+      expect(events).toHaveLength(1);
+      expect(cause.message).toMatch(reason);
+      expect(cause.cause).toBeUndefined();
+      for (const secret of [ACCESS, IDENTITY, "another-token", "mallory"]) {
+        expect(`${cause.message} ${cause.stack ?? ""}`).not.toContain(secret);
+      }
+    }
+  });
+
+  it("forgets an earlier refusal once the same request verifies", async () => {
+    let expired = true;
+    const fake = fakeClient();
+    const verifyAccess = fake.verifyAccessToken.getMockImplementation()!;
+    fake.verifyAccessToken.mockImplementation(async (token) => {
+      if (expired) throw new Error("expired");
+      return verifyAccess(token);
+    });
+    const verify = verifyPrivyRequest({ client: fake.client });
+    const once = request();
+    await expect(verify(once)).resolves.toBeNull();
+    expect(authRefusalOf(once)).toMatch(/access token could not be verified/u);
+    expired = false;
+    await expect(verify(once)).resolves.toMatchObject({ subject: "alice" });
+    expect(authRefusalOf(once)).toBeUndefined();
+    // Not a Request: refused, as before.
+    await expect(verify(undefined as never)).resolves.toBeNull();
   });
 
   it("throws PRIVY_UNAVAILABLE without the tokens when the listing fails", async () => {

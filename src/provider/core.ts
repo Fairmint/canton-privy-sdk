@@ -60,6 +60,7 @@ import {
  * (-32005 limit exceeded, `submitted: false`). A disconnect refuses everything in line (4900, `submitted: false`).
  */
 export interface Cip103Provider {
+  /** Sends one request; rejects only with a `CantonProviderError`. */
   request<M extends keyof Cip103RpcMethods>(
     args: Cip103RequestArgs<M>,
   ): Promise<Cip103RpcMethods[M]["result"]>;
@@ -71,12 +72,14 @@ export interface Cip103Provider {
     readonly method: string;
     readonly params?: unknown;
   }): Promise<unknown>;
+  /** Subscribes to an event; returns the provider. */
   on<E extends keyof Cip103ProviderEvents>(
     event: E,
     listener: (event: Cip103ProviderEvents[E]) => void,
   ): Cip103Provider;
   /** Any other event name: this provider emits only {@link Cip103ProviderEvents}. */
   on(event: string, listener: (...args: never[]) => void): Cip103Provider;
+  /** Removes a listener added with `on`; returns the provider. */
   removeListener<E extends keyof Cip103ProviderEvents>(
     event: E,
     listener: (event: Cip103ProviderEvents[E]) => void,
@@ -85,6 +88,7 @@ export interface Cip103Provider {
     event: string,
     listener: (...args: never[]) => void,
   ): Cip103Provider;
+  /** Calls the event's listeners; true when there was one. For the provider itself: an app has no reason to call it. */
   emit<E extends keyof Cip103ProviderEvents>(
     event: E,
     payload: Cip103ProviderEvents[E],
@@ -94,7 +98,8 @@ export interface Cip103Provider {
 
 /**
  * How one wallet kind approves and signs. The core calls `authorize` once the backend prepared the operation (or, for
- * a message, once the message passed its checks), then `sign` with whatever `authorize` returned. `sign` returns the
+ * a message, once the message passed its checks), then `sign` with whatever `authorize` returned. A user's `authorize`
+ * is waited for only until the prepared operation expires (see `authorizeOperation`). `sign` returns the
  * 64 raw signature bytes; the core verifies them, so a seam never verifies its own output.
  */
 export interface Cip103SigningSeam<TContext> {
@@ -152,6 +157,8 @@ export interface ProviderContext<TContext> {
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
+    /** What threw, kept locally as the error's `cause`. */
+    cause?: unknown,
   ) => CantonProviderError;
   readonly requireConnected: (data?: Readonly<Record<string, unknown>>) => void;
   readonly track: () => {
@@ -280,7 +287,8 @@ export function createCip103ProviderCore<TContext>(options: {
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
-  ) => new CantonProviderError(code, message, data);
+    cause?: unknown,
+  ) => new CantonProviderError(code, message, data, { cause });
   const connection = () => ({
     isConnected: state.connected,
     isNetworkConnected: state.connected,
@@ -402,7 +410,12 @@ export function createCip103ProviderCore<TContext>(options: {
         return await dispatch(args);
       } catch (error) {
         if (error instanceof CantonProviderError) throw error;
-        throw fail(CODES.internalError, "The Privy Canton provider failed.");
+        throw fail(
+          CODES.internalError,
+          "The Privy Canton provider failed.",
+          undefined,
+          error,
+        );
       }
     }) as Cip103Provider["request"],
     on,

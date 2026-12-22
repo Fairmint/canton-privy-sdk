@@ -81,6 +81,47 @@ function envelope(op: string, key: TestKey, params: unknown) {
 }
 
 describe("built-in ledger port", () => {
+  it("passes the caller's signal to the prepare and to every read", async () => {
+    const { signal } = new AbortController();
+    const seen: [string, AbortSignal | undefined][] = [];
+    const port = createBuiltInLedgerPort({
+      userId: "app-user",
+      ledgerApi: {
+        async request(args, options) {
+          seen.push([args.params.resource, options?.signal]);
+          return preparedAnswer();
+        },
+      },
+    });
+    await port.prepareSubmission({
+      partyId: ALICE,
+      commandId: "cmd-1",
+      commands: [mintAccept()],
+      disclosedContracts: [],
+      synchronizerId: "sync::1220",
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      signal,
+    });
+    await port.read(
+      { requestMethod: "get", resource: "/v2/state/ledger-end" },
+      { signal },
+    );
+    for (const resource of [
+      "/v2/state/active-contracts",
+      "/v2/state/active-contracts-page",
+    ] as const) {
+      await port.read({ requestMethod: "post", resource, body: {} } as never, {
+        signal,
+      });
+    }
+    expect(seen).toEqual([
+      ["/v2/interactive-submission/prepare", signal],
+      ["/v2/state/ledger-end", signal],
+      ["/v2/state/active-contracts", signal],
+      ["/v2/state/active-contracts-page", signal],
+    ]);
+  });
+
   it("prepares as the party with every command, as a read, and returns the hash as hex", async () => {
     const { ledgerApi, calls } = fakeTransport(() => preparedAnswer());
     const port = createBuiltInLedgerPort({ ledgerApi, userId: "app-user" });

@@ -5,6 +5,7 @@ import type { CantonPrivySigningIntent } from "../core/intent.js";
 import { normalizePrivySignatureBytes } from "../core/privy-keys.js";
 import {
   classifyPrivySignRejection,
+  isConfirmQueueError,
   privySignFailureError,
 } from "../internal/privy-decline.js";
 import type { Cip103SigningSeam } from "../provider/core.js";
@@ -171,7 +172,11 @@ async function confirmInApp(
       abortPromise(controller.signal),
     ]);
   } catch (error) {
-    if (error instanceof CantonPrivyError && error.code === "SIGNING_ABORTED") {
+    // The abort, a request the queue cannot show in full, and the queue's own failure say what happened: kept as is.
+    if (
+      isConfirmQueueError(error) ||
+      (error instanceof CantonPrivyError && error.code === "SIGNING_ABORTED")
+    ) {
       throw error;
     }
     // An app bug, not the user declining: reported as a failure, never as 4001.
@@ -184,6 +189,8 @@ async function confirmInApp(
   } finally {
     cleanup();
   }
+  // An aborted dialog may answer false: that is not the user declining.
+  throwIfAborted(signal);
   if (confirmed === false) {
     // The user declining in the app's own dialog: an explicit false, no message matching.
     throw new CantonPrivyError(
@@ -202,7 +209,6 @@ async function confirmInApp(
       "appConfirm must resolve true or false; nothing was signed.",
     );
   }
-  throwIfAborted(signal);
   return true;
 }
 

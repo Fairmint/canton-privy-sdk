@@ -45,12 +45,17 @@ export interface ExportPrivyCantonKeyOptions {
    * Who can read the key: an HPKE recipient public key on P-256 (base64 DER SPKI), whose private key the caller keeps
    * (ideally in a KMS or an offline machine). Privy encrypts the key to it with {@link PRIVY_KEY_EXPORT_HPKE_SUITE}.
    */
-  readonly recipient: { readonly publicKeyDer: string };
+  readonly recipient: {
+    /** The recipient's P-256 public key, base64 DER SPKI. */
+    readonly publicKeyDer: string;
+  };
+  /** Aborts the call. What already reached Privy is not undone. */
   readonly signal?: AbortSignal;
 }
 
 /** What {@link exportPrivyCantonKey} returns: the wallet's key, encrypted to the recipient. */
 export interface PrivyCantonKeyExport {
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's `address`: the key's Canton fingerprint, so the party it signs for. */
   readonly address: string;

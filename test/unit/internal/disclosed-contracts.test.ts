@@ -419,6 +419,114 @@ describe("disclosed contracts, tokenStandardPolicy hook", () => {
   });
 });
 
+describe("disclosed contracts, tokenStandardPolicy disclosed", () => {
+  const ACME = "#acme-registry:Acme.Registry:TransferRule";
+  const ACME_BY_ID = `${PACKAGE_ID}:Acme.Registry:TransferRule`;
+
+  it("adds one more registry's templates to the registry-backed rules, in both forms", async () => {
+    const policy = tokenStandardPolicy({ disclosed: [ACME] });
+    for (const list of [
+      [disclosed(ACME)],
+      [disclosed(ACME_BY_ID)],
+      // The registries the default expects stay expected.
+      [disclosed(ACME_BY_ID), disclosed(MINT_OFFER)],
+    ]) {
+      await expect(check(policy, [mintAccept()], list)).resolves.toEqual({
+        allow: true,
+      });
+    }
+    await expect(
+      check(tokenStandardPolicy(), [mintAccept()], [disclosed(ACME_BY_ID)]),
+    ).resolves.toEqual(expect.objectContaining(REFUSED));
+    // Any other template, and another package's by name, are still refused.
+    for (const templateId of [
+      NOTE,
+      "#not-acme:Acme.Registry:TransferRule",
+      `${PACKAGE_ID}:Acme.Registry:Other`,
+    ]) {
+      await expect(
+        check(policy, [mintAccept()], [disclosed(templateId)]),
+      ).resolves.toEqual(expect.objectContaining(REFUSED));
+    }
+  });
+
+  it("changes no rule that discloses nothing, nor the app's own rules", async () => {
+    const policy = tokenStandardPolicy({
+      disclosed: [ACME],
+      rules: [{ templateId: NOTE, choice: "Note_Archive", disclosed: [NOTE] }],
+    });
+    for (const command of [mintReject(), noteArchive()]) {
+      await expect(
+        check(policy, [command], [disclosed(ACME)]),
+      ).resolves.toEqual(expect.objectContaining(REFUSED));
+    }
+    await expect(
+      check(policy, [noteArchive()], [disclosed(NOTE)]),
+    ).resolves.toEqual({ allow: true });
+    expect(TOKEN_WALLET_ACTIONS["mintOffer.accept"].disclosed).not.toContain(
+      ACME,
+    );
+  });
+
+  it("keeps the command checks, and the guard against a rule without allows", async () => {
+    expect(() =>
+      tokenStandardPolicy({
+        disclosed: [ACME],
+        rules: [{ templateId: MINT_OFFER, choice: "MintOffer_Accept" }],
+      }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }));
+    const malformed: Cip103Command = {
+      ExerciseCommand: {
+        templateId: MINT_OFFER,
+        contractId: "00d1",
+        choice: "MintOffer_Accept",
+        choiceArgument: { extraArgs: 1 },
+      },
+    };
+    await expect(
+      check(
+        tokenStandardPolicy({ disclosed: [ACME] }),
+        [malformed],
+        [disclosed(ACME)],
+      ),
+    ).resolves.toEqual({ allow: false });
+  });
+
+  it("is part of the disclosure hook's defaults", async () => {
+    const seen: (readonly string[])[] = [];
+    const policy = tokenStandardPolicy({
+      disclosed: [ACME],
+      disclosedContracts: (contracts, _commands, defaults) => {
+        seen.push(defaults.expected);
+        if (!defaults.accepts(contracts)) throw new Error("unexpected");
+        return contracts;
+      },
+    });
+    const list = [disclosed(ACME_BY_ID)];
+    await expect(check(policy, [mintAccept()], list)).resolves.toEqual({
+      allow: true,
+      replaceDisclosedContracts: list,
+    });
+    expect(seen[0]).toContain(ACME);
+    expect(seen[0]).toContain(MINT_OFFER);
+  });
+
+  it("refuses a malformed list at construction", () => {
+    for (const value of [
+      ACME,
+      [ACME_BY_ID],
+      ["Acme.Registry:TransferRule"],
+      [1],
+      null,
+      {},
+    ]) {
+      expect(() => tokenStandardPolicy({ disclosed: value as never })).toThrow(
+        expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }),
+      );
+    }
+  });
+});
+
 describe("expectedDisclosure", () => {
   it("matches package-name form exactly and package-id form by Module:Entity only", () => {
     const expected = new Set([MINT_OFFER]);
@@ -558,6 +666,17 @@ describe("disclosed contracts, organization token actions", () => {
     );
     expect(() =>
       actions.commandPolicy({ disclosedContracts: "all" as never }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }));
+    // One more registry's templates need no hook.
+    const withTemplates = actions.commandPolicy({ disclosed: [OTHER_RULES] });
+    await expect(orgCheck(withTemplates, caller)).resolves.toEqual({
+      allow: true,
+    });
+    await expect(orgCheck(withTemplates, [disclosed(NOTE)])).resolves.toEqual(
+      expect.objectContaining(REFUSED),
+    );
+    expect(() =>
+      actions.commandPolicy({ disclosed: ["Other:Rules" as never] }),
     ).toThrow(expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }));
   });
 });

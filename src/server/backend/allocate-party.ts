@@ -19,6 +19,7 @@ import {
   causeData,
   outcomeUnknown,
   partyRefusalData,
+  privyOutageFailure,
   verificationFailure,
 } from "./errors.js";
 import {
@@ -321,7 +322,8 @@ export async function allocateParty<TAuth>(
 
 /**
  * Runs the app's `allocate` hook around the ledger allocation. Before the hook calls `allocate()`, nothing reached the
- * ledger: a {@link CantonPrivyPartyRefusedError} is "Party not allowed." and anything else -32603, both left with
+ * ledger: a {@link CantonPrivyPartyRefusedError} is "Party not allowed.", a Privy outage 503 and anything else -32603,
+ * all left with
  * `progress.handedToLedger` false (not submitted). Afterwards the allocation's own result or failure stands.
  */
 export async function allocateThroughHook<TAuth>(
@@ -395,11 +397,14 @@ export async function allocateThroughHook<TAuth>(
         );
       }
       recordDecision(ctx, "party.allocate", { code: "THREW" });
-      throw fail(
-        CODES.internalError,
-        "The party allocation hook failed.",
-        undefined,
-        error,
+      throw (
+        privyOutageFailure(ctx, error) ??
+        fail(
+          CODES.internalError,
+          "The party allocation hook failed.",
+          undefined,
+          error,
+        )
       );
     }
     throw error;

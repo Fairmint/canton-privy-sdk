@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CantonPrivyError,
   CANTON_PRIVY_SDK_VERSION,
   CIP103_MAX_QUEUED_REQUESTS,
   CantonProviderError,
@@ -49,7 +50,11 @@ import {
 } from "../support/privy-errors.js";
 import { createCantonPrivyProvider as createManagedProvider } from "../../src/server/managed/provider.js";
 import { onboardCantonPrivyParty as onboardManagedParty } from "../../src/server/managed/onboarding.js";
-import { onboardCantonPrivyParty as onboardUserParty } from "../../src/browser.js";
+import {
+  createCantonPrivyConfirmQueue,
+  onboardCantonPrivyParty as onboardUserParty,
+} from "../../src/browser.js";
+import { authorizeOperation } from "../../src/provider/seam.js";
 import {
   allowAllPolicy,
   buildPreparedTransaction,
@@ -657,7 +662,7 @@ describe("CIP-0103 provider", () => {
           data: {
             commandId: "cmd-fail",
             submitted: false,
-            ...(code === "PRIVY_SIGNING_FAILED" ? {} : { backendCode: code }),
+            backendCode: code,
           },
         });
         if (code === "PRIVY_RATE_LIMITED") {
@@ -666,16 +671,12 @@ describe("CIP-0103 provider", () => {
             retryAfterMs: 20_000,
           });
         }
-        expect(toCantonPrivyError(error)).toMatchObject(
-          code === "PRIVY_SIGNING_FAILED"
-            ? { code: "BACKEND_REFUSED" }
-            : {
-                code,
-                outcome: "not-submitted",
-                // The source's retryability survives the wire (a timed-out MFA may be retried, max attempts not).
-                retryable: classifyPrivySignFailure(make()).retryable,
-              },
-        );
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code,
+          outcome: "not-submitted",
+          // The source's retryability survives the wire (a timed-out MFA may be retried, max attempts not).
+          retryable: classifyPrivySignFailure(make()).retryable,
+        });
         expect(isCantonPrivyUserRejection(error)).toBe(false);
         expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
         expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
@@ -708,7 +709,7 @@ describe("CIP-0103 provider", () => {
           .catch((caught: unknown) => caught);
         expect(error).toMatchObject(
           code === "PRIVY_SIGNING_FAILED"
-            ? { code: -32603 }
+            ? { code: -32603, data: { submitted: false, backendCode: code } }
             : { code: -32000, data: { backendCode: code } },
         );
         if (code === "PRIVY_RATE_LIMITED") {
@@ -717,15 +718,11 @@ describe("CIP-0103 provider", () => {
             retryAfterMs: 20_000,
           });
         }
-        expect(toCantonPrivyError(error)).toMatchObject(
-          code === "PRIVY_SIGNING_FAILED"
-            ? { code: "BACKEND_REFUSED", retryable: false }
-            : {
-                code,
-                outcome: "not-submitted",
-                retryable: classifyPrivySignFailure(make()).retryable,
-              },
-        );
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code,
+          outcome: "not-submitted",
+          retryable: classifyPrivySignFailure(make()).retryable,
+        });
         expect(isCantonPrivyUserRejection(error)).toBe(false);
       },
     );
@@ -870,6 +867,147 @@ describe("CIP-0103 provider", () => {
       }),
     ).rejects.toMatchObject({ code: -32603 });
     expect(privy.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("keeps what threw as a local cause, on no event and in no JSON", async () => {
+    const thrown = new TypeError("secret-token-123");
+    const { key, provider, privy } = await setup({
+      confirm: async () => {
+        throw thrown;
+      },
+    });
+    const events: unknown[] = [];
+    provider.on("txChanged", (event) => events.push(event));
+    provider.on("messageSignature", (event) => events.push(event));
+    for (const request of [
+      prepareExecute({ commandId: "cmd-cause" }),
+      {
+        method: "signMessage",
+        params: { message: ownershipMessage(key.partyId) },
+      },
+    ]) {
+      const error = (await provider
+        .request(request)
+        .catch((caught: unknown) => caught)) as CantonProviderError;
+      expect(error).toMatchObject({
+        message: "The app's confirmation failed; nothing was signed.",
+        data: { submitted: false, backendCode: "PRIVY_SIGNING_FAILED" },
+      });
+      // The provider's error, then the SDK's, then what the app threw.
+      expect((error.cause as Error).cause).toBe(thrown);
+      expect(Object.keys(error)).not.toContain("cause");
+      expect(JSON.stringify(error)).not.toContain("secret-token-123");
+      expect(toCantonPrivyError(error)).toMatchObject({
+        code: "PRIVY_SIGNING_FAILED",
+        outcome: "not-submitted",
+      });
+    }
+    expect(events).toHaveLength(4);
+    for (const event of events) {
+      expect(JSON.stringify(event)).not.toContain("secret-token-123");
+      expect(event).not.toHaveProperty("error.cause");
+    }
+    expect(privy.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("restores a signing timeout and a bad signature as their own codes", async () => {
+    const slow = await setup({ signingTimeoutMs: 20 });
+    slow.privy.signRawHash.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    const timedOut: unknown = await slow.provider
+      .request(prepareExecute())
+      .catch((error: unknown) => error);
+    expect(timedOut).toMatchObject({
+      code: -32000,
+      category: "timeout",
+      data: { submitted: false, backendCode: "SIGNING_TIMEOUT" },
+    });
+    expect(toCantonPrivyError(timedOut)).toMatchObject({
+      code: "SIGNING_TIMEOUT",
+      category: "timeout",
+      outcome: "not-submitted",
+      retryable: true,
+    });
+    slow.privy.signRawHash.mockResolvedValueOnce({
+      signature: `0x${"00".repeat(64)}`,
+    });
+    const invalid: unknown = await slow.provider
+      .request(prepareExecute())
+      .catch((error: unknown) => error);
+    expect(toCantonPrivyError(invalid)).toMatchObject({
+      code: "PRIVY_SIGNATURE_INVALID",
+      category: "integrity",
+      outcome: "not-submitted",
+      retryable: false,
+    });
+    expect(slow.ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("reports a command too large to show as a bad request, never as the user declining", async () => {
+    const queue = createCantonPrivyConfirmQueue();
+    const shown = vi.fn();
+    queue.subscribe(shown);
+    const { key, provider, privy } = await setup({
+      confirm: queue.confirm,
+      authorizeCommand: () => true,
+    });
+    const error: unknown = await provider
+      .request(
+        prepareExecute({
+          commandId: "cmd-large",
+          commands: [
+            {
+              CreateCommand: {
+                templateId: "#bond:Bond:Terms",
+                createArguments: {
+                  issuer: key.partyId,
+                  terms: "x".repeat(17_000),
+                },
+              },
+            },
+          ],
+        }),
+      )
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: -32602,
+      message: expect.stringMatching(/too large to show in full/u) as unknown,
+      data: { commandId: "cmd-large", submitted: false },
+    });
+    expect(isCantonPrivyUserRejection(error)).toBe(false);
+    expect(toCantonPrivyError(error)).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(shown).not.toHaveBeenCalled();
+    expect(privy.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("two providers on one confirm queue: the second waits for the first, and both execute", async () => {
+    const queue = createCantonPrivyConfirmQueue();
+    const shown: string[] = [];
+    queue.subscribe(() => {
+      const open = queue.getSnapshot();
+      if (open === null) return;
+      if (open.intent?.kind === "transaction") {
+        shown.push(open.intent.commandId);
+      }
+      // The user reads it, then approves.
+      setTimeout(() => queue.settle(open.id, true), 5);
+    });
+    const first = await setup({ confirm: queue.confirm });
+    const second = await setup({ confirm: queue.confirm });
+    await expect(
+      Promise.all([
+        first.provider.request(prepareExecute({ commandId: "cmd-1" })),
+        second.provider.request(prepareExecute({ commandId: "cmd-2" })),
+      ]),
+    ).resolves.toMatchObject([
+      { tx: { status: "executed", commandId: "cmd-1" } },
+      { tx: { status: "executed", commandId: "cmd-2" } },
+    ]);
+    expect([...shown].sort()).toEqual(["cmd-1", "cmd-2"]);
   });
 
   it("validates params: 1 to 8 commands, its own party", async () => {
@@ -1276,9 +1414,9 @@ describe("CIP-0103 provider", () => {
   });
 
   it("reads a timed-out prepare or read as TRANSPORT_FAILED, retryable, and a timed-out execute as outcome unknown", async () => {
-    const hang = (on: string) =>
+    const hang = (on: string, timeoutMs = 20) =>
       setup({
-        timeoutMs: 20,
+        timeoutMs,
         hook: (op, _body, forward) =>
           op === on ? new Promise<Response>(() => undefined) : forward(),
       });
@@ -1313,7 +1451,8 @@ describe("CIP-0103 provider", () => {
     });
     expect(toCantonPrivyError(readError)).toMatchObject(transportFailed);
 
-    const execute = await hang("execute");
+    // Its real prepare must finish inside the timeout, on a busy machine too.
+    const execute = await hang("execute", 1_000);
     const executeError = await execute.provider
       .request(prepareExecute({ commandId: "cmd-et" }))
       .catch((e: unknown) => e);
@@ -1361,6 +1500,222 @@ describe("CIP-0103 provider", () => {
     });
     for (const { ledger } of [badSignature, badToken]) {
       expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    [429, "rate-limited", "RATE_LIMITED", true],
+    [502, "unknown", "BACKEND_REFUSED", false],
+  ] as const)(
+    "keeps what a prepare's bare HTTP %s says, rather than invalid input",
+    async (status, category, code, retryable) => {
+      const { provider } = await setup({
+        hook: async (op, _body, forward) =>
+          op === "prepare" ? new Response("oops", { status }) : forward(),
+      });
+      const error: unknown = await provider
+        .request(prepareExecute())
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: -32000,
+        category,
+        outcome: "not-submitted",
+      });
+      expect(toCantonPrivyError(error)).toMatchObject({
+        code,
+        category,
+        retryable,
+      });
+    },
+  );
+
+  it("keeps retryAfterMs on an execute refused by a rate limit, as at prepare", async () => {
+    const limited = (on: string) =>
+      setup({
+        hook: async (op, _body, forward) =>
+          op === on
+            ? Response.json(
+                {
+                  error: {
+                    code: -32005,
+                    message: "Too many requests; try again in a minute.",
+                    data: {
+                      submitted: false,
+                      category: "rate-limited",
+                      retryAfterMs: 60_000,
+                    },
+                  },
+                },
+                { status: 429 },
+              )
+            : forward(),
+      });
+    for (const op of ["prepare", "execute"]) {
+      const { provider, ledger } = await limited(op);
+      const error: unknown = await provider
+        .request(prepareExecute({ commandId: "cmd-r" }))
+        .catch((caught: unknown) => caught);
+      expect(error, op).toMatchObject({
+        code: -32000,
+        category: "rate-limited",
+        retryAfterMs: 60_000,
+        data: {
+          commandId: "cmd-r",
+          submitted: false,
+          backendCode: -32005,
+          retryAfterMs: 60_000,
+        },
+      });
+      expect(toCantonPrivyError(error), op).toMatchObject({
+        code: "RATE_LIMITED",
+        outcome: "not-submitted",
+        retryable: true,
+        retryAfterMs: 60_000,
+      });
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
+  });
+
+  /** The backend answering `op` with `error`, as it would over HTTP; the other operations run. */
+  const refusingAt = (op: string, error: Record<string, unknown>) =>
+    setup({
+      hook: async (called, _body, forward) =>
+        called === op
+          ? Response.json({ error: { message: "Refused.", ...error } })
+          : forward(),
+    });
+
+  it.each([
+    {
+      backendCode: "HASHING_SCHEME_CHANGED",
+      code: -32603,
+      category: "conflict",
+      sdk: { code: "BACKEND_REFUSED", retryable: false },
+    },
+    {
+      backendCode: "EXTERNAL_CALL_REFUSED",
+      code: -32000,
+      category: "not-allowed",
+      sdk: { code: "POLICY_DENIED", retryable: false },
+    },
+    {
+      backendCode: "PRIVY_UNAVAILABLE",
+      code: -32603,
+      category: "unavailable",
+      sdk: { code: "BACKEND_REFUSED", retryable: true },
+    },
+    {
+      backendCode: "PRIVY_RATE_LIMITED",
+      code: -32005,
+      category: "rate-limited",
+      sdk: { code: "PRIVY_RATE_LIMITED", retryable: true, retryAfterMs: 2_500 },
+    },
+    {
+      backendCode: "POLICY_DENIED",
+      code: -32000,
+      category: "not-allowed",
+      sdk: { code: "POLICY_DENIED", retryable: false },
+    },
+    {
+      backendCode: "DISCLOSED_CONTRACT_REFUSED",
+      code: -32000,
+      category: "not-allowed",
+      sdk: { code: "POLICY_DENIED", retryable: false },
+    },
+  ])(
+    "passes on the backend's own $backendCode, at prepare and at execute",
+    async ({ backendCode, code, category, sdk }) => {
+      const delay =
+        category === "rate-limited" ? { retryAfterMs: 2_500 } : undefined;
+      for (const op of ["prepare", "execute"]) {
+        const { provider, ledger } = await refusingAt(op, {
+          code,
+          data: { submitted: false, category, backendCode, ...delay },
+        });
+        const error: unknown = await provider
+          .request(prepareExecute({ commandId: "cmd-named" }))
+          .catch((caught: unknown) => caught);
+        expect(error, op).toMatchObject({
+          code: -32000,
+          category,
+          outcome: "not-submitted",
+          data: { commandId: "cmd-named", submitted: false, backendCode },
+        });
+        expect(toCantonPrivyError(error), op).toMatchObject({
+          ...sdk,
+          category,
+          outcome: "not-submitted",
+          safeContext: { backendCode },
+        });
+        expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("passes on no other backendCode a backend sends, whatever it claims beside it", async () => {
+    // Names of the browser's own failures would read as a declined MFA step or a retryable signing failure.
+    for (const backendCode of [
+      "PRIVY_MFA_REQUIRED",
+      "SIGNING_TIMEOUT",
+      "MANAGED_POLICY_DENIED",
+      "token=secret-value",
+      { nested: true },
+    ]) {
+      for (const [op, code, expected] of [
+        ["prepare", -32000, undefined],
+        ["prepare", -32603, -32603],
+        ["execute", -32000, -32000],
+        ["execute", -32603, -32603],
+      ] as const) {
+        const { provider } = await refusingAt(op, {
+          code,
+          data: { submitted: false, category: "conflict", backendCode },
+        });
+        const error: unknown = await provider
+          .request(prepareExecute())
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ code: -32000, data: {} });
+        expect(
+          (error as { data: Record<string, unknown> }).data["backendCode"],
+        ).toBe(expected);
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code: "BACKEND_REFUSED",
+          retryable: false,
+        });
+      }
+    }
+  });
+
+  it("never reads an unknown outcome as not submitted or retryable, whatever backendCode comes with it", async () => {
+    for (const backendCode of [
+      "PRIVY_UNAVAILABLE",
+      "PRIVY_RATE_LIMITED",
+      "HASHING_SCHEME_CHANGED",
+      "EXTERNAL_CALL_REFUSED",
+    ]) {
+      for (const [code, submitted] of [
+        [-32002, {}],
+        [-32002, { submitted: false }],
+        [-32603, {}],
+        [-32005, {}],
+      ] as const) {
+        const { provider } = await refusingAt("execute", {
+          code,
+          data: { ...submitted, category: "unavailable", backendCode },
+        });
+        const error: unknown = await provider
+          .request(prepareExecute())
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ code: -32002, outcome: "unknown" });
+        expect((error as { data: object }).data).not.toHaveProperty(
+          "submitted",
+        );
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code: "LEDGER_OUTCOME_UNKNOWN",
+          outcome: "unknown",
+          retryable: false,
+        });
+      }
     }
   });
 
@@ -1706,6 +2061,31 @@ describe("CIP-0103 provider", () => {
       retryable: true,
     });
     expect(ops).toEqual(["prepare"]);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("answers -32000, not submitted, when execute's headers outlive timeoutMs", async () => {
+    let headerCalls = 0;
+    const { provider, ledger } = await setup({
+      timeoutMs: 200,
+      getHeaders: async () => {
+        headerCalls += 1;
+        return headerCalls === 2 ? new Promise(() => undefined) : {};
+      },
+    });
+    const error: unknown = await provider
+      .request(prepareExecute({ commandId: "cmd-gt" }))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-gt", submitted: false, transport: "timeout" },
+    });
+    expect(toCantonPrivyError(error)).toMatchObject({
+      code: "TRANSPORT_FAILED",
+      category: "timeout",
+      outcome: "not-submitted",
+      retryable: true,
+    });
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
@@ -4158,6 +4538,48 @@ describe("server provider", () => {
     expect(strict.policy.authorize).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["PRIVY_UNAVAILABLE", true],
+    ["PRIVY_UNAVAILABLE", false],
+    ["AUTHORIZATION_KEY_UNAVAILABLE", true],
+  ] as const)(
+    "keeps %s with retryable %s when a server wallet cannot sign, for a transaction and a message",
+    async (code, retryable) => {
+      const setup = await managedSetup({ allowMessage: () => true });
+      setup.adapter.rawSign.mockRejectedValue(
+        new CantonPrivyError(code, "raw-sign", "Down.", { retryable }),
+      );
+      const provider = await setup.create();
+      for (const [request, rpcCode] of [
+        [prepareExecute(), -32000],
+        [
+          {
+            method: "signMessage",
+            params: { message: ownershipMessage(setup.key.partyId) },
+          },
+          -32603,
+        ],
+      ] as const) {
+        const error: unknown = await provider
+          .request(request)
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+          code: rpcCode,
+          outcome: "not-submitted",
+          category: "unavailable",
+          data: { submitted: false, backendCode: code, retryable },
+        });
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code,
+          category: "unavailable",
+          outcome: "not-submitted",
+          retryable,
+        });
+      }
+      expect(setup.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    },
+  );
+
   it("reads through the backend in-process, pinned to the managed party", async () => {
     const setup = await managedSetup();
     const provider = await setup.create();
@@ -4177,6 +4599,7 @@ describe("server provider", () => {
         requestMethod: "post",
         resource: "/v2/state/active-contracts",
       }),
+      { signal: expect.any(AbortSignal) as AbortSignal },
     );
     expect(setup.resolveAccount).toHaveBeenCalledWith(
       { type: "managed", publicKeyDer: setup.key.publicKeyDer },
@@ -5187,10 +5610,158 @@ describe("prepared-operation lifetime (user provider)", () => {
       provider.request(prepareExecute({ commandId: "cmd-6m" })),
     ).rejects.toMatchObject({
       code: -32000,
+      // The setting to change, never "a different operation", which reads as tampering.
+      message: expect.stringMatching(
+        /longer than maxPreparedTtlMs \(300000 ms\)/u,
+      ) as unknown,
       data: { commandId: "cmd-6m", submitted: false },
     });
     expect(privy.calls).toHaveLength(0);
     expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  describe("an approval nobody answers", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const EXPIRED = {
+      code: -32000,
+      category: "expired",
+      data: { submitted: false, backendCode: "SIGNING_REQUEST_EXPIRED" },
+    };
+
+    it("ends at the operation's expiry, closes the queue's dialog and lets the next request ask", async () => {
+      const queue = createCantonPrivyConfirmQueue();
+      const { provider, ledger, privy } = await setup({
+        confirm: queue.confirm,
+      });
+      const events: unknown[] = [];
+      provider.on("txChanged", (event) => events.push(event));
+      const abandoned = provider
+        .request(prepareExecute({ commandId: "cmd-a" }))
+        .catch((error: unknown) => error);
+      const next = provider.request(prepareExecute({ commandId: "cmd-b" }));
+      await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+      const dialog = queue.getSnapshot()!;
+      expect(dialog.intent).toMatchObject({ commandId: "cmd-a" });
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(queue.getSnapshot()).toBe(dialog);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const error = await abandoned;
+      expect(error).toMatchObject(EXPIRED);
+      expect(isCantonPrivyUserRejection(error)).toBe(false);
+      expect(toCantonPrivyError(error)).toMatchObject({
+        code: "SIGNING_REQUEST_EXPIRED",
+        category: "expired",
+        outcome: "not-submitted",
+        retryable: false,
+      });
+      expect(events).toContainEqual(
+        expect.objectContaining({ status: "failed", commandId: "cmd-a" }),
+      );
+      expect(queue.getSnapshot()).not.toBe(dialog);
+      // The late click answers nothing, and the next request asks for itself.
+      queue.settle(dialog.id, true);
+      await vi.waitFor(() =>
+        expect(queue.getSnapshot()?.intent).toMatchObject({
+          commandId: "cmd-b",
+        }),
+      );
+      expect(privy.signRawHash).not.toHaveBeenCalled();
+      queue.settle(queue.getSnapshot()!.id, true);
+      await expect(next).resolves.toMatchObject({
+        tx: { status: "executed", commandId: "cmd-b" },
+      });
+      expect(privy.signRawHash).toHaveBeenCalledTimes(1);
+      expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+      // Neither approval left its expiry timer behind, nor the queue its pause.
+      await vi.advanceTimersByTimeAsync(600);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("ends even when the app's dialog ignores the signal, and a late approval signs nothing", async () => {
+      let approve: (approved: boolean) => void = () => undefined;
+      let seen: AbortSignal | undefined;
+      const { provider, ledger, privy } = await setup({
+        confirm: (_intent, { signal }) => {
+          seen = signal;
+          return new Promise((resolve) => {
+            approve = resolve;
+          });
+        },
+      });
+      const pending = provider
+        .request(prepareExecute())
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(seen).toBeDefined());
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(await pending).toMatchObject(EXPIRED);
+      expect(seen?.aborted).toBe(true);
+      approve(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(privy.signRawHash).not.toHaveBeenCalled();
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    });
+
+    it("still reports a disconnect while the dialog is open as 4900", async () => {
+      const queue = createCantonPrivyConfirmQueue();
+      const { provider } = await setup({ confirm: queue.confirm });
+      const pending = provider
+        .request(prepareExecute())
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+      await provider.request({ method: "disconnect" });
+      expect(await pending).toMatchObject({
+        code: 4900,
+        data: { submitted: false },
+      });
+      expect(queue.getSnapshot()).toBeNull();
+    });
+
+    it("never ends a message's approval, which has no expiry", async () => {
+      const queue = createCantonPrivyConfirmQueue();
+      const { key, provider } = await setup({ confirm: queue.confirm });
+      const signed = provider.request({
+        method: "signMessage",
+        params: { message: ownershipMessage(key.partyId) },
+      });
+      await vi.waitFor(() => expect(queue.getSnapshot()).not.toBeNull());
+      await vi.advanceTimersByTimeAsync(25 * 60 * 60_000);
+      queue.settle(queue.getSnapshot()!.id, true);
+      await expect(signed).resolves.toMatchObject({
+        signature: expect.any(String) as unknown,
+      });
+    });
+
+    it("does not time a server wallet's policy", async () => {
+      const seen: AbortSignal[] = [];
+      const authorizing = authorizeOperation(
+        {
+          kind: "server",
+          publicKeyDer: "",
+          providerType: "remote",
+          authorize: async (_intent, { signal }) => {
+            seen.push(signal);
+            await new Promise((resolve) => setTimeout(resolve, 10_000));
+            return "approved";
+          },
+          sign: async () => new Uint8Array(),
+        },
+        { kind: "message", partyId: "p", message: "m" },
+        {
+          expiresAtMs: Date.now() + 1_000,
+          now: Date.now,
+          signal: new AbortController().signal,
+        },
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(authorizing).resolves.toBe("approved");
+      expect(seen[0]?.aborted).toBe(false);
+    });
   });
 
   it("refuses maxPreparedTtlMs above 24 hours or zero at construction", async () => {
