@@ -722,6 +722,7 @@ export function createOrganizationFacade<TCaller>(
         "SUBMISSION_MISMATCH",
         "input",
         "The proposal's command is not the action its ticket names.",
+        { outcome: "unknown" },
       );
     // A token template or choice the SDK cannot read (a package ID, another argument shape) never passes as ordinary.
     if (
@@ -750,14 +751,18 @@ export function createOrganizationFacade<TCaller>(
       throw new CantonPrivyError(
         "POLICY_DENIED",
         "policy",
-        "The proposal's action is no longer one of the organization's declared actions; it can only be rejected.",
-        { safeContext: { action: token.action } },
+        "The proposal's action is no longer one of the organization's declared actions; it can only be rejected. Reject it before you propose it again.",
+        { outcome: "unknown", safeContext: { action: token.action } },
       );
     }
     if (named !== token.action) throw notTheAction();
   };
 
-  /** {@link checkAction}, whose refusal never hides that the proposal was already closed or submitted (-32002). */
+  /**
+   * {@link checkAction}, or -32002 when the proposal was already closed or submitted. The refusal is outcome unknown as
+   * well: it leaves the proposal open, and an instance that still declares the action may execute it. Only a reject
+   * proves that none will.
+   */
   const recheckAction = async (
     ticket: unknown,
     signal: AbortSignal | undefined,

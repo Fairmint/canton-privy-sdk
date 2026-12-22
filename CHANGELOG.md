@@ -78,6 +78,8 @@ Act on each line that names something your app does. Everything else in this sec
 - **A proposal that was already submitted could be answered as not submitted**, which reads as safe to propose again. It
   happened when `status`, `approve` or `resumeByIntent` refused its action because the app no longer declares it, and when
   a `policy.party.allocate`, actor or signers hook refused a party another call had just submitted. Both are -32002 now.
+- **A proposal whose action the app no longer declares is refused with outcome `unknown`** while it is open, not
+  `not-submitted`: an instance that still declares it may execute it. Reject the proposal before you propose it again.
 
 ## 0.5.0 - 2026-12-22
 

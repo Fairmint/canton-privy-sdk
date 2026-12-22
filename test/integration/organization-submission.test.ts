@@ -1127,7 +1127,7 @@ describe("declared allocations", () => {
     const later = orgFor(env, ALICE, ["transfer"]);
     await expect(later.status(ticket)).rejects.toMatchObject({
       code: "POLICY_DENIED",
-      outcome: "not-submitted",
+      outcome: "unknown",
     });
     env.ledger.executeSubmissionAndWait.mockRejectedValueOnce(
       new Error("socket hang up"),
@@ -1396,7 +1396,7 @@ describe("the declared list at execute", () => {
       narrowed.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
     ).rejects.toMatchObject({
       code: "POLICY_DENIED",
-      outcome: "not-submitted",
+      outcome: "unknown",
     });
     await expect(narrowed.status(ticket)).rejects.toMatchObject({
       code: "POLICY_DENIED",
