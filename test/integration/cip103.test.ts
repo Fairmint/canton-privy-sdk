@@ -1276,9 +1276,9 @@ describe("CIP-0103 provider", () => {
   });
 
   it("reads a timed-out prepare or read as TRANSPORT_FAILED, retryable, and a timed-out execute as outcome unknown", async () => {
-    const hang = (on: string) =>
+    const hang = (on: string, timeoutMs = 20) =>
       setup({
-        timeoutMs: 20,
+        timeoutMs,
         hook: (op, _body, forward) =>
           op === on ? new Promise<Response>(() => undefined) : forward(),
       });
@@ -1313,7 +1313,8 @@ describe("CIP-0103 provider", () => {
     });
     expect(toCantonPrivyError(readError)).toMatchObject(transportFailed);
 
-    const execute = await hang("execute");
+    // Its real prepare must finish inside the timeout, on a busy machine too.
+    const execute = await hang("execute", 1_000);
     const executeError = await execute.provider
       .request(prepareExecute({ commandId: "cmd-et" }))
       .catch((e: unknown) => e);
