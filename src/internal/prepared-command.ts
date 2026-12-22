@@ -32,7 +32,10 @@ import {
   type PreparedTransactionMetadata,
 } from "@fairmint/canton-protocol/transaction";
 
-import type { Cip103Command } from "../core/cip103-types.js";
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Command,
+} from "../core/cip103-types.js";
 import type {
   CantonKnownContracts,
   CantonKnownTransferOffer,
@@ -62,7 +65,7 @@ const DA_TRANSFER_OFFER_TEMPLATE =
 const MAX_INPUT_CONTRACTS = 256;
 
 /** The most root nodes a transaction may have: as many commands as one submission carries. */
-export const MAX_PREPARED_ROOTS = 8;
+export const MAX_PREPARED_ROOTS = MAX_COMMANDS_PER_SUBMISSION;
 
 /**
  * What a transaction says: its commands (one per root node, in order, 1 to {@link MAX_PREPARED_ROOTS}), the registry

@@ -6,7 +6,11 @@ import {
   parseCantonTokenCommand,
 } from "@fairmint/canton-protocol/token-standard";
 import type { CantonInstrumentId } from "./token-actions.js";
-import type { Cip103Command, Cip103DisclosedContract } from "./cip103-types.js";
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Command,
+  type Cip103DisclosedContract,
+} from "./cip103-types.js";
 import { CantonPrivyError } from "./errors.js";
 import {
   lossless,
@@ -843,7 +847,7 @@ function prompt(
 }
 
 /** The most commands one transaction intent may carry (the frozen `SigningIntent` contract). */
-const MAX_INTENT_COMMANDS = 8;
+const MAX_INTENT_COMMANDS = MAX_COMMANDS_PER_SUBMISSION;
 
 /** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
 const MAX_GENERIC_COMMAND_LENGTH = 16_384;

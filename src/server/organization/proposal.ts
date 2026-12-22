@@ -6,9 +6,10 @@
  * command. Every refusal here comes before any Privy call. Server only.
  */
 
-import type {
-  Cip103Command,
-  Cip103DisclosedContract,
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Command,
+  type Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import type {
@@ -45,7 +46,7 @@ import {
 } from "./token-actions.js";
 
 /** The most commands a raw submission carries (an action proposal carries exactly one). */
-export const MAX_ORGANIZATION_COMMANDS = 8;
+export const MAX_ORGANIZATION_COMMANDS = MAX_COMMANDS_PER_SUBMISSION;
 
 /** What a proposal is checked against: the organization's party and declared actions, the clock and the ledger. */
 export interface OrganizationProposalContext {
