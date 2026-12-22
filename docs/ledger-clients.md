@@ -77,8 +77,29 @@ const ledgerApi = createLedgerApiFetch({
 
 It covers every request, `executeAndWait` and `allocate` included. One of those that runs out ends as [outcome
 unknown](integration-guide.md#when-the-outcome-is-unknown), so keep the deadline well above your participant's usual
-time. `token` is outside it: give the token request its own. When `token` fails during an execute, the answer is also
-outcome unknown, although nothing was sent.
+time. `token` is outside it: give the token request its own.
+
+### When the access token fails
+
+Before an execute, the built-in ledger port reads the ledger end. When the built-in transport cannot get a valid token
+for that read, the port does not send the execute. Nothing was sent by this call, and the answer depends on the
+replay store:
+
+| Replay store                          | The answer                                              |
+| ------------------------------------- | ------------------------------------------------------- |
+| Declares `shared: true`               | `-32603`, `submitted: false`, `category: "unavailable"` |
+| Any other (the in-memory default too) | `-32002`, outcome unknown, `category: "unavailable"`    |
+
+A store without [`shared: true`](replay-stores.md#when-to-set-shared-true) cannot rule out that another instance, or
+this one before a restart, executed the operation earlier.
+
+The operation's replay claim is spent either way: sending the same signed operation again answers `-32002`. After
+`submitted: false`, prepare a new operation and ask the user to approve again. After `-32002`,
+[look the outcome up](integration-guide.md#when-the-outcome-is-unknown) first.
+
+When the token fails only on the execute itself, the answer stays outcome unknown. A transport may retry, so an earlier
+attempt may have reached the participant. An allocation request whose token fails is outcome unknown too, and so is an
+execute through any other client.
 
 ## The transport contract
 

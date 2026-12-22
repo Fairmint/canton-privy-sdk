@@ -9,6 +9,7 @@ import {
 import { boundedText, isRecord } from "../../internal/cip103.js";
 import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
 import { readCip103Reason } from "../../internal/reason.js";
+import { LedgerNotSentError } from "../ledger/transport.js";
 import type { BackendContext } from "./context.js";
 
 /** The HTTP status for a CIP-0103 error code. */
@@ -197,7 +198,9 @@ export function outcomeUnknown<TAuth>(
  * refusal (an invalid command, a contract not found, a Daml error, a final verdict on the sequenced transaction) is
  * -32003 too; a duplicate (`DUPLICATE_COMMAND`: a
  * replay, or a retry of an operation that already ran, whose success the built-in port did not find in the
- * completions) and anything else is -32002, since the operation may have executed.
+ * completions) and anything else is -32002, since the operation may have executed. The built-in port's
+ * {@link LedgerNotSentError} is -32603 with `submitted: false`, but only with a replay store that declares
+ * `shared: true`: with any other, another instance or an earlier process may have executed the operation.
  */
 export function executeFailure<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -205,6 +208,18 @@ export function executeFailure<TAuth>(
   commandId: string,
 ): CantonProviderError {
   const { fail } = ctx;
+  if (error instanceof LedgerNotSentError) {
+    const notSent = { commandId, category: "unavailable" };
+    // The claim is spent, so the same submission can only answer -32002 from now on.
+    return ctx.replayStore.shared === true
+      ? fail(
+          CODES.internalError,
+          "The ledger could not be called; nothing was submitted. Prepare the operation again.",
+          { ...notSent, submitted: false },
+          error,
+        )
+      : outcomeUnknown(ctx, undefined, undefined, notSent, error);
+  }
   const cause = classifyLedgerFailure(error);
   const data = { commandId, ...causeData(cause) };
   if (isRecord(error) && error["code"] === CODES.transactionRejected) {

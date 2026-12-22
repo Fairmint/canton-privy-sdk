@@ -66,6 +66,9 @@ the backend claims the operation, so it can never run, and answers:
 | Without `shared` (the in-memory too)  | -32002, outcome unknown: another instance, or this one before a restart, may have run it already. |
 | With `shared: true`, on a first claim | The refusal itself with `submitted: false`: preparing again is safe.                              |
 
+The same rule decides the answer when the server
+[cannot get its access token for an execute](ledger-clients.md#when-the-access-token-fails).
+
 Set it only when all of these hold. A wrong `shared: true` reports an executed operation as not submitted, and a user
 who then tries again pays twice.
 
