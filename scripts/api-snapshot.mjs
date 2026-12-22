@@ -138,10 +138,10 @@ function runtimeKind(value) {
 
 async function snapshot(subpath, target) {
   const typesPath = join(packageRoot, target.types);
-  const jsPath = join(packageRoot, target.import);
+  const jsPath = join(packageRoot, target.default);
   if (!existsSync(typesPath) || !existsSync(jsPath)) {
     throw new Error(
-      `api-snapshot: ${target.types} or ${target.import} is missing; run npm run build first`,
+      `api-snapshot: ${target.types} or ${target.default} is missing; run npm run build first`,
     );
   }
   const declared = declaredExportNames(readFileSync(typesPath, "utf8"));
@@ -183,7 +183,7 @@ async function expectedSnapshots() {
       typeof target !== "object" ||
       target === null ||
       !target.types ||
-      !target.import
+      !target.default
     )
       continue;
     files.set(`${entryName(subpath)}.api.md`, await snapshot(subpath, target));

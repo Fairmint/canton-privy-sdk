@@ -27,27 +27,27 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     },
     "./browser": {
       "types": "./dist/browser.d.ts",
-      "import": "./dist/browser.js"
+      "default": "./dist/browser.js"
     },
     "./server": {
       "types": "./dist/server.d.ts",
-      "import": "./dist/server.js"
+      "default": "./dist/server.js"
     },
     "./privy-node": {
       "types": "./dist/privy-node.d.ts",
-      "import": "./dist/privy-node.js"
+      "default": "./dist/privy-node.js"
     },
     "./react": {
       "types": "./dist/react.d.ts",
-      "import": "./dist/react.js"
+      "default": "./dist/react.js"
     },
     "./expo": {
       "types": "./dist/expo.d.ts",
-      "import": "./dist/expo.js"
+      "default": "./dist/expo.js"
     },
     "./package.json": "./package.json"
   },
