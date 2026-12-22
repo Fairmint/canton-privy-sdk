@@ -155,6 +155,7 @@ Act on each line that names something your app does. Everything else in this sec
 - The publish workflow builds and tests in a job that cannot publish or write, then publishes and tags in two jobs that run
   no dependency code. It retries npm's `E409` conflict, and refuses to publish from a commit that does not contain the
   latest release.
+- The LocalNet smoke runs `examples/outcome-lookup` against a real participant.
 - CI jobs get a read-only token, and checkout does not leave it on disk.
 - The weekly Privy compatibility run fails, after its tests pass, when a latest Privy release is outside the peer range.
 - `check:docs-dts` also fails on a type a public signature names but no entry exports, and on a `{@link}` that does not

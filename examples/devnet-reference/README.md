@@ -170,6 +170,10 @@ Per wiring it:
    creates a `Note` and exercises `Note_Edit`, and its active notes show the edited text only. It needs the DAR
    uploaded first ([Non-CC example](#non-cc-example)); CI builds and uploads it. The shared-secret `ledger-api-user`
    may upload packages on LocalNet.
+7. Runs the [outcome-lookup example](../outcome-lookup/README.md) with a `Note` as the payment. An execute whose answer
+   was lost is found on the ledger, and the next payment under its command ID is refused. Two signed transactions of one
+   command ID execute once. One that was never sent is `unknown` until a checkpoint passes its expiry, then
+   `not-executed`, and is then paid once.
 
 It prints each step's party, update IDs and offsets (never a token or a key) and exits non-zero on any failure. CI runs
 it in the opt-in `devnet-reference-localnet` job (manual dispatch, or a push to a pull request labelled `localnet`) and

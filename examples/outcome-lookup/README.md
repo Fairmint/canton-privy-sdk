@@ -28,5 +28,6 @@ user's, a server's and an organization's wallet.
 
 The [tests](../../test/unit/examples/outcome-lookup.test.ts) run it against the SDK's server and a fake participant: a
 lost answer, a participant that fell behind, was pruned or was replaced by one with a shorter ledger, and the payments
-that may be sent again.
+that may be sent again. The [LocalNet smoke](../devnet-reference/README.md) runs `attempts.ts` against a real
+participant, under V3: a lost answer, two signed transactions, and one that was never sent.
 `npm run examples:typecheck`, at the repository root, checks the types.

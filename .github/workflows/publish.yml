@@ -17,7 +17,7 @@ concurrency:
 
 # Three jobs, each with only the rights it needs. `build` installs dependencies and runs their code (npm install without a
 # lockfile, the tests, the dpm installer), so it can neither publish nor write to the repository. `publish` holds the npm
-# OIDC right and `tag` the write token; neither installs a dependency or runs code from the checkout. Actions are pinned to
+# OIDC right and a read token, and `tag` the write token; neither installs a dependency or runs code from the checkout. Actions are pinned to
 # commits here.
 permissions: {}
 
@@ -160,6 +160,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       id-token: write
+      # Only to list the release tags, also while the repository is private.
+      contents: read
 
     steps:
       - name: Setup Node.js
@@ -181,9 +183,12 @@ jobs:
       - name: Check that no release came out since the build
         env:
           RELEASE_TAGS: ${{ needs.build.outputs.release_tags }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
-          DIGEST=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'refs/tags/v[0-9]*' | sed 's|^.*refs/tags/||' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          # This job has no checkout, so git gets the token for this one read.
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          DIGEST=$(git -c "http.extraHeader=Authorization: Basic $AUTH" ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'refs/tags/v[0-9]*' | sed 's|^.*refs/tags/||' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
           if [[ "$DIGEST" != "$RELEASE_TAGS" ]]; then
             echo "::error::The release tags changed since this run's build. Re-run all jobs, not only this one."
             exit 1
