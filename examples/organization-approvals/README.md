@@ -42,7 +42,7 @@ anyone else.
    export PRIVY_AUTHORIZATION_KEY=<the app's P-256 key, PKCS#8 base64>
    export PRIVY_WEBHOOK_SECRET=<the webhook's signing secret>
    export PRIVY_POLICY_ID=<the wallet's Privy policy: createPrivyCantonPolicy>
-   export CANTON_BINDING_SECRET=<32 bytes or more>
+   export CANTON_BINDING_SECRET=<the output of: openssl rand -hex 32>
    export LEDGER_API_URL=<the participant's Ledger JSON API> LEDGER_API_TOKEN=<its token> LEDGER_USER_ID=<its user>
    export ORGANIZATION='{"partyHint":"acme","partyId":"acme::1220…","keyQuorum":{"keyQuorumId":"…","threshold":2,"userIds":["did:privy:…"],"authorizationPublicKeysDer":[]}}'
    export PORT=8787                           # the default

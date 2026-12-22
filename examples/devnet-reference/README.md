@@ -64,7 +64,7 @@ network: the OIDC trio for DevNet, the shared secret for LocalNet, or a static t
 | `VALIDATOR_API_URL`                                                  | no       | The validator API, for wallet-sdk's amulet namespace.                                                                                                                                                    |
 | `NETWORK_ID`                                                         | no       | `canton:devnet` (default), `canton:testnet`, `canton:mainnet` or `canton:localnet`; also picks node-sdk's network. Every step but the tap works on each; Splice has the tap only on DevNet and LocalNet. |
 | `AUDIENCE`                                                           | no       | The binding audience; default `canton-privy-devnet-reference`.                                                                                                                                           |
-| `BINDING_SECRET`                                                     | yes      | At least 32 bytes, shared by every instance: `openssl rand -hex 32`.                                                                                                                                     |
+| `BINDING_SECRET`                                                     | yes      | At least 32 bytes, shared by every instance: `openssl rand -hex 32`. The integration guide calls it `CANTON_BINDING_SECRET`.                                                                             |
 | `PRIVY_APP_ID`, `PRIVY_APP_SECRET`                                   | yes      | The Privy app. The server verifies each request's Privy identity token (`privy-id-token` header), so turn on "Return user data in an identity token" in its dashboard.                                   |
 | `PRIVY_JWT_VERIFICATION_KEY`                                         | no       | The app's verification key (PEM). Without it the server fetches Privy's keys, and a failed fetch is a 401.                                                                                               |
 | `MAX_TAP_AMOUNT`                                                     | no       | The largest tap the policy allows, in CC; default 1000.                                                                                                                                                  |
@@ -86,8 +86,8 @@ npm run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
 ```
 
 - `note:upload` runs [`examples/daml/upload.mjs`](../daml/upload.mjs) with that user's token. It reads only
-  `LEDGER_API_URL` and the user's auth variables, from the environment or `.env` (the OIDC trio, `LEDGER_SHARED_SECRET` with `LEDGER_USER_ID`, or
-  `LEDGER_TOKEN`).
+  `LEDGER_API_URL` and the user's auth variables, from the environment or `.env` (the OIDC trio, `LEDGER_SHARED_SECRET`
+  with `LEDGER_USER_ID`, or `LEDGER_TOKEN`).
 - The script checks the DAR's package ID against `examples/daml/package-id`, uploads and vets it, and checks that the
   participant lists it.
 - Without the package, the Note steps fail on the ledger. The smoke's package check proves presence only: the commands
@@ -102,10 +102,11 @@ cuts.
 ## DevNet access list
 
 - **Participant Ledger JSON API URL** of a DevNet validator you operate.
-- **OIDC client-credentials user** on that participant with `actAs` for the parties it hosts, plus `ParticipantAdmin`
-  or identity-provider admin (for `generate-topology`, `allocate` and granting `CanActAs` on each new party). The
-  one-time Note DAR upload needs `ParticipantAdmin`; with an identity-provider admin, run `note:upload` with a
-  participant admin's token (`LEDGER_TOKEN`) instead.
+- **OIDC client-credentials user** on that participant with `actAs` for the parties it hosts, plus `ParticipantAdmin` or
+  identity-provider admin (for `generate-topology`, `allocate` and granting `CanActAs` on each new party). If an
+  identity-provider admin is refused `GET /v2/parties/participant-id`, it needs `ParticipantAdmin`. The one-time Note
+  DAR upload needs `ParticipantAdmin`; with an identity-provider admin, run `note:upload` with a participant admin's
+  token (`LEDGER_TOKEN`) instead.
 - **Synchronizer ID** of the DevNet global synchronizer (optional when the participant is connected to one).
 - **Scan proxy / registry URLs**: the validator's scan proxy or a public DevNet Scan, and the Amulet registry.
 - **Traffic** on the validator for externally signed submissions (every step above is one).
@@ -159,7 +160,8 @@ Per wiring it:
 2. Finds the topology update that hosted the party (`scripts/topology-update.ts`, from the ledger end read before the
    allocation) and reads it back by ID.
 3. Reads the party's connected synchronizers.
-4. Taps CC to the party (the page's "Receive CC" command, built by wallet-sdk): `prepare`, sign the transaction hash RAW, `execute`, read the update back as the party.
+4. Taps CC to the party (the page's "Receive CC" command, built by wallet-sdk): `prepare`, sign the transaction hash
+   RAW, `execute`, read the update back as the party.
 5. Sends the same signed execute to a second server instance (its own replay store): the ledger's command
    deduplication refuses it. Then taps again through a transport that loses the execute's answer and retries: the
    participant answers `DUPLICATE_COMMAND` and the server answers the first copy's update from
@@ -187,12 +189,12 @@ The buttons carry `data-testid`s: `login`, `create-wallet`, `onboard`, `onboard-
 
 ## Evidence
 
-Record a run against your own participant (DevNet or LocalNet). Each step that reaches the ledger appends an
-`EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`, the wiring, the party, the update ID, the
-wallet's raw Ed25519 `publicKey` (hex) and `signatures`: each signature the wallet made during the step, as
-`{ hash, signature }` (the bytes the SDK gave Privy's `signRawHash`, and Privy's answer, read as the SDK reads it;
-a shape it can't read is logged as `unreadable` and records a failed signature). A party step logs no update
-ID (the participant answers an allocation with the party, not an update); the recorder finds it. Download the log once per wiring, then:
+Record a run against your own participant (DevNet or LocalNet). Each step that reaches the ledger appends an `EVIDENCE
+{...}` line to the page's log: the step, `walletKind: "user"`, the wiring, the party, the update ID, the wallet's raw
+Ed25519 `publicKey` (hex) and `signatures`: each signature the wallet made during the step, as `{ hash, signature }`
+(the bytes the SDK gave Privy's `signRawHash`, and Privy's answer, read as the SDK reads it; a shape it can't read is
+logged as `unreadable` and records a failed signature). A party step logs no update ID (the participant answers an
+allocation with the party, not an update); the recorder finds it. Download the log once per wiring, then:
 
 ```bash
 npm run evidence -- --log page-log-wallet-sdk.txt --log page-log-node-sdk.txt --out evidence.json
@@ -203,16 +205,17 @@ npm run evidence -- --row step=cc-send,walletKind=user,wiring=wallet-sdk,partyId
 `scripts/record-evidence.ts` never signs or submits. It looks each update up on the ledger through the row's own wiring
 (`/v2/updates/update-by-id`, as the row's party), each party on the participant (`/v2/parties/{party}`) with the
 topology update that hosted it, and the CC updates on Scan (`/v2/updates/{id}`). It writes `evidence.json` with one row
-per step: `{ step, walletKind, updateId, wiring, partyId, publicKey, signatures, ledger, scan, signer, scanHosting, synchronizerId }`.
+per step: `{ step, walletKind, updateId, wiring, partyId, publicKey, signatures, ledger, scan, signer, scanHosting,
+synchronizerId }`.
 
 - `signer` needs no network: the key's Canton fingerprint, `partyNamespace` (`matches` when the fingerprint is the
   party ID's namespace, else `mismatch`, `invalid-key`, or `absent` with no key logged) and `signature` (`verified`
   when every logged signature verifies over its bytes with the key, using `node:crypto`; `failed` when one does not;
   `absent` with no key or no signature). Logs from before the page logged them still parse and record `absent`.
-- `scanHosting` (party steps): the participant Scan's public
-  `/v0/domains/{synchronizer}/parties/{party}/participant-id` names, as `hosted-by:<participant>`; `not-listed` when
-  Scan answers 404 (whether Scan lists external parties is not established, so this is a recorded state, not a
-  failure), `unreachable` (no answer within 15 s, an error, or a 200 without a participant ID), or `skipped` with no synchronizer ID (`SYNCHRONIZER_ID`, else the party's topology update).
+- `scanHosting` (party steps): the participant Scan's public `/v0/domains/{synchronizer}/parties/{party}/participant-id`
+  names, as `hosted-by:<participant>`; `not-listed` when Scan answers 404 (whether Scan lists external parties is not
+  established, so this is a recorded state, not a failure), `unreachable` (no answer within 15 s, an error, or a 200
+  without a participant ID), or `skipped` with no synchronizer ID (`SYNCHRONIZER_ID`, else the party's topology update).
   The row's `synchronizerId` is the one the lookup asked about.
 
 - Per wiring, it reports which of the required user-approved steps are confirmed (party allocation, CC receive,
@@ -224,10 +227,11 @@ per step: `{ step, walletKind, updateId, wiring, partyId, publicKey, signatures,
 
 A party's update ID is the topology transaction in which the participant began hosting the party
 (`ParticipantAuthorizationAdded`, or `Changed`). `scripts/topology-update.ts` reads `POST /v2/updates` with only that
-party's participant-authorization topology events (the participant filters them; no transaction is read), page by page up to the ledger end (at most 50 pages of 100). It
-starts at the row's `allocatedAfter` (the ledger end before the allocation, when known; for example
-`--row step=party-allocation,...,allocatedAfter=<offset>`), else at the participant's pruning offset. A party row is
-confirmed only with that update, and a party-allocation row counts only with outcome `created`.
+party's participant-authorization topology events (the participant filters them; no transaction is read), page by page
+up to the ledger end (at most 50 pages of 100). It starts at the row's `allocatedAfter` (the ledger end before the
+allocation, when known; for example `--row step=party-allocation,...,allocatedAfter=<offset>`), else at the
+participant's pruning offset. A party row is confirmed only with that update, and a party-allocation row counts only
+with outcome `created`.
 
 ### Check a run as an outside reviewer
 

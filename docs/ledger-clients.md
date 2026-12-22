@@ -20,7 +20,7 @@ const server = await createCantonPrivyServer({
   userId: "app-backend", // the participant user that prepares and executes
   audience,
   networkId: "canton:devnet",
-  secret, // at least 32 bytes, shared by every instance
+  secret, // openssl rand -hex 32; the same on every instance
   policy,
 });
 ```
@@ -37,20 +37,21 @@ refuses any other, and the server checks the same at runtime.
 - **Your own `ledger` (a `CantonLedgerPort`)**, with no `ledgerApi`, `userId` or `identityProviderId`. Onboarding is
   offered only with a party port in `parties`.
 
-| Client                                             | How you pass it                                                                                               | Notes                                                                                                                                                                                          |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Built-in fetch transport                           | `ledgerApi: createLedgerApiFetch({ url, token })` (`/server`)                                                 | A minimal `fetch` transport, no client library. `token` returns the participant user's bearer token per request. It never retries.                                                             |
-| DA `LedgerProvider` (`@canton-network/wallet-sdk`) | `ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider })`                                             | Assigns as it is (`test/types/ledger-clients.types.test.ts`). It rejects with the bare Canton error body and no HTTP status; the SDK classifies that body. It retries gRPC-shaped errors only. |
-| canton-node-sdk (`@fairmint/canton-node-sdk`)      | Today: a 20-line adapter over `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`)       | Pending: once canton-node-sdk publishes `LedgerJsonApiClient.request`, pass `ledgerApi: client` and drop the adapter. The adapter lives in the example, never in this package.                 |
-| Your own port                                      | `ledger: myLedgerPort` (a `CantonLedgerPort`), and `parties: myPartyPort` or `parties: false` (no onboarding) | Replaces the built-in ports. Follow the port contract below.                                                                                                                                   |
+| Client                                             | How you pass it                                                                                               | Notes                                                                                                                                                                                                                                                       |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Built-in fetch transport                           | `ledgerApi: createLedgerApiFetch({ url, token })` (`/server`)                                                 | A minimal `fetch` transport, no client library. `token` returns the participant user's bearer token per request. It never retries.                                                                                                                          |
+| DA `LedgerProvider` (`@canton-network/wallet-sdk`) | `ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider })`                                             | Assigns as it is (`test/types/ledger-clients.types.test.ts`). It rejects with the bare Canton error body and no HTTP status; the SDK classifies that body. It retries gRPC-shaped errors only.                                                              |
+| canton-node-sdk (`@fairmint/canton-node-sdk`)      | A 20-line adapter over `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`)              | Version 0.0.316, the one the example pins, also has a `LedgerJsonApiClient.request` of this shape. It typechecks as `ledgerApi: client`, but this repository has not run it against a participant. The adapter lives in the example, never in this package. |
+| Your own port                                      | `ledger: myLedgerPort` (a `CantonLedgerPort`), and `parties: myPartyPort` or `parties: false` (no onboarding) | Replaces the built-in ports. Follow the port contract below.                                                                                                                                                                                                |
 
 `examples/devnet-reference` runs one backend with either DA's `LedgerProvider` or the node-sdk adapter
-(`LEDGER_CLIENT=wallet-sdk|node-sdk`). CI checks that the two `createCantonPrivyServer` calls differ only in the `ledgerApi` line.
+(`LEDGER_CLIENT=wallet-sdk|node-sdk`). CI checks that the two `createCantonPrivyServer` calls differ only in the
+`ledgerApi` line.
 
 ### Deadlines
 
-No request to the participant has a deadline by default, except two reads of the built-in party port: the participant's ID
-(10 seconds) and the party listing (`partyListing.timeoutMs`). With the built-in transport, add one through `fetch`:
+No request to the participant has a deadline by default, except two reads of the built-in party port: the participant's
+ID (10 seconds) and the party listing (`partyListing.timeoutMs`). With the built-in transport, add one through `fetch`:
 
 <!-- docs-typecheck: prelude
 declare const url: string;
@@ -74,9 +75,9 @@ const ledgerApi = createLedgerApiFetch({
 });
 ```
 
-It covers every request, `executeAndWait` and `allocate` included. One of those that runs out ends as
-[outcome unknown](integration-guide.md#when-the-outcome-is-unknown), so keep the deadline well above your participant's
-usual time. `token` is outside it: give the token request its own. When `token` fails during an execute, the answer is also
+It covers every request, `executeAndWait` and `allocate` included. One of those that runs out ends as [outcome
+unknown](integration-guide.md#when-the-outcome-is-unknown), so keep the deadline well above your participant's usual
+time. `token` is outside it: give the token request its own. When `token` fails during an execute, the answer is also
 outcome unknown, although nothing was sent.
 
 ## The transport contract
@@ -139,8 +140,8 @@ Whichever client carries it, the server builds every prepare and execute itself:
   synchronizer, the command ID and the backend's `hashingSchemeVersion` (V3 by default).
 - Under `HASHING_SCHEME_VERSION_V3` or `HASHING_SCHEME_VERSION_V4`, the operation's expiry as `maxRecordTime`, which the
   prepared transaction must carry. V2's hash cannot cover it, so none is sent. V4 needs a synchronizer on protocol
-  version 36 or later (the participant refuses it on an older one), and external calls currently need a dev-protocol synchronizer
-  ([supported-versions.md](supported-versions.md#v4-and-external-calls)).
+  version 36 or later (the participant refuses it on an older one), and external calls currently need a dev-protocol
+  synchronizer ([supported-versions.md](supported-versions.md#v4-and-external-calls)).
 - On execute, the deduplication period above and the party's Ed25519 signature (`SIGNATURE_FORMAT_RAW`).
 - The prepared-transaction hash is recomputed from the transaction with `@fairmint/canton-protocol/transaction`, never
   taken from the participant's answer.
@@ -189,8 +190,8 @@ How to build the command:
   `sdk.token.v1.transfer.create(...)` and `.reject(...)` return the same pair (`examples/devnet-reference/commands.ts`
   uses them).
 
-- **canton-node-sdk:** build the command with node-sdk's command builders. A `wallet.prepare(action, options)` that
-  returns the submission without sending it is proposed upstream, not published.
+- **canton-node-sdk:** `wallet.prepare(action)` returns the submission without signing or sending it
+  ([example](organizations.md#building-the-command)).
 - **DA Utility Registry actions** (mint offers, burns, preapprovals) that wallet-sdk does not build:
   `buildCntnRegistryCommand({ type, contractId, choiceContext })` (root entry, browser-safe, no I/O) builds the
   command and its disclosed contracts from the registry's choice-context answer. See
