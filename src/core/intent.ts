@@ -6,7 +6,12 @@ import {
   parseCantonTokenCommand,
 } from "@fairmint/canton-protocol/token-standard";
 import type { CantonInstrumentId } from "./token-actions.js";
-import type { Cip103Command, Cip103DisclosedContract } from "./cip103-types.js";
+import { hostingLines } from "../internal/party-hosting.js";
+import {
+  type Cip103Command,
+  type Cip103DisclosedContract,
+  MAX_COMMANDS_PER_SUBMISSION,
+} from "./cip103-types.js";
 import { CantonPrivyError } from "./errors.js";
 import {
   lossless,
@@ -21,6 +26,7 @@ import {
 } from "./intent-token-wallet.js";
 import {
   type CantonPrivyPreparedOperation,
+  type CantonPrivyTopologyHosting,
   MAX_EXTERNAL_CALL_HEX_LENGTH,
   MAX_EXTERNAL_CALL_ID_LENGTH,
   MAX_EXTERNAL_CALLS,
@@ -49,7 +55,7 @@ export type CantonPrivySigningIntent =
       readonly partyId: string;
       /** The submission's command ID: the ledger's completion names it. */
       readonly commandId: string;
-      /** The submission's commands, in order: 1 to 8, all in one transaction. */
+      /** The submission's commands, in order: 1 to `MAX_COMMANDS_PER_SUBMISSION`, all in one transaction. */
       readonly commands: readonly [Cip103Command, ...Cip103Command[]];
       /** The contracts disclosed with the submission. */
       readonly disclosedContracts: readonly Cip103DisclosedContract[];
@@ -78,6 +84,12 @@ export type CantonPrivySigningIntent =
       readonly partyHint: string;
       /** The wallet's Ed25519 key, base64 DER: the party's only signing key. */
       readonly publicKeyDer: string;
+      /**
+       * Every participant the topology hosts the party on, and how many of them must confirm. A standalone signer
+       * always reads it from the bytes it signs. A dialog with its own words must show it: signing the topology accepts
+       * these hosts.
+       */
+      readonly hosting?: CantonPrivyTopologyHosting;
       /** The prepared topology the signature is for, without its binding token. */
       readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
     }
@@ -252,7 +264,7 @@ export interface DescribeCantonPrivySigningIntentOptions {
  * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.
  * Pass `describers` to describe any exercise or create command in the app's own words; an app describer's prompt takes
  * precedence over the SDK's own description. Any other command shows its raw JSON, so an unrecognized command is never
- * shown as something harmless. A transaction of several commands (at most 8) shows one
+ * shown as something harmless. A transaction of several commands (at most {@link MAX_COMMANDS_PER_SUBMISSION}) shows one
  * section per command, in order, each opening with a `Command i of n` line. Every external call the prepared
  * transaction makes (`prepared.externalCalls`, hashing scheme V4) follows the commands, in full and uninterpreted: its
  * function, extension, config, input and output; more than 32 calls, or a value too large to show, refuse the intent.
@@ -316,16 +328,19 @@ export function describeCantonPrivySigningIntent(
       [
         { label: "Party", value: show(intent.partyId) },
         { label: "Party hint", value: show(intent.partyHint) },
+        ...(intent.hosting !== undefined
+          ? hostingLines(intent.hosting, show)
+          : []),
       ],
       "Create party",
       marks,
     );
   }
-  if (intent.commands.length > MAX_INTENT_COMMANDS) {
+  if (intent.commands.length > MAX_COMMANDS_PER_SUBMISSION) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      `A transaction has at most ${String(MAX_INTENT_COMMANDS)} commands, so this one cannot be approved.`,
+      `A transaction has at most ${String(MAX_COMMANDS_PER_SUBMISSION)} commands, so this one cannot be approved.`,
     );
   }
   // Each command is described by what it does: the app's describer when it gives a prompt, else the SDK's own
@@ -841,9 +856,6 @@ function prompt(
     ),
   };
 }
-
-/** The most commands one transaction intent may carry (the frozen `SigningIntent` contract). */
-const MAX_INTENT_COMMANDS = 8;
 
 /** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
 const MAX_GENERIC_COMMAND_LENGTH = 16_384;

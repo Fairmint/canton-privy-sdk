@@ -21,6 +21,7 @@ import {
   readPartyNamespace,
 } from "@fairmint/canton-protocol/party";
 import {
+  decodePartyToParticipantTransaction,
   isCantonProtocolError,
   isParticipantUid,
   verifyPartyOnboardingTopology,
@@ -63,6 +64,7 @@ import {
   RPC_PROTOCOL,
   type CantonPrivyExternalCall,
   type CantonPrivyPreparedOperation,
+  type CantonPrivyTopologyHosting,
 } from "../core/wire.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
 import {
@@ -70,6 +72,7 @@ import {
   cantonPublicKeyFingerprint,
   decodeCantonPublicKey,
 } from "./keys.js";
+import { confirmingHosts } from "./party-hosting.js";
 import { MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH } from "./party-topology.js";
 import { readPreparedCommands } from "./prepared-command.js";
 import { externalCallsToShow } from "./prepared-transaction.js";
@@ -652,10 +655,10 @@ function readTopologyExpectation(
     typeof threshold !== "number" ||
     !Number.isSafeInteger(threshold) ||
     threshold < 1 ||
-    threshold > participants.length
+    threshold > confirmingHosts(participants)
   ) {
     throw invalid(
-      "expected.threshold must be a positive integer, at most the number of participants.",
+      "expected.threshold must be a positive integer, at most the number of participants that confirm (CONFIRMATION or SUBMISSION).",
     );
   }
   const usages = given["keyUsages"] ?? DEFAULT_KEY_USAGES;
@@ -715,9 +718,32 @@ function topologyRefusal(error: unknown): CantonPrivyError {
 }
 
 /**
+ * The hosting a verified topology transaction states, read from its bytes: what the approver is shown is what is signed,
+ * whatever the caller expected.
+ */
+function signedHosting(transaction: string): CantonPrivyTopologyHosting {
+  const { participants, threshold } =
+    decodePartyToParticipantTransaction(transaction);
+  return Object.freeze({
+    participants: Object.freeze(
+      participants.map(({ participantUid, permission }) => {
+        // Canton numbers them from 1 in this order.
+        const name = PERMISSIONS[permission - 1];
+        if (name === undefined) {
+          throw unsupported("The party topology cannot be read.");
+        }
+        return Object.freeze({ participantUid, permission: name });
+      }),
+    ),
+    threshold,
+  });
+}
+
+/**
  * Checks a party's onboarding topology for `key` under the external signer rule: exactly the party being onboarded
  * (its namespace the key's fingerprint), hosted on `expected.participants` (or `participantId` with `CONFIRMATION`),
- * the key alone with its usages, and the participant's multi-hash recomputed. The intent is the party variant.
+ * the key alone with its usages, and the participant's multi-hash recomputed. The intent is the party variant,
+ * with the hosting read from the verified bytes.
  */
 export function checkExternalTopology(
   key: CantonPublicKey,
@@ -734,7 +760,9 @@ export function checkExternalTopology(
       "signTopology takes { partyId, topologyTransactions, multiHash, expected? }.",
     );
   }
-  const transactions: unknown = input["topologyTransactions"];
+  const given: unknown = input["topologyTransactions"];
+  // A copy: the bytes checked, shown and hashed are the same ones.
+  const transactions: unknown = Array.isArray(given) ? [...given] : given;
   if (
     !Array.isArray(transactions) ||
     transactions.length === 0 ||
@@ -752,12 +780,15 @@ export function checkExternalTopology(
   if (parsed === null) throw invalid("partyId must be a Canton party ID.");
   const expected = readTopologyExpectation(input["expected"], participantId);
   let multiHash: string;
+  let hosting: CantonPrivyTopologyHosting;
   try {
     ({ multiHash } = verifyPartyOnboardingTopology({
       transactions: transactions as string[],
       multiHash: input["multiHash"],
       expected: { partyId, publicKey: key.der, ...expected },
     }));
+    // The check above accepts exactly one transaction.
+    hosting = signedHosting(transactions[0] as string);
   } catch (error) {
     throw topologyRefusal(error);
   }
@@ -767,6 +798,7 @@ export function checkExternalTopology(
     partyId,
     partyHint: parsed.partyHint,
     publicKeyDer: key.der,
+    hosting,
     prepared: preparedOf({
       purpose: "external-party-topology",
       requestId: partyId,

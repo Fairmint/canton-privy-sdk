@@ -6,6 +6,7 @@ export {
   type CantonSigningPurpose,
   type CantonPrivyPreparedOperation,
   type CantonPrivyExternalCall,
+  type CantonPrivyTopologyHosting,
   type CantonPrivyOperationReceipt,
   type CantonPrivySignedSubmission,
   PROTOCOL_VERSION,

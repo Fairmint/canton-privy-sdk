@@ -409,6 +409,106 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
     await expectCode(elsewhere.signTopology(input), "HASH_MISMATCH");
   });
 
+  it("gives the approver every host and the threshold from the signed topology, not from expected", async () => {
+    const s = await setup();
+    const policy = allowPolicy();
+    const second = `participant2::1220${"cd".repeat(32)}`;
+    const third = `participant3::1220${"ef".repeat(32)}`;
+    const topology = await generatedTopology({
+      partyId: s.key.partyId,
+      publicKeyDer: s.key.publicKeyDer,
+      participants: [
+        { participantUid: third, permission: 1 },
+        { participantUid: TEST_PARTICIPANT_UID, permission: 2 },
+        { participantUid: second, permission: 3 },
+      ],
+      threshold: 2,
+    });
+    const signer = await keySigner(s, policy);
+    await signer.signTopology({
+      partyId: s.key.partyId,
+      topologyTransactions: topology.topologyTransactions,
+      multiHash: topology.multiHashHex,
+      expected: {
+        participants: [
+          { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+          { participantUid: second, permission: "OBSERVATION" },
+          { participantUid: third, permission: "SUBMISSION" },
+        ],
+        threshold: 2,
+      },
+    });
+    const intent = vi.mocked(policy.authorize).mock.calls[0]?.[0];
+    // In the topology's own order, which is not the caller's.
+    expect(intent).toMatchObject({
+      kind: "party",
+      hosting: {
+        participants: [
+          { participantUid: third, permission: "SUBMISSION" },
+          { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+          { participantUid: second, permission: "OBSERVATION" },
+        ],
+        threshold: 2,
+      },
+    });
+
+    // One host, nothing expected: shown too.
+    const alone = await generatedTopology({
+      partyId: s.key.partyId,
+      publicKeyDer: s.key.publicKeyDer,
+    });
+    const hosted = await keySigner(s, policy, TEST_PARTICIPANT_UID);
+    await hosted.signTopology({
+      partyId: s.key.partyId,
+      topologyTransactions: alone.topologyTransactions,
+      multiHash: alone.multiHashHex,
+    });
+    expect(vi.mocked(policy.authorize).mock.calls.at(-1)?.[0]).toMatchObject({
+      hosting: {
+        participants: [
+          { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+        ],
+        threshold: 1,
+      },
+    });
+  });
+
+  it("refuses a threshold above the hosts that confirm: an observer does not count", async () => {
+    const s = await setup();
+    const policy = allowPolicy();
+    const observer = `participant2::1220${"cd".repeat(32)}`;
+    const topology = await generatedTopology({
+      partyId: s.key.partyId,
+      publicKeyDer: s.key.publicKeyDer,
+      participants: [
+        { participantUid: TEST_PARTICIPANT_UID, permission: 2 },
+        { participantUid: observer, permission: 3 },
+      ],
+      threshold: 2,
+    });
+    const signer = await keySigner(s, policy);
+    await expectCode(
+      signer.signTopology({
+        partyId: s.key.partyId,
+        topologyTransactions: topology.topologyTransactions,
+        multiHash: topology.multiHashHex,
+        expected: {
+          participants: [
+            {
+              participantUid: TEST_PARTICIPANT_UID,
+              permission: "CONFIRMATION",
+            },
+            { participantUid: observer, permission: "OBSERVATION" },
+          ],
+          threshold: 2,
+        },
+      }),
+      "INVALID_SIGNING_REQUEST",
+    );
+    expect(policy.authorize).not.toHaveBeenCalled();
+    expect(s.rawSigns()).toHaveLength(0);
+  });
+
   it("refuses a signature that does not verify against the wallet's key, and never returns it", async () => {
     const s = await setup();
     const signer = await keySigner(s);

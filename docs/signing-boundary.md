@@ -237,6 +237,39 @@ before anything is signed (`-32000`, `category: "not-allowed"`, `data.backendCod
 `data.submitted: false`). `execute` checks again, under the option in force then, before the replay claim. Neither
 answer quotes the call.
 
+### A new party's hosts
+
+A party's topology names every participant that hosts it, and how many of them must confirm each of its transactions.
+Signing the topology accepts all of them, so the prompt shows one `Host` line for each, with its full UID, then
+`Confirmations needed`. For a party on three participants, two of which must confirm:
+
+```text
+Create a Canton party controlled by this wallet's key.
+
+Action: Create Canton party
+Party: alice::12204444444444444444444444444444444444444444444444444444444444444444
+Party hint: alice
+Host: operator-one::1220a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 confirms
+Host: operator-two::1220b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 confirms
+Host: operator-three::1220c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3 confirms
+Confirmations needed: 2 of 3
+```
+
+| Permission     | The line says                          | Counts as confirming |
+| -------------- | -------------------------------------- | -------------------- |
+| `CONFIRMATION` | confirms                               | Yes                  |
+| `OBSERVATION`  | observes only                          | No                   |
+| `SUBMISSION`   | can act for this party without its key | Yes                  |
+
+When one confirmation is enough and several hosts confirm, `Confirmations needed` adds that any one of them can confirm
+for the party alone.
+
+The lines come from `intent.hosting`. A standalone signer's `signTopology` reads it from the bytes it signs, never from
+the caller's `expected`, and refuses an `expected.threshold` above the number of hosts that confirm. An app with its own
+prompt or policy must show or check `intent.hosting` itself.
+
+Onboarding through the backend creates a party on this participant alone, and its intent carries no `hosting`.
+
 ## Known limits
 
 - **`readAs` is not hashed or checked.** It is not in the prepared transaction, only in the prepare request. The

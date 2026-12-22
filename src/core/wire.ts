@@ -75,6 +75,21 @@ export interface CantonPrivyExternalCall {
   readonly output: string;
 }
 
+/**
+ * Where a party's topology hosts it, as the topology states it: every participant with its permission, and how many of
+ * the hosts that confirm (`CONFIRMATION` and `SUBMISSION`) must confirm each of the party's transactions.
+ */
+export interface CantonPrivyTopologyHosting {
+  readonly participants: readonly {
+    /** The participant's unique identifier, `name::1220…`, without the `PAR::` prefix. */
+    readonly participantUid: string;
+    /** `SUBMISSION` lets the participant act for the party without the party's key. */
+    readonly permission: "CONFIRMATION" | "OBSERVATION" | "SUBMISSION";
+  }[];
+  /** At 1, any one confirming host can confirm for the party alone. */
+  readonly threshold: number;
+}
+
 /** The most external calls one prepared transaction may make and still be shown (and signed). */
 export const MAX_EXTERNAL_CALLS = 32;
 
