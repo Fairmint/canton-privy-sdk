@@ -32,11 +32,19 @@ import {
 const URL = "https://app.example/api/canton";
 
 /** The app's route in memory: `server.handle` behind a fetch, recording each request. */
-async function route(options: { readonly existing?: readonly string[] } = {}) {
+async function route(
+  options: {
+    readonly existing?: readonly string[];
+    readonly ttlMs?: number;
+  } = {},
+) {
   const partyLedger = createTestPartyLedger({
     existing: options.existing ?? [],
   });
-  const { server } = await createTestBackend({ partyLedger });
+  const { server } = await createTestBackend({
+    partyLedger,
+    ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+  });
   const requests: { method: string; headers: Headers }[] = [];
   const fetch = vi.fn(
     async (input: string | URL | Request, init?: RequestInit) => {
@@ -156,6 +164,88 @@ describe("connectCantonPrivy: config", () => {
     }
     await expect(canton.config()).resolves.toMatchObject({ onboarding: true });
     expect(fetch).toHaveBeenCalledTimes(7);
+  });
+
+  it("says what a refused config GET means for each HTTP status", async () => {
+    const refused = async (response: Response): Promise<unknown> =>
+      connectCantonPrivy({ url: URL, fetch: async () => response })
+        .config()
+        .catch((error: unknown) => error);
+    const signedOut = await refused(
+      Response.json(
+        { error: { code: 4100, message: "Not signed in." } },
+        { status: 401 },
+      ),
+    );
+    expect(signedOut).toMatchObject({
+      code: "BACKEND_REFUSED",
+      category: "identity",
+      rpcCode: 4100,
+      outcome: "not-submitted",
+      retryable: false,
+      safeContext: { status: 401 },
+      message: expect.stringMatching(
+        /did not accept the caller \(HTTP 401\).*getHeaders/u,
+      ) as unknown,
+    });
+    for (const status of [404, 405]) {
+      const missing = await refused(
+        new Response("<html>Not found</html>", { status }),
+      );
+      expect(missing).toMatchObject({
+        code: "BACKEND_REFUSED",
+        safeContext: { status },
+        message: expect.stringMatching(
+          /No canton-privy-rpc route .*mount server\.handle/u,
+        ) as unknown,
+      });
+      expect(missing).not.toHaveProperty("rpcCode");
+    }
+    for (const [status, category, retryable] of [
+      [500, "unavailable", true],
+      [429, "rate-limited", true],
+      [403, "unknown", false],
+    ] as const) {
+      await expect(
+        refused(new Response("oops", { status })),
+      ).resolves.toMatchObject({
+        code: "BACKEND_REFUSED",
+        category,
+        retryable,
+        safeContext: { status },
+        message: `The Canton backend did not give its config (HTTP ${String(status)}).`,
+      });
+    }
+    // A single-page app's fallback answers its HTML page with 200.
+    await expect(refused(new Response("<html></html>"))).resolves.toMatchObject(
+      {
+        code: "TRANSPORT_INVALID_RESPONSE",
+        message: expect.stringMatching(
+          /not JSON.*check that the URL/u,
+        ) as unknown,
+      },
+    );
+  });
+
+  it("names a getHeaders that throws, with what threw as the cause", async () => {
+    const thrown = new TypeError("getAccessToken is not a function");
+    const fetch = vi.fn(async () => new Response("{}"));
+    const error: unknown = await connectCantonPrivy({
+      url: URL,
+      fetch,
+      getHeaders: () => {
+        throw thrown;
+      },
+    })
+      .config()
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "TRANSPORT_FAILED",
+      outcome: "not-submitted",
+      message: "getHeaders failed; nothing was sent.",
+    });
+    expect((error as Error).cause).toBe(thrown);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   /** What a timed-out call surfaces as, GET or POST: the transport's -32603 read through `toCantonPrivyError`. */
@@ -474,6 +564,42 @@ describe("connectCantonPrivy: the browser flow", () => {
       partyId,
       recovered: true,
     });
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("onboards and connects against a longer server ttlMs with maxPreparedTtlMs, and names the option without it", async () => {
+    const key = await createEd25519Key();
+    const ttlMs = 15 * 60_000;
+    const { fetch } = await route({ ttlMs });
+    const confirm = vi.fn(async () => true);
+    const canton = connectCantonPrivy({ url: URL, fetch });
+    const wallet = userWallet({
+      user: user(key),
+      signRawHash: signRawHashWith(key),
+      confirm,
+    });
+    await expect(
+      canton.onboard(wallet, { partyHint: "alice" }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+      message: expect.stringMatching(
+        /maxPreparedTtlMs \(300000 ms\)/u,
+      ) as unknown,
+    });
+    for (const maxPreparedTtlMs of [0, 24 * 60 * 60_000 + 1]) {
+      await expect(
+        canton.onboard(wallet, { partyHint: "alice", maxPreparedTtlMs }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          "maxPreparedTtlMs must be a whole number of milliseconds from 1 ms to 24 hours.",
+      });
+    }
+    expect(confirm).not.toHaveBeenCalled();
+    await expect(
+      canton.onboard(wallet, { partyHint: "alice", maxPreparedTtlMs: ttlMs }),
+    ).resolves.toMatchObject({ outcome: "created" });
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
