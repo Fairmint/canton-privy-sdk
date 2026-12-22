@@ -308,7 +308,11 @@ async function webhook(request: Request): Promise<Response> {
   return new Response(null, { status: 204 });
 }
 
-/** The cron: Privy sends no webhook when an intent expires, and deliveries can be lost. */
+/**
+ * The cron: Privy sends no webhook when an intent expires, and deliveries can be lost. Each proposal is resumed on its
+ * own: one that throws (its action was removed from `actions`, so only a reject closes it) never stops the ones behind
+ * it, which members may have approved.
+ */
 export async function sweep(): Promise<void> {
   const job = org(JOB);
   let cursor: string | undefined;
@@ -318,7 +322,12 @@ export async function sweep(): Promise<void> {
       ...(cursor ? { cursor } : {}),
     });
     for (const intent of page.intents) {
-      await job.resumeByIntent({ intentId: intent.intentId, loadTicket });
+      try {
+        await job.resumeByIntent({ intentId: intent.intentId, loadTicket });
+      } catch (error) {
+        const { code } = toSafeCantonPrivyError(error);
+        console.error(`sweep: ${intent.intentId}: ${code}`);
+      }
     }
     cursor = page.next;
   } while (cursor);

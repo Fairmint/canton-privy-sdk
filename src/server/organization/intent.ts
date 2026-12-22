@@ -131,7 +131,7 @@ export async function listIntentPage(
         intentResourceId(record) !== query.resourceId ||
         (query.status !== undefined && record.status !== query.status) ||
         (query.intentType !== undefined &&
-          listedIntentType(record, query.intentType) !== query.intentType),
+          listedIntentType(record) !== query.intentType),
     )
   ) {
     throw new CantonPrivyError(
@@ -655,16 +655,11 @@ export function parseIntentRecord(
 }
 
 /**
- * A listed record's type, as the query names types: a raw sign or key quorum listing holds only records of that type;
- * a wallet, policy or rule listing holds changes and other intents of that Privy type (`privyIntentType`).
+ * A listed record's type, as the query names types: a raw sign or key quorum listing holds records of that type and
+ * other intents of that Privy type (`privyIntentType`: a raw sign of `bytes`, a key-quorum delete); a wallet, policy or
+ * rule listing holds changes and other intents of theirs.
  */
-function listedIntentType(
-  record: PrivyIntentRecord,
-  queried: PrivyListedIntentType,
-): string {
-  if (queried === "RAW_SIGN" || queried === "KEY_QUORUM") {
-    return record.intentType;
-  }
+function listedIntentType(record: PrivyIntentRecord): string {
   return record.intentType === "CHANGE" || record.intentType === "OTHER"
     ? record.privyIntentType
     : record.intentType;

@@ -7,6 +7,7 @@
     "paths": {
       "@fairmint/canton-privy-sdk": ["./src/index.ts"],
       "@fairmint/canton-privy-sdk/browser": ["./src/browser.ts"],
+      "@fairmint/canton-privy-sdk/privy-node": ["./src/privy-node.ts"],
       "@fairmint/canton-privy-sdk/server": ["./src/server.ts"]
     }
   },

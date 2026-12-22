@@ -286,7 +286,8 @@ type Phase =
  * Lists an organization's Privy intents, newest first, a page at a time: its wallet's raw-sign intents (transactions
  * and the party), its wallet's changes (owner, additional signers), each of its policies' changes (the policy, its
  * owner and its rules: the intents Privy lists on the policy), then its key quorum's updates (signers changes). Only
- * wallet and policy intents the SDK reads as a change are listed (`kind: "change"`). Intents that expired more than 72
+ * intents the SDK reads as one of these are listed: a raw sign of `bytes`, a key-quorum delete or another wallet or
+ * policy request, opened by something else with the app's secret, is left out. Intents that expired more than 72
  * hours ago are left out (a sweep closed them already). The wallet is found and checked at Privy first, as for any call.
  */
 export async function listOrganizationIntents(
@@ -362,11 +363,16 @@ export async function listOrganizationIntents(
       ? undefined
       : canonicalPrivyUserId(pendingMemberId);
   const horizon = now() - SWEEP_HORIZON_MS;
-  const changes = phase === "change" || phase === "policy";
+  const listed =
+    phase === "wallet"
+      ? "RAW_SIGN"
+      : phase === "quorum"
+        ? "KEY_QUORUM"
+        : "CHANGE";
   const intents = page.intents
     .filter((record) => record.expiresAtMs >= horizon)
-    // A wallet or policy intent the SDK cannot read as a change was not made by it, and nothing here can act on it.
-    .filter((record) => !changes || record.intentType === "CHANGE")
+    // An intent the SDK does not read as its own kind was not made by it, and nothing here can act on it.
+    .filter((record) => record.intentType === listed)
     .map((record) => summarize(record, quorum))
     .filter(
       (summary) =>

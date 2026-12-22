@@ -441,7 +441,10 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
    * signers. Intents opened under other signers
    * are omitted unless `includeSuperseded`; intents that expired more than 72 hours ago are left out. A sweep (a cron:
    * Privy sends no webhook when an intent expires) walks every page with `includeSuperseded: true` and calls
-   * {@link resumeByIntent} for each, which closes the expired and superseded ones. Needs the adapter's
+   * {@link resumeByIntent} for each, which closes the expired and superseded ones. While Privy's signers, owner or
+   * additional signers differ from the spec's (a change that executed and was not adopted yet), it is
+   * `WALLET_OWNERSHIP_MISMATCH`: a sweep first calls {@link status} for each stored ticket of kind `signers` or
+   * `change` still open, and builds the organization from what an executed one answers. Needs the adapter's
    * `listIntentPage`.
    */
   listIntents(

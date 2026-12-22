@@ -264,19 +264,56 @@ describe("server.serverWallet(spec): a server wallet", () => {
     ).toMatchObject({ owner: { public_key: withKey.appKey.publicKeyDer } });
 
     const stranger = await generateP256KeyPair();
-    for (const keyOf of [
-      () => ({ sign: kms(stranger.privateKey) }),
+    const notDer =
+      "The KMS authorization key's sign() must return a base64 DER ECDSA signature.";
+    for (const [keyOf, message] of [
+      [
+        () => ({ sign: kms(stranger.privateKey) }),
+        "A KMS authorization key needs its publicKeyDer (P-256 SPKI DER base64) for server, organization and delegated wallets.",
+      ],
       // Signs with another key than the one it names: Privy would create a wallet nobody can sign for.
-      (_key: string, publicKeyDer: string) => ({
-        sign: kms(stranger.privateKey),
-        publicKeyDer,
-      }),
-      (_key: string, publicKeyDer: string) => ({
-        sign: async () => "MEUCIQ",
-        publicKeyDer,
-      }),
-      (key: string) => ({ sign: kms(key), publicKeyDer: "not-a-key" }),
-    ]) {
+      [
+        (_key: string, publicKeyDer: string) => ({
+          sign: kms(stranger.privateKey),
+          publicKeyDer,
+        }),
+        "The KMS authorization key's sign() does not sign for its publicKeyDer.",
+      ],
+      [
+        (_key: string, publicKeyDer: string) => ({
+          sign: async () => "MEUCIQ",
+          publicKeyDer,
+        }),
+        notDer,
+      ],
+      // The right signature, as the raw 64 bytes some KMS clients return.
+      [
+        (key: string, publicKeyDer: string) => ({
+          sign: async (payload: Uint8Array) =>
+            sign("sha256", payload, {
+              key: createPrivateKey({
+                key: Buffer.from(key, "base64"),
+                format: "der",
+                type: "pkcs8",
+              }),
+              dsaEncoding: "ieee-p1363",
+            }).toString("base64"),
+          publicKeyDer,
+        }),
+        notDer,
+      ],
+      [
+        (_key: string, publicKeyDer: string) => ({
+          sign: async () => new Uint8Array(70) as unknown as string,
+          publicKeyDer,
+        }),
+        notDer,
+      ],
+      [
+        (key: string) => ({ sign: kms(key), publicKeyDer: "not-a-key" }),
+        "The KMS authorization key's publicKeyDer must be a P-256 SPKI public key (DER base64).",
+      ],
+    ] as const) {
       const env = await setup(keyOf);
       const wallet = env.server.serverWallet({
         resourceKey: "devnet/kms",
@@ -287,7 +324,11 @@ describe("server.serverWallet(spec): a server wallet", () => {
         .onboard({ partyHint: "kms", create: true })
         .catch((error: unknown) => error);
       expect(refused).toBeInstanceOf(CantonPrivyError);
-      expect(refused).toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
+      expect(refused).toMatchObject({
+        code: "AUTHORIZATION_KEY_UNAVAILABLE",
+        message,
+        retryable: false,
+      });
       const text = JSON.stringify(refused) + String(refused);
       expect(text).not.toContain(env.appKey.publicKeyDer);
       expect(text).not.toContain(env.app.privateKey);
@@ -308,9 +349,16 @@ describe("server.serverWallet(spec): a server wallet", () => {
       policy: allowPolicy(),
       auth: caller,
     });
-    await expect(
-      wallet.onboard({ partyHint: "kms", create: true }),
-    ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
+    const failing = await wallet
+      .onboard({ partyHint: "kms", create: true })
+      .catch((error: unknown) => error);
+    expect(failing).toMatchObject({
+      code: "AUTHORIZATION_KEY_UNAVAILABLE",
+      message: "The Privy authorization key could not sign the request.",
+      retryable: true,
+    });
+    expect((failing as Error).cause).toBeUndefined();
+    expect(JSON.stringify(failing)).not.toContain("kms down");
     down = false;
     await expect(
       wallet.onboard({ partyHint: "kms", create: true }),

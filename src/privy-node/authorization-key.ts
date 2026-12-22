@@ -78,9 +78,9 @@ export async function privyNodeAuthorizationKey(
  * The app's Privy authorization key (P-256), passed once: the base64 PKCS#8 private key as Privy's dashboard and
  * `generateP256KeyPair` give it (whitespace and a `wallet-auth:` prefix are ignored), or a signer that keeps the key
  * elsewhere (a KMS): `sign(payload)` returns the base64 ECDSA P-256 signature over `payload`, as Privy's `sign_fns` do.
- * A KMS key names its public key (`publicKeyDer`, SPKI DER base64) for server and organization wallets, whose owner it
- * names; the SDK derives it from a private key itself. A server serves one network, so there is one key, never a
- * per-network map.
+ * A KMS key names its public key (`publicKeyDer`, SPKI DER base64) for server, organization and delegated wallets,
+ * whose owner or signer it is; the SDK derives it from a private key itself. Its `sign()` must return the DER form, not
+ * the raw 64 bytes. A server serves one network, so there is one key, never a per-network map.
  */
 export type CantonPrivyAuthorizationKey =
   | string
@@ -96,8 +96,8 @@ export const APP_AUTHORIZATION_KEY_REF = "app";
  * The {@link PrivyAuthorizationKeyRef} of the app's key: derived from a private key, or a KMS key's `publicKeyDer`,
  * proven by `sign()` once: a fixed probe (not a Privy request, so it authorizes nothing) must verify under that public
  * key, so a server wallet is never created owned by a key the app cannot sign with. `AUTHORIZATION_KEY_UNAVAILABLE` for
- * a KMS key without one, a malformed one, a failing `sign()` or a signature the key does not verify; never quotes the
- * key or the signature.
+ * a KMS key without one, a malformed one, a failing `sign()` (the only retryable one), an answer that is not a DER
+ * signature or one the key does not verify, each with its own message; never quotes the key or the signature.
  */
 export async function appAuthorizationKeyRef(
   authorizationKey: CantonPrivyAuthorizationKey,
@@ -115,16 +115,10 @@ export async function appAuthorizationKeyRef(
     throw new CantonPrivyError(
       "AUTHORIZATION_KEY_UNAVAILABLE",
       "authorization-key",
-      "A KMS authorization key needs its publicKeyDer (P-256 SPKI DER base64) for server and organization wallets.",
+      "A KMS authorization key needs its publicKeyDer (P-256 SPKI DER base64) for server, organization and delegated wallets.",
     );
   }
-  if (!(await signsFor(authorizationKey, publicKeyDer))) {
-    throw new CantonPrivyError(
-      "AUTHORIZATION_KEY_UNAVAILABLE",
-      "authorization-key",
-      "The KMS authorization key's sign() does not sign for its publicKeyDer.",
-    );
-  }
+  await proveKmsKey(authorizationKey, publicKeyDer);
   return { keyRef: APP_AUTHORIZATION_KEY_REF, publicKeyDer };
 }
 
@@ -134,34 +128,71 @@ const KMS_PROBE = new TextEncoder().encode(
 );
 
 /**
- * Whether `sign()` makes a P-256 ECDSA signature (DER, base64, over SHA-256 of the payload, as Privy's own key signing
- * does) that `publicKeyDer` verifies. False for anything that fails along the way.
+ * Proves that `sign()` makes a P-256 ECDSA signature (DER, base64, over SHA-256 of the payload, as Privy's own key
+ * signing does) that `publicKeyDer` verifies, or throws `AUTHORIZATION_KEY_UNAVAILABLE` saying which part failed. Only
+ * a `sign()` that throws is retryable, as when it fails to sign a request; its error may name a key handle, so it is
+ * never quoted.
  */
-async function signsFor(
+async function proveKmsKey(
   key: { sign(payload: Uint8Array): Promise<string> },
   publicKeyDer: string,
-): Promise<boolean> {
+): Promise<void> {
+  const unavailable = (message: string, retryable = false) =>
+    new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      message,
+      { retryable },
+    );
+  let publicKey: CryptoKey;
   try {
-    const algorithm = { name: "ECDSA", namedCurve: "P-256" } as const;
-    const publicKey = await globalThis.crypto.subtle.importKey(
+    publicKey = await globalThis.crypto.subtle.importKey(
       "spki",
       Uint8Array.from(base64ToBytes(publicKeyDer)).buffer,
-      algorithm,
+      { name: "ECDSA", namedCurve: "P-256" },
       false,
       ["verify"],
     );
-    const signature: unknown = await key.sign(Uint8Array.from(KMS_PROBE));
-    if (typeof signature !== "string") return false;
-    const raw = derSignatureToRaw(base64ToBytes(signature));
-    if (raw === undefined) return false;
-    return await globalThis.crypto.subtle.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      publicKey,
-      Uint8Array.from(raw).buffer,
-      Uint8Array.from(KMS_PROBE).buffer,
-    );
   } catch {
-    return false;
+    throw unavailable(
+      "The KMS authorization key's publicKeyDer must be a P-256 SPKI public key (DER base64).",
+    );
+  }
+  let signature: unknown;
+  try {
+    signature = await key.sign(Uint8Array.from(KMS_PROBE));
+  } catch {
+    throw unavailable(
+      "The Privy authorization key could not sign the request.",
+      true,
+    );
+  }
+  const raw = rawSignatureOf(signature);
+  if (raw === undefined) {
+    throw unavailable(
+      "The KMS authorization key's sign() must return a base64 DER ECDSA signature.",
+    );
+  }
+  const verified = await globalThis.crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    publicKey,
+    Uint8Array.from(raw).buffer,
+    Uint8Array.from(KMS_PROBE).buffer,
+  );
+  if (!verified) {
+    throw unavailable(
+      "The KMS authorization key's sign() does not sign for its publicKeyDer.",
+    );
+  }
+}
+
+/** A KMS answer's 64-byte `r || s`, or undefined when it is not a base64 DER ECDSA P-256 signature. */
+function rawSignatureOf(signature: unknown): Uint8Array | undefined {
+  if (typeof signature !== "string") return undefined;
+  try {
+    return derSignatureToRaw(base64ToBytes(signature));
+  } catch {
+    return undefined;
   }
 }
 

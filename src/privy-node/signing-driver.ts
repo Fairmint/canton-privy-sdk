@@ -429,7 +429,8 @@ export function privySigningDriverMethods(
 
   /**
    * Every raw-sign intent of one of this user's keys, newest first: every page of Privy's listing, never a partial
-   * one. A cursor Privy already returned is refused (`PRIVY_INVALID_RESPONSE`) rather than followed in a loop.
+   * one. A raw sign of `bytes` is no transaction of this driver (`OTHER`) and is left out. A cursor Privy already
+   * returned is refused (`PRIVY_INVALID_RESPONSE`) rather than followed in a loop.
    */
   async function rawSignIntentIds(walletId: string): Promise<string[]> {
     const page = privy.listIntentPage;
@@ -443,7 +444,9 @@ export function privySigningDriverMethods(
         intentType: "RAW_SIGN",
         ...(cursor !== undefined ? { cursor } : {}),
       });
-      for (const intent of intents) ids.push(intent.intentId);
+      for (const intent of intents) {
+        if (intent.intentType === "RAW_SIGN") ids.push(intent.intentId);
+      }
       if (next === undefined) return ids;
       if (cursors.has(next)) {
         throw new CantonPrivyError(

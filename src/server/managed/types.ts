@@ -180,8 +180,8 @@ export interface PrivyKeyQuorumUpdateIntentRecord {
 }
 
 /**
- * Any other Privy intent (a key-quorum delete, a wallet or policy request this SDK does not read, another type): only what
- * superseding it needs. It never matches a ticket.
+ * Any other Privy intent (a raw sign of `bytes`, a key-quorum delete, a wallet or policy request this SDK does not read,
+ * another type): only what superseding it needs. It never matches a ticket.
  */
 export interface PrivyOtherIntentRecord {
   readonly intentId: string;
