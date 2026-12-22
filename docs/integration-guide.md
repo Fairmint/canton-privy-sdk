@@ -750,7 +750,8 @@ How it decides:
 - **When the user asks to sign again**, the row is looked up first. A user who declined may sign again at once: should
   both be sent, the ledger refuses the second as a duplicate. After `expiresAt`, only a final answer allows a new
   signature. Under hashing scheme V2 (not the default), and for a standalone signer, only a final answer ever does: the
-  first could execute when the ledger no longer sees a duplicate.
+  first could execute when the ledger no longer sees a duplicate. The ledger looks for duplicates of one participant
+  user, so every server that sends a payment must have the same `userId`.
 
 These rules follow Canton's documentation and source. The checkpoint read was not tried on a live participant: before
 you rely on it, check on yours that the row of a declined payment goes away soon after its `expiresAt`.

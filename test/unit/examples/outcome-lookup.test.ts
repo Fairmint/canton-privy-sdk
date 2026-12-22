@@ -452,12 +452,39 @@ describe("a payment the ledger may not deduplicate for long enough", () => {
 
   it("lets one of two prepares at once be signed", async () => {
     await start("HASHING_SCHEME_VERSION_V2");
+    // Both look for an earlier row before either saves one.
+    const { find } = attempts;
+    let bothLooked!: () => void;
+    const looked = new Promise<void>((resolve) => (bothLooked = resolve));
+    let looks = 0;
+    attempts.find = async (...args) => {
+      const found = await find(...args);
+      if ((looks += 1) === 2) bothLooked();
+      await looked;
+      return found;
+    };
     const answers = await Promise.all([prepare(), prepare()]);
+    attempts.find = find;
     expect(answers.filter(({ result }) => result !== undefined)).toHaveLength(
       1,
     );
+    expect(answers.find(({ error }) => error !== undefined)).toMatchObject(
+      NOT_YET,
+    );
     for (const answer of answers) await approve(answer);
     expect(timesExecuted()).toBe(1);
+  });
+
+  it("records the same server-prepared transaction twice, until it expires", async () => {
+    await start("HASHING_SCHEME_VERSION_V2");
+    const operation = (await prepare()).result as CantonPrivyPreparedOperation;
+    const again = () => recordAttempt(participant.api, attempts, operation);
+    const saved = await row();
+    await again();
+    expect(await row()).toEqual(saved);
+    participant.connected = false;
+    at(25 * 60 + 6);
+    await expect(again()).rejects.toThrow("Try again later");
   });
 });
 
@@ -570,6 +597,7 @@ describe("findOutcome", () => {
   const attempt = (): Attempt => ({
     partyId: key.partyId,
     commandId: "order-1",
+    operationId: "op-1",
     synchronizerId: SYNCHRONIZER,
     beginExclusive: 100,
     expiresAt: new Date(START).toISOString(),
@@ -731,6 +759,7 @@ describe("recordAttempt", () => {
 
   it("rejects when the row cannot be saved, so a policy that calls it signs nothing", async () => {
     const { result } = await prepare();
+    await attempts.remove((await row())!);
     attempts.save = async () => {
       throw new Error("database down");
     };
@@ -749,6 +778,7 @@ describe("postgresAttempts", () => {
   const values = {
     party_id: "alice::1220",
     command_id: "order-1",
+    operation_id: "op-1",
     synchronizer_id: SYNCHRONIZER,
     begin_exclusive: "100",
     expires_at: new Date(START + 1),
@@ -761,6 +791,7 @@ describe("postgresAttempts", () => {
     const expected: Attempt = {
       partyId: "alice::1220",
       commandId: "order-1",
+      operationId: "op-1",
       synchronizerId: SYNCHRONIZER,
       beginExclusive: 100,
       expiresAt: "2026-12-22T10:00:00.001Z",
@@ -770,9 +801,26 @@ describe("postgresAttempts", () => {
     expect(await store.open()).toEqual([expected]);
   });
 
+  it.each([
+    ["t", true],
+    [1, true],
+    ["f", false],
+    ["false", false],
+    [0, false],
+    [null, false],
+  ])("reads a driver's boolean %j as %s", async (deduplicated, read) => {
+    const store = postgresAttempts({
+      query: async () => ({ rows: [{ ...values, deduplicated }] }),
+    });
+    expect(await store.find("alice::1220", "order-1")).toMatchObject({
+      deduplicated: read,
+    });
+  });
+
   const first: Attempt = {
     partyId: "alice::1220",
     commandId: "order-1",
+    operationId: "op-1",
     synchronizerId: SYNCHRONIZER,
     beginExclusive: 100,
     expiresAt: new Date(START).toISOString(),
@@ -782,15 +830,15 @@ describe("postgresAttempts", () => {
   const found = () => attempts.find(first.partyId, first.commandId);
 
   it("saves again with the lower start and the later expiry, on the same synchronizer only", async () => {
-    await attempts.save(first);
+    expect(await attempts.save(first)).toBe(true);
     await attempts.save({ ...first, beginExclusive: 150, expiresAt: later });
     expect(await found()).toEqual({ ...first, expiresAt: later });
     await attempts.save({ ...first, beginExclusive: 90 });
     const merged = { ...first, beginExclusive: 90, expiresAt: later };
     expect(await found()).toEqual(merged);
-    await expect(
-      attempts.save({ ...first, synchronizerId: "other::1220" }),
-    ).rejects.toThrow("another synchronizer");
+    expect(
+      await attempts.save({ ...first, synchronizerId: "other::1220" }),
+    ).toBe(false);
     expect(await found()).toEqual(merged);
   });
 
@@ -801,9 +849,9 @@ describe("postgresAttempts", () => {
       [false, false],
     ] as const) {
       await attempts.save({ ...first, deduplicated: open });
-      await expect(
-        attempts.save({ ...first, expiresAt: later, deduplicated: next }),
-      ).rejects.toThrow("may not be signed again");
+      expect(
+        await attempts.save({ ...first, expiresAt: later, deduplicated: next }),
+      ).toBe(false);
       expect(await found()).toEqual({ ...first, deduplicated: open });
       await attempts.remove(first);
     }
@@ -821,7 +869,7 @@ describe("postgresAttempts", () => {
   it("neither saves nor removes a row that executed", async () => {
     await attempts.save(first);
     await attempts.setExecuted(first, "update-1");
-    await expect(attempts.save(first)).rejects.toThrow("executed");
+    expect(await attempts.save(first)).toBe(false);
     await attempts.remove(first);
     expect(await found()).toEqual({ ...first, updateId: "update-1" });
     expect(await attempts.open()).toEqual([]);

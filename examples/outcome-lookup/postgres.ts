@@ -12,6 +12,7 @@ export interface PostgresQueryable {
 export const ATTEMPTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS canton_attempts (
   party_id text NOT NULL,
   command_id text NOT NULL,
+  operation_id text NOT NULL,
   synchronizer_id text NOT NULL,
   begin_exclusive bigint NOT NULL,
   expires_at timestamptz NOT NULL,
@@ -38,9 +39,10 @@ export function postgresAttempts(
     },
     async save(attempt) {
       const { rows } = await client.query(
-        `INSERT INTO canton_attempts (party_id, command_id, synchronizer_id, begin_exclusive, expires_at, deduplicated)
-VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO canton_attempts (party_id, command_id, operation_id, synchronizer_id, begin_exclusive, expires_at, deduplicated)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (party_id, command_id) DO UPDATE SET
+  operation_id = EXCLUDED.operation_id,
   begin_exclusive = LEAST(canton_attempts.begin_exclusive, EXCLUDED.begin_exclusive),
   expires_at = GREATEST(canton_attempts.expires_at, EXCLUDED.expires_at)
 WHERE canton_attempts.update_id IS NULL AND canton_attempts.synchronizer_id = EXCLUDED.synchronizer_id
@@ -49,17 +51,14 @@ RETURNING command_id`,
         [
           attempt.partyId,
           attempt.commandId,
+          attempt.operationId,
           attempt.synchronizerId,
           attempt.beginExclusive,
           attempt.expiresAt,
           attempt.deduplicated,
         ],
       );
-      if (rows.length === 0) {
-        throw new Error(
-          "The attempt executed, names another synchronizer, or may not be signed again while it is open.",
-        );
-      }
+      return rows.length > 0;
     },
     async setExecuted({ partyId, commandId }, updateId) {
       await client.query(
@@ -87,15 +86,17 @@ WHERE party_id = $1 AND command_id = $2 AND expires_at = $3 AND update_id IS NUL
 function attemptOf(row: unknown): Attempt {
   const value = row as Record<string, string | null> & {
     readonly expires_at: string | Date;
-    readonly deduplicated: unknown;
+    readonly deduplicated: boolean | number | string;
   };
   return {
     partyId: value["party_id"]!,
     commandId: value["command_id"]!,
+    operationId: value["operation_id"]!,
     synchronizerId: value["synchronizer_id"]!,
     beginExclusive: Number(value["begin_exclusive"]),
     expiresAt: new Date(value.expires_at).toISOString(),
-    deduplicated: Boolean(value.deduplicated),
+    // `pg` answers a boolean. Other drivers may answer 1 or text; anything unknown is the safe value.
+    deduplicated: [true, 1, "t", "true"].includes(value.deduplicated),
     ...(value["update_id"] !== null ? { updateId: value["update_id"]! } : {}),
   };
 }
