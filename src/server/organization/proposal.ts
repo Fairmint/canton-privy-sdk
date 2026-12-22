@@ -560,9 +560,10 @@ export function readTokenActionRequest(
 }
 
 /**
- * An offer's deadline (`executeBefore`), read through the ledger port at the ledger end: a mint offer's from its
+ * An offer's deadline, read through the ledger port at the ledger end: a mint offer's `executeBefore` from its
  * `MintOffer` contract, a transfer offer's from its `TransferInstruction` interface view (V1 or V2, as `standard`
- * says). An offer not active for the party, or not served through that interface, is `STATE_CONFLICT`; a failed or unreadable read refuses (nothing was proposed).
+ * says), or a V2 offer's `expiresAt` when that is earlier. An offer the ledger does not answer for the party is
+ * `STATE_CONFLICT`; a failed read, or an offer without a readable view, refuses (nothing was proposed).
  */
 export async function readOfferDeadline(
   ledger: Pick<CantonLedgerPort, "read">,
@@ -695,7 +696,13 @@ function transferOfferDeadline(
       const value = view["viewValue"];
       const transfer = isRecord(value) ? value["transfer"] : undefined;
       const at = isRecord(transfer) ? transfer["executeBefore"] : undefined;
-      if (typeof at === "string" && Number.isFinite(Date.parse(at))) return at;
+      if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) continue;
+      // V2 only, optional: a registry may expire the offer from then on, before the transfer's own deadline.
+      const expires = isRecord(value) ? (value["expiresAt"] ?? null) : null;
+      if (expires === null) return at;
+      if (typeof expires !== "string" || !Number.isFinite(Date.parse(expires)))
+        continue;
+      return Date.parse(expires) < Date.parse(at) ? expires : at;
     }
   }
   return undefined;

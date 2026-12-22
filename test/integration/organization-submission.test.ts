@@ -269,7 +269,7 @@ const OFFER_DEADLINE = new Date(NOW + 48 * HOUR).toISOString();
 function offersAt(
   env: OrganizationEnv,
   deadline: string = OFFER_DEADLINE,
-  options: { readonly missing?: boolean } = {},
+  options: { readonly missing?: boolean; readonly expiresAt?: unknown } = {},
 ) {
   env.ledger.read.mockImplementation(async (input: CantonLedgerRead) => {
     if (input.requestMethod === "get") return { offset: 5 };
@@ -289,7 +289,12 @@ function offersAt(
             interfaceViews: [
               {
                 interfaceId: `55ba4deb0ad4662c4168b39859738a0e91388d252286480c7331b3f71a517281:Splice.Api.Token.TransferInstruction${filter.includes("TransferInstructionV2") ? "V2" : "V1"}:TransferInstruction`,
-                viewValue: { transfer: { executeBefore: deadline } },
+                viewValue: {
+                  transfer: { executeBefore: deadline },
+                  ...("expiresAt" in options
+                    ? { expiresAt: options.expiresAt }
+                    : {}),
+                },
               },
             ],
           };
@@ -852,6 +857,39 @@ describe("CIP-56 V2 transfers and answers", () => {
       outcome: "not-submitted",
     });
     expectNothingAsked(unknown);
+  });
+
+  it("ends an answer's window before the offer's own expiry when a V2 registry sets one before executeBefore", async () => {
+    const answer = async (deadline: string, expiresAt: unknown) => {
+      const env = await helperEnv(TRANSFER_ACTIONS);
+      offersAt(env, deadline, { expiresAt });
+      const ticket = orgFor(env, ALICE).propose({
+        kind: "transaction",
+        action: { type: "transfer.accept", contractId: cid("42") },
+        submission: daSubmission("v2.transfer-instruction.accept", env.partyId),
+      }) as Promise<CantonPrivyOrganizationTransactionTicket>;
+      return { env, ticket };
+    };
+    const at = (hours: number) => new Date(NOW + hours * HOUR).toISOString();
+    for (const [deadline, expiresAt, hours] of [
+      [at(6), at(2), 2],
+      [at(2), at(6), 2],
+      [at(2), null, 2],
+    ] as const) {
+      const { ticket } = await answer(deadline, expiresAt);
+      expect(Date.parse((await ticket).prepared.expiresAt)).toBe(
+        NOW + hours * HOUR - OFFER_DEADLINE_MARGIN_MS,
+      );
+    }
+    for (const [expiresAt, code] of [
+      [at(-1), "STATE_CONFLICT"],
+      ["soon", "TRANSPORT_INVALID_RESPONSE"],
+      [7, "TRANSPORT_INVALID_RESPONSE"],
+    ] as const) {
+      const { env, ticket } = await answer(at(6), expiresAt);
+      await expect(ticket).rejects.toMatchObject({ code });
+      expectNothingAsked(env);
+    }
   });
 
   it("refuses other actors, accounts, receiver, amount, instrument or memo before anything is asked", async () => {
