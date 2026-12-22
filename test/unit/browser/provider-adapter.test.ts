@@ -4,6 +4,7 @@ import {
   CantonPrivyError,
   CantonProviderError,
   CIP103_ERROR_CODES,
+  isCantonPrivyUserRejection,
 } from "../../../src/index.js";
 import {
   createCantonPrivyProviderAdapter,
@@ -217,6 +218,12 @@ describe("createCantonPrivyProviderAdapter", () => {
     await expect(refused.request({ method: "connect" })).rejects.toMatchObject({
       code: CIP103_ERROR_CODES.disconnected,
       message: "Log in with Privy first.",
+      data: {
+        submitted: false,
+        backendCode: "NO_CANTON_WALLET",
+        retryable: false,
+      },
+      cause: sdkError,
     });
 
     const declined = new CantonProviderError(
@@ -234,6 +241,31 @@ describe("createCantonPrivyProviderAdapter", () => {
     await expect(rejecting.request({ method: "connect" })).rejects.toBe(
       declined,
     );
+  });
+
+  it("maps the user declining while connecting to 4001, as CIP-0103 asks, not submitted", async () => {
+    const declined = new CantonPrivyError(
+      "USER_REJECTED",
+      "browser-sign",
+      "The user did not approve the Canton request.",
+    );
+    const provider = createCantonPrivyProviderAdapter({
+      session: fakeSession({
+        connect: async () => {
+          throw declined;
+        },
+      }),
+    }).provider();
+    const error = await provider
+      .request({ method: "connect" })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: CIP103_ERROR_CODES.userRejected,
+      message: "The user did not approve the Canton request.",
+      data: { submitted: false },
+      cause: declined,
+    });
+    expect(isCantonPrivyUserRejection(error)).toBe(true);
   });
 
   it("re-emits the session provider's events, including listeners added before connect", async () => {
