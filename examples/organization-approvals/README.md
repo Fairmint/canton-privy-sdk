@@ -5,8 +5,8 @@ actions, approve them by signature in their own browser, and see them execute. T
 as the organization's party. `server.ts` is the backend; the member's page is in [`browser/`](browser/README.md).
 Concepts (proposals, approvals, the sweep): [`docs/organizations.md`](../../docs/organizations.md).
 
-Every store here is in memory for brevity. A real app keeps tickets and the replay store in its database, shared by
-every instance.
+Every store here is in memory for brevity. A real app keeps tickets and the
+[replay store](../../docs/replay-stores.md) in its database, shared by every instance.
 
 ## Routes
 
@@ -26,7 +26,9 @@ is always that verified member, never a user ID from the request body.
 | `GET /api/organization/intents/mine`                   | the proposals waiting for this member                                                                       |
 | `POST /privy/webhook`                                  | Privy's `intent.*` and `wallet.*` deliveries (no token)                                                     |
 
-- A timer runs `sweep()` every five minutes, as a cron would.
+- A timer runs `sweep()` every five minutes, as a cron would. The routes propose no signers, owner or additional-signers
+  change. If yours do, adopt the executed ones first, as in the
+  [sweep recipe](../../docs/organizations.md#a-sweep-cron).
 - The member's page runs on another origin, so the server answers the browser's CORS preflight for `PAGE_ORIGIN` only,
   before authentication.
 

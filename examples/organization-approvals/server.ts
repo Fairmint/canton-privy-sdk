@@ -311,7 +311,8 @@ async function webhook(request: Request): Promise<Response> {
 /**
  * The cron: Privy sends no webhook when an intent expires, and deliveries can be lost. Each proposal is resumed on its
  * own: one that throws (its action was removed from `actions`, so only a reject closes it) never stops the ones behind
- * it, which members may have approved.
+ * it, which members may have approved. These routes propose no signers, owner or additional-signers change: an app that
+ * does adopts the executed ones before it lists (docs/organizations.md, "A sweep (cron)").
  */
 export async function sweep(): Promise<void> {
   const job = org(JOB);
