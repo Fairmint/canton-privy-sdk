@@ -1,10 +1,8 @@
 /**
- * An organization changes its members and threshold while a proposal is still waiting. Acme starts 2 of 3 (Alice, Bob,
- * Carol); Alice proposes accepting a mint offer and approves it. Before Bob does, the members move to 3 of 4 (Carol
- * leaves; Dave and Erin join): the current signers approve that change, Privy applies it, and the SDK reports the
- * intents it superseded. The waiting proposal can never execute now (it was opened under the old signers); the app finds
- * it by its intent ID in its own records, builds it again and proposes it to the new signers, three of whom approve.
- * The wallet, its key and its party never change.
+ * An organization changes its members and threshold while a proposal is still waiting. Acme starts 2 of 3; before the
+ * waiting proposal is approved, the members move to 3 of 4. The proposal can never execute then (it was opened under
+ * the old signers), so the app finds it by its intent ID in its own records, builds it again and proposes it to the new
+ * signers. The wallet, its key and its party never change.
  *
  * Run it with `npm run org:signers`.
  */
@@ -45,9 +43,7 @@ export interface SignersChangeResult {
     readonly userIds: readonly string[];
     readonly threshold: number;
   };
-  /** The waiting proposal's intent was among those the change superseded. */
   readonly supersededTheWaitingProposal: boolean;
-  /** The superseded proposal's status afterwards. */
   readonly oldProposal: CantonPrivyOrganizationStatus;
   /** The re-proposed one after two of the new signers approved: still pending, 2 of 3. */
   readonly reproposedAfterTwo: CantonPrivyOrganizationStatus;

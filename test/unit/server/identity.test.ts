@@ -1,7 +1,3 @@
-/**
- * `findPrivyIdentityLinkedCantonKey` / `assertPrivyIdentityLinkedCantonKey` with `excludedWalletAddresses`,
- * and the wallet ID they return.
- */
 import { describe, expect, it } from "vitest";
 
 import {

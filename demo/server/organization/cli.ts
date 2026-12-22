@@ -1,6 +1,4 @@
-/**
- * Runs one organization example: `tsx server/organization/cli.ts <name>` (`npm run org:<name>`), with these names.
- */
+/** Runs one organization example: `npm run org:<name>`. */
 import { argv, exit } from "node:process";
 
 import { runMultiSignerOrganization } from "./multiSigner.js";

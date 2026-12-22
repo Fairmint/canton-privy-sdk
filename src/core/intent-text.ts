@@ -3,19 +3,17 @@
 import { CantonPrivyError } from "./errors.js";
 
 /**
- * Characters an approval cannot show faithfully, as `@fairmint/canton-protocol/token-standard`'s
- * `hasInvisibleCharacters` matches them (the same class): C0/C1 controls, line and paragraph separators, every
- * invisible format character (Unicode `Cf`), every other default-ignorable code point, lone surrogates, private-use and
- * unassigned code points, and the blank-glyph fillers in none of those classes (U+2800, U+16FE4, U+1D159). Kept here as
- * a global pattern because {@link escapeHidden} replaces each match; canton-protocol exports only the test.
+ * Characters an approval cannot show faithfully: controls, line and paragraph separators, invisible format and other
+ * default-ignorable characters, lone surrogates, private-use and unassigned code points, and the blank-glyph fillers in
+ * none of those classes (U+2800, U+16FE4, U+1D159). Must stay the same class as `hasInvisibleCharacters` in
+ * `@fairmint/canton-protocol/token-standard`, which exports only the test; {@link escapeHidden} needs the pattern.
  */
 const INVISIBLE_CHARACTERS =
   /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u{16FE4}\u{1D159}]/gu;
 
 /**
- * The writing systems one value may mix and still be shown as typed (UTS #39 "highly restrictive"): a single script, or
- * Latin with Han and Japanese kana, with Han and Bopomofo, or with Han and Hangul. Latin with Cyrillic (`USD` + Cyrillic
- * `С`) or Greek is not among them, so a homoglyph mixed into a Latin value is written as escapes.
+ * The writing systems one value may mix and still be shown as typed (UTS #39 "highly restrictive"). Latin with Cyrillic
+ * or Greek is not among them, so a homoglyph in a Latin value (`USD` + Cyrillic `С`) is written as escapes.
  */
 const SCRIPT_SETS: readonly RegExp[] = [
   ...[
@@ -62,8 +60,7 @@ const SCRIPT_SETS: readonly RegExp[] = [
 );
 
 /**
- * Letters of other writing systems that read as a Latin letter (the Latin prototypes of UTS #39 confusables): Cyrillic
- * `А В Е К М Н О Р С Т Х` and `а е о р с у х`, Greek capitals, Armenian `օ ս հ ո`, Cherokee capitals, and the like. Text
+ * Letters of other writing systems that read as a Latin letter (the Latin prototypes of UTS #39 confusables). Text
  * whose every letter is ASCII Latin or one of these reads as Latin text: Cyrillic `ТАХ` as `TAX`.
  */
 const LATIN_CONFUSABLE_LETTERS = new RegExp(
@@ -85,11 +82,10 @@ const LATIN_CONFUSABLE_LETTERS = new RegExp(
 );
 
 /**
- * Whether `value` can read like other text: it changes under NFKC (fullwidth `ＵＳＤＣ`, ligatures, superscripts), its
- * letters and non-ASCII digits come from writing systems no entry of {@link SCRIPT_SETS} allows together, every letter
- * reads as a Latin letter though some are not (a whole-script look-alike: Cyrillic `ТАХ-2026` as `TAX-2026`), or it
- * holds a combining mark that no precomposed character absorbed: a generic (Script=Inherited) diacritic such as the
- * overlay in `x̶` or the slash in `o̸` (next to `ø`), or a mark repeated, which draws in the same place (`x̶̶`).
+ * Whether `value` can read like other text: it changes under NFKC (fullwidth `ＵＳＤＣ`, ligatures, superscripts), it mixes
+ * writing systems no entry of {@link SCRIPT_SETS} allows together, every letter reads as Latin though some are not
+ * (Cyrillic `ТАХ-2026` as `TAX-2026`), or it holds a combining mark that no precomposed character absorbed: a generic
+ * (Script=Inherited) one such as the overlay in `x̶`, or a repeated one, which draws in the same place (`x̶̶`).
  */
 function isLookAlike(value: string): boolean {
   // Whitespace other than a plain space (a no-break or em space) is already written as an escape and marked.
@@ -109,8 +105,7 @@ function isLookAlike(value: string): boolean {
 }
 
 /**
- * Strong right-to-left code points (Hebrew, Arabic, Syriac, Thaana, NKo, ... and their presentation forms and the
- * supplementary right-to-left blocks: the ranges Unicode's bidi class defaults to R or AL). The bidi algorithm reorders
+ * Strong right-to-left code points (the ranges Unicode's bidi class defaults to R or AL). The bidi algorithm reorders
  * them and the digits next to them, so `TOKEN-\u{639}1` and `TOKEN-1\u{639}` render alike; they are written as escapes.
  */
 const RIGHT_TO_LEFT_CHARACTERS =
@@ -120,8 +115,7 @@ const RIGHT_TO_LEFT_CHARACTERS =
 export const MAX_MESSAGE_DISPLAY_LENGTH = 8_192;
 
 /**
- * The longest single value (party, contract, instrument, memo, reference, ...) shown in an approval. The token-wallet
- * reader accepts at most 512 characters; known contracts and intent fields come from elsewhere, so a larger value is
+ * The longest single value (party, contract, instrument, memo, reference, ...) shown in an approval. A longer one is
  * refused rather than cut.
  */
 export const MAX_FIELD_DISPLAY_LENGTH = 8_192;
@@ -149,17 +143,13 @@ interface LosslessOptions {
 }
 
 /**
- * `value` shown losslessly, the one path for every value in an approval. Every hidden character, every right-to-left
- * character, every whitespace character other than a plain space (and, in a multi-line value, a line break between two
- * non-empty lines, or of a single empty line between two non-empty lines) is written as `\u{XXXX}`; a space is marked
- * (`\u{20}`) when it leads or trails a line or sits in a run of two or more, so " a", "a ", "a  b" and "a b" never read
- * the same; a line break that leads or ends the value or borders a run of two or more empty lines is written `\u{A}`, so
- * "a" and "a\n", or "a\n\nb" and "a\n\n\nb", never read the same. A plain multi-line message (printable lines, single
- * line breaks and at most one blank line in a row, no leading, trailing or doubled spaces) is shown exactly as typed,
- * with no mark; every line break shown is one `\n` of the message. A literal `\u{` is written `\u{5C}u{`
- * so typed text cannot imitate an escape. Every non-ASCII character is written as an escape when the value mixes
- * writing systems or changes under NFKC ({@link isLookAlike}), and always in an `ascii` identifier. Nothing is trimmed, collapsed or cut: a value longer than `max` is refused.
- * `marks` records what was marked, for the `Warning` line.
+ * `value` shown losslessly: every value in an approval goes through here, and two different values never read the same.
+ * Written as `\u{XXXX}`: hidden and right-to-left characters, whitespace other than a plain space, a space that leads
+ * or trails a line or sits in a run, and a line break that could not be counted (outside `multiline`, every one). A
+ * literal `\u{` is written `\u{5C}u{` so typed text cannot imitate an escape. Every non-ASCII character is escaped in a
+ * look-alike value ({@link isLookAlike}) and always in an `ascii` identifier. A plain multi-line message is shown exactly
+ * as typed. Nothing is trimmed, collapsed or cut: a value longer than `max` is refused. `marks` records what was marked,
+ * for the `Warning` line.
  */
 export function lossless(
   value: string,
@@ -175,8 +165,7 @@ export function lossless(
   if (value.length > max) {
     throw new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", tooLarge);
   }
-  // Text not in NFC (a decomposed `É`, an angstrom sign) can render like other text: every non-ASCII character of it is
-  // written as an escape.
+  // Text not in NFC (a decomposed `É`, an angstrom sign) can render like other text.
   const decomposed = value.normalize("NFC") !== value;
   if (decomposed || escapeHidden(value, multiline) !== value) {
     marks.hidden = true;
@@ -188,8 +177,6 @@ export function lossless(
     marks.escaped = true;
     typed = typed.replace(/"/gu, "\\u{22}");
   }
-  // Text that can read like other text (mixed scripts, compatibility forms) and every non-ASCII identifier has each
-  // non-ASCII character written as an escape: `USD` + Cyrillic `С` never reads as `USDC`.
   const lookAlike = ascii
     ? /[^\u0000-\u007F]/u.test(value)
     : isLookAlike(value);
@@ -205,11 +192,9 @@ export function lossless(
     .map((line) =>
       line.replace(/^ +| +$| {2,}/gu, (run) => run.replace(/ /gu, "\\u{20}")),
     );
-  // A line break stays a line break between two non-empty lines, and so does each break of a single empty line between
-  // two non-empty lines (a paragraph break, which a reader sees as one blank line). Any other break (one that leads or
-  // ends the value, or borders a run of two or more empty lines) would not show or could not be counted, so it is
-  // written as an escape. Every break shown as a line break is one `\n` in the message, so the text maps back to the
-  // signed bytes exactly.
+  // A line break is shown between two non-empty lines, as is each break of a single empty line between them. Any other
+  // break (leading, trailing, or in a run of empty lines) would not show or could not be counted, so it is escaped.
+  // Every break shown is one `\n` of the message, so the text maps back to the signed bytes exactly.
   const filled = (index: number) =>
     index >= 0 && index < lines.length && lines[index] !== "";
   const shown = lines.reduce((text, line, index) => {
@@ -225,8 +210,8 @@ export function lossless(
 }
 
 /**
- * `value` with every hidden character (and, with `nonAscii`, every non-ASCII character) written out as `\u{XXXX}`
- * (line breaks and tabs kept when `keepWhitespace`).
+ * `value` with every hidden character (with `nonAscii`, every non-ASCII one too) written as `\u{XXXX}`; line breaks and
+ * tabs are kept when `keepWhitespace`.
  */
 function escapeHidden(
   value: string,

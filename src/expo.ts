@@ -4,7 +4,6 @@
  * optional peers `react` and `@privy-io/expo`.
  */
 
-// ---- developer experience ----
 export { useCantonPrivy, useConfirmQueue } from "./expo/hooks.js";
 export {
   installCantonPrivyExpoCrypto,

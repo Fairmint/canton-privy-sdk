@@ -1,7 +1,6 @@
 /**
- * DA's `LedgerProvider` (`@canton-network/core-provider-ledger`, a devDependency) as the transport at runtime, over a
- * stubbed global `fetch`: no adapter code. DA's client rejects a non-2xx with the parsed body alone (never its status),
- * so the built-in ports must decide without one.
+ * DA's `LedgerProvider` (`@canton-network/core-provider-ledger`) as the transport, over a stubbed global `fetch`. It
+ * rejects a non-2xx with the parsed body alone, never its status, so the built-in ports must decide without one.
  */
 import { LedgerProvider } from "@canton-network/core-provider-ledger";
 import { afterEach, describe, expect, it, vi } from "vitest";

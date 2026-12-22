@@ -1,7 +1,6 @@
 /**
- * The organization-approvals example's member page end to end (`verifyProposal`): a real party proposal from the
- * organization backend, its intent read from a fake Privy with the member's token, the ticket verified against that
- * intent by the SDK's `verifyCantonPrivyOrganizationTicket`, then the server's approval request checked against both.
+ * The organization-approvals example's member page end to end (`verifyProposal`), over a real party proposal from the
+ * organization backend and a fake Privy.
  */
 import { formatRequestForAuthorizationSignature } from "@privy-io/node";
 import { describe, expect, it, vi } from "vitest";

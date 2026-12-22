@@ -1,7 +1,6 @@
 /**
- * `@canton-network/core-signing-lib` for the local check. The published package has no `SigningProvider.PRIVY`: the
- * upstream pull request adds it (`wallet-gateway-wiring.patch`). This adds it here, and the interface that names it,
- * so `core/signing-privy` compiles and tests unchanged. Everything else is the published package.
+ * `@canton-network/core-signing-lib` plus the `SigningProvider.PRIVY` the upstream pull request adds
+ * (`wallet-gateway-wiring.patch`), so `core/signing-privy` compiles and tests unchanged here.
  */
 import type {
   ClaimName,

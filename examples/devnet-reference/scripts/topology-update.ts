@@ -1,9 +1,7 @@
 /**
- * The ledger update that hosted a party: a party allocation (`/v2/parties/external/allocate`) answers the party, never
- * an update, but the participant records the hosting as a topology transaction in its update stream, with an update id
- * and an offset like any transaction. This finds it through any {@link CantonLedgerApi} (both wirings), reading
- * `POST /v2/updates` with only the party's participant-authorization topology events (the participant filters them;
- * no transaction is read), from `beginExclusive` to the ledger end, paged and bounded.
+ * The ledger update that hosted a party. A party allocation (`/v2/parties/external/allocate`) answers the party, never
+ * an update, but the participant records the hosting as a topology transaction in its update stream. This finds it
+ * through any {@link CantonLedgerApi} (both wirings).
  */
 import type { CantonLedgerApi } from "@fairmint/canton-privy-sdk/server";
 
@@ -75,8 +73,8 @@ export async function readLedgerEnd(
 }
 
 /**
- * The offset up to which the participant pruned its ledger (`GET /v2/state/latest-pruned-offsets`,
- * `participantPrunedUpToInclusive`; 0 when it never pruned): the lowest `beginExclusive` the update stream accepts.
+ * The offset up to which the participant pruned its ledger (inclusive; 0 when it never pruned): the lowest
+ * `beginExclusive` the update stream accepts.
  */
 export async function readPrunedOffset(
   ledgerApi: CantonLedgerApi,
@@ -130,9 +128,8 @@ function hostingEvent(
 
 /**
  * The first topology update in `(beginExclusive, endInclusive]` that hosted `partyId` (an authorization added or
- * changed for it). Each page is `POST /v2/updates` (a read) with `limit` and a bounded `endInclusive`, so the participant
- * answers once the range is read or the page is full; the next page starts after the highest offset the page carried
- * (an offset checkpoint included). At most `maxPages` pages.
+ * changed for it). Reads `POST /v2/updates` with only the party's participant-authorization events, at most `maxPages`
+ * pages; the next page starts after the highest offset the page carried, an offset checkpoint included.
  */
 export async function findPartyTopologyUpdate(
   ledgerApi: CantonLedgerApi,

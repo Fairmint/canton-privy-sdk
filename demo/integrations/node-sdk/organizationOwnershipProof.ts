@@ -1,8 +1,7 @@
 /**
- * An organization proves it owns its party: the app issues a node-sdk ownership challenge that lives as long as the
- * approval window, a member proposes signing it (`propose({ kind: "message" })`), two of three members approve, and
- * the app verifies the signature with node-sdk's `verifyWalletOwnership`, unchanged from a personal wallet's proof.
- * Nothing reaches the ledger.
+ * An organization proves it owns its party: the app issues a node-sdk ownership challenge, a member proposes signing it
+ * (`propose({ kind: "message" })`), two of three members approve, and the app verifies the signature with node-sdk's
+ * `verifyWalletOwnership`, unchanged from a personal wallet's proof. Nothing reaches the ledger.
  *
  * Run it with `npm run org:ownership-proof`.
  */
@@ -84,7 +83,7 @@ export async function runOrganizationOwnershipProof(
   log(`Alice proposed signing:\n${ticket.message}`);
 
   // 4. Each member reads the text from the ticket (Privy's dashboard shows only hex) and approves with their own access
-  //    token. Alice's approval leaves it pending; Bob's meets the threshold and Privy signs.
+  //    token.
   const first = await app.organization(org, ALICE).approve(ticket, {
     userId: ALICE.userId,
     jwt: accessTokens.alice,

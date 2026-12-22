@@ -52,7 +52,6 @@ if (mode !== "write" && mode !== "check") {
   process.exit(2);
 }
 
-/** Fails the generation: a vector the package computes differs from the independent computation. */
 function assertSame(label, actual, expected) {
   if (canonical(actual) !== canonical(expected)) {
     throw new Error(
@@ -105,8 +104,6 @@ const json = (path, value) =>
     text: `${JSON.stringify(value, null, 2)}\n`,
   });
 
-// ---- Keys and the conformance configuration -------------------------------------------------------------------
-
 const keys = Object.fromEntries(
   Object.entries(KEYS).map(([name, key]) => [
     name,
@@ -132,8 +129,6 @@ json("docs/vectors/conformance.json", {
   keys,
 });
 
-// ---- Prepared transactions and the fixture ledger -------------------------------------------------------------
-
 const { fixtures, transactions } = await buildLedgerFixtures();
 json("docs/vectors/ledger-fixtures/conformance.json", fixtures);
 const captured = [];
@@ -154,8 +149,6 @@ json("docs/vectors/prepared-transactions.json", {
     "Prepared transactions (the Ledger JSON API's base64 preparedTransaction) with the Canton hash recomputed by @canton-network/core-tx-hashing and the metadata a backend binds. A backend recomputes hashHex from the bytes with its language's Canton hashing library; a conformance stub may look it up here.",
   transactions: [...captured, ...transactions],
 });
-
-// ---- Envelopes: real requests to the built server -------------------------------------------------------------
 
 let clock = EPOCH_MS + 1_000;
 const rpc = await createConformanceRpc({ fixtures, now: () => clock });
@@ -364,8 +357,6 @@ await step("execute-expired", {
   note: "Executed at its expiresAt: -32002, never not-submitted (the operation may have executed earlier).",
 });
 
-// ---- Binding token ---------------------------------------------------------------------------------------------
-
 clock = EPOCH_MS + 120_000;
 const tamperTarget = (
   await exchange("prepare", { body: prepareBody("conformance-ok-2") })
@@ -527,8 +518,6 @@ json("docs/vectors/envelopes.json", {
   exchanges: envelopes,
 });
 
-// ---- Stable IDs (operation IDs and Privy idempotency keys) ----------------------------------------------------
-
 const stableIdCases = [
   {
     name: "operationId",
@@ -610,8 +599,6 @@ json("docs/vectors/stable-ids.json", {
   }),
 });
 
-// ---- Golden vectors kept with the tests ------------------------------------------------------------------------
-
 // The tests own these files (`test/vectors/`); the docs carry an exact copy, each derivation recomputed here.
 const derivations = JSON.parse(
   await readFile(
@@ -636,8 +623,6 @@ json("docs/vectors/derivations/stable-ids.json", {
     return item;
   }),
 });
-
-// ---- Error codes ----------------------------------------------------------------------------------------------
 
 const rpcCodes = Object.entries(CIP103_ERROR_CODES).map(([name, code]) => {
   const error = new CantonProviderError(code, "example");
@@ -713,8 +698,6 @@ const rpcTable = [
       `| \`${String(item.code)}\` | ${item.name} | ${String(item.httpStatus)} | \`${item.outcome}\` | \`${item.category}\` | \`${item.sdkCode}\` |`,
   ),
 ].join("\n");
-
-// ---- Write or check -------------------------------------------------------------------------------------------
 
 async function withGenerated(path, blocks) {
   let text = await readFile(new URL(path, ROOT), "utf8");

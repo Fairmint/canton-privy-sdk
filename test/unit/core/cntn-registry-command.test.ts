@@ -1,8 +1,7 @@
 /**
- * The SDK's buildCntnRegistryCommand: canton-protocol's builder (`./token-standard`, tested there option by option),
- * with its `INVALID_INPUT` as this SDK's `INVALID_SIGNING_REQUEST`. Checked against the golden vector:
- * test/vectors/submissions/node-sdk.json holds @fairmint/canton-node-sdk 0.0.301's own builders' output
- * (generate-node-sdk.mjs); for the same inputs the JSON is byte-identical, for every CNTN action.
+ * buildCntnRegistryCommand is canton-protocol's builder with its `INVALID_INPUT` as `INVALID_SIGNING_REQUEST`. Its
+ * output must be byte-identical to the golden vector, @fairmint/canton-node-sdk 0.0.301's own builders' output
+ * (test/vectors/submissions/node-sdk.json, from generate-node-sdk.mjs).
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";

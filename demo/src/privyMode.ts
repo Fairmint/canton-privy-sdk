@@ -1,7 +1,7 @@
 /**
- * Which Privy the page uses. `live`: real Privy login and the user's real Privy `canton` embedded wallet, which raw-signs
- * the real prepared hashes (the participant, registry and backend stay simulated). `simulated`: an in-memory stand-in for
- * Privy. Live needs a Privy app ID at build time (`privy.config.json`, or `VITE_PRIVY_APP_ID`); without one the page is simulated only.
+ * Which Privy the page uses. `live`: real Privy login and the user's real Privy `canton` embedded wallet, which
+ * raw-signs the real prepared hashes (the participant, registry and backend stay simulated). `simulated`: an in-memory
+ * stand-in for Privy. Live needs a Privy app ID at build time (`privy.config.json`, or `VITE_PRIVY_APP_ID`).
  */
 export type PrivyMode = "live" | "simulated";
 

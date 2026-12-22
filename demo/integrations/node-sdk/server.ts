@@ -1,8 +1,8 @@
 /**
- * The node-sdk path, app server half: canton-node-sdk's challenger (`createWalletOwnershipChallenger`, the package
- * root, Node only) mounted at the page's two ownership routes. The SDK owns the whole check: a MACed challenge token
- * bound to the signed-in user (`subject`) and the host, a nonce store so each challenge gets one verdict, the TTL, and
- * `verifyWalletOwnership` against every field it issued. Fetch API in and out.
+ * The node-sdk path, app server half: canton-node-sdk's challenger (Node only) mounted at the page's two ownership
+ * routes.
+ * It owns the whole check: a MACed challenge token bound to the signed-in user (`subject`) and the host, a nonce
+ * store so each challenge gets one verdict, the TTL, and `verifyWalletOwnership` against every field it issued.
  */
 import { createWalletOwnershipChallenger } from "@fairmint/canton-node-sdk";
 

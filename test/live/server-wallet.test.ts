@@ -1,9 +1,7 @@
 /**
- * Live checks of a server wallet (a canton wallet owned by one throwaway authorization key) against a Privy app made for
- * these checks. Needs only PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY. Each test's wallets are owned by a P-256 key
- * made for the test and discarded, so nothing can sign with or export what a test left behind; the policies they use
- * are shared across runs and owned by the app's key (support.ts: Privy cannot delete a policy).
- * See support.ts for what is skipped and what is never printed.
+ * Live checks of a server wallet (a canton wallet owned by one throwaway authorization key). The key is discarded after
+ * each test, so nothing can sign with or export what a test left behind. See support.ts for configuration, what is
+ * skipped, the shared policies and what is never printed.
  */
 import { randomUUID } from "node:crypto";
 
@@ -86,8 +84,8 @@ describe.skipIf(!live)("live Privy: server wallet", () => {
       const key = await throwawayKey();
       const denied = await keyOwnedWallet(privy, key, "deny-export");
 
-      // The control: a wallet of the same owner key under a policy with the ALLOW rule only (shared across runs, see
-      // support.ts). It tells a policy refusal from any other (ownership, signature).
+      // The control: a wallet of the same owner key under a policy with the ALLOW rule only. It tells a policy refusal
+      // from any other (ownership, signature).
       const controlPolicyId = await allowOnlyPolicy(privy);
       const controlWallet = await denied.adapter.createWallet({
         externalId: resourceName("deny-control"),
@@ -109,7 +107,7 @@ describe.skipIf(!live)("live Privy: server wallet", () => {
         });
 
       // Privy refuses a canton policy violation with a 400, with or without its `policy_violation` code: the SDK maps
-      // both to PRIVY_POLICY_DENIED. The status and code Privy sent are printed (never its body) to record which.
+      // both to PRIVY_POLICY_DENIED. The status and code are printed (never the body) to record which.
       const refusal = await failureOf(() => exportTo(denied.wallet.walletId));
       console.info(
         `DENY export refusal: ${refusal?.code ?? "none"}, HTTP ${String(refusal?.privyStatus)}, privyCode ${String(refusal?.privyCode)}`,
@@ -144,7 +142,6 @@ describe.skipIf(!live)("live Privy: server wallet", () => {
       );
       expect(read.archived_at).toBeTruthy();
 
-      // Idempotent: a second call asks Privy for nothing.
       expect(
         await archivePrivyCantonWallet({
           client: privy,

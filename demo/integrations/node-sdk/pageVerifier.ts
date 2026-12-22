@@ -1,14 +1,12 @@
 /**
- * Static build only: a stand-in for the node-sdk path's app server (`server.ts`), run in the page. node-sdk's challenger
- * and `verifyWalletOwnership` are Node-only by design ("a check in the browser proves nothing": any script can call it
- * with made-up input), so the static build answers the same two routes, in the challenger's wire format, with the
- * playground's hand-written challenge store and an exact-match check here. The page code (`wallet.ts`) is unchanged:
- * `requestWalletOwnershipVerdict` gets this as its `fetch`. A real app verifies on its server, as the local server does.
+ * Static build only: a stand-in for the node-sdk path's app server (`server.ts`), run in the page. A real app verifies
+ * on its server: a check in the browser proves nothing, since any script can call it with made-up input, so node-sdk's
+ * challenger and `verifyWalletOwnership` are Node-only. This answers the same two routes, in the challenger's wire
+ * format, over the playground's own challenge store.
  *
- * Exact match: the message must be exactly what `buildWalletOwnershipMessage` gives for the challenge issued with the
- * token and its party (domain, nonce, network, party and validity window all at once), the challenge must not have
- * expired, the key's Canton fingerprint must be the party's namespace, and the Ed25519 signature must verify over the
- * message's UTF-8 bytes.
+ * A proof verifies only when the message is exactly what `buildWalletOwnershipMessage` gives for the challenge issued
+ * with the token and its party, the challenge has not expired, the key's Canton fingerprint is the party's namespace,
+ * and the Ed25519 signature verifies over the message's UTF-8 bytes.
  */
 import { base64ToBytes } from "../../src/base64.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";

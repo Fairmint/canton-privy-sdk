@@ -1,8 +1,7 @@
 /**
- * `/react` and `/expo` against the real Privy packages (the pinned devDependencies, inside the peer ranges):
- * `@privy-io/react-auth` 3.52 and `@privy-io/expo` 0.80. Each Privy hook output the entries feed to the session must
- * stay assignable to the session's seams, and both entries must keep one hook contract. `tsc -p tsconfig.test.json` is
- * the check; nothing from Privy or React loads at runtime here.
+ * `/react` and `/expo` against the pinned `@privy-io/react-auth` and `@privy-io/expo`: each Privy hook output must stay
+ * assignable to the session's seams, and both entries keep one hook contract. Checked by `tsc -p tsconfig.test.json`;
+ * nothing from Privy or React loads at runtime.
  */
 import type {
   useIdentityToken as useExpoIdentityToken,
@@ -42,7 +41,6 @@ type Seam = {
   readonly fetchIdentityToken: () => Promise<string | null>;
 };
 
-/** Compiles only while react-auth 3.52's hook outputs fit the seams `/react` feeds them to. */
 function reactAuthFits(
   privy: ReturnType<typeof usePrivy>,
   identity: ReturnType<typeof useIdentityToken>,
@@ -62,7 +60,7 @@ function reactAuthFits(
   };
 }
 
-/** Compiles only while expo 0.80's hook outputs fit the same seams (Expo has no login modal). */
+/** Expo has no login modal. */
 function expoFits(
   privy: ReturnType<typeof useExpoPrivy>,
   identity: ReturnType<typeof useExpoIdentityToken>,

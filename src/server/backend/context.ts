@@ -1,5 +1,3 @@
-/** What one backend's operations share. */
-
 import type {
   CantonPrivyCommandPolicy,
   CantonPrivyOperation,
@@ -31,9 +29,9 @@ export interface Cip103SubmissionState {
   readonly hashingSchemeVersion: CantonHashingScheme;
   readonly commandId: string;
   /**
-   * `commands` and `disclosedContracts`, and the caller's `requestedSynchronizerId` and `packageIdSelectionPreference`
-   * when it named them, which execute asks the command policy about again. An organization (key-quorum) wallet's
-   * operation also carries `organization: true` (its execute asks `policy.organization.actor`) and `signers`.
+   * `commands`, `disclosedContracts` and, when the caller named them, `requestedSynchronizerId` and
+   * `packageIdSelectionPreference`: execute asks the command policy about them again. An organization (key-quorum)
+   * wallet's operation also carries `organization: true` (its execute asks `policy.organization.actor`) and `signers`.
    */
   readonly [key: string]: CantonPrivyJsonValue;
 }
@@ -61,10 +59,7 @@ export interface OrganizationSupport<
   ) => boolean | Promise<boolean>;
 }
 
-/**
- * Everything one server's operations share, built once by {@link createCantonPrivyServer} from its options: the
- * validated options and their defaults, the operation issuers, the error helpers and the synchronizer cache.
- */
+/** Everything one server's operations share, built once by {@link createCantonPrivyServer} from its options. */
 export interface BackendContext<TAuth> {
   readonly options: CantonPrivyServerOptions<TAuth>;
   readonly replayStore: CantonPrivyReplayStore;

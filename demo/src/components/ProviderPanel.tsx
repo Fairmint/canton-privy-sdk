@@ -28,10 +28,7 @@ interface Call {
 
 const LEDGER_END = { requestMethod: "get", resource: "/v2/state/ledger-end" };
 
-/**
- * The CIP-0103 provider on its own: each button is one `provider.request` call, shown with its JSON result. This is
- * the whole surface a CIP-0103 dApp (and node-sdk's `createWallet`) uses.
- */
+/** The CIP-0103 provider on its own: each button is one `provider.request` call, shown with its JSON result. */
 export function ProviderPanel({
   busy,
   connectError,
@@ -59,7 +56,6 @@ export function ProviderPanel({
   // A new provider (party, approval mode, key or reset) starts with no call shown.
   useEffect(() => setLast(null), [provider]);
 
-  /** One `provider.request`, shown with its result. */
   const call = async (
     label: string,
     request: { readonly method: string; readonly params?: unknown },

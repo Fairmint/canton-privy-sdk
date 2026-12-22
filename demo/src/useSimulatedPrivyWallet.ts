@@ -18,10 +18,8 @@ interface SimulatedWalletState {
 
 /**
  * A stand-in for the user's Privy `canton` embedded wallet: a WebCrypto Ed25519 key in memory, listed as Privy lists it
- * in `user.linkedAccounts` (its address is the key's Canton fingerprint, its public key `00` and the raw key in hex),
- * and `signRawHash` shaped like `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains`: it signs at
- * once, with no UI and no check of its own, as Privy does. The app's dialog, which ran before, was the only consent.
- * `useLivePrivyWallet` is the same with real Privy.
+ * in `user.linkedAccounts`, and `signRawHash` shaped like `useSignRawHash().signRawHash` from
+ * `@privy-io/react-auth/extended-chains`.
  */
 export function useSimulatedPrivyWallet(
   options: PrivyWalletOptions,
@@ -68,7 +66,6 @@ export function useSimulatedPrivyWallet(
     if (!wallet) return null;
     return {
       kind: "user",
-      // As usePrivy().user.linkedAccounts lists Privy's canton embedded wallet.
       privyWallet: {
         address: wallet.address,
         publicKey: wallet.publicKey,

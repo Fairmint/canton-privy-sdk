@@ -1,10 +1,9 @@
 /**
  * The member's side of an organization approval: what Privy itself says the member is approving.
  *
- * The app's server built the proposal, so it is the party being checked. Nothing the page shows or signs may rest on
- * its word alone: the page reads the intent from Privy with the member's own access token, checks the ticket against
- * that intent, then accepts the server's approval request only if it is exactly that intent's request, its signed
- * payload is that request's canonical bytes, and it can still be signed.
+ * The app's server built the proposal, so it is the party being checked: nothing the page shows or signs may rest on
+ * its word alone. The page reads the intent from Privy with the member's own access token, checks the ticket against
+ * it, then accepts the server's approval request only if it is exactly that intent's.
  *
  * No imports: plain `fetch` and structural types, so it runs (and is tested) without the SDK or Privy's SDK.
  */
@@ -43,8 +42,8 @@ export interface PrivyIntentAsRead {
 
 /**
  * The approval request the app's server relays (`server.organization(spec).approvalRequest(ticket)`): Privy's
- * authorization signature input for the intent. Untrusted until {@link checkApprovalRequest} accepts it. It is
- * `PrivyAuthorizationRequest` from `@fairmint/canton-privy-sdk/browser` narrowed to a raw-sign intent's (`POST`).
+ * authorization signature input for the intent, narrowed to a raw-sign intent's (`POST`). Untrusted until {@link
+ * checkApprovalRequest} accepts it.
  */
 export interface ApprovalRequest {
   readonly intentId: string;
@@ -80,8 +79,8 @@ export type VerifiedTicket =
 const HASH_HEX = /^(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{4})?$/u;
 
 /**
- * Privy's REST API. Per `@privy-io/node`'s `intents.get` (0.42), a user's access token retrieves only the intents that
- * user created, must approve, or has signed (others answer 404). Read live from a browser origin on 10 December 2026.
+ * Privy's REST API. A user's access token retrieves only the intents that user created, must approve, or has signed
+ * (others answer 404).
  */
 export const PRIVY_API = "https://api.privy.io";
 
@@ -128,11 +127,7 @@ function sameJson(left: unknown, right: unknown): boolean {
   return Object.is(left, right);
 }
 
-/**
- * RFC 8785 (JCS) serialization, as the `canonicalize` package that `@privy-io/node`'s
- * `formatRequestForAuthorizationSignature` uses: object keys sorted by UTF-16 code units, no whitespace, primitives as
- * `JSON.stringify` writes them.
- */
+/** RFC 8785 (JCS) serialization, as `@privy-io/node`'s `formatRequestForAuthorizationSignature` uses. */
 export function canonicalJson(value: Json): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) {
@@ -175,8 +170,8 @@ function bodyHash(body: unknown): string | undefined {
 }
 
 /**
- * Reads a pending `RAW_SIGN` intent from Privy with the member's own access token. Throws when Privy does not answer
- * it, or answers anything else: another intent, another kind, an intent no longer pending, no hash.
+ * Reads a pending `RAW_SIGN` intent from Privy with the member's own access token. Throws on anything else: no answer,
+ * another intent, another kind, an intent no longer pending, no hash.
  */
 export async function readPrivyIntent(options: {
   readonly appId: string;
@@ -249,11 +244,11 @@ export async function readPrivyIntent(options: {
 }
 
 /**
- * Accepts the server's approval request only when it approves exactly the intent the member read from Privy, and the
- * ticket the page verified against that intent: same intent ID, Privy's own method, URL and body (so its hash is the
- * verified hash), this app's ID and the intent's own expiry header, no other field; `payloadBase64` is exactly the
- * canonical bytes of that input; `timestamp` is within Privy's 5-minute window of `now` and `signBeforeMs` is still
- * ahead, and no later than Privy accepts the timestamp. Throws otherwise; then nothing may be signed.
+ * Accepts the server's approval request only when it approves exactly the intent the member read from Privy: same
+ * intent ID, Privy's own method, URL and body (so its hash is the verified hash), this app's ID and the intent's own
+ * expiry header, no other field; `payloadBase64` is exactly that input's canonical bytes; `timestamp` is within Privy's
+ * 5-minute window of `now`, and `signBeforeMs` is still ahead and no later than Privy accepts the timestamp. Throws
+ * otherwise; then nothing may be signed.
  */
 export function checkApprovalRequest(options: {
   readonly request: unknown;

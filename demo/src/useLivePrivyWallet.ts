@@ -30,10 +30,8 @@ interface PrivyCantonCalls {
 
 /**
  * The user's real Privy `canton` embedded wallet: Privy's login modal, the wallet created on first sign-in
- * (`useCreateWallet`), and `useSignRawHash` for every signature. The SDK's `userWallet` reads the wallet from
- * `usePrivy().user` and pairs it with the app's dialog, the only consent: Privy raw-signs a `canton` hash with no UI of
- * its own. Call it under Privy's `PrivyProvider`. It replaces only `useSimulatedPrivyWallet`: the page, the backend and
- * the ledger behind it are the same.
+ * (`useCreateWallet`), and `useSignRawHash` for every signature, after the app's dialog, the only consent. Call it
+ * under Privy's `PrivyProvider`.
  */
 export function useLivePrivyWallet(
   options: PrivyWalletOptions,
@@ -58,9 +56,8 @@ export function useLivePrivyWallet(
   const createdFor = useRef(new Set<string>());
   const userId = authenticated ? (user?.id ?? null) : null;
 
-  // The user's canton wallet, as the SDK reads it from the Privy user. None yet is not an error: it is created below.
-  // Rebuilt only when the user's canton wallets change, not for each new `user` object Privy hands out (a token
-  // refresh), which would rebuild the provider.
+  // None yet is not an error: it is created below. Rebuilt only when the user's canton wallets change, not for each new
+  // `user` object Privy hands out (a token refresh), which would rebuild the provider.
   const userRef = useRef(user);
   userRef.current = user;
   const walletsKey = cantonWalletsKey(user);
@@ -93,9 +90,8 @@ export function useLivePrivyWallet(
     }
   }, [authenticated, walletsKey, confirm]);
 
-  // First sign-in: create the user's canton wallet, once per user. Any linked canton account counts as the wallet,
-  // even before Privy fills in its address (then the page waits for it): a second createWallet would make a second
-  // wallet, and so would a second createWallet after the first settled but before Privy's user shows the wallet. A
+  // First sign-in: create the user's canton wallet, once per user. Any linked canton account counts as the wallet, even
+  // before Privy fills in its address (then the page waits for it): another createWallet would make a second wallet. A
   // failure is shown to that user; signing in again retries it.
   const needsWallet =
     ready &&
@@ -145,9 +141,8 @@ export function useLivePrivyWallet(
 }
 
 /**
- * Calls `create` for `userId` unless a creation for that user was already sent and has not failed. The user stays in
- * `created` after the call succeeds, until the page is reloaded; a failure removes it (so signing in again retries) and
- * is passed to `onError`.
+ * Calls `create` for `userId` unless a creation for that user was already sent and has not failed. A failure removes
+ * the user from `created` (so signing in again retries) and is passed to `onError`.
  */
 export function createWalletOnce(
   created: Set<string>,

@@ -2,27 +2,20 @@
  * `@fairmint/canton-privy-sdk/privy-node`: Privy's server API for Canton over `@privy-io/node`'s `PrivyClient`.
  * {@link privyServerWallets} is the server's `privy` option (server and organization wallets, the app's authorization
  * key passed once); {@link verifyPrivyRequest} is a server's `authenticate`; {@link verifyPrivyWebhook} verifies and
- * narrows Privy's webhooks; {@link createPrivyNodeOrganizationQuorum} creates an organization's key quorum and the policy
- * it owns, over {@link createPrivyKeyQuorum} and {@link createPrivyCantonPolicy}; {@link pregenerateCantonPrivyUserWallet}
- * and {@link resolvePrivyUserIds} prepare users before they sign in. Server only.
+ * narrows Privy's webhooks; {@link createPrivyNodeOrganizationQuorum} creates an organization's key quorum and the
+ * policy it owns, over {@link createPrivyKeyQuorum} and {@link createPrivyCantonPolicy};
+ * {@link pregenerateCantonPrivyUserWallet} and {@link resolvePrivyUserIds} prepare users before they sign in. Server
+ * only.
  *
- * The app passes its own `PrivyClient`, so this entry imports `@privy-io/node` for its types only: it loads without the
- * package. `@privy-io/node` (>= 0.42.0, the version tested; 0.41.0 added the `canton` chain type) is an optional peer
- * dependency; the root, `/browser` and `/server` entries never import it.
+ * The app passes its own `PrivyClient`, so this entry must import `@privy-io/node` (an optional peer, >= 0.42.0) for
+ * its types only: it loads without the package.
  *
- * The adapter is thin: it maps Privy's wallets and intents onto {@link PrivyServerWalletRecord} and
- * {@link PrivyIntentRecord}, refuses answers it cannot read, and leaves every other check (key, chain, address,
- * external ID, owner key or quorum and its members, additional signers, policy set, intent resource, hash and update) to
- * the core.
- * Its errors never carry Privy's error (whose message echoes the response body), the request headers, the app secret,
- * a member's access token or the authorization key: only `safeContext.privyStatus`.
+ * The adapter maps Privy's wallets and intents onto {@link PrivyServerWalletRecord} and {@link PrivyIntentRecord},
+ * refuses answers it cannot read, and leaves every other check to the core. Its errors never carry Privy's error (whose
+ * message echoes the response body), the request headers, the app secret, a member's access token or the authorization
+ * key: only `safeContext.privyStatus`.
  */
 
-// ---- ledger ----
-
-// ---- protocol ----
-
-// ---- privy ----
 export type {
   PrivyNodeAuth,
   PrivyNodeClient,
@@ -141,5 +134,3 @@ export type {
   CantonWalletSdkPrepareResponse,
   WalletSdkLike,
 } from "./internal/external-signer.js";
-
-// ---- developer experience ----

@@ -1,6 +1,3 @@
-/**
- * The app-facing helpers: party hints and party choices (root), `userWallet` (browser), decline detection, approval lines, refusal reasons and the fetch client's deadline.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {

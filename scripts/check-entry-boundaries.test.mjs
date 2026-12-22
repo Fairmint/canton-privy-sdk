@@ -28,7 +28,6 @@ import {
   specifierRefusal,
 } from "./check-entry-boundaries.mjs";
 
-/** The Canton client this package must never depend on. */
 const [REFUSED_CLIENT] = REFUSED_PACKAGES;
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
 

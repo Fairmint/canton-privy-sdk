@@ -1,7 +1,4 @@
-/**
- * `privyServerWallets` (one authorization key, passed once) and Privy's failures as error codes, over a real
- * `PrivyClient` and the fake Privy API.
- */
+/** `privyServerWallets` and Privy's failures as error codes, with a real `PrivyClient` over the fake Privy API. */
 import {
   type KeyObject,
   createPrivateKey,
@@ -232,7 +229,7 @@ describe("Privy failures as error codes (only Privy's status, bounded code and R
     [400, "policy_violation", "PRIVY_POLICY_DENIED", false],
     [429, undefined, "PRIVY_RATE_LIMITED", true],
     [400, "too_many_requests", "PRIVY_RATE_LIMITED", true],
-    // The base mappings are kept: a raw sign's bare 400 is Privy's policy, a 415 a request-shape bug.
+    // A raw sign's bare 400 is Privy's policy, a 415 a request-shape bug.
     [400, undefined, "PRIVY_POLICY_DENIED", false],
     [400, "some_future_code", "PRIVY_POLICY_DENIED", false],
     [415, "mfa_required", "INVALID_SIGNING_REQUEST", false],

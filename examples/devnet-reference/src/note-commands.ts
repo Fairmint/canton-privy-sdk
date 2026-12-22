@@ -1,6 +1,6 @@
 /**
- * The non-CC example's commands (examples/daml's `canton-privy-note` package), built in the browser: plain data, no
- * ledger read. The server's policy allows exactly these (`NOTE_RULES` in policy.ts). The LocalNet smoke submits the same.
+ * The non-CC example's commands (examples/daml's `canton-privy-note` package), built in the browser with no ledger
+ * read. The server's policy allows exactly these (`NOTE_RULES` in policy.ts).
  */
 import type { Cip103Command } from "@fairmint/canton-privy-sdk";
 

@@ -1,7 +1,6 @@
 /**
  * The `delegated` wallet kind: the user's own Privy `canton` wallet, which the user let the app's server sign with by
- * adding the app's key quorum as an additional signer. Found by Privy's listing of the user's wallets and checked
- * exactly before anything is signed; then signed with as a server wallet is, under the app's policy.
+ * adding the app's key quorum as an additional signer. Signed with as a server wallet is, under the app's policy.
  */
 
 import { CantonPrivyError } from "../../core/errors.js";
@@ -22,7 +21,6 @@ import {
   wrapManagedError,
 } from "./wallet.js";
 
-/** The fields of a delegated wallet's spec. */
 const DELEGATED_KEYS = [
   "kind",
   "userId",
@@ -120,8 +118,8 @@ export function validateDelegatedSpec(
 }
 
 /**
- * Finds the user's wallet and checks it exactly (see {@link assertDelegatedWallet}), and reads the app's key: the wallet
- * and the key reference the app's signer signs with.
+ * Finds the user's wallet, checks it ({@link assertDelegatedWallet}) and reads the app's key: the wallet and the key
+ * reference the app's signer signs with.
  */
 export async function resolveDelegatedWallet(
   spec: DelegatedSpec,
@@ -176,13 +174,12 @@ export async function resolveDelegatedWallet(
 }
 
 /**
- * The user's wallet, exactly as configured: when Privy names an owner quorum, owned by that user alone; its key the
- * address's; the app's key quorum among its signers, with exactly the configured override policy (none when none is
- * configured). Other signers the user added are not the app's concern.
+ * The user's wallet, exactly as configured: its key the address's, the app's key quorum among its signers with exactly
+ * the configured override policy, and, when Privy names an owner quorum, owned by that user alone. Other signers the
+ * user added are not the app's concern.
  *
- * Ownership: Privy's wallet names no user, so the wallet must come from Privy's listing of that user's wallets
- * (`findUserWallet`, which filters by `user_id` on Privy's side), plus the owner quorum check here. The live owner shape
- * is checked by `scripts/live-privy-checks.ts`.
+ * Privy's wallet names no user, so the wallet must come from Privy's listing of that user's wallets (`findUserWallet`,
+ * filtered by `user_id` on Privy's side). `scripts/live-privy-checks.ts` checks the live owner shape.
  */
 export function assertDelegatedWallet(
   wallet: PrivyUserWalletRecord,

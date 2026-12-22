@@ -1,9 +1,7 @@
 /**
  * Any member reads what an organization holds, with no proposal and no approval: node-sdk's wallet over a read-only
- * CIP-0103 provider for the organization's party (`organizationReadProvider`), whose `ledgerApi` reads go through the
- * app's server as the member, pinned to the party, and which refuses to sign. `loadState()` returns the holdings and
- * balances, incoming and outgoing transfer offers, mint offers, burn requests and preapprovals in one snapshot.
- * Someone outside the organization reads nothing.
+ * CIP-0103 provider for the organization's party (`organizationReadProvider`). Someone outside the organization reads
+ * nothing.
  *
  * Run it with `npm run org:state`.
  */
@@ -52,8 +50,8 @@ export async function runOrganizationState(
   const app = await OrganizationApp.create();
   const uninstall = installSimulatedNetwork(() => app.ledger);
   try {
-    // An organization with some history: a mint accepted, a send that waits for its receiver, a gift and a mint offer
-    // that wait for the members.
+    // Some history: a mint accepted, a send that waits for its receiver, a gift and a mint offer that wait for the
+    // members.
     const org = await createAllocatedOrganization(app, {
       organizationId: "acme",
       members: [ALICE, BOB],
@@ -91,7 +89,6 @@ export async function runOrganizationState(
     app.ledger.faucetIncomingTransfer(org.partyId, 40);
     app.offerMint(org, 75);
 
-    // Bob reads it: one ledger snapshot through node-sdk, as any wallet page would.
     const state: WalletState = await organizationTokenWallet(
       app,
       org,

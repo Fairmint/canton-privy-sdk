@@ -1,8 +1,8 @@
 /**
- * Builds the page's CC commands with DA's wallet-sdk (`sdk.amulet.tap`, `sdk.token.v1.transfer.*`): reads and registry
- * calls only, never a signature or a submission. The browser submits each command through its own CIP-0103 provider, so
- * the user's Privy wallet signs it after the user approved it. The builder is wallet-sdk's in both wirings; the
- * `LEDGER_CLIENT` flag changes only the transport the Privy server prepares and executes through.
+ * Builds the page's CC commands with DA's wallet-sdk: reads and registry calls only, never a signature or a submission.
+ * The browser submits each command through its own CIP-0103 provider, so the user approves it and their Privy wallet
+ * signs it. The builder is wallet-sdk's in both wirings; `LEDGER_CLIENT` changes only the transport the Privy server
+ * uses.
  */
 import { AuthTokenProvider } from "@canton-network/core-wallet-auth";
 import { LedgerProvider, SDK } from "@canton-network/wallet-sdk";
@@ -32,12 +32,10 @@ export interface CommandBuilder {
   accept(transferInstructionCid: string): Promise<BuiltCommand>;
 }
 
-/** Amulet's instrument id in the token standard. */
 const AMULET_INSTRUMENT_ID = "Amulet";
 /**
  * Scan answers AmuletRules with its package-ID template id. The policy matches package-name references only (a package
- * ID could name another vetted version), so the tap names the template by its package name, which the participant
- * resolves to the vetted version.
+ * ID could name another vetted version), so the tap names the template by its package name.
  */
 const AMULET_RULES_TEMPLATE = "#splice-amulet:Splice.AmuletRules:AmuletRules";
 
@@ -52,7 +50,7 @@ const TAP_DISCLOSED_ENTITIES: ReadonlySet<string> = new Set(
   ),
 );
 
-/** Whether a disclosed contract is one the tap needs (`DEVNET_TAP_DISCLOSURES`), by `Module:Entity`. */
+/** Whether a disclosed contract is one the tap needs, by `Module:Entity`. */
 export function isTapDisclosure(contract: Record<string, unknown>): boolean {
   const templateId = contract["templateId"];
   if (typeof templateId !== "string") return false;
@@ -118,8 +116,8 @@ export function createCommandBuilder(env: ReferenceEnv): CommandBuilder {
   return {
     async tap(partyId, amount) {
       const prepared = await (await ready()).amulet.tap(partyId, amount);
-      // wallet-sdk discloses the registry's transfer-factory choice context (the factory, its config state and more);
-      // the tap needs the AmuletRules and the open round only, which is all the policy's tap rule lets it disclose.
+      // wallet-sdk discloses the registry's whole transfer-factory choice context; the policy's tap rule lets the tap
+      // disclose only what it needs, the AmuletRules and the open round.
       return built(
         prepared,
         (exercise) => ({ ...exercise, templateId: AMULET_RULES_TEMPLATE }),

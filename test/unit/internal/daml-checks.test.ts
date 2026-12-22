@@ -1,7 +1,6 @@
 /**
- * The SDK's contract-ID, amount and command-ID checks are canton-protocol's `./daml` (0.4.0) and its token reader
- * (`./token-standard`, 0.6.0): V1 contract IDs only, positive `Numeric 10` amounts (Daml-LF's `100.` form too),
- * `LedgerString` command IDs without surrounding spaces.
+ * The SDK's contract-ID, amount and command-ID checks come from canton-protocol: V1 contract IDs only, positive
+ * `Numeric 10` amounts (Daml-LF's `100.` form too), `LedgerString` command IDs without surrounding spaces.
  */
 import { describe, expect, it } from "vitest";
 

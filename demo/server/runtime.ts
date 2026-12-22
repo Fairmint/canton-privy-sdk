@@ -63,8 +63,8 @@ export interface ManagedOperationResult {
 const MANAGED_PARTY_HINT = /^[a-z][a-z0-9-]{1,31}$/u;
 
 /**
- * The managed wallet's policy: there is no user in the loop, so it judges every intent. It allows the creation of a
- * party with a demo hint and a note its own party creates, and denies everything else (other commands, messages).
+ * The managed wallet's policy. There is no user in the loop, so it denies everything but a party with a demo hint and a
+ * note its own party creates.
  */
 export const managedPolicy: PrivyServerWalletPolicy = {
   id: "local-demo-policy-v1",
@@ -197,10 +197,7 @@ export class SimulationRuntime {
     return this.ledger.faucetIncomingTransfer(partyId, amount);
   }
 
-  /**
-   * The hand-written challenge store (the wallet-sdk path's app server uses it): single-use challenges for a party of
-   * this ledger, each taken once by a verifier.
-   */
+  /** The challenge store the wallet-sdk path's app server uses, for the parties of this ledger only. */
   readonly challenges: ChallengeStore = {
     issue: (partyId, network = SIMULATION_NETWORK_ID): OwnershipChallenge => {
       if (!this.ledger.getState().parties.some((p) => p.partyId === partyId)) {

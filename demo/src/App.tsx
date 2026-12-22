@@ -191,7 +191,6 @@ export function App({
   );
   const browserPartyId = browserParty?.partyId ?? null;
 
-  // The CIP-0103 provider, rebuilt for each party, key and reset.
   useEffect(() => {
     setConnection(null);
     setConnectError(null);
@@ -212,7 +211,6 @@ export function App({
           provider,
         });
       },
-      // Shown in the provider card: the page itself started.
       (cause: unknown) => {
         if (live) setConnectError(describeError(cause));
       },
@@ -332,7 +330,7 @@ export function App({
   );
 
   const handleCreateParty = () => {
-    // The SDK refuses a hint with surrounding whitespace rather than trimming it: the form trims what the user typed.
+    // The SDK refuses a hint with surrounding whitespace rather than trimming it.
     const partyHint = (mode === "browser" ? browserHint : managedHint).trim();
     void runAction(
       {
@@ -389,7 +387,6 @@ export function App({
   const replay = replayAvailable
     ? () => lastAction && void runAction(lastAction, true)
     : null;
-  // The page's one status element, coloured by state only; it opens the activity drawer.
   const status = busy
     ? { color: "gray", label: "Working…" }
     : error
@@ -682,7 +679,6 @@ function simulationCopy(live: boolean, inPage: boolean): string {
   return `Privy is simulated in your browser, and the Canton participant, registry and app backend ${canton}: no Privy account, Canton node or registry is contacted.`;
 }
 
-/** The operation's IDs, in full, for the activity drawer. */
 function operationIds(operation: OperationSummary): string[] {
   // A recovered party was found, not created: its reference is the party ID.
   const label =

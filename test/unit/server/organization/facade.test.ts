@@ -1,6 +1,6 @@
 /**
- * `server.organization(spec)`: one `propose`, `status`, `approve` and `reject` for every ticket kind, the ticket
- * format (golden vectors in test/vectors/tickets/) and the internal derivations (test/vectors/derivations/).
+ * `server.organization(spec)` for every ticket kind, the ticket format (golden vectors in test/vectors/tickets/) and
+ * the internal derivations (test/vectors/derivations/).
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -141,7 +141,7 @@ describe("organization tickets (golden vectors)", () => {
       "transaction-action.json",
       "transaction-raw.json",
     ]);
-    // Changing a ticket's format is a breaking change for every stored proposal: this list moves only with a version.
+    // Stored proposals carry this format: change it only with a new ticket version.
     expect(ORGANIZATION_TICKET_FIELDS).toEqual({
       transaction: [
         "version",
@@ -178,7 +178,7 @@ describe("organization tickets (golden vectors)", () => {
     (_name, vector) => {
       const decoded = decode(vector);
       expect(decoded.version).toBe(1);
-      // What the app stores is JSON.stringify(ticket): the decoded ticket must encode to exactly the stored text.
+      // The app stores JSON.stringify(ticket), so decoding must round-trip to exactly the stored text.
       expect(JSON.stringify(decoded)).toBe(JSON.stringify(vector.ticket));
       expect(Object.keys(decoded)).toEqual(
         ORGANIZATION_TICKET_FIELDS[decoded.kind].filter((field) =>
@@ -561,9 +561,8 @@ describe("server.organization(spec): signers changes", () => {
       keyQuorum: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
       supersededIntentIds: [],
     });
-    // policy.organization.actor judges it (kind signers): the caller, the party, from and to (keys, threshold and user
-    // IDs without did:privy:, though the app declares them with it), and for an approval whose it is (never the token),
-    // in the same form.
+    // The actor hook sees the caller, the party, from and to, with user IDs without did:privy:, and for an approval
+    // whose it is, never the token.
     const proposed = actor.mock.calls[0]?.[0];
     expect(proposed).toEqual({
       kind: "signers",

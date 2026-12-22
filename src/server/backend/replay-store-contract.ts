@@ -32,8 +32,8 @@ const OUTCOME_UNKNOWN = {
 } as const;
 
 /**
- * Registers the replay-store contract as test cases, with the test framework's own functions (here Vitest's
- * `describe`, `it` and `expect`):
+ * Registers the replay-store contract as test cases, with the test framework's own functions (here Vitest's `describe`,
+ * `it` and `expect`):
  *
  * ```ts
  * cantonPrivyReplayStoreContract(() => createPostgresReplayStore(pool), { describe, it, expect });
@@ -42,19 +42,18 @@ const OUTCOME_UNKNOWN = {
  * The cases:
  *
  * - claim-once: `claim` answers exactly `true` the first time an operation ID is claimed and exactly `false` every time
- *   after (never another value: a Redis `"OK"` or a row count is not an answer), per operation ID.
- * - concurrent claims: of many simultaneous claims of one operation ID exactly one answers `true`, through one store and
- *   through several stores `makeStore` returns (the instances of one deployment share their claims).
+ *   after (a Redis `"OK"` or a row count is not an answer).
+ * - concurrent claims: of many simultaneous claims of one operation ID exactly one answers `true`, through one store
+ *   and through several stores `makeStore` returns.
  * - `isClaimed`, when the store has it: `false` before the claim and `true` after, and never claims.
  * - through the backend: a signed submission is accepted once; a second is -32002 (outcome unknown, without
- *   `submitted: false`); and a claim the store fails to answer (it rejects) is -32002 too, never "not submitted", since
- *   the claim may have been recorded before the failure. A store must reject when it cannot answer, never answer
- *   `false` or `true` it did not record.
+ *   `submitted: false`); and a claim the store fails to answer is -32002 too, never "not submitted", since the claim
+ *   may have been recorded before the failure. A store must reject when it cannot answer, never guess `true` or `false`.
  *
- * `makeStore` is called once or more per case (it may be async, for example to open a connection). Every store it
- * returns must share one backing state, as a deployment's instances do: a new client of the same database, or the same
- * in-memory store (which serves one process only). Every case uses fresh random operation IDs, so the stores may share
- * one table or keyspace with each other and with earlier runs.
+ * `makeStore` is called once or more per case (it may be async). Every store it returns must share one backing state,
+ * as a deployment's instances do: a new client of the same database, or the same in-memory store (which serves one
+ * process only). Every case uses fresh random operation IDs, so the stores may share one table or keyspace with each
+ * other and with earlier runs.
  */
 export function cantonPrivyReplayStoreContract(
   makeStore: () => CantonPrivyReplayStore | Promise<CantonPrivyReplayStore>,
@@ -134,7 +133,6 @@ export function cantonPrivyReplayStoreContract(
       const operationId = randomOperationId();
       expect(await isClaimed({ operationId })).toBe(false);
       expect(await isClaimed({ operationId })).toBe(false);
-      // Still unclaimed: the reads made no claim.
       expect(await store.claim({ operationId })).toBe(true);
       expect(await isClaimed({ operationId })).toBe(true);
       expect(await isClaimed({ operationId: randomOperationId() })).toBe(false);
@@ -160,7 +158,6 @@ export function cantonPrivyReplayStoreContract(
       const submit = await backendSubmitter(failing);
       const submission = await submit.sign();
       expect(await submit.verify(submission)).toEqual(OUTCOME_UNKNOWN);
-      // The retry, on an instance whose store answers: the claim it recorded holds.
       const retry = await backendSubmitter(store);
       expect(await retry.verify(submission)).toEqual(OUTCOME_UNKNOWN);
     });
@@ -227,10 +224,7 @@ function signingKey() {
   return contractKey;
 }
 
-/**
- * The backend's own verification of a signed transaction submission, over `store`: the binding issuer of a server made
- * with it, and the backend's answer when the issuer refuses. Nothing reaches a ledger.
- */
+/** The backend's own verification of a signed submission, over `store`. Nothing reaches a ledger. */
 async function backendSubmitter(store: CantonPrivyReplayStore) {
   contractSecret ??= globalThis.crypto.getRandomValues(new Uint8Array(32));
   const key = await signingKey();

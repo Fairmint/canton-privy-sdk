@@ -73,9 +73,8 @@ export const KEYS = {
 };
 
 /**
- * A prepared transaction as a participant's Ledger JSON API returns it (V2: one create node acting as `partyId`), its
- * Canton hash computed by `@canton-network/core-tx-hashing`, and its metadata. Deterministic: the same input gives the
- * same bytes.
+ * A prepared transaction as a participant's Ledger JSON API returns it (V2: one create node acting as `partyId`), with
+ * its Canton hash and metadata. Deterministic: the same input gives the same bytes.
  */
 export async function buildPreparedTransaction(input) {
   const templateId = {
@@ -168,8 +167,7 @@ export async function describePreparedTransaction(preparedTransaction, scheme) {
 
 /**
  * The participant's canned answers, keyed by command ID. `transaction` is what it prepares; `claimedHashHex`, when set,
- * is the hash it claims instead of the transaction's own (a substituted transaction); `execute` is how its execution
- * ends.
+ * is the hash it claims instead of the transaction's own; `execute` is how its execution ends.
  */
 export const LEDGER_CASES = [
   {

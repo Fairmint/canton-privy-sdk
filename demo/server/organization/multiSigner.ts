@@ -1,7 +1,6 @@
 /**
- * A 2-of-3 organization: Alice, Bob and Carol, any two of whom approve. Each approves in their own time (here one
- * after the other); the approval that meets the threshold also signs and submits. Carol leaves and Dave replaces her
- * on the same wallet and party, then Dave and Alice accept a CNTN mint offer.
+ * A 2-of-3 organization: Alice, Bob and Carol, any two of whom approve. The approval that meets the threshold also
+ * signs and submits. Dave replaces Carol on the same wallet and party, then Dave and Alice accept a CNTN mint offer.
  *
  * Run it with `npm run org:m-of-n`.
  */
@@ -30,7 +29,6 @@ export interface MultiSignerResult {
   };
   readonly signersAfter: readonly string[];
   readonly partyIdAfterSignerChange: string;
-  /** The simulated ledger's token contracts afterwards. */
   readonly tokens: SimulationState["tokens"];
   readonly mintAccepted: { readonly updateId: string; readonly title: string };
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * The reference backend's acceptance check: server.ts's two `createCantonPrivyServer` calls (between the
- * `// wiring:<name>:start` and `// wiring:<name>:end` markers) must differ only in their `ledgerApi` line, so swapping
- * DA's wallet-sdk for canton-node-sdk is one line. Also keeps the inline node-sdk adapter (`// adapter:start` to
- * `// adapter:end` in node-sdk-transport.ts) at 20 lines or fewer until canton-node-sdk publishes `request`.
+ * server.ts's two `createCantonPrivyServer` calls (between the `// wiring:<name>:start` and `// wiring:<name>:end`
+ * markers) must differ only in their `ledgerApi` line, so swapping DA's wallet-sdk for canton-node-sdk is one line.
+ * Also keeps the inline node-sdk adapter (`// adapter:start` to `// adapter:end` in node-sdk-transport.ts) at 20 lines
+ * or fewer until canton-node-sdk publishes `request`.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

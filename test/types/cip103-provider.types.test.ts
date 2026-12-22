@@ -1,8 +1,7 @@
 /**
- * The CIP-0103 provider's typed method and event maps against DA's dApp API types, at the type level:
- * `@canton-network/core-wallet-dapp-rpc-client` 1.18.0 (`RpcTypes`, what dapp-sdk and wallet-sdk call a provider with)
- * and `@canton-network/core-wallet-discovery` 1.18.0 (`ProviderAdapter`, whose `provider()` dapp-sdk connects to). DA's
- * packages are type-only devDependencies: the SDK keeps its own structural types and imports nothing from DA.
+ * The CIP-0103 provider's typed methods and events against DA's dApp API types: `RpcTypes`
+ * (`@canton-network/core-wallet-dapp-rpc-client`) and `ProviderAdapter` (`@canton-network/core-wallet-discovery`). DA's
+ * packages are type-only devDependencies.
  */
 import type {
   ConnectResult,
@@ -31,10 +30,10 @@ import type {
 } from "../../src/index.js";
 import type { Cip103Provider } from "../../src/browser.js";
 
-/** What dapp-sdk's `DappClient` and `DiscoveryClient` take: DA's `Provider<RpcTypes>`. */
+/** What dapp-sdk's `DappClient` and `DiscoveryClient` take. */
 type DaProvider = ReturnType<ProviderAdapter["provider"]>;
 
-/** For each DA method: true when DA's params are ours (a DA caller's request typechecks against this provider). */
+/** For each DA method: whether a DA caller's params typecheck against this provider. */
 type DaParamsAccepted = {
   [M in keyof RpcTypes]: [RpcTypes[M]["params"]] extends [
     Cip103RpcMethods[M]["params"],
@@ -43,7 +42,7 @@ type DaParamsAccepted = {
     : false;
 };
 
-/** For each DA method: true when our result is DA's (a DA caller reads this provider's answer as it expects). */
+/** For each DA method: whether our result is one a DA caller expects. */
 type ResultsDelivered = {
   [M in keyof RpcTypes]: [Cip103RpcMethods[M]["result"]] extends [
     RpcTypes[M]["result"],

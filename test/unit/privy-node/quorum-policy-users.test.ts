@@ -1,7 +1,6 @@
 /**
- * `createPrivyKeyQuorum`, `createPrivyCantonPolicy`, `pregenerateCantonPrivyUserWallet`, `resolvePrivyUserIds` and
- * `listPrivyCantonWallets` against a real `PrivyClient` over the fake Privy API (live shapes: quorum user IDs carry
- * `did:privy:`, keys come back as sent, rule names at most 50 characters, policy names at most 100).
+ * Setup helpers with a real `PrivyClient` over the fake Privy API, which keeps Privy's live shapes: quorum user IDs
+ * carry `did:privy:`, keys come back as sent, rule names are at most 50 characters, policy names 100.
  */
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { describe, expect, it } from "vitest";
@@ -387,7 +386,7 @@ describe("createPrivyCantonPolicy", () => {
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
     expect(s.api.requests).toHaveLength(before);
-    // The limits themselves: a 100-character name, its rule name shortened to 50.
+    // At the limits: a 100-character name, its rule name shortened to 50.
     const name = `${"Acme Holdings International ".repeat(3)}signatures`.padEnd(
       100,
       "s",
@@ -454,8 +453,7 @@ describe("pregenerateCantonPrivyUserWallet", () => {
       // The raw Ed25519 key behind Ed25519's 12-byte SPKI prefix (16 base64 characters).
       publicKeyDer: `MCowBQYDK2VwAyEA${s.key.publicKeyDer}`,
     });
-    // DevNet refuses wallets on user creation and on pregeneration: the user is created bare, then the wallet is
-    // created owned by the user.
+    // Privy refuses `canton` wallets on user creation and pregeneration, so the wallet is created after the bare user.
     expect(s.api.calls("POST", /^\/v1\/users$/u)[0]?.body).toEqual({
       linked_accounts: [{ type: "email", address: "ada@example.com" }],
     });
@@ -861,7 +859,6 @@ describe("createPrivyNodeOrganizationQuorum with key members", () => {
     expect(s.api.policies.get(created.policyId)).toMatchObject({
       owner_id: created.keyQuorum.keyQuorumId,
     });
-    // Resuming no longer refuses keys: it compares them.
     await expect(
       createPrivyNodeOrganizationQuorum({
         ...options,

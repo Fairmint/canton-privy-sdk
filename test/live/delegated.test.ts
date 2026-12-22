@@ -1,8 +1,7 @@
 /**
- * Live check of a delegated wallet's `override_policy_ids` against a Privy app made for these checks. Needs only
- * PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the app id comes from config.json): the users are new, with `example.com` emails nobody can
- * sign in with, so no login (and no access token) is involved. The signer is a key quorum of a key made for the test and
- * discarded. See support.ts for what is skipped and what is never printed.
+ * Live check of a delegated wallet's `override_policy_ids`. The users are new, with `example.com` emails nobody can
+ * sign in with, so no login is involved. The signer is a key quorum of a key made for the test and discarded. See
+ * support.ts for configuration, what is skipped and what is never printed.
  */
 import { describe, expect, it } from "vitest";
 
@@ -25,7 +24,7 @@ import {
   verifiesEd25519,
 } from "./support.js";
 
-/** 1 January 2100, UTC: the refused override policy's start, fixed so every run finds the same policy. */
+/** 1 January 2100, UTC: fixed, so every run finds the same policy and it stays "not yet valid". */
 const NOT_YET_VALID_FROM_MS = Date.UTC(2100, 0, 1);
 
 describe.skipIf(!live)("live Privy: delegated wallet", () => {
@@ -41,8 +40,7 @@ describe.skipIf(!live)("live Privy: delegated wallet", () => {
         threshold: 1,
         displayName: resourceName("override"),
       });
-      // Shared across runs (Privy cannot delete a policy and caps an app's count): fixed names, owned by the app's key.
-      // The refused one is valid only from a fixed date far ahead, so it stays "not yet valid" for every run.
+      // Shared across runs, by fixed names: Privy cannot delete a policy and caps an app's count.
       const notYetPolicyId = await sharedPolicy(
         privy,
         "canton-privy-sdk live checks: not yet valid",
@@ -58,8 +56,7 @@ describe.skipIf(!live)("live Privy: delegated wallet", () => {
       const { keyRef } = await adapter.appAuthorizationKey({});
 
       const sign = async (variant: "allow" | "deny", policyId: string) => {
-        // A new user and its wallet (Privy refuses `wallets` on user creation; the SDK creates the wallet owned by
-        // the user), with the signer quorum as additional signer under the override policy.
+        // Privy refuses `wallets` on user creation, so the SDK creates the wallet.
         const wallet = await pregenerateCantonPrivyUserWallet({
           client: privy,
           user: { email: `${resourceName(`override-${variant}`)}@example.com` },

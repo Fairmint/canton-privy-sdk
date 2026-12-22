@@ -1,7 +1,6 @@
 /**
- * The driver's signing boundary, over a real `PrivyClient` and the SDK's fake Privy API (no network). It pins what the
- * Wallet Gateway relies on: the hash is recomputed, a topology is bound to the configured participant, the hashing
- * scheme is pinned and messages are refused. Local only: it uses this repository's test support, which upstream lacks.
+ * The driver's signing boundary, over a real `PrivyClient` and the SDK's fake Privy API (no network). Local only: it
+ * uses this repository's test support, which upstream lacks.
  */
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { describe, expect, test } from "vitest";
@@ -109,7 +108,6 @@ describe("PrivySigningDriver signing boundary", () => {
     expect(await sign(s.alice, v2)).toEqual(
       expect.objectContaining({ error: "HASH_MISMATCH" }),
     );
-    // A caller cannot unpin it
     expect(
       await sign(s.alice, v2, {
         hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",

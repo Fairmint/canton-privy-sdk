@@ -191,7 +191,6 @@ describe("the app's confirmation", () => {
       audience: "approval-test",
       partyId: `holder::${fingerprintEd25519PublicKey(publicKeyDer)}`,
       networkId: "canton:local-simulation",
-      // A message is signed without the backend.
       transport: {
         call: async () => {
           throw new Error("unused");

@@ -1,4 +1,3 @@
-/** The organization state example, end to end over the real SDK and node-sdk's wallet. */
 import { describe, expect, it } from "vitest";
 
 import { SIM_ALICE } from "../../server/simulatedRegistry.js";

@@ -146,8 +146,8 @@ export async function authorizeSignersActor(
 }
 
 /**
- * A stored signers ticket, checked again: its shape, both quorums (valid, the declared quorum ID, and different), and,
- * when `declared` is true, that the app's declaration is `from` or `to` (`STATE_CONFLICT` otherwise).
+ * A stored signers ticket, checked again: its shape, both quorums and, when `declared` is true, that the app's
+ * declaration is `from` or `to` (`STATE_CONFLICT` otherwise).
  */
 export function parseSignersTicket(
   value: unknown,
@@ -209,8 +209,8 @@ export function parseSignersTicket(
 
 /**
  * One approval of a signers change: the app's key, a member of `from` with a JWT (and MFA token), or a member of `from`
- * with a signature made within Privy's window (never quoted). A JWT is bound to its member by `bindApprovalCredential`,
- * a signature checked against Privy's answer once counted (`approvalAttribution`).
+ * with a signature made within Privy's window (never quoted). `bindApprovalCredential` binds a JWT to its member;
+ * `approvalAttribution` checks a signature once Privy counted it.
  */
 export function readSignersApproval(
   ctx: Pick<SignersContext, "spec" | "now">,
@@ -224,7 +224,7 @@ export function readSignersApproval(
   ) {
     return { authorizationKey: true };
   }
-  // The app's key is checked against the wallet Privy holds, once it is read; here only users and signatures are.
+  // The app's key is checked later, against the wallet read from Privy.
   const checked = readOrganizationApproval(
     from,
     value,
@@ -242,18 +242,17 @@ export function readSignersApproval(
 }
 
 /**
- * Refuses a signers change or a wallet or policy change after Privy counted a signature approval as another member's
- * than the one it named (`approvalAttribution`). A still-pending intent is rejected at Privy (best effort: a failing
- * reject is tolerated, and the refusal stands). Privy applies these changes itself when the threshold is met; a
- * signature that could meet it is never relayed ({@link refuseFinalSignatureApproval}), so this answers a pending
- * intent. Only an approval counted meanwhile outside this process (another instance, or a member at Privy directly)
- * can make a relayed signature the final one: then the change was already applied, which the SDK cannot undo and says
- * (`intentStatus` `executed`, outcome `unknown`); review the signers, and resume the ticket to adopt what Privy holds. Throws `APPROVAL_ATTRIBUTION_MISMATCH`, outcome `not-submitted` only once Privy reports the intent rejected;
- * `safeContext` never carries a credential or a user ID. The reject runs detached from the caller's signal. While it
- * has not succeeded, the intent is remembered in this process: every later approval of it through this process is
- * refused the same way, after trying the reject again, so no correct approval is counted on top of the misattributed
- * one (`approve` requires the adapter's `rejectIntent`). Another process does not know: the error tells the app to
- * reject the intent itself.
+ * Refuses a signers, wallet or policy change after Privy counted a signature approval as another member's than the one
+ * it named (`approvalAttribution`). Throws `APPROVAL_ATTRIBUTION_MISMATCH`, outcome `not-submitted` only once Privy
+ * reports the intent rejected; `safeContext` never carries a credential or a user ID.
+ *
+ * A still-pending intent is rejected at Privy, detached from the caller's signal. While that has not succeeded, this
+ * process refuses every later approval of the intent, after trying the reject again, so nothing is counted on top of
+ * the misattributed approval. Another process does not know: the error tells the app to reject the intent itself.
+ *
+ * The final approval is never a relayed signature ({@link refuseFinalSignatureApproval}), so Privy normally has not
+ * applied the change. Only an approval counted meanwhile outside this process can make it final: the change is then
+ * already applied, which the SDK cannot undo and reports (`intentStatus` `executed`, outcome `unknown`).
  */
 export async function refuseMisattributedWalletApproval(
   ctx: Pick<SignersContext, "spec" | "adapter">,
@@ -272,7 +271,7 @@ export async function refuseMisattributedWalletApproval(
       );
       if (answer.intentId === intentId) status = answer.status;
     } catch {
-      // Tolerated: the refusal stands either way, and the intent stays remembered below.
+      // Tolerated: the refusal stands, and the intent stays remembered below.
     }
   }
   if (status === "pending") {
@@ -297,11 +296,10 @@ export async function refuseMisattributedWalletApproval(
 const unrejectedMismatches = new Set<string>();
 
 /**
- * Signature approvals of signers and change intents this process relayed whose answer was lost and whose intent could
- * not be read again ({@link attributeLostWalletApproval}), or whose caller aborted while the request was still at Privy
- * and that are not attributed yet ({@link authorizeWalletApproval}): per intent, the intent as read just before the
- * approval and the member it named. The next approval of the intent through this process attributes it first
- * ({@link refuseUncheckedApproval}).
+ * Signature approvals this process relayed that are not attributed yet: the answer was lost and the intent could not be
+ * read again, or the caller aborted while the request was still at Privy. Per intent, the intent as read just before
+ * the approval and the member it named. The intent's next approval attributes it first ({@link
+ * refuseUncheckedApproval}).
  */
 const unattributedApprovals = new Map<
   string,
@@ -313,21 +311,16 @@ const unattributedApprovals = new Map<
 
 /**
  * Asks Privy to count one approval of a pending signers or change intent (`before`, the intent as read just before,
- * inside the approval's serialization), and attributes a signature approval once Privy counted it: the member Privy
- * newly shows as signed must be exactly the one it named ({@link approvalAttribution}); anyone else refuses the change
- * ({@link refuseMisattributedWalletApproval}). A token approval's member must show as signed (`SIGNER_PARTY_MISMATCH`).
+ * inside the approval's serialization). The member Privy newly shows as signed must be exactly the one a signature
+ * approval named ({@link approvalAttribution}); anyone else refuses the change ({@link
+ * refuseMisattributedWalletApproval}). A token approval's member must show as signed (`SIGNER_PARTY_MISMATCH`).
  *
- * A signature approval's request is not given the caller's signal, so its call settles only once the adapter's request
- * did. When Privy's answer is lost, the approval is attributed from a fresh read ({@link attributeLostWalletApproval}).
- * When the caller aborts while the request is still in flight, the abort is thrown at once (outcome `unknown`), and
- * the approval is attributed in the background only once the request settled, never before (a read that shows nobody
- * new while Privy may still count the signature proves nothing). Meanwhile it is remembered as unattributed (so the
- * next approval of the intent through this process attributes it first, {@link refuseUncheckedApproval}), and the
- * background work is retained on the intent's serialization barrier (`retain`): no other approval of the intent
- * through this process starts until the request settled and the approval was attributed, so another member's approval
- * is never counted in between. A request that never settles is waited for only until Privy can no longer count its
- * signature ({@link heldSignatureBoundMs}), and the attribution holds the barrier for at most
- * {@link HELD_ATTRIBUTION_GRACE_MS} more.
+ * A signature approval's request is not given the caller's signal: a read made while Privy may still count the
+ * signature proves nothing. When the caller aborts in flight, the abort is thrown at once (outcome `unknown`) and the
+ * approval is attributed in the background once the request settled. That work is retained on the intent's
+ * serialization barrier (`retain`), so no other approval of the intent through this process is counted in between. A
+ * request that never settles is waited for until Privy can no longer count its signature ({@link
+ * heldSignatureBoundMs}), and the attribution holds the barrier for at most {@link HELD_ATTRIBUTION_GRACE_MS} more.
  */
 export async function authorizeWalletApproval(
   ctx: Pick<SignersContext, "spec" | "adapter" | "now">,
@@ -379,7 +372,7 @@ export async function authorizeWalletApproval(
       return answer;
     });
   } catch (error) {
-    // The answer is lost: Privy may have counted the approval all the same. Attributed from a fresh read.
+    // The answer is lost, but Privy may have counted the approval: attributed from a fresh read.
     if (approver === undefined) throw error;
     if (attributed && inflight !== undefined && !settled) {
       const bound =
@@ -401,10 +394,10 @@ export async function authorizeWalletApproval(
               reread,
               subject,
             );
-            // Unread: stays remembered, attributed before the next approval of the intent through this process.
+            // Stays remembered, and attributed before the intent's next approval through this process.
             if (result === "unread") return;
           } catch {
-            // Misattributed: refused (rejected at Privy, or remembered as unrejected).
+            // Misattributed: already refused (rejected at Privy, or remembered as unrejected).
           }
           if (unattributedApprovals.get(intentId) === entry) {
             unattributedApprovals.delete(intentId);
@@ -462,17 +455,12 @@ async function attributeRelayed(
 }
 
 /**
- * When Privy's answer to a signature approval of a signers or change intent is lost once its request settled (a
- * failure, or an answer that does not parse), Privy may have counted it all the same: the intent is read again with
- * `reread`, detached from the caller's signal, and the members Privy newly shows as signed against `before` (the intent
- * as read just before the approval) are attributed as when Privy answers ({@link approvalAttribution}). Nobody new, or
- * exactly the named member, throws `error` (outcome `unknown`, as every lost approval answer). Anyone else refuses the
- * change ({@link refuseMisattributedWalletApproval}: the intent is rejected while pending,
- * `APPROVAL_ATTRIBUTION_MISMATCH`). When the intent cannot be read again either, `error` is thrown (outcome `unknown`)
- * and the approval is remembered in this process as unattributed: the next approval of the intent through this process
- * attributes it first ({@link refuseUncheckedApproval}). The app's key and a token approval, bound to their member
- * before relay, throw `error` unchanged. A caller's abort while the request is still in flight is attributed in the
- * background instead ({@link authorizeWalletApproval}).
+ * Attributes a signature approval whose answer was lost once its request settled, since Privy may have counted it: the
+ * intent is read again with `reread`, detached from the caller's signal, and compared with `before`. Nobody newly
+ * signed, or exactly the named member, throws `error` (outcome `unknown`); anyone else refuses the change ({@link
+ * refuseMisattributedWalletApproval}). When the intent cannot be read, `error` is thrown and the approval is remembered
+ * for {@link refuseUncheckedApproval}. The app's key and a token approval, bound to their member before relay, throw
+ * `error` unchanged.
  */
 export async function attributeLostWalletApproval(
   ctx: Pick<SignersContext, "spec" | "adapter">,
@@ -495,7 +483,6 @@ export async function attributeLostWalletApproval(
     subject,
   );
   if (result === "unread") {
-    // Undecided: refused with an unknown outcome, and attributed before anything else is relayed through this process.
     unattributedApprovals.set(intentId, Object.freeze({ before, approver }));
   }
   throw error;
@@ -505,16 +492,13 @@ export async function attributeLostWalletApproval(
  * Before an approval of a pending signers or change intent is relayed (`record`, the intent as read just now), so
  * nothing is counted on top of a misattributed approval this process knows of:
  *
- * - an approval whose answer was lost and whose intent could not be read again
- *   ({@link attributeLostWalletApproval}) is attributed now, against `record`: the members newly signed since must be
- *   nobody or exactly the member it named. Anyone else (including another member's approval counted meanwhile, which
- *   cannot be told apart: fail safe) refuses the change ({@link refuseMisattributedWalletApproval});
+ * - an approval not attributed yet ({@link attributeLostWalletApproval}) is attributed now: the members newly signed
+ *   since must be nobody or exactly the member it named. Anyone else, including another member's approval counted
+ *   meanwhile (which cannot be told apart), refuses the change ({@link refuseMisattributedWalletApproval});
  * - a misattributed approval this process could not reject: the reject is tried again and the approval refused.
  *
- * In-process only: this SDK keeps no durable record of who approved a signers or change intent, and members may
- * approve at Privy directly, so a member Privy shows as signed is not otherwise required to be one this process
- * relayed. Another process does not know of these approvals; the lost approval's error (outcome `unknown`) tells the
- * app to read the change again, and reject it when in doubt.
+ * In-process only: the SDK keeps no durable record of who approved a signers or change intent, and members may approve
+ * at Privy directly.
  */
 export async function refuseUncheckedApproval(
   ctx: Pick<SignersContext, "spec" | "adapter">,
@@ -550,18 +534,15 @@ export async function refuseUncheckedApproval(
 }
 
 /**
- * Before a signature approval of a pending signers or change intent is relayed (`record`, the intent as read just now
- * inside the approval's serialization, `quorum` the current signers it is counted against): refuses it when it may be
- * the approval that makes the intent meet its threshold. Privy applies a signers change or a wallet or policy change
- * itself once the threshold is met, and a signature cannot be attributed to its member before Privy counts it
- * (`approvalAttribution`), so a misattributed final signature would be applied before the SDK could refuse it. A
- * token or the app's key is bound to its member before relay, so the final approval must be one of those.
+ * Refuses a signature approval of a pending signers or change intent (`record`, read just now inside the approval's
+ * serialization; `quorum`, the current signers) when it may be the one that meets the threshold. Privy applies these
+ * changes itself at the threshold, and a signature cannot be attributed to its member before Privy counts it, so a
+ * misattributed final signature would be applied before the SDK could refuse it. The final approval must be a token or
+ * the app's key, which are bound to their member before relay.
  *
- * Final when the current members' approvals, counted canonically as the status counts them (every entry Privy lists,
- * nested quorums included; each member once; non-members never), plus this one reach `quorum`'s threshold; when one
- * more approval would meet any threshold Privy itself reports; or when the count cannot be determined (no approvals
- * listed, or counts that are not whole numbers). `INVALID_SIGNING_REQUEST`, outcome `not-submitted`, nothing asked of
- * Privy. Token approvals and the app's key pass unchanged.
+ * Final when it reaches `quorum`'s threshold (members counted canonically, each once), when one more approval would
+ * meet any threshold Privy itself reports, or when the count cannot be determined. `INVALID_SIGNING_REQUEST`, outcome
+ * `not-submitted`, nothing asked of Privy. Token approvals and the app's key pass unchanged.
  */
 export function refuseFinalSignatureApproval(
   record: PrivyIntentRecord,
@@ -584,10 +565,7 @@ export function refuseFinalSignatureApproval(
   );
 }
 
-/**
- * Whether one more approval may make `record` meet its threshold (see {@link refuseFinalSignatureApproval}); true when
- * it cannot be told.
- */
+/** Whether one more approval may make `record` meet its threshold; true when it cannot be told. */
 export function mayMeetThreshold(
   record: PrivyIntentRecord,
   quorum: PrivyKeyQuorumOwner,
@@ -642,8 +620,7 @@ export async function readSignersIntent(
 
 /**
  * The intent must be the ticket's change: the same ID, a key-quorum update of the ticket's quorum whose body sets
- * exactly `to` (threshold, users, keys, no nested quorums, no display name). `SIGNER_PARTY_MISMATCH` otherwise, before
- * anything is approved, rejected or adopted.
+ * exactly `to`. `SIGNER_PARTY_MISMATCH` otherwise.
  */
 export function assertSignersIntentMatches(
   record: PrivyIntentRecord,
@@ -698,9 +675,8 @@ export function updateTarget(
 /**
  * A key quorum's digest (SHA-256 hex over its ID, threshold and members, keys canonical and members sorted): what an
  * organization operation's binding token keeps of the signers it was prepared under. User IDs go in exactly as
- * declared: both digests an operation compares come from the app's own declaration (`organization.keyQuorum`), never
- * from a Privy read, and a declaration naming one user in both forms is refused, so the raw IDs are unambiguous. Keeping
- * them raw keeps the digest of every operation prepared before the `did:privy:` fix (an operation's state records it).
+ * declared, not canonicalized: operations already prepared record that digest. Both digests an operation compares come
+ * from the app's own declaration, which may not name one user in both forms, so raw IDs are unambiguous.
  */
 export async function keyQuorumDigest(
   quorum: PrivyKeyQuorumOwner,
@@ -842,7 +818,6 @@ export async function signersStatus(
   }
   const wallet = await readBackSigners(ctx, ticket, signal);
   let supersededIntentIds: readonly string[] = Object.freeze([]);
-  // Adopting from the old declaration: the app has not stored `to` yet, so this is the adoption.
   if (sameQuorum(ctx.spec.keyQuorum, ticket.from)) {
     supersededIntentIds = await supersedeIntents(
       ctx.spec,
@@ -851,7 +826,7 @@ export async function signersStatus(
       record.executedAtMs,
       signal,
     );
-    // Nothing the superseding raced (another update, a wallet change) may have moved Privy off `to`.
+    // Another update or a wallet change may have moved Privy off `to` while superseding.
     await readBackSigners(ctx, ticket, signal);
   }
   return Object.freeze({
@@ -863,9 +838,8 @@ export async function signersStatus(
 }
 
 /**
- * The wallet read back from Privy after its signers change executed: owned by exactly `ticket.to`, and every other check
- * as on opening. Still `from` is Privy lagging (`PRIVY_INVALID_RESPONSE`, retryable); anything else is
- * `WALLET_OWNERSHIP_MISMATCH`, never adopted.
+ * The wallet read back from Privy after its signers change executed: owned by exactly `ticket.to`. Still `from` is
+ * Privy lagging (`PRIVY_INVALID_RESPONSE`, retryable); anything else is `WALLET_OWNERSHIP_MISMATCH`, never adopted.
  */
 async function readBackSigners(
   ctx: SignersContext,
@@ -904,11 +878,10 @@ async function readBackSigners(
 
 /**
  * Rejects at Privy every pending intent opened under the old signers on `resources` (the wallet, its key quorum and its
- * policies), but the change's own (`keepIntentId`). An intent Privy created after the change executed (`executedAtMs`,
+ * policies), but the change's own (`keepIntentId`). An intent created after the change executed (`executedAtMs`,
  * Privy's own clock) was opened under the new signers and is left alone, so a resume with a stale declaration never
- * rejects a proposal made since; without `executedAtMs`, every pending intent is superseded (the safe side: proposing
- * again). A rejection Privy refuses or loses is tolerated (cleanup, not the guarantee): the intent is left out of the
- * answer and stays pending at Privy until it expires, and the sweep closes its operation.
+ * rejects a newer proposal; without `executedAtMs`, every pending intent is superseded. A rejection Privy refuses or
+ * loses is tolerated: the intent is left out of the answer.
  */
 export async function supersedeIntents(
   spec: ManagedSpec,
@@ -932,10 +905,8 @@ export async function supersedeIntents(
       ) {
         continue;
       }
-      // Cleanup only: an intent opened under the old signers can never execute through this SDK (the backend closes
-      // an operation prepared under other signers at execute, and the sweep closes it in the replay store; the signer
-      // count at execution and Privy's own refusal of a removed member's approval stand too). A reject Privy refuses
-      // or loses leaves the intent pending at Privy and the adoption goes ahead.
+      // Cleanup only: the backend closes an operation prepared under other signers at execute, so an intent left
+      // pending can never execute through this SDK.
       let answer: PrivyIntentRecord | undefined;
       try {
         answer = await callIntentAdapter(

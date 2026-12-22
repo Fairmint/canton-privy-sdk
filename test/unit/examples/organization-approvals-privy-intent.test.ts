@@ -1,6 +1,6 @@
 /**
- * The organization-approvals example's member page must sign only the approval request of the intent it read from
- * Privy and verified the ticket against: a server cannot pair a harmless ticket with a request for another intent.
+ * The example's member page signs only the approval request of the intent it read from Privy and verified the ticket
+ * against: a server cannot pair a harmless ticket with a request for another intent.
  */
 import { formatRequestForAuthorizationSignature } from "@privy-io/node";
 import { describe, expect, it, vi } from "vitest";

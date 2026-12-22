@@ -1,7 +1,7 @@
 /**
- * `server.organization(spec).propose({ kind: "change" })`: a change of the organization wallet's owner, additional
- * signers, policies and policy rules, approved by the current signers through one Privy intent, judged by the spec's
- * `policy.organization.actor` (`kind: "change"`, deny by default), and refused before Privy when it would leave the organization unable to sign.
+ * `propose({ kind: "change" })`: a change of the organization wallet's owner, additional signers, policies or policy
+ * rules, approved by the current signers, judged by `policy.organization.actor` (deny by default), and refused before
+ * Privy when it would leave the organization unable to sign.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -69,8 +69,8 @@ async function setupChanges(): Promise<OrganizationEnv> {
 type Actor = (input: CantonPrivyOrganizationChangeActorInput<Auth>) => boolean;
 
 /**
- * Each organization these tests bind acts as its own caller, and the server's `policy.organization.actor` answers a
- * change call with that caller's `actor` (deny when it has none) and allows every other kind.
+ * Each organization bound here acts as its own caller; `policy.organization.actor` answers its change calls with that
+ * caller's `actor` (deny when it has none) and allows every other kind.
  */
 const actors = new Map<string, Actor>();
 let callers = 0;

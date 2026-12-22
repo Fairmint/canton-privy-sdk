@@ -1,6 +1,5 @@
 /**
- * Parsers for the prepared operation and receipt the backend returns. Not a package entry point. Browser-safe:
- * nothing here may import server code.
+ * Parsers for the prepared operation and receipt the backend returns. Browser-safe: nothing here may import server code.
  */
 import { z } from "zod";
 

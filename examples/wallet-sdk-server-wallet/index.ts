@@ -27,8 +27,8 @@ const MAX_AMOUNT = 10;
 
 /**
  * The app's policy, deny by default: it signs its own party's onboarding, and a transaction only when its one command
- * (read from the prepared transaction, never from the caller) is a token-standard transfer of at most 10 Amulet from
- * the signer's party to RECIPIENT. Anything else is refused.
+ * (read from the prepared transaction, never from the caller) is a transfer of at most MAX_AMOUNT Amulet from the
+ * signer's party to RECIPIENT.
  */
 const policy: CantonPrivySignerPolicy = {
   id: "example-treasury-v1",

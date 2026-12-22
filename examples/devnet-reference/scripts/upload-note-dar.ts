@@ -1,8 +1,7 @@
 /**
- * Uploads examples/daml's DAR to this reference's participant, as the participant user the server uses: runs
- * examples/daml/upload.mjs with that user's access token in its environment only. It reads only `LEDGER_API_URL` and the
- * `LEDGER_*` auth variables of README.md. The token is never printed. The user needs `ParticipantAdmin`: an
- * identity-provider admin cannot upload or vet packages.
+ * Runs examples/daml/upload.mjs with the server's participant user's access token in its environment only. Reads
+ * `LEDGER_API_URL` and the `LEDGER_*` auth variables of README.md. The token is never printed. The user needs
+ * `ParticipantAdmin`: an identity-provider admin cannot upload or vet packages.
  *
  *   npm run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
  */

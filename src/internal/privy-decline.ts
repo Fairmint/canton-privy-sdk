@@ -2,37 +2,30 @@ import { CantonPrivyError } from "../core/errors.js";
 import { boundedRetryAfterMs } from "../core/privy-limits.js";
 
 /**
- * Why Privy's `signRawHash` rejected: the user declining, reported as 4001, where they declined (`privy-mfa`: Privy's
- * MFA step; `app-sign-wrapper`: the app's own prompt around `signRawHash`), or anything else (a failure, reported as not
- * submitted).
+ * Why Privy's `signRawHash` rejected: the user declining, reported as 4001, and where they declined (Privy's MFA step,
+ * or the app's own prompt around `signRawHash`), or a failure, reported as not submitted.
  */
 export type PrivySignRejection =
   { readonly declinedIn: "privy-mfa" | "app-sign-wrapper" } | "failure";
 
 /**
- * Classifies a rejection of Privy's `useSignRawHash().signRawHash` (`@privy-io/react-auth` >=3.51.4 <4) by its code,
- * never by its message.
+ * Classifies a rejection of Privy's `useSignRawHash().signRawHash` (`@privy-io/react-auth` >=3.51.4 <4) by its code.
+ * Matching words in the message would report a failure that only reads like a decline (a policy that "rejected" the
+ * request) as the user declining.
  *
- * Privy shows no approval UI for a `canton` wallet's raw-hash signature. Its only UI on this path is MFA: when the
- * wallet has MFA, Privy asks the user to verify (or to enroll), and the user may cancel. Those two cancels are the only
- * declines Privy reports here, and both are coded:
+ * Privy shows no approval UI for a `canton` wallet's raw-hash signature; its only UI on this path is MFA, so these are
+ * the only declines it reports:
  *
- * - `code === "mfa_canceled"`: the user cancelled MFA enrollment. `@privy-io/js-sdk-core`'s `PrivyClientError`, the
- *   same test as its exported `errorIndicatesMfaCanceled`.
- * - `type === "client_error"` and `message === "MFA canceled"` exactly: the user closed MFA verification.
- *   `@privy-io/react-auth`'s own client error, a class it does not export; Privy recognizes it with this same test.
+ * - `code === "mfa_canceled"`: the user cancelled MFA enrollment (`@privy-io/js-sdk-core`'s
+ *   `errorIndicatesMfaCanceled`).
+ * - `type === "client_error"` and `message === "MFA canceled"` exactly: the user closed MFA verification. react-auth
+ *   does not export this error's class; Privy recognizes it with this same test.
  *
- * A numeric `code === 4001` (EIP-1193 and CIP-0103 "user rejected") is a decline too, for an app that wraps
- * `signRawHash` behind a prompt of its own; it is reported as declined in `app-sign-wrapper`, not in Privy's MFA step.
- * Privy itself never throws 4001 here, and a string `"4001"` does not count.
+ * A numeric `code === 4001` (EIP-1193 and CIP-0103 "user rejected") is a decline in `app-sign-wrapper`: Privy never
+ * throws it here, but an app may wrap `signRawHash` behind its own prompt. A string `"4001"` does not count.
  *
- * Everything else is a failure: Privy's API errors (`PrivyApiError`, such as `mfa_required`, `policy_violation` or
- * `allowlist_rejected`), MFA timeouts and failed verifications, "Wallet not found", and anything unknown. The SDK used
- * to match `/reject|cancel|declin/` on the message, which reported a failure whose message only reads like a decline
- * (a policy that "rejected" the request) as the user declining. An unknown error now fails closed as not submitted;
- * the dApp may retry, and a retry asks `appConfirm` again.
- *
- * Reads fields with `Reflect.get` inside a try: a throwing getter or a hostile Proxy is a failure, never a decline.
+ * Everything else, unknown errors included, is a failure. Fields are read with `Reflect.get` inside a try: a throwing
+ * getter or a hostile Proxy is a failure, never a decline.
  */
 export function classifyPrivySignRejection(error: unknown): PrivySignRejection {
   if (
@@ -57,17 +50,16 @@ export function classifyPrivySignRejection(error: unknown): PrivySignRejection {
 /**
  * Privy's failures around `signRawHash` that the SDK names, by the codes and types Privy sets (never a message):
  *
- * - `@privy-io/react-auth`'s MFA errors (`errorIndicatesMfaVerificationFailed`, `errorIndicatesMaxMfaRetries`,
- *   `errorIndicatesMfaTimeout`: `type` `missing_or_invalid_mfa`, `mfa_verification_max_attempts_reached`,
- *   `mfa_timeout`) are `PRIVY_MFA_FAILED`; a timeout or a wrong code may be retried, the maximum attempts may not.
+ * - `@privy-io/react-auth`'s MFA errors (`type` `missing_or_invalid_mfa`, `mfa_timeout`,
+ *   `mfa_verification_max_attempts_reached`) are `PRIVY_MFA_FAILED`; all but the maximum attempts may be retried.
  * - `@privy-io/js-sdk-core`'s `PrivyApiError` with `code` `mfa_required` or `missing_mfa_enrollment` is
  *   `PRIVY_MFA_REQUIRED`; `missing_or_invalid_mfa` or `expired_or_invalid_mfa_token` is `PRIVY_MFA_FAILED`;
  *   `policy_violation` is `PRIVY_POLICY_DENIED`; `too_many_requests` or status 429 is `PRIVY_RATE_LIMITED`, with its
  *   `retryAfterSeconds` (bounded to an hour) as `retryAfterMs`.
  * - Anything else is `PRIVY_SIGNING_FAILED`, retryable.
  *
- * Every one is `outcome: "not-submitted"`: Privy did not sign, so nothing reached the ledger. A decline (see
- * {@link classifyPrivySignRejection}) is never a failure; classify it first.
+ * Every one is `outcome: "not-submitted"`: Privy did not sign, so nothing reached the ledger. Classify a decline first
+ * ({@link classifyPrivySignRejection}).
  */
 export interface PrivySignFailure {
   readonly code:
@@ -97,7 +89,7 @@ const API_CODES: Readonly<
   too_many_requests: "PRIVY_RATE_LIMITED",
 };
 
-/** Classifies a `signRawHash` failure (see {@link PrivySignFailure}); reads fields with `Reflect.get` inside a try. */
+/** Classifies a `signRawHash` failure (see {@link PrivySignFailure}). */
 export function classifyPrivySignFailure(error: unknown): PrivySignFailure {
   const generic: PrivySignFailure = {
     code: "PRIVY_SIGNING_FAILED",

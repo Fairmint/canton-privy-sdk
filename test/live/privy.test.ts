@@ -1,13 +1,11 @@
 /**
- * Live checks against the SDK's Privy dev app (the app's own authorization key): skipped unless PRIVY_APP_SECRET
- * and PRIVY_AUTHORIZATION_KEY (see support.ts) are set (the app id comes from config.json), so the default run never reaches the network.
- * CI runs them in the `live-privy` job together with the other files in this folder (server-wallet, delegated, webhook).
- * They create a policy, key quorums and `canton` wallets on that app (Privy cannot delete them): never point them at
- * production.
+ * Live checks against the SDK's Privy dev app, with the app's own authorization key. They create a policy, key quorums
+ * and `canton` wallets that Privy cannot delete: never point them at production. See support.ts for configuration and
+ * what is skipped.
  *
- * Optional: PRIVY_API_URL, PRIVY_WEBHOOK_SECRET. The webhook check signs its own delivery with that secret: it proves the
- * configured secret and the verifier work with the installed @privy-io/node, not Privy's real delivery format (a real
- * delivery cannot be replayed later: the signature's timestamp is only accepted for a few minutes).
+ * The webhook check signs its own delivery with PRIVY_WEBHOOK_SECRET: it proves the configured secret and the verifier
+ * work with the installed @privy-io/node, not Privy's real delivery format (a real delivery's timestamp is only
+ * accepted for a few minutes, so none can be replayed).
  *
  * Nothing here prints a secret, a key, a token or a Privy error body.
  */
@@ -37,10 +35,7 @@ import {
 
 const client = liveClient;
 
-/**
- * The signer's policy hook: asked for every request, a message included (`allowMessage` only opts a message in). It
- * allows message intents and denies every transaction.
- */
+/** The signer's policy hook: allows message intents and denies every transaction. */
 const messagesOnly = async (intent: { readonly kind: string }) =>
   intent.kind === "message"
     ? { allow: true as const, decisionId: randomUUID() }
@@ -175,7 +170,7 @@ describe.skipIf(!live)("live Privy", () => {
         ).toContain(appKey.publicKeyDer);
       }
 
-      // Live fact 8: the reject goes through the adapter, which sends a JSON body.
+      // Through the adapter, which sends the JSON body Privy requires.
       const rejected = await rejectIntent({ intentId: opened.intentId });
       expect(rejected.status).toBe("rejected");
       expect((await getIntent({ intentId: opened.intentId })).status).toBe(

@@ -1,6 +1,6 @@
 /**
  * The signing-request contract the provider core and the server's binding issuer check every prepared operation
- * against. Not a package entry point. Browser-safe: nothing here may import server code.
+ * against. Browser-safe: nothing here may import server code.
  */
 import { z } from "zod";
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";

@@ -1,8 +1,7 @@
 /**
- * The SDK's signature checks on a platform whose `crypto.subtle` has no Ed25519 (React Native after
- * `installCantonPrivyExpoCrypto()`, an older browser, a partial polyfill): `@fairmint/canton-protocol` 0.8 verifies
- * with `@noble/curves` there, so the hash check and the provider seam's check (a message and a Canton hash) accept the
- * wallet's real signature and refuse any other, without WebCrypto Ed25519 and without the SDK's own polyfill.
+ * Signature checks where `crypto.subtle` has no Ed25519 (React Native, an older browser, a partial polyfill):
+ * `@fairmint/canton-protocol` falls back to `@noble/curves`, so real signatures are still accepted and any other
+ * refused.
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 

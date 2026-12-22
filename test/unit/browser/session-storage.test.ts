@@ -36,10 +36,7 @@ function deferred(): Deferred {
   return { promise, resolve };
 }
 
-/**
- * An asynchronous storage whose writes land only when the test releases them (in any order), each write landing its
- * own value when released.
- */
+/** An asynchronous storage whose writes land only when the test releases them, in any order. */
 function gatedStorage(
   initial: Record<string, string> = {},
 ): CantonPrivyStorageLike & {
@@ -112,7 +109,6 @@ describe("the remembered hint", () => {
       expect(storage.data.get(`${KEY}:wallet-a`)).toBe("alice");
     });
     expect(storage.data.get(`${KEY}:wallet-b`)).toBe("bob");
-    // Each write touched only its own wallet's entry; nothing else was written.
     expect(storage.writes.map((write) => write.key)).toEqual([
       `${KEY}:wallet-a`,
       `${KEY}:wallet-b`,

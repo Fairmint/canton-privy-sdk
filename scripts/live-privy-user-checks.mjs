@@ -1,55 +1,44 @@
 #!/usr/bin/env node
 /**
- * Live checks of the user-wallet paths against the SDK's Privy dev app, headless: no browser. It logs a Privy
- * test account in by email OTP over Privy's REST API (what Privy's browser SDK does), takes the session authorization
- * key Privy's embedded-wallet iframe would hold, and drives this package's REAL code (the built `dist/`) with callbacks
- * backed by those live calls:
+ * Live checks of the user-wallet paths against the SDK's Privy dev app, headless: no browser. It logs a Privy test
+ * account in by email OTP over Privy's REST API, takes the session authorization key Privy's embedded-wallet iframe
+ * would hold, and drives this package's real code (the built `dist/`) with callbacks backed by those live calls:
  *
  *   npm run build
  *   PRIVY_TEST_EMAIL=... PRIVY_TEST_OTP=... npm run live:privy-user
  *
- * Required: PRIVY_TEST_EMAIL, PRIVY_TEST_OTP (environment only: login credentials). The Privy app id is public and
- * comes from `test/live/config.json` (`privy.appId`); set PRIVY_APP_ID to point a local run at another dev app. Optional:
- * PRIVY_APP_SECRET (adds part e: the checks that need the logged-in user's access token AND the app, see below),
- * PRIVY_API_URL (part e only), PRIVY_TEST_WALLET_ID (the linked `canton` wallet to use; default the first). Parts a to d
- * need no app secret. The login never creates a user or a wallet: it logs in with Privy's `no-signup` mode, stops if Privy still reports a
- * new user, and the account must already have a linked Privy `canton` embedded wallet. Each run opens one Privy session
- * and one session authorization key, and logs the session out at the end. Privy rate-limits (429): space runs out. Exit
- * codes: 0 all passed, 1 a failure, 2 missing env, 3 a 429 from any Privy call.
+ * Required: PRIVY_TEST_EMAIL, PRIVY_TEST_OTP (environment only: login credentials). The Privy app id comes from
+ * `test/live/config.json` (PRIVY_APP_ID overrides it). Optional: PRIVY_APP_SECRET (adds part e), PRIVY_API_URL (part e
+ * only), PRIVY_TEST_WALLET_ID (the linked `canton` wallet to use; default the first). The login never creates a user or
+ * a wallet: the account must already have a linked Privy `canton` embedded wallet. Each run logs its session out at the
+ * end. Privy rate-limits (429): space runs out. Exit codes: 0 all passed, 1 a failure, 2 missing env, 3 a 429 from any
+ * Privy call.
  *
- * Privy's side is a headless imitation of Privy's browser SDK and embedded-wallet iframe, not Privy's own browser code:
- * the script signs each raw_sign request with the session key itself and sends the headers Privy's SDK sends (Origin
- * auth.privy.io, privy-client), since the wallet routes refuse other origins (invalid_origin). Part d) calls no Privy
- * endpoint: its generateAuthorizationSignature is the script's own P-256 signer. The SDK code under test is the real
- * `dist/`.
+ * Privy's side is a headless imitation of Privy's browser SDK and embedded-wallet iframe: the script signs each
+ * raw_sign request with the session key itself and sends the headers Privy's SDK sends.
  *
- * It never prints a token, a key, the OTP or a signature: only booleans, ids, lengths, SDK error codes and HTTP status
- * codes. Privy's error bodies are not printed (they can echo the request).
+ * It never prints a token, a key, the OTP, a signature or a Privy error body (which can echo the request): only
+ * booleans, ids, lengths, SDK error codes and HTTP status codes.
  *
  * What it proves (one line per result):
- *   a) createCantonPrivyBrowserSigner over a live raw_sign: signTopology (a party-onboarding topology built here for the
- *      wallet's key, on a made-up participant: nothing reaches a ledger) and signMessage, each verified by the SDK
- *      against the wallet's key; a tampered multi-hash, another key's party, another participant and a declined confirm
- *      are refused before Privy is called, with their SDK code and outcome not-submitted.
- *   b) The browser user wallet: the linked-account helpers over Privy's live user, and a CIP-0103 provider's
- *      `signMessage` (the one provider request that needs no ledger) through the same live raw_sign.
- *   c) Token verification with @privy-io/node and a dummy app secret, keys from Privy's JWKS (a result of its own; no
- *      fallback): the adapter's `verifyUserJwt` and `verifyPrivyRequest` accept the real access and identity tokens
- *      and bind them to the user; Privy's own token (another audience; a FAIL if the login did not return it), a
- *      tampered one and an expired one signed by another key are refused.
- *   d) signCantonPrivyOrganizationApproval over an approval request the SDK's adapter built for a made-up raw-sign
- *      intent: the SDK hands generateAuthorizationSignature an input whose canonical form equals the request's
- *      payloadBase64, and the result, signed here with the live session key, verifies over that payload. It does not
- *      prove Privy's useAuthorizationSignature signs the same bytes. A request for another hash is refused before
- *      anything is signed.
- *   e) (with PRIVY_APP_SECRET) The caller's access token against a live quorum wallet: a 1-of-1 key quorum of the
- *      logged-in user owns a canton wallet; a raw-sign intent authorized with the user's access token executes and its
- *      signature verifies under the wallet key; a second intent is rejected (the reject sends a JSON body: Privy answers
- *      415 without one) and reads back rejected; and the user Privy counts as the approver is exactly the token's
- *      subject (`verifyUserJwt`), the logged-in user. Privy cannot delete what it makes, and the app's policies are
- *      capped: every run reuses one 1-of-1 key quorum of the test user and one policy it owns, both named
- *      `cpsdk-live-caller` (found by name, made on the first run), and makes only a wallet (external id
- *      `cpsdk-live-caller-<run id>`) and its intents; the throwaway authorization key is made for the run.
+ *
+ * - a) `createCantonPrivyBrowserSigner` over a live raw_sign: signTopology (a topology built here on a made-up
+ *   participant: nothing reaches a ledger) and signMessage, each verified by the SDK; a tampered multi-hash, another
+ *   key's party, another participant and a declined confirm are refused before Privy is called.
+ * - b) The browser user wallet: the linked-account helpers over Privy's live user, and a CIP-0103 provider's
+ *   `signMessage` (the one provider request that needs no ledger) through the same live raw_sign.
+ * - c) Token verification with `@privy-io/node` and a dummy app secret, keys from Privy's JWKS: the adapter's
+ *   `verifyUserJwt` and `verifyPrivyRequest` accept the real access and identity tokens and bind them to the user;
+ *   Privy's own token (another audience), a tampered one and an expired one signed by another key are refused.
+ * - d) `signCantonPrivyOrganizationApproval` over an approval request for a made-up raw-sign intent: the SDK hands
+ *   generateAuthorizationSignature an input whose canonical form equals the request's payloadBase64. The signer is the
+ *   script's own, so this does not prove Privy's useAuthorizationSignature signs the same bytes. A request for another
+ *   hash is refused before anything is signed.
+ * - e) (with PRIVY_APP_SECRET) A 1-of-1 key quorum of the logged-in user owns a canton wallet: a raw-sign intent
+ *   authorized with the user's access token executes and its signature verifies under the wallet key; a second intent
+ *   is rejected and reads back rejected; and the approver Privy counts is exactly the token's subject. Every run reuses
+ *   one key quorum and one policy named `cpsdk-live-caller`, and makes a wallet (external id
+ *   `cpsdk-live-caller-<run id>`) and its intents.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -61,8 +50,7 @@ import * as browser from "../dist/browser.js";
 import * as privyNode from "../dist/privy-node.js";
 import { computeTopologyMultiHash } from "@fairmint/canton-protocol/topology";
 
-// The Privy app is the SDK's own dev app: its public id is in test/live/config.json, and PRIVY_APP_ID overrides it for
-// a local run against another dev app. Exits 2 when neither is set.
+// Exits 2 when neither PRIVY_APP_ID nor the config names an app.
 const CONFIG = JSON.parse(
   fs.readFileSync(new URL("../test/live/config.json", import.meta.url), "utf8"),
 );
@@ -71,7 +59,7 @@ const APP_ID =
   CONFIG.privy?.appId ||
   required("PRIVY_APP_ID");
 const AUTH = "https://auth.privy.io";
-// Privy's own embedded-wallet origin: the wallet routes refuse other origins (invalid_origin) on the dev app.
+// Privy's own embedded-wallet origin: the wallet routes refuse other origins (invalid_origin).
 const WALLET_ORIGIN = "https://auth.privy.io";
 const PARTICIPANT = `live-check-participant::1220${"ab".repeat(32)}`;
 const PARTY_HINT = "cpsdk-live-check";
@@ -111,10 +99,7 @@ function codeOf(error) {
   const status = error?.cause?.status ?? error?.status;
   return typeof status === "number" ? `${code} (HTTP ${String(status)})` : code;
 }
-/**
- * A refusal before Privy: refused with `code` and outcome `not-submitted`, and no Privy call (`calls` 0). The detail
- * prints the measured values.
- */
+/** A refusal before Privy: refused with `code` and outcome `not-submitted`, and no Privy call (`calls` 0). */
 function refusedBeforePrivy(id, refused, code, calls, extra = "") {
   result(
     id,
@@ -147,7 +132,6 @@ async function stopOnHttp(what, status) {
 /** Set once the login answered: logs the session out (best effort) so a run leaves no live session behind. */
 let logout = async () => {};
 
-// ---- Privy REST (what Privy's browser SDK calls) ----
 const baseHeaders = {
   "privy-app-id": APP_ID,
   "Content-Type": "application/json",
@@ -180,7 +164,6 @@ function canonical(value) {
     .join(",")}}`;
 }
 
-// ---- 1. Login ----
 const init = await call("/api/v1/passwordless/init", {
   body: { email: EMAIL },
 });
@@ -243,7 +226,7 @@ if (linkedCanton.length === 0) {
   process.exit(1);
 }
 
-// ---- 2. The session authorization key (what Privy's embedded-wallet iframe holds) ----
+// The session authorization key: what Privy's embedded-wallet iframe holds.
 const bearer = {
   Authorization: `Bearer ${privyToken ?? accessToken}`,
   Origin: WALLET_ORIGIN,
@@ -300,7 +283,7 @@ const camelAccounts = login.json.user.linked_accounts.map((account) => ({
 }));
 const privyUser = { id: userId, linkedAccounts: camelAccounts };
 
-// ---- 3. Live raw_sign: Privy's useSignRawHash().signRawHash, headless ----
+// Privy's useSignRawHash().signRawHash, headless.
 let rawSignCalls = 0;
 /** Whether Privy rate-limited a raw_sign: the run then exits 3, like a 429 on login. */
 let rawSignRateLimited = false;
@@ -345,7 +328,7 @@ async function signRawHash(input) {
   return { signature: answer.json?.data?.signature };
 }
 
-// ---- Local Ed25519 verification, independent of the SDK ----
+// Local Ed25519 verification, independent of the SDK.
 const walletRawKey = Buffer.from(
   sessionWallet.public_key.replace(/^0x/u, ""),
   "hex",
@@ -362,7 +345,7 @@ const walletKey = crypto.createPublicKey({
 const ed25519Verifies = (bytes, signatureBase64) =>
   crypto.verify(null, bytes, walletKey, Buffer.from(signatureBase64, "base64"));
 
-// ---- Party-onboarding topology for a key (a Canton 3.7 participant's generate-topology bytes) ----
+// Party-onboarding topology for a key: a Canton 3.7 participant's generate-topology bytes.
 function varint(value) {
   const bytes = [];
   let rest = value;
@@ -428,7 +411,6 @@ result(
   fingerprintOf(walletRawKey) === linked.address,
 );
 
-// ---- a) createCantonPrivyBrowserSigner ----
 const confirmed = [];
 const browserWallet = {
   id: walletId,
@@ -589,9 +571,7 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
   );
 }
 
-// ---- b) The browser user wallet ----
 {
-  // userWallet finds the user's canton wallet in usePrivy().user's linked accounts (the first, or the one at `address`).
   const first = browser.userWallet({
     user: privyUser,
     signRawHash,
@@ -676,9 +656,8 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
   );
 }
 
-// ---- c) Token verification without the app secret ----
 const DUMMY_SECRET = "not-the-app-secret";
-// No jwtVerificationKey: the client fetches Privy's JWKS. There is no fallback, so the cases below prove the JWKS path.
+// No jwtVerificationKey: the client fetches Privy's JWKS, and the cases below prove that path.
 const client = new PrivyClient({ appId: APP_ID, appSecret: DUMMY_SECRET });
 try {
   await client.utils().auth().verifyAccessToken(accessToken);
@@ -848,7 +827,6 @@ function expiredForeignJwt(jwt) {
   }
 }
 
-// ---- d) signCantonPrivyOrganizationApproval with the session authorization key ----
 {
   const intentId = `live-check-${crypto.randomUUID()}`;
   const hashHex = crypto.randomBytes(32).toString("hex");
@@ -975,7 +953,6 @@ function expiredForeignJwt(jwt) {
   );
 }
 
-// ---- e) The caller's access token against a live quorum wallet (needs the app secret) ----
 const APP_SECRET = process.env.PRIVY_APP_SECRET?.trim();
 if (!APP_SECRET) {
   info("e. skipped", "PRIVY_APP_SECRET is not set");
@@ -1032,9 +1009,8 @@ if (!APP_SECRET) {
   });
 
   // The quorum and the policy are permanent at Privy and the app's policies are capped, so every run reuses one
-  // fixed-name 1-of-1 quorum of the test user and one fixed-name policy it owns; only the wallet and the intents are
-  // per run. An existing quorum is found by display name, exact user and threshold (else created once: Privy answers
-  // an identical create with the earlier quorum); `createPrivyCantonPolicy` finds the policy by name and owner.
+  // fixed-name quorum and one fixed-name policy. Privy answers an identical quorum create with the earlier quorum;
+  // `createPrivyCantonPolicy` finds the policy by name and owner.
   const STABLE_NAME = "cpsdk-live-caller";
   const findCallerQuorum = async () => {
     for await (const quorum of appClient.keyQuorums().list()) {

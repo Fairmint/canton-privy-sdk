@@ -1,7 +1,4 @@
-/**
- * Fixtures for the standalone signers: prepared transactions the signer must refuse, and a structural stand-in
- * for DA's wallet SDK.
- */
+/** Fixtures for the standalone signers: prepared transactions, and a structural stand-in for DA's wallet SDK. */
 import {
   DamlTransaction_Node,
   PreparedTransaction,
@@ -17,15 +14,14 @@ import type {
 import { SYNCHRONIZER, toHex } from "./index.js";
 
 /**
- * A root of {@link buildRootsTransaction}: a create of a `Test:Note` owned by the party, a rollback node around one, or a
- * fetch of a `Test:Note` by the party.
+ * A root of {@link buildRootsTransaction}: a create of a `Test:Note` owned by the party, a rollback node around one, or
+ * a fetch of one.
  */
 export type TestRoot = "create" | "rollback" | "fetch";
 
 /**
- * A prepared transaction with the given roots, in order, acting as `partyId`, with its V2 hash. Each `create` root is a
- * create of a distinct `Test:Note`; each `rollback` root wraps one and each `fetch` root fetches one: a transaction with
- * either is one the signer cannot read as commands.
+ * A prepared transaction with the given roots, in order, acting as `partyId`, with its V2 hash. The signer cannot read
+ * one with a `rollback` or `fetch` root as commands.
  */
 export async function buildRootsTransaction(
   partyId: string,
@@ -168,10 +164,7 @@ export async function buildRootsTransaction(
   };
 }
 
-/**
- * A prepared transaction whose one root is a rollback node (a create inside it), acting as `partyId`, with its V2 hash:
- * a transaction the signer cannot read as commands.
- */
+/** A transaction whose one root is a rollback node, which the signer cannot read as commands. */
 export function buildRollbackTransaction(partyId: string) {
   return buildRootsTransaction(partyId, ["rollback"], "rollback-1");
 }
