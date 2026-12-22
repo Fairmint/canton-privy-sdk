@@ -35,7 +35,7 @@ dialog.
 5. **Non-CC choice:** the [`examples/daml`](../daml) `Note` package. The page creates a `Note` owned by the user's
    party, then exercises `Note_Edit` on it. `policy.ts` allows exactly these with that package's `NOTE_RULES` (the
    owner must be the caller's own party, the text 1 to 280 code points, no disclosed contract), and the approval
-   dialog shows `noteEditRule`'s prompt ("Edit note"). The package's DAR must be on the participant first
+   dialog shows their prompts ("Create note", "Edit note"). The package's DAR must be on the participant first
    ([Non-CC example](#non-cc-example)).
 
 In both wirings the server builds the CC commands with wallet-sdk (`/api/build/*`: reads and registry calls only, for

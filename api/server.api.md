@@ -26,7 +26,7 @@
 - `tokenStandardPack` (object)
 - `tokenStandardPolicy` (function)
 
-## Type exports (127)
+## Type exports (128)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -93,6 +93,7 @@
 - `CantonPrivyPartyAllocateInput`
 - `CantonPrivyPartyAllocatedEvent`
 - `CantonPrivyPartyAllowInput`
+- `CantonPrivyPartyListingOptions`
 - `CantonPrivyPendingSignature`
 - `CantonPrivyPolicy`
 - `CantonPrivyPolicyDecision`

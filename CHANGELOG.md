@@ -267,7 +267,6 @@ developing the SDK; an integrator can skip them.
   call without `submitted: false` stays outcome `unknown`, not retryable. `connectCantonPrivy`'s config `GET` timeout
   reads the same as a read `POST`'s. `CantonProviderError.category` follows (`timeout` or `unavailable`).
   **Upgrading:** an app that branched on `BACKEND_REFUSED` for a timeout checks `TRANSPORT_FAILED`.
-  This ships in the next patch release, as every merge does (`docs/versioning.md`).
 - `docs/vectors/derivations/stable-ids.json`: the derivation vectors, recomputed by `npm run docs:vectors`. The ticket v1
   vectors stay in `test/vectors/tickets/`, which `wire-spec.md` links.
 
