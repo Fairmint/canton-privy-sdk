@@ -405,6 +405,15 @@ try {
   );
   execFileSync("node", ["smoke.mjs"], { cwd: smokeDir, stdio: "inherit" });
 
+  // A React Server Components bundler reads the directive from the built entry: it must be the first statement.
+  const reactEntry = readFileSync(
+    join(smokeDir, "node_modules", ...pkg.name.split("/"), "dist", "react.js"),
+    "utf8",
+  );
+  if (!/^(?:\s|\/\*[\s\S]*?\*\/|\/\/.*\n)*"use client";/.test(reactEntry)) {
+    throw new Error('dist/react.js does not start with "use client".');
+  }
+
   // With its peer installed (at the devDependency pin), each optional entry loads and exports its API.
   for (const [entry, peers] of Object.entries(OPTIONAL_ENTRY_PEERS)) {
     execFileSync(
