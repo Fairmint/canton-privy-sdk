@@ -6,41 +6,10 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
-### Upgrading from 0.4.x
+### Upgrading from 0.5.x
 
 Act on each line that names something your app does. Everything else in this section works without a change.
 
-- **You rely on the approval queue answering `false` while a dialog is open:** `createCantonPrivyConfirmQueue()` queues the
-  second request and asks it next. Check `getSnapshot()` before you ask when you want the refusal.
-- **You call `queue.confirm` yourself:** it can reject, and nothing is signed then: `INVALID_SIGNING_REQUEST` for a request
-  too large to show in full, `PRIVY_SIGNING_FAILED` (retryable) when 8 requests already wait. Catch both.
-- **You pass your own `confirm` or dialog:** its `signal` also aborts when the prepared operation expires. Close the dialog
-  then; the request ends with `SIGNING_REQUEST_EXPIRED` and nothing was submitted.
-- **You branch on signing errors:** a provider's Privy signing failures, expiry and timeout carry `data.backendCode`,
-  `data.category` and `data.retryable`. The code is `PRIVY_SIGNING_FAILED`, `PRIVY_SIGNATURE_INVALID`,
-  `SIGNING_REQUEST_EXPIRED` or `SIGNING_TIMEOUT`. A command too large to show is -32602 with `submitted: false`, not 4001.
-- **You read `data.backendCode` of a refused transaction:** a refusal the backend names carries that name
-  (`HASHING_SCHEME_CHANGED`, `EXTERNAL_CALL_REFUSED`, `PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`, `POLICY_DENIED`,
-  `DISCLOSED_CONTRACT_REFUSED`) where it was a number. The provider passes on no other string, so a backend of your own
-  that sends other names must use one of these, or `reason`.
-- **You use the dapp-sdk adapter:** a user who declines while connecting is 4001, not 4900. Every other connect failure is
-  4900, with `data.backendCode`, `data.retryable` and the failure's own `category` (a timeout is not `aborted`). When a party creation's answer was lost, its `outcome` is `unknown`
-  and it has no `data.submitted`: connect again, which finds the party if it was created.
-- **You treat -32002 from `execute` as the only Canton timeout or contention answer:** these final verdicts are -32003
-  (`LEDGER_REJECTED`, nothing executed): `LOCAL_VERDICT_LOCKED_CONTRACTS`, `INACTIVE_CONTRACTS`,
-  `LEDGER_TIME_OUT_OF_BOUND`, `PREPARATION_TIME_OUT_OF_BOUND`, `MAX_RECORD_TIME_EXCEEDED`, `LOCAL_VERDICT_TIMEOUT`,
-  `MEDIATOR_SAYS_TX_TIMED_OUT` and `NOT_SEQUENCED_TIMEOUT`.
-- **You set a transport `timeoutMs`:** it covers `getHeaders` on every `POST` too. Raise it if fetching tokens is slow.
-- **You call `session.connect()`:** it rejects `PRIVY_UNAVAILABLE` (retryable) when Privy is not ready within 30 seconds.
-  Offer a retry.
-- **You pass a new `storage` object to `useCantonPrivy` to start a new session:** it no longer does. Change `storageKey` or
-  `url`.
-- **You have your own rate limiter:** `execute` and `allocateParty` use a second key per subject (`execute`, a U+001F
-  separator, then the subject; at most 264 characters). Use the key whole: do not trim or split it.
-- **You read `CantonChoiceDescriber.choice`:** the type is a union, and a describer of a create has no `choice`.
-- **You copied the sweep of `examples/organization-approvals`:** wrap each `resumeByIntent` in its own `try`/`catch`, so one
-  failing proposal does not stop the others.
-- **You test the exact arguments of a ledger port:** they may include a `signal`.
 - **You have an organization wallet:** its `transfer` and transfer answers now admit CIP-56 V2 commands, the default list
   included, and your rule functions see them. To stay on V1, declare your actions with
   `cantonPrivyOrganizationTokenActions` and give the rule `({ command }) => command.standard === "v1"` to each of
@@ -86,6 +55,56 @@ Act on each line that names something your app does. Everything else in this sec
   you move them to a new one, so jobs keep running during a rotation. Everything else uses the current key only. Remove a
   key once its wallets are moved: a listed key is still trusted
   ([rotation](docs/privy-setup.md#rotate-the-secrets)).
+
+### Changed: server
+
+- **A transaction may carry 32 commands**, not 8 (`MAX_COMMANDS_PER_SUBMISSION`). The approval lists every one, and the
+  command policy checks every one. An organization's token action still carries exactly one.
+- **An execute that was never sent, because the server got no ledger access token, is not submitted** (-32603, category
+  `unavailable`) when the replay store declares `shared: true`: prepare it again (an organization's
+  proposal ends `failed`: propose it again). Otherwise it stays -32002, which is not safe to repeat: look the outcome up
+  first.
+
+## 0.5.0 - 2026-12-22
+
+### Upgrading from 0.4.x
+
+Act on each line that names something your app does. Everything else in this section works without a change.
+
+- **You rely on the approval queue answering `false` while a dialog is open:** `createCantonPrivyConfirmQueue()` queues the
+  second request and asks it next. Check `getSnapshot()` before you ask when you want the refusal.
+- **You call `queue.confirm` yourself:** it can reject, and nothing is signed then: `INVALID_SIGNING_REQUEST` for a request
+  too large to show in full, `PRIVY_SIGNING_FAILED` (retryable) when 8 requests already wait. Catch both.
+- **You pass your own `confirm` or dialog:** its `signal` also aborts when the prepared operation expires. Close the dialog
+  then; the request ends with `SIGNING_REQUEST_EXPIRED` and nothing was submitted.
+- **You branch on signing errors:** a provider's Privy signing failures, expiry and timeout carry `data.backendCode`,
+  `data.category` and `data.retryable`. The code is `PRIVY_SIGNING_FAILED`, `PRIVY_SIGNATURE_INVALID`,
+  `SIGNING_REQUEST_EXPIRED` or `SIGNING_TIMEOUT`. A command too large to show is -32602 with `submitted: false`, not 4001.
+- **You read `data.backendCode` of a refused transaction:** a refusal the backend names carries that name
+  (`HASHING_SCHEME_CHANGED`, `EXTERNAL_CALL_REFUSED`, `PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED`, `POLICY_DENIED`,
+  `DISCLOSED_CONTRACT_REFUSED`) where it was a number. The provider passes on no other string, so a backend of your own
+  that sends other names must use one of these, or `reason`.
+- **You use the dapp-sdk adapter:** a user who declines while connecting is 4001, not 4900. Every other connect failure is
+  4900, with `data.backendCode`, `data.retryable` and the failure's own `category` (a timeout is not `aborted`). When a party creation's answer was lost, its `outcome` is `unknown`
+  and it has no `data.submitted`: connect again, which finds the party if it was created.
+- **You treat -32002 from `execute` as the only Canton timeout or contention answer:** these final verdicts are -32003
+  (`LEDGER_REJECTED`, nothing executed): `LOCAL_VERDICT_LOCKED_CONTRACTS`, `INACTIVE_CONTRACTS`,
+  `LEDGER_TIME_OUT_OF_BOUND`, `PREPARATION_TIME_OUT_OF_BOUND`, `MAX_RECORD_TIME_EXCEEDED`, `LOCAL_VERDICT_TIMEOUT`,
+  `MEDIATOR_SAYS_TX_TIMED_OUT` and `NOT_SEQUENCED_TIMEOUT`.
+- **You set a transport `timeoutMs`:** it covers `getHeaders` on every `POST` too. Raise it if fetching tokens is slow.
+- **You call `session.connect()`:** it rejects `PRIVY_UNAVAILABLE` (retryable) when Privy is not ready within 30 seconds.
+  Offer a retry.
+- **You pass a new `storage` object to `useCantonPrivy` to start a new session:** it no longer does. Change `storageKey` or
+  `url`.
+- **You have your own rate limiter:** `execute` and `allocateParty` use a second key per subject (`execute`, a U+001F
+  separator, then the subject; at most 264 characters). Use the key whole: do not trim or split it.
+- **You read `CantonChoiceDescriber.choice`:** the type is a union, and a describer of a create has no `choice`.
+- **You copied the sweep of `examples/organization-approvals`:** wrap each `resumeByIntent` in its own `try`/`catch`, so one
+  failing proposal does not stop the others.
+- **You test the exact arguments of a ledger port:** they may include a `signal`.
+
+### Added: server
+
 - **`previousSecrets`** (at most 3, each at least 32 bytes) verifies operations prepared under a secret that `secret`
   replaced, so rotating it no longer refuses operations in flight.
 - **`partyListing`** (with `ledgerApi`) sets the built-in party listing's `pageSize`, `maxPages`, `timeoutMs` and `cacheMs`.
@@ -132,12 +151,6 @@ Act on each line that names something your app does. Everything else in this sec
 
 ### Changed: server
 
-- **A transaction may carry 32 commands**, not 8 (`MAX_COMMANDS_PER_SUBMISSION`). The approval lists every one, and the
-  command policy checks every one. An organization's token action still carries exactly one.
-- **An execute that was never sent, because the server got no ledger access token, is not submitted** (-32603, category
-  `unavailable`) when the replay store declares `shared: true`: prepare it again (an organization's
-  proposal ends `failed`: propose it again). Otherwise it stays -32002, which is not safe to repeat: look the outcome up
-  first.
 - **`limits.writesPerMinute` counts prepares and executes apart**, so the default of 10 allows 10 transactions a minute, not
   5, and preparing cannot use up the budget for submitting what a user signed.
 - **A Privy outage or rate limit is HTTP 503**, with `retry-after` when Privy gave one, when `authenticate`, a policy hook
