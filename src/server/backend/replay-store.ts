@@ -12,6 +12,7 @@
  * than one instance.
  */
 export interface CantonPrivyReplayStore {
+  /** Claims `operationId`: true exactly once, false every time after. Reject when the store cannot answer. */
   readonly claim: (input: { readonly operationId: string }) => Promise<boolean>;
   /**
    * Optional, read-only: whether the operation was already claimed, without claiming it. When present, the

@@ -8,12 +8,10 @@ import type {
   ExternalPartyListAnswer,
   ExternalPartyLookupAnswer,
 } from "@fairmint/canton-protocol/party";
+import type { CantonHashingScheme } from "../../internal/hashing-schemes.js";
 import type { CantonLedgerRead } from "../../internal/rules.js";
 
-export type CantonHashingScheme =
-  | "HASHING_SCHEME_VERSION_V2"
-  | "HASHING_SCHEME_VERSION_V3"
-  | "HASHING_SCHEME_VERSION_V4";
+export type { CantonHashingScheme };
 
 /**
  * The participant the app hosts its users' external parties on. `createCantonPrivyServer` builds one over its
@@ -28,7 +26,7 @@ export interface CantonLedgerPort {
    * `submitted: false`: another scheme than requested; a hash it cannot recompute from the transaction (with
    * `@fairmint/canton-protocol/transaction`) or that differs; a transaction whose metadata acts as anyone but the
    * party, names another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within
-   * {@link CLOCK_SKEW_MS} of clock skew), or, under V3 or V4, carries no `maxRecordTime` or a later one
+   * 5 minutes of clock skew), or, under V3 or V4, carries no `maxRecordTime` or a later one
    * than requested; under V4, external calls it cannot show in full.
    */
   prepareSubmission(
@@ -63,8 +61,11 @@ export interface CantonLedgerPort {
         }
     ),
   ): Promise<{
+    /** The participant's prepared transaction, base64, unchanged. */
     readonly preparedTransaction: string;
+    /** The participant's 32-byte hash of it, hex. */
     readonly preparedTransactionHashHex: string;
+    /** The scheme it was hashed under: the one requested. */
     readonly hashingSchemeVersion: CantonHashingScheme;
   }>;
   /**
@@ -93,7 +94,11 @@ export interface CantonLedgerPort {
     readonly submissionId: string;
     /** The command deduplication period to submit with: the operation's lifetime (at least `ttlMs`) plus a skew margin. */
     readonly deduplicationPeriodMs: number;
-  }): Promise<{ readonly updateId: string; readonly completionOffset: number }>;
+  }): Promise<{
+    /** The ledger's update ID. */
+    readonly updateId: string; /** The completion's ledger offset. */
+    readonly completionOffset: number;
+  }>;
   /**
    * Only ever receives one of the backend's reads ({@link CantonLedgerRead}): ledger end, the paged and unpaged active
    * contracts and the updates, each filtered to the caller's party, with their bounded `query`. A transport may retry
@@ -143,8 +148,11 @@ export interface CantonPartyPort {
     readonly synchronizerId: string;
     readonly signal?: AbortSignal;
   }): Promise<{
+    /** The party the topology creates: `partyHint::publicKeyFingerprint`. */
     readonly partyId: string;
+    /** The multi-hash of `topologyTransactions`, hex. */
     readonly multiHashHex: string;
+    /** The unsigned topology transactions, base64, in order. */
     readonly topologyTransactions: readonly string[];
   }>;
   /**

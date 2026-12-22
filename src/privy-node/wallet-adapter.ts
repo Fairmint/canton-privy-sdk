@@ -18,7 +18,7 @@ import {
   privyCantonPublicKeyToDer,
 } from "../core/privy-keys.js";
 import type {
-  NonEmptyStrings,
+  PrivyPolicyIds,
   PrivyAuthorizationKeyRef,
   PrivyIntentRecord,
   CantonPrivyServerWalletAdapter,
@@ -340,7 +340,7 @@ export function createPrivyAdapter(
       additionalSignerIds,
       policyIds: (Array.isArray(wallet.policy_ids)
         ? wallet.policy_ids
-        : []) as unknown as NonEmptyStrings,
+        : []) as unknown as PrivyPolicyIds,
       ...(typeof wallet.display_name === "string"
         ? { displayName: wallet.display_name }
         : {}),

@@ -31,6 +31,10 @@ export interface ExportCantonPrivyKeyOptions {
    * false is the user declining (`USER_REJECTED`), anything else a failure.
    */
   readonly confirm: CantonPrivyAppConfirm;
+  /**
+   * Closes the approval and stops the export (`SIGNING_ABORTED`) before Privy is asked. An export already open at Privy
+   * stays open.
+   */
   readonly signal?: AbortSignal;
 }
 

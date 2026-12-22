@@ -31,7 +31,7 @@
 - `suggestCantonPrivyPartyHint` (function)
 - `toSafeCantonPrivyError` (function)
 
-## Type exports (58)
+## Type exports (59)
 
 - `BuildCntnRegistryCommandOptions`
 - `CantonChoiceDescriber`
@@ -49,6 +49,7 @@
 - `CantonPrivyIntentDescription`
 - `CantonPrivyKnownParty`
 - `CantonPrivyOperationReceipt`
+- `CantonPrivyOrganizationActionOp`
 - `CantonPrivyPartyDiscovery`
 - `CantonPrivyPartyList`
 - `CantonPrivyPartyResult`

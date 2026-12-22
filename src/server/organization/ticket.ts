@@ -34,6 +34,7 @@ import type { OrganizationContext } from "./wallet.js";
 export interface CantonPrivyOrganizationTransactionTicket {
   readonly version: 1;
   readonly kind: "transaction";
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's raw-sign intent for the prepared hash. */
   readonly intentId: string;
@@ -42,6 +43,7 @@ export interface CantonPrivyOrganizationTransactionTicket {
    * one of the organization's declared actions, and the command the binding token carries must still read as it.
    */
   readonly action?: CantonPrivyOrganizationTokenAction;
+  /** The operation as the server prepared it: what the members approve. */
   readonly prepared: CantonPrivyPreparedOperation;
 }
 

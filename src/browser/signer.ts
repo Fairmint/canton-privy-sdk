@@ -46,6 +46,7 @@ export interface CreateCantonPrivyBrowserSignerOptions {
    * hosted there alone with `CONFIRMATION`. Absent: such a topology is refused.
    */
   readonly participantId?: string;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 

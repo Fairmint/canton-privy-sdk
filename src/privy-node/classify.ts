@@ -50,7 +50,12 @@ export interface ClassifyPrivyCantonWalletOptions {
    * The linked wallet: its `canton` address (the key's Canton fingerprint) and, when the identity named it, Privy's
    * wallet ID. Without the ID the wallet is looked up by address (archived ones included), and exactly one must match.
    */
-  readonly wallet: { readonly address: string; readonly walletId?: string };
+  readonly wallet: {
+    /** Privy's `address`: the key's Canton fingerprint. */
+    readonly address: string; /** Privy's wallet ID, when the identity named it. */
+    readonly walletId?: string;
+  };
+  /** Aborts Privy's lookups. */
   readonly signal?: AbortSignal;
 }
 

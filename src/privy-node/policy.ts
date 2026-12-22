@@ -22,6 +22,7 @@ const MAX_LISTED_POLICIES = 10_000;
 
 /** The options of {@link createPrivyCantonPolicy}. */
 export interface CreatePrivyCantonPolicyOptions {
+  /** The app's `PrivyClient`: `policies()` and `keyQuorums()`. */
   readonly client: Pick<PrivyNodeClient, "policies" | "keyQuorums">;
   /** The policy's name in Privy's dashboard: 1 to 100 characters on one line. With `owner`, it identifies the policy. */
   readonly name: string;

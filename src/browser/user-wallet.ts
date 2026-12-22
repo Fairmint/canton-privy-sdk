@@ -58,6 +58,7 @@ export interface PrivyCantonBrowserWallet {
 
 /** What the SDK passes to Privy's `signRawHash`: the wallet's address, `chainType: "canton"`, and the hash as `0x` hex. */
 export interface PrivyCantonSignRawHashInput {
+  /** The wallet's address: its key's Canton fingerprint. */
   readonly address: string;
   /**
    * Always `"canton"`. Typed as a string so Privy's own `signRawHash` is assignable while its published types predate
@@ -89,6 +90,7 @@ export interface CantonPrivyUserWallet<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
   readonly kind: "user";
+  /** The Privy wallet it signs with. */
   readonly privyWallet: TWallet;
   /**
    * Privy's wallet ID (`WalletWithMetadata.id`), as Privy gave it, or null. Privy's server APIs (signers, policies,
@@ -136,7 +138,9 @@ export interface PrivyLinkedAccountLike {
  * accounts, and its `id` where given (`createCantonPrivySession` treats a change of `id` as another user).
  */
 export interface PrivyUserLike {
+  /** The Privy user ID. */
   readonly id?: string | null;
+  /** The user's linked accounts, wallets included. */
   readonly linkedAccounts?: readonly PrivyLinkedAccountLike[] | null;
   /** `@privy-io/expo`'s spelling of `linkedAccounts`. */
   readonly linked_accounts?: readonly PrivyLinkedAccountLike[] | null;
@@ -374,6 +378,7 @@ export function userWallet(
 export interface CantonPrivyProviderOptions<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
+  /** The user's wallet, from `userWallet`. */
   readonly wallet: CantonPrivyUserWallet<TWallet>;
   /** The backend's binding audience. */
   readonly audience: string;
@@ -381,6 +386,7 @@ export interface CantonPrivyProviderOptions<
   readonly partyId: string;
   /** `canton:<name>`, for example `canton:devnet`. */
   readonly networkId: string;
+  /** The transport to the app's server, from `createCantonPrivyFetchTransport` or `connection.transport`. */
   readonly transport: CantonPrivyTransport;
   /** An extra `signMessage` policy; every message the built-in checks accept is allowed by default. */
   readonly allowMessage?: (message: string) => boolean;
@@ -389,6 +395,7 @@ export interface CantonPrivyProviderOptions<
    * (`MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
    */
   readonly maxPreparedTtlMs?: number;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -426,9 +433,15 @@ export async function createCantonPrivyProvider<
 export interface ListCantonPrivyPartiesOptions<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
+  /** The user's wallet, from `userWallet`. */
   readonly wallet: CantonPrivyUserWallet<TWallet>;
+  /** The transport to the app's server. */
   readonly transport: CantonPrivyTransport;
+  /**
+   * The base of the suggested hint for a new party. Defaults to `wallet`. Public and permanent: never personal data.
+   */
   readonly hintBase?: string;
+  /** Aborts the read. */
   readonly signal?: AbortSignal;
 }
 
@@ -462,8 +475,11 @@ export async function listCantonPrivyParties<
 export interface OnboardCantonPrivyPartyOptions<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
+  /** The user's wallet, from `userWallet`. */
   readonly wallet: CantonPrivyUserWallet<TWallet>;
+  /** The server's `audience`: a prepared operation for another one is refused. */
   readonly audience: string;
+  /** The transport to the app's server. */
   readonly transport: CantonPrivyTransport;
   /** The client's idempotency key for this onboarding. Defaults to a stable ID of the audience and party. */
   readonly requestId?: string;
@@ -479,7 +495,12 @@ export interface OnboardCantonPrivyPartyOptions<
   readonly hintBase?: string;
   /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. */
   readonly maxPreparedTtlMs?: number;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Aborts the call. Once the signed topology was sent the outcome is unknown: a new call recovers the party if it
+   * exists.
+   */
   readonly signal?: AbortSignal;
 }
 

@@ -5,31 +5,49 @@ import type {
   Cip103Command,
   Cip103DisclosedContract,
 } from "./cip103-types.js";
-import type { OrganizationActionWire } from "./wire-organization.js";
+import type { CantonPrivyOrganizationActionOp } from "./wire-organization.js";
 
+/** What a prepared operation creates or submits: a new party's topology, or a transaction. */
 export type CantonSigningPurpose =
   "external-party-topology" | "interactive-submission";
 
-/** A value of a prepared operation's `context`. */
-type ContextValue = string | number | boolean | null;
-
+/**
+ * An operation the server prepared: the exact bytes to sign, what they are for, and until when. The browser checks it
+ * before asking the user, and the server checks it again from `bindingToken` before submitting.
+ */
 export interface CantonPrivyPreparedOperation {
+  /** The wire protocol's name. */
   readonly protocol: typeof RPC_PROTOCOL;
+  /** The wire protocol's version. */
   readonly version: typeof PROTOCOL_VERSION;
+  /** The server's `audience`: the browser refuses an operation for another one. */
   readonly audience: string;
+  /** The operation's ID, which the replay store claims. */
   readonly operationId: string;
+  /** The client's idempotency key: a transaction's command ID. */
   readonly requestId: string;
+  /** What the payload is the hash of. */
   readonly purpose: CantonSigningPurpose;
+  /** The party the operation acts as, or creates. */
   readonly partyId: string;
+  /** The party's Ed25519 key, base64 DER. */
   readonly publicKeyDer: string;
+  /** The key's Canton fingerprint: the party's namespace. */
   readonly publicKeyFingerprint: string;
+  /** The synchronizer the operation is for. */
   readonly synchronizerId: string;
+  /** The bytes to sign, hex: a transaction's hash or a topology's multi-hash. */
   readonly payloadHex: string;
+  /** The same bytes, base64. */
   readonly payloadBase64: string;
+  /** When the server prepared it, ISO-8601. */
   readonly issuedAt: string;
+  /** When it expires, ISO-8601: the server refuses it afterwards. */
   readonly expiresAt: string;
+  /** The server's signed record of the operation: send it back unchanged with the signature. */
   readonly bindingToken: string;
-  readonly context?: Readonly<Record<string, ContextValue>>;
+  /** A transaction's `commandId` and `hashingSchemeVersion`, or a party's `partyHint`. */
+  readonly context?: Readonly<Record<string, string | number | boolean | null>>;
   /**
    * The external calls the prepared transaction makes (hashing scheme V4, Canton 3.6), every one in the transaction's
    * node order, read by the backend from the bytes it hashed. Present only when there is at least one, so never under
@@ -66,21 +84,32 @@ export const MAX_EXTERNAL_CALL_ID_LENGTH = 256;
 /** The longest `config`, `input` or `output` shown, in hex characters (8 KiB): a larger one is refused, never cut. */
 export const MAX_EXTERNAL_CALL_HEX_LENGTH = 16_384;
 
+/** What the server answers once a party was allocated. */
 export interface CantonPrivyOperationReceipt {
+  /** The prepared operation's ID. */
   readonly operationId: string;
+  /** The client's idempotency key, as it was sent. */
   readonly requestId: string;
+  /** The party's ID: store it. */
   readonly partyId: string;
+  /** `already-existed` when the ledger had the party before this call. */
   readonly outcome: "created" | "already-existed";
+  /** When the allocation finished, ISO-8601. */
   readonly completedAt: string;
   readonly result?: unknown;
 }
 
 /** What the browser posts to finish a prepared operation: the binding token and the signature over its payload. */
 export interface CantonPrivySignedSubmission {
+  /** The prepared operation's `operationId`. */
   readonly operationId: string;
+  /** The prepared operation's `requestId`. */
   readonly requestId: string;
+  /** The prepared operation's `bindingToken`, unchanged. */
   readonly bindingToken: string;
+  /** The signing key, base64 DER. */
   readonly publicKeyDer: string;
+  /** The Ed25519 signature over the payload, base64. */
   readonly signatureBase64: string;
 }
 
@@ -199,7 +228,7 @@ export interface CantonPrivyRpcOps {
    * in-process, and `createCantonPrivyServer` does not serve it. The result carries the operation as the binding token
    * authenticates it, so the caller acts only on that operation's payload, never on fields it was handed alongside.
    */
-  readonly organizationAction: OrganizationActionWire;
+  readonly organizationAction: CantonPrivyOrganizationActionOp;
   /**
    * Every party of the account's key that this participant knows: the parties whose namespace is the key's
    * fingerprint (parties of the key on other participants are not visible). The account is any party ID in that
@@ -222,8 +251,11 @@ export type CantonPrivyRpcRequest = {
   readonly [K in keyof CantonPrivyRpcOps]: {
     readonly protocol: typeof RPC_PROTOCOL;
     readonly version: typeof PROTOCOL_VERSION;
+    /** The operation to run. */
     readonly op: K;
+    /** The account the caller acts as. A claim: the server's `policy.account` confirms it. */
     readonly account: Cip103Account;
+    /** The operation's parameters. */
     readonly params: CantonPrivyRpcOps[K]["params"];
   };
 }[keyof CantonPrivyRpcOps];
@@ -232,6 +264,7 @@ export type CantonPrivyRpcRequest = {
 export interface CantonPrivyKnownParty {
   /** `partyHint::fingerprint`. */
   readonly partyId: string;
+  /** The party ID's hint, the part before `::`. */
   readonly partyHint: string;
   /** Whether this participant hosts the party. Only a hosted party can be recovered and used here. */
   readonly hostedHere: boolean;
@@ -239,6 +272,7 @@ export interface CantonPrivyKnownParty {
 
 /** What `listParties` answers: the key's parties, sorted by hint. */
 export interface CantonPrivyPartyList {
+  /** The key's parties on the server's participant, sorted by hint. */
   readonly parties: readonly CantonPrivyKnownParty[];
   /**
    * True when the participant's whole party list was read. False when its pages or time ran out: `parties` then holds
@@ -249,6 +283,7 @@ export interface CantonPrivyPartyList {
 
 /** How a provider reaches the app's backend (see {@link CantonPrivyRpcOps}). */
 export interface CantonPrivyTransport {
+  /** Sends one operation and resolves with its result; rejects with a `CantonPrivyError` or a CIP-0103 error. */
   readonly call: <K extends keyof CantonPrivyRpcOps>(
     op: K,
     account: Cip103Account,

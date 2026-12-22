@@ -19,7 +19,9 @@ import {
 
 /** One signer as Privy's `useSigners().addSigners` takes it. */
 export interface PrivySignerInput {
+  /** The app's key quorum ID (Privy's `signer_id`). */
   readonly signerId: string;
+  /** The Privy policy that signer is held to instead of the wallet's own; empty or absent for the wallet's own. */
   readonly policyIds?: string[];
 }
 
@@ -44,11 +46,13 @@ export interface GrantCantonPrivyServerSignerOptions {
    * user declining (`USER_REJECTED`), anything else a failure.
    */
   readonly confirm: CantonPrivyAppConfirm;
+  /** Closes the approval and stops the grant (`SIGNING_ABORTED`) before Privy is asked. */
   readonly signal?: AbortSignal;
 }
 
 /** What {@link revokeCantonPrivyServerSigner} takes. */
 export interface RevokeCantonPrivyServerSignerOptions {
+  /** The user's Privy `canton` embedded wallet. */
   readonly wallet: PrivyCantonBrowserWallet;
   /** `useSigners().removeSigners` (`@privy-io/react-auth` or `@privy-io/expo`). */
   readonly removeSigners: (input: { address: string }) => Promise<unknown>;

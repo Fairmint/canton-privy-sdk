@@ -29,6 +29,7 @@ export interface PrivyVerifiedCantonWallet {
  * as `verifiedIdentity` to `assertPrivyIdentityLinkedCantonKey` (`/server`) in `policy.account`.
  */
 export interface PrivyVerifiedIdentity {
+  /** The canonical Privy user ID, without `did:privy:`. */
   readonly userId: string;
   /** The user's `canton` embedded wallets: from the identity token, else from `wallets().list`. May be empty. */
   readonly cantonWallets: readonly PrivyVerifiedCantonWallet[];
@@ -38,6 +39,7 @@ export interface PrivyVerifiedIdentity {
 export interface PrivyVerifiedCaller {
   /** The canonical Privy user ID: the server's rate-limit key and `onError` subject. */
   readonly subject: string;
+  /** The user and their `canton` wallets. */
   readonly identity: PrivyVerifiedIdentity;
 }
 

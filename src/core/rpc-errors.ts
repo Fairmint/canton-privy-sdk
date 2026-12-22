@@ -152,13 +152,21 @@ function readRetryAfterMs(value: unknown): number | undefined {
  *   logs. Not enumerable, never sent on the wire and never in a provider event.
  */
 export class CantonProviderError extends Error {
+  /** The CIP-0103 (or JSON-RPC) numeric code: see {@link CIP103_ERROR_CODES}. */
   readonly code: number;
+  /** Whether anything may have been submitted: on `unknown`, look the outcome up and never resubmit automatically. */
   readonly outcome: CantonPrivyErrorOutcome;
+  /** What kind of failure it was, across codes. */
   readonly category: CantonPrivyErrorCategory;
+  /** The error's CIP-0103 `data`, when it has any. */
   declare readonly data?: Readonly<Record<string, unknown>>;
+  /** The Canton error ID the ledger answered, when it named one. */
   declare readonly cantonErrorId?: string;
+  /** The app's own reason for a refusal, when its backend sent one (bounded, safe to show). */
   declare readonly reason?: string;
+  /** How long to wait before retrying, in milliseconds, when the refusing service said. */
   declare readonly retryAfterMs?: number;
+  /** What threw, when something did. Not enumerable and never sent: for local logs only. */
   declare readonly cause?: unknown;
 
   constructor(

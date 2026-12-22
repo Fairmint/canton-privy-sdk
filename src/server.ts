@@ -31,6 +31,9 @@ export type {
   CantonPrivyRpcResponse,
   CantonPrivyServer,
   CantonPrivyServerOptions,
+  CantonPrivyServerCommonOptions,
+  CantonPrivyServerLedgerApiOptions,
+  CantonPrivyServerLedgerPortOptions,
   CantonPrivyServerOrganizationOptions,
   CantonPrivyServerErrorEvent,
   CantonPrivyPartyListingOptions,
@@ -71,6 +74,7 @@ export {
 // ---- protocol ----
 export {
   TOKEN_WALLET_ACTIONS,
+  type CantonDefaultTokenAction,
   allowChoices,
   type AllowChoicesOptions,
   tokenStandardPolicy,
@@ -114,6 +118,7 @@ export type {
   PrivyChangeIntentRecord,
   PrivyResourceChange,
   PrivyPolicyRecord,
+  PrivyPolicyIds,
   PrivyListedIntentType,
   PrivyPolicyRule,
   PrivyJsonValue,

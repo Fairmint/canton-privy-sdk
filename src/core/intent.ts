@@ -26,9 +26,12 @@ import {
   MAX_EXTERNAL_CALLS,
 } from "./wire.js";
 
+/** What an approval dialog shows: a title, one sentence, a button label and, when given, labelled lines. */
 export interface CantonPrivyApprovalPrompt {
   readonly title: string;
+  /** What the user approves, in one sentence. */
   readonly description: string;
+  /** The label of the button that approves. */
   readonly buttonText: string;
   /** The description's facts as labelled lines, for the app's own dialog. */
   readonly details?: readonly CantonPrivyApprovalDetail[];
@@ -42,10 +45,13 @@ export interface CantonPrivyApprovalPrompt {
 export type CantonPrivySigningIntent =
   | {
       readonly kind: "transaction";
+      /** The party the transaction acts as. */
       readonly partyId: string;
+      /** The submission's command ID: the ledger's completion names it. */
       readonly commandId: string;
-      /** The submission's commands, in order: at least one, at most 8. Today's backend submits exactly one. */
+      /** The submission's commands, in order: 1 to 8, all in one transaction. */
       readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+      /** The contracts disclosed with the submission. */
       readonly disclosedContracts: readonly Cip103DisclosedContract[];
       /** The synchronizer the caller asked for, when it named one. */
       readonly synchronizerId?: string;
@@ -54,19 +60,25 @@ export type CantonPrivySigningIntent =
        * vetted version a `#pkg:Module:Entity` reference resolves to, so a policy that does not expect one should deny.
        */
       readonly packageIdSelectionPreference?: readonly string[];
+      /** The prepared operation the signature is for, without its binding token. */
       readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
     }
   | {
       readonly kind: "message";
+      /** The party whose key signs the message. */
       readonly partyId: string;
+      /** The exact text signed, as its UTF-8 bytes. */
       readonly message: string;
     }
   | {
       readonly kind: "party";
       /** The party being created: `partyHint::fingerprint`. */
       readonly partyId: string;
+      /** The new party's hint, the part before `::`: public and permanent on the ledger. */
       readonly partyHint: string;
+      /** The wallet's Ed25519 key, base64 DER: the party's only signing key. */
       readonly publicKeyDer: string;
+      /** The prepared topology the signature is for, without its binding token. */
       readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
     }
   | {
@@ -105,7 +117,9 @@ export interface CantonPrivyApprovalDetail {
  * fixed.
  */
 export interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt {
+  /** Every line of the prompt, in a fixed order. */
   readonly details: readonly CantonPrivyApprovalDetail[];
+  /** The same lines as `[label, value]` pairs. */
   readonly lines: readonly (readonly [label: string, value: string])[];
 }
 
@@ -115,25 +129,32 @@ export interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt 
  * left out.
  */
 export interface CantonKnownContracts {
+  /** The mint offers made to the party. */
   readonly mintOffers?: readonly {
     readonly contractId: string;
     readonly amount: string;
     readonly instrumentId: CantonInstrumentId;
     readonly reference?: string;
   }[];
+  /** The transfers waiting for the receiver to accept them. */
   readonly transferOffers?: {
+    /** Offers the party may accept or reject. */
     readonly incoming?: readonly CantonKnownTransferOffer[];
+    /** Offers the party may withdraw. */
     readonly outgoing?: readonly CantonKnownTransferOffer[];
   };
+  /** The party's open burn requests. */
   readonly burnRequests?: readonly {
     readonly contractId: string;
     readonly amount: string;
     readonly instrumentId: CantonInstrumentId;
     readonly reference: string;
   }[];
+  /** The party's transfer preapprovals. */
   readonly transferPreapprovals?: readonly {
     readonly contractId: string;
     readonly instrumentAdmin: string;
+    /** Empty: every instrument of `instrumentAdmin`. */
     readonly instrumentIds: readonly string[];
   }[];
   /**
@@ -142,18 +163,24 @@ export interface CantonKnownContracts {
    */
   readonly holdings?: readonly {
     readonly contractId: string;
+    /** The party that holds it. */
     readonly owner: string;
     readonly amount: string;
     readonly instrumentId: CantonInstrumentId;
+    /** Whether a lock holds it. */
     readonly locked: boolean;
+    /** When the lock expires, ISO-8601. */
     readonly lockExpiresAt?: string;
   }[];
 }
 
+/** A transfer offer the app already read (see {@link CantonKnownContracts}). */
 export interface CantonKnownTransferOffer {
+  /** The transfer instruction's contract ID. */
   readonly contractId: string;
   readonly sender: string;
   readonly receiver: string;
+  /** A decimal string. */
   readonly amount: string;
   readonly instrumentId: CantonInstrumentId;
   readonly memo?: string | null;
@@ -176,6 +203,7 @@ export interface CantonKnownTransferOffer {
  * package id. `describe` must be lossless for amounts and parties: the app's dialog is the only consent.
  */
 export type CantonChoiceDescriber = {
+  /** The template whose commands it describes, matched exactly as the command writes it. */
   readonly templateId:
     | `#${string}:${string}:${string}`
     | {
@@ -183,6 +211,10 @@ export type CantonChoiceDescriber = {
         readonly module: string;
         readonly entity: string;
       };
+  /**
+   * Returns the prompt for the command's argument, as Ledger API JSON. The raw command is shown when it throws or
+   * answers no valid prompt.
+   */
   describe(argument: unknown): CantonPrivyApprovalPrompt;
 } & (
   | {
@@ -199,6 +231,7 @@ export type CantonChoiceDescriber = {
 
 /** The options of {@link describeCantonPrivySigningIntent}. */
 export interface DescribeCantonPrivySigningIntentOptions {
+  /** The contracts the app already read, so an approval that only names a contract can say what it is. */
   readonly knownContracts?: CantonKnownContracts;
   /**
    * The app's describers (see {@link CantonChoiceDescriber}). They apply to any exercise or create command, Splice,

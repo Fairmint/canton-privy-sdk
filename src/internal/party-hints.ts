@@ -28,11 +28,12 @@ const NEW_PARTY_HINT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
  * Why a new party hint is refused:
  *
  * - `empty`: nothing but whitespace.
- * - `too-long`: more than {@link MAX_NEW_PARTY_HINT_LENGTH} characters.
+ * - `too-long`: more than 40 characters.
  * - `charset`: not a letter or digit followed by letters, digits, `-` and `_`.
  * - `taken`: one of the key's parties already has it (use that party instead).
  */
-export type NewPartyHintError = "empty" | "too-long" | "charset" | "taken";
+export type CantonPrivyPartyHintError =
+  "empty" | "too-long" | "charset" | "taken";
 
 /**
  * A short, readable party hint, unique among the key's parties: `base` reduced to lowercase letters, digits and dashes
@@ -58,7 +59,7 @@ export function suggestPartyHint(
 export function validateNewPartyHint(
   hint: string,
   taken: readonly string[] = [],
-): NewPartyHintError | null {
+): CantonPrivyPartyHintError | null {
   // Not trimmed: the SDK refuses a hint with surrounding whitespace rather than trimming it, so a typed hint with a
   // stray space fails here ("charset") and the app's form trims it. Whitespace alone is "empty".
   const value = typeof hint === "string" ? hint : "";

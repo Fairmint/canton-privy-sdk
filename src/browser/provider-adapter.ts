@@ -27,6 +27,7 @@ export type CantonPrivyAdapterSession = Pick<
 
 /** What {@link createCantonPrivyProviderAdapter} takes. */
 export interface CantonPrivyProviderAdapterOptions {
+  /** The session, or any object with its `connect`, `restore` and `dispose`. */
   readonly session: CantonPrivyAdapterSession;
   /** The wallet picker's id for this wallet. Defaults to `privy`. */
   readonly providerId?: string;
@@ -51,18 +52,22 @@ export interface Cip103ProviderAdapterInfo {
  * dapp-sdk's `Provider` ones, whose result and event types the caller picks.
  */
 export interface Cip103AdapterProvider {
+  /** Sends one CIP-0103 request; rejects with a `CantonProviderError`. */
   request<TResult = unknown>(args: {
     readonly method: string;
     readonly params?: unknown;
   }): Promise<TResult>;
+  /** Subscribes to an event of the session's provider. */
   on<TArg>(
     event: string,
     listener: (...args: TArg[]) => void,
   ): Cip103AdapterProvider;
+  /** Removes a listener added with `on`. */
   removeListener<TArg>(
     event: string,
     listener: (...args: TArg[]) => void,
   ): Cip103AdapterProvider;
+  /** Calls the event's listeners; true when there was one. */
   emit<TArg>(event: string, ...args: TArg[]): boolean;
 }
 
@@ -72,6 +77,7 @@ export interface Cip103ProviderAdapter {
   readonly name: string;
   readonly type: "browser";
   readonly icon?: string;
+  /** The wallet picker's entry for this wallet. */
   getInfo(): Cip103ProviderAdapterInfo;
   /** Always true: the session runs in the page. */
   detect(): Promise<boolean>;

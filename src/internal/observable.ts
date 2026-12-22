@@ -22,8 +22,11 @@ export function notifyListeners(listeners: ReadonlySet<() => void>): void {
  * `sessionStorage`, React Native's `AsyncStorage` or a fake. Each method may answer at once or with a promise.
  */
 export interface CantonPrivyStorageLike {
+  /** The value kept under `key`, or null. */
   getItem(key: string): string | null | Promise<string | null>;
+  /** Keeps `value` under `key`. */
   setItem(key: string, value: string): void | Promise<void>;
+  /** Forgets `key`. */
   removeItem(key: string): void | Promise<void>;
 }
 

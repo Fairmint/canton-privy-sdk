@@ -119,6 +119,7 @@ export function failureHttpStatus(failure: CantonProviderError): number {
  * `MAX_REASON_LENGTH` (300) characters is left out.
  */
 export class CantonPrivyPartyRefusedError extends Error {
+  /** The reason sent to the caller, or undefined when it was missing or not safe to send. */
   readonly reason: string | undefined;
 
   constructor(

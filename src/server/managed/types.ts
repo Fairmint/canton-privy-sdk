@@ -18,10 +18,14 @@ export type {
   PrivyPolicyRule,
 } from "../../core/organization-types.js";
 
-export type NonEmptyStrings = readonly [string, ...string[]];
+/** The IDs of a wallet's Privy policies: at least one. */
+export type PrivyPolicyIds = readonly [string, ...string[]];
 
+/** An authorization key an adapter signs with, by name. */
 export interface PrivyAuthorizationKeyRef {
+  /** The name the adapter knows the key by. */
   readonly keyRef: string;
+  /** The key's P-256 public half, SPKI DER base64. */
   readonly publicKeyDer: string;
 }
 
@@ -30,7 +34,9 @@ export interface PrivyAuthorizationKeyRef {
  * any other chain). Not the provider's wallet config, which is {@link CantonPrivyServerWalletSpec}.
  */
 export interface PrivyServerWalletRecord {
+  /** Privy's wallet ID. */
   readonly walletId: string;
+  /** Privy's `external_id`, which the SDK derives. */
   readonly externalId: string;
   /** Privy's `address`: the key's Canton fingerprint (checked exactly). */
   readonly address: string;
@@ -51,7 +57,8 @@ export interface PrivyServerWalletRecord {
    * sign without the owner, so the set must be exactly the configured one.
    */
   readonly additionalSignerIds: readonly string[];
-  readonly policyIds: NonEmptyStrings;
+  /** Privy's `policy_ids`: at least one. */
+  readonly policyIds: PrivyPolicyIds;
   /** Privy's `display_name`, when the wallet has one. */
   readonly displayName?: string;
 }
@@ -68,6 +75,7 @@ export type PrivyListedIntentType =
 
 /** A Privy policy as `policies.get` reports it, for who approves its changes. */
 export interface PrivyPolicyRecord {
+  /** Privy's policy ID. */
   readonly policyId: string;
   /** The key quorum that owns it (Privy's `owner_id`; a key owner is a quorum of that key), absent when none. */
   readonly ownerId?: string;
@@ -89,7 +97,9 @@ export type PrivyIntentStatus =
  * current key quorum before it executes a signed intent, so an adapter must report them (empty when nobody signed).
  */
 export interface PrivyIntentApproval {
+  /** How many members must approve. */
   readonly threshold: number;
+  /** How many members approved so far. */
   readonly approved: number;
   /** The key quorum this entry is, when Privy names it (the wallet's owner quorum or one of its additional signers). */
   readonly keyQuorumId?: string;
@@ -322,19 +332,28 @@ export interface CantonPrivyServerWalletAdapter {
     readonly externalId: string;
     readonly displayName: string;
     readonly ownerAuthorizationPublicKeyDer: string;
-    readonly policyIds: NonEmptyStrings;
+    readonly policyIds: PrivyPolicyIds;
     readonly idempotencyKey: string;
     readonly signal?: AbortSignal;
   }) => Promise<PrivyServerWalletRecord>;
+  /**
+   * Signs `payloadHex` with the wallet at once (`wallets().rawSign`), under the authorization key `authorizationKeyRef`
+   * names.
+   */
   readonly rawSign: (input: {
     readonly walletId: string;
     readonly authorizationKeyRef: string;
+    /** The exact bytes to sign, hex: a 32-byte hash, a 34-byte multi-hash or a message. */
     readonly payloadHex: string;
+    /** The same for every retry of one signature, so a retry after a lost answer is the same request at Privy. */
     readonly idempotencyKey: string;
     /** When Privy must stop signing (`request_expiry`), in Unix milliseconds. */
     readonly expiresAtMs: number;
     readonly signal?: AbortSignal;
-  }) => Promise<{ readonly signatureHex: string }>;
+  }) => Promise<{
+    /** The raw 64-byte Ed25519 signature, hex, with or without `0x`; the core verifies it against the wallet's key. */
+    readonly signatureHex: string;
+  }>;
   /**
    * Creates a `canton` wallet owned by a key quorum (`owner_id`), for `server.organization(spec).createWallet()`.
    * Optional: without it, an organization wallet must already exist.
@@ -344,7 +363,7 @@ export interface CantonPrivyServerWalletAdapter {
     readonly displayName: string;
     readonly ownerKeyQuorumId: string;
     readonly additionalSignerIds: readonly string[];
-    readonly policyIds: NonEmptyStrings;
+    readonly policyIds: PrivyPolicyIds;
     readonly idempotencyKey: string;
     readonly signal?: AbortSignal;
   }) => Promise<PrivyServerWalletRecord>;
@@ -499,6 +518,7 @@ export interface CantonPrivyServerWalletAdapter {
  * archived one (`WALLET_OWNERSHIP_MISMATCH`); the core checks the rest exactly.
  */
 export interface PrivyUserWalletRecord {
+  /** Privy's wallet ID. */
   readonly walletId: string;
   /** Privy's `address`: the key's Canton fingerprint (checked exactly). */
   readonly address: string;
@@ -516,6 +536,7 @@ export interface PrivyUserWalletRecord {
   }[];
 }
 
+/** A wallet policy's answer: `decisionId` is the app's own ID for an allow; `reason` says why it denied. */
 export type PrivyServerWalletPolicyDecision =
   | { readonly allow: true; readonly decisionId: string }
   | { readonly allow: false; readonly reason: string };
@@ -525,9 +546,11 @@ export type PrivyServerWalletPolicyDecision =
  * intent (the prepared transaction, the party topology, or the message) and must deny anything it does not recognize.
  */
 export interface PrivyServerWalletPolicy {
+  /** The policy's stable ID, in every signature's idempotency key. */
   readonly id: string;
   /** The Privy policy IDs the wallet must carry, exactly. */
-  readonly privyPolicyIds: NonEmptyStrings;
+  readonly privyPolicyIds: PrivyPolicyIds;
+  /** Allows or denies one signature. A throw refuses it (`MANAGED_POLICY_INVALID`). */
   readonly authorize: (
     intent: CantonPrivySigningIntent,
     options: { readonly signal?: AbortSignal },
@@ -547,6 +570,7 @@ export interface CantonPrivyManagedWalletSpec<TCaller = unknown> {
    * derives from it alone (apps never derive it).
    */
   readonly resourceKey: string;
+  /** Approves every signature: there is no user in the loop. */
   readonly policy: PrivyServerWalletPolicy;
   /**
    * The caller the server's policy (`policy.account`) sees for this wallet's party: the app's own job, never derived
@@ -589,9 +613,12 @@ export interface CantonPrivyDelegatedWalletSpec<TCaller = unknown> {
    * with any override policy is refused.
    */
   readonly signer: {
+    /** Privy's key quorum ID. */
     readonly keyQuorumId: string;
+    /** The override policy the grant set, exactly; none when left out. */
     readonly policyIds?: readonly string[];
   };
+  /** Approves every signature: the user is not asked. */
   readonly policy: CantonPrivyDelegatedWalletPolicy;
   /** As for {@link CantonPrivyManagedWalletSpec.auth}. */
   readonly auth: CantonPrivyServerWalletAuth<TCaller>;
@@ -610,8 +637,13 @@ export type CantonPrivyServerWalletSpec<TCaller = unknown> =
  * when its public key is among `keyQuorum.authorizationPublicKeysDer`, and never otherwise.
  */
 export interface CantonPrivyOrganizationWalletSpec {
+  /**
+   * The app's stable key for the organization: one Privy `canton` wallet per key, whose external ID the SDK derives.
+   */
   readonly resourceKey: string;
+  /** Approves every signature before its Privy intent is opened. */
   readonly policy: PrivyServerWalletPolicy;
+  /** The organization's signers as the app declares them now; Privy's quorum must match exactly. */
   readonly keyQuorum: PrivyKeyQuorumOwner;
   /** As for {@link CantonPrivyManagedWalletSpec.networkId}. */
   readonly networkId?: string;
@@ -660,7 +692,7 @@ export interface ManagedSpec {
   readonly privy: CantonPrivyServerWalletAdapter;
   readonly policy: PrivyServerWalletPolicy;
   readonly policyId: string;
-  readonly policyIds: NonEmptyStrings;
+  readonly policyIds: PrivyPolicyIds;
   readonly keyQuorum?: PrivyKeyQuorumOwner;
   readonly additionalSignerIds: readonly string[];
 }

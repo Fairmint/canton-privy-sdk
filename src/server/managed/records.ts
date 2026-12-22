@@ -11,7 +11,7 @@ import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import type {
-  NonEmptyStrings,
+  PrivyPolicyIds,
   PrivyKeyQuorumOwner,
   PrivyKeyQuorumRecord,
   PrivyAuthorizationKeyRef,
@@ -28,7 +28,7 @@ export function assertManagedWallet(
   expected: {
     readonly externalId: string;
     readonly authorizationKey: PrivyAuthorizationKeyRef;
-    readonly policyIds: NonEmptyStrings;
+    readonly policyIds: PrivyPolicyIds;
     readonly keyQuorum?: PrivyKeyQuorumOwner;
     readonly additionalSignerIds: readonly string[];
   },
@@ -201,7 +201,7 @@ export function normalizeNonEmptyStrings(
     readonly code: CantonPrivyErrorCode;
     readonly phase: CantonPrivyErrorPhase;
   },
-): NonEmptyStrings {
+): PrivyPolicyIds {
   if (
     !Array.isArray(values) ||
     values.some((value) => typeof value !== "string")

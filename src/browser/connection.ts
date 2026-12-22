@@ -73,6 +73,7 @@ export interface ConnectCantonPrivyOptions {
 
 /** The options of {@link CantonPrivyConnection.config}. */
 export interface CantonPrivyConfigOptions {
+  /** Ends this caller's wait with `SIGNING_ABORTED`; the shared read keeps running for the others. */
   readonly signal?: AbortSignal;
 }
 
@@ -83,6 +84,7 @@ export interface CantonPrivyListPartiesOptions {
    * label or a nickname the user picks, never personal data.
    */
   readonly hintBase?: string;
+  /** Aborts the read. */
   readonly signal?: AbortSignal;
 }
 
@@ -102,6 +104,10 @@ export interface CantonPrivyOnboardOptions {
    * server's `ttlMs`, or a new party is refused (`INVALID_SIGNING_REQUEST`) before the user is asked.
    */
   readonly maxPreparedTtlMs?: number;
+  /**
+   * Aborts the call. Once the signed topology was sent the outcome is unknown: a new call recovers the party if it
+   * exists.
+   */
   readonly signal?: AbortSignal;
 }
 

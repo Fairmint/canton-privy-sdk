@@ -81,7 +81,12 @@ export interface CantonPrivyServerWalletOnboardOptions {
    * one refuses an operation the server prepared to live longer.
    */
   readonly maxPreparedTtlMs?: number;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Aborts the call. Once the signed topology was sent the outcome is unknown: a new call recovers the party if it
+   * exists.
+   */
   readonly signal?: AbortSignal;
 }
 
@@ -93,6 +98,7 @@ export interface CantonPrivyServerWalletProviderOptions {
   readonly allowMessage?: (message: string) => boolean;
   /** As for {@link CantonPrivyServerWalletOnboardOptions.maxPreparedTtlMs}. */
   readonly maxPreparedTtlMs?: number;
+  /** The clock, in milliseconds since the epoch. Defaults to `Date.now`. */
   readonly now?: () => number;
   /** Aborting it disconnects the provider. */
   readonly signal?: AbortSignal;

@@ -8,7 +8,9 @@ import { isRecord } from "./records.js";
 
 /** The options of {@link privyNodeAuthorizationKey}. */
 export interface PrivyNodeAuthorizationKeyOptions {
+  /** The app's own name for the key; the adapter signs with the key it names. */
   readonly keyRef: string;
+  /** The base64 PKCS#8 private key; whitespace and a `wallet-auth:` prefix are ignored. */
   readonly privateKey: string;
 }
 
@@ -85,7 +87,9 @@ export async function privyNodeAuthorizationKey(
 export type CantonPrivyAuthorizationKey =
   | string
   | {
+      /** Returns the base64 DER ECDSA P-256 (SHA-256) signature over `payload`. */
       sign(payload: Uint8Array): Promise<string>;
+      /** The key's public half, SPKI DER base64. Required for server, organization and delegated wallets. */
       readonly publicKeyDer?: string;
     };
 

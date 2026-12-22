@@ -169,6 +169,7 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
 
 /** What every organization call may take besides its own input. */
 export interface CantonPrivyOrganizationCallOptions {
+  /** Aborts the call. What already reached Privy or the ledger is not undone: read `status` again. */
   readonly signal?: AbortSignal;
 }
 
@@ -215,21 +216,33 @@ export type CantonPrivyOrganizationProposeOptions =
     (
       | {
           readonly kind: "transaction";
+          /** The token action the command must be, exactly. */
           readonly action: CantonTokenActionRequest;
+          /** The one command the app built for the action, and the contracts it discloses. */
           readonly submission: {
             readonly commands: readonly [Cip103Command];
             readonly disclosedContracts?: readonly Cip103DisclosedContract[];
           };
+          /**
+           * How long the members have to approve, in milliseconds. Defaults to, and at most, `organization.maxTtlMs`
+           * (24 hours); at least a minute.
+           */
           readonly ttlMs?: number;
         }
       | {
           readonly kind: "transaction";
+          /** Left out: a raw submission. */
           readonly action?: undefined;
+          /** The commands to submit as one transaction, and the contracts they disclose. */
           readonly submission: {
             /** 1 to 8 commands, in order: one transaction. More are `INVALID_SIGNING_REQUEST`. */
             readonly commands: readonly [Cip103Command, ...Cip103Command[]];
             readonly disclosedContracts?: readonly Cip103DisclosedContract[];
           };
+          /**
+           * How long the members have to approve, in milliseconds. Defaults to, and at most, `organization.maxTtlMs`
+           * (24 hours); at least a minute.
+           */
           readonly ttlMs?: number;
         }
       | {
@@ -239,28 +252,47 @@ export type CantonPrivyOrganizationProposeOptions =
            * personal data. Defaults to the spec's `partyId`'s hint.
            */
           readonly partyHint?: string;
+          /**
+           * How long the members have to approve, in milliseconds. Defaults to, and at most,
+           * `organization.maxPartyTtlMs` (72 hours); at least a minute.
+           */
           readonly ttlMs?: number;
         }
       | {
           readonly kind: "signers";
+          /** The signers afterwards, whole. */
           readonly to: CantonPrivyOrganizationSignersTarget;
+          /**
+           * How long the members have to approve, in milliseconds. Defaults to, and at most, 72 hours; at least a
+           * minute.
+           */
           readonly ttlMs?: number;
         }
       | {
           readonly kind: "change";
+          /** The change, whole. */
           readonly change: CantonPrivyOrganizationChange;
+          /**
+           * How long the members have to approve, in milliseconds. Defaults to, and at most, 72 hours; at least a
+           * minute.
+           */
           readonly ttlMs?: number;
         }
       | {
           readonly kind: "message";
           /** The exact text to sign: shown to the members as it is, and signed as its UTF-8 bytes. */
           readonly message: string;
+          /**
+           * How long the members have to approve, in milliseconds. Defaults to, and at most, 72 hours; at least a
+           * minute.
+           */
           readonly ttlMs?: number;
         }
     );
 
 /** What {@link CantonPrivyOrganization.deadline} takes. */
 export interface CantonPrivyOrganizationDeadlineOptions {
+  /** The action the deadline is for. */
   readonly type: "transfer" | "burn.request";
   /** The deadline the app wants; defaults to the end of the approval window plus 24 hours (transfer) or 7 days (burn). */
   readonly executeBefore?: Date;
@@ -268,7 +300,9 @@ export interface CantonPrivyOrganizationDeadlineOptions {
 
 /** What {@link CantonPrivyOrganization.deadline} returns: the deadline to build with, and the approval window it leaves. */
 export interface CantonPrivyOrganizationDeadline {
+  /** The deadline to build the command with. */
   readonly executeBefore: Date;
+  /** The approval window it leaves, in milliseconds: the proposal's `ttlMs`. */
   readonly ttlMs: number;
 }
 
@@ -283,7 +317,9 @@ export interface CantonPrivyOrganizationDeadline {
 export type CantonPrivyOrganizationStatus =
   | {
       readonly state: "pending";
+      /** How many of the current signers approved so far. */
       readonly approvals: number;
+      /** How many must approve. */
       readonly required: number;
       /** When the proposal (and its Privy intent) expires, in Unix milliseconds. */
       readonly expiresAtMs: number;
@@ -291,13 +327,17 @@ export type CantonPrivyOrganizationStatus =
   | {
       readonly state: "executed";
       readonly kind: "transaction";
+      /** The ledger's update ID. */
       readonly updateId: string;
+      /** The submission's command ID. */
       readonly commandId: string;
+      /** The completion's ledger offset. */
       readonly completionOffset: number;
     }
   | {
       readonly state: "executed";
       readonly kind: "party";
+      /** The allocated party's ID: store it. */
       readonly partyId: string;
       /** `created` or `already-existed` when this call allocated it; `recovered` when it was found already allocated. */
       readonly outcome: "created" | "already-existed" | "recovered";
@@ -326,7 +366,9 @@ export type CantonPrivyOrganizationStatus =
   | {
       readonly state: "executed";
       readonly kind: "message";
+      /** The party whose key signed. */
       readonly partyId: string;
+      /** The exact text signed. */
       readonly message: string;
       /**
        * Ed25519 over the message's UTF-8 bytes by the party's key, base64, verified against the wallet's key before it
@@ -336,6 +378,7 @@ export type CantonPrivyOrganizationStatus =
     }
   | {
       readonly state: "rejected" | "expired" | "failed";
+      /** Why it is final. */
       readonly code: CantonPrivyErrorCode;
     };
 
@@ -366,7 +409,9 @@ export type CantonPrivyOrganizationResumeResult =
   | { readonly found: false }
   | {
       readonly found: true;
+      /** The app's stored ticket. */
       readonly ticket: CantonPrivyOrganizationTicket;
+      /** Where the proposal stands now. */
       readonly status: CantonPrivyOrganizationResumedStatus;
     };
 

@@ -74,9 +74,13 @@ export function buildCntnRegistryCommand(
 export type CantonTokenActionRequest =
   | {
       readonly type: "transfer";
+      /** The receiving party's ID. */
       readonly receiver: string;
+      /** A decimal string. */
       readonly amount: string;
+      /** The instrument: its admin party and ID. */
       readonly instrumentId: CantonInstrumentId;
+      /** The transfer's deadline; the command must carry exactly it when given. */
       readonly executeBefore?: Date;
       /** The transfer's reason, shown to the receiver: the command must carry exactly it (or none, when left out). */
       readonly memo?: string;
@@ -84,19 +88,24 @@ export type CantonTokenActionRequest =
   | {
       readonly type:
         "transfer.accept" | "transfer.reject" | "transfer.withdraw";
+      /** The transfer instruction's contract ID. */
       readonly contractId: string;
     }
   | { readonly type: "mintOffer.accept"; readonly contractId: string }
   | {
       readonly type: "mintOffer.reject";
+      /** The mint offer's contract ID. */
       readonly contractId: string;
       /** The rejection's reason: when given, the command must carry exactly it. */
       readonly reason?: string;
     }
   | {
       readonly type: "burn.request";
+      /** A decimal string. */
       readonly amount: string;
+      /** The instrument: its admin party and ID. */
       readonly instrumentId: CantonInstrumentId;
+      /** The burn request's deadline; the command must carry exactly it when given. */
       readonly executeBefore?: Date;
       /** When given, the command's burn reference must be exactly it. */
       readonly reference?: string;
@@ -104,6 +113,7 @@ export type CantonTokenActionRequest =
   | { readonly type: "burn.cancel"; readonly contractId: string }
   | {
       readonly type: "preapproval.create";
+      /** The registry's admin party. */
       readonly instrumentAdmin: string;
       /** Empty: every instrument of the admin. */
       readonly instrumentIds: readonly string[];
