@@ -21,8 +21,8 @@ A party the SDK onboards is an external party. Its namespace is the wallet key's
 - **The party survives** the app's database, a lost ticket, an expired proposal, a redeploy, or a new server secret.
   `onboard` (and `listParties` / `findParty` for user wallets) finds it again.
 - **The key alone is enough only while the participant's party list is complete.** The built-in listing reads at most
-  10,000 parties in 10 seconds (the server's `partyListing` option raises both). Past that, `onboard` needs the
-  party's hint, so store each party ID.
+  10,000 parties in 10 seconds (the server's `partyListing` option raises both). Past that, `onboard` and `connect`
+  need the party's hint, so store each party ID.
 - **The key cannot change.** An external party's namespace has no key rotation. Lose the key and the party, and what it
   holds, are lost. Leak the key and someone else can sign for the party.
 

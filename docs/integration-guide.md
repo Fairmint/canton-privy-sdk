@@ -1058,7 +1058,7 @@ const party: CantonPrivyPolicy<PrivyVerifiedCaller>["party"] = {
 
 `onboard` and `connect` look for the user's party in the participant's whole party list, because the participant cannot
 search by key. The defaults read 10,000 parties in at most 10 seconds. Past either bound the list is incomplete, and
-`onboard` without a `partyHint` may refuse with `STATE_CONFLICT` rather than create a second party.
+both may refuse with `STATE_CONFLICT`, unless you pass a `partyHint`, rather than create a second party.
 
 - Raise the bounds with [`partyListing`](configuration.md#partylisting). The user waits for the listing.
 - Or store each user's party and pass it (`partyPolicy.storedPartyId`, or `onboard({ partyHint })`): the SDK then looks
@@ -1104,7 +1104,9 @@ the outcome up before you prepare it again.
 
 ### Change the hashing scheme
 
-The server refuses to execute an operation prepared under another `hashingSchemeVersion`; the error's message says so.
+The server refuses to execute an operation prepared under another `hashingSchemeVersion`. The error's message says so
+when the replay store can show it never ran ([`shared: true`](replay-stores.md#when-to-set-shared-true)); otherwise the
+outcome is `unknown`.
 Handle it by its `outcome`, as any other. Before you change it:
 
 - Check that the synchronizer's protocol version supports the new scheme

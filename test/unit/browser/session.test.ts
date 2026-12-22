@@ -4339,6 +4339,50 @@ describe("excludedWalletAddresses: holds a later exclusion drops", () => {
   });
 });
 
+describe("connect() over an incomplete party list", () => {
+  const incomplete = { parties: [], complete: false };
+
+  it("never creates a second party: refused after a second scan, unless the caller names the hint", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({
+      keys: [key],
+      existing: () => [`old-name::${key.fingerprint}`],
+    });
+    t.partyLedger.listPartiesMock.mockResolvedValue(incomplete);
+    t.session.update(t.hook());
+    await expect(t.session.connect()).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+      outcome: "not-submitted",
+      retryable: true,
+    });
+    expect(t.partyLedger.listPartiesMock).toHaveBeenCalledTimes(2);
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+
+    await t.session.connect({ partyHint: "chosen" });
+    expect(t.session.getSnapshot().partyId).toBe(`chosen::${key.fingerprint}`);
+  });
+
+  it("uses the party the second scan finds, or creates one when it is complete", async () => {
+    for (const found of [true, false]) {
+      const key = await createEd25519Key();
+      const partyId = `old-name::${key.fingerprint}`;
+      const t = await setup({
+        keys: [key],
+        existing: () => (found ? [partyId] : []),
+      });
+      t.partyLedger.listPartiesMock.mockResolvedValueOnce(incomplete);
+      t.session.update(t.hook());
+      await t.session.connect();
+      expect(t.session.getSnapshot().partyId).toBe(
+        found ? partyId : `wallet::${key.fingerprint}`,
+      );
+      expect(t.partyLedger.allocate).toHaveBeenCalledTimes(found ? 0 : 1);
+    }
+  });
+});
+
 describe("two connect() calls at once", () => {
   it("run one after the other in one tick, and share one provider and one approval", async () => {
     const t = await setup();

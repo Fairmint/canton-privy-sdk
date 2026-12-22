@@ -490,9 +490,25 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
         recovered = true;
         if (snapshot().partyId !== null) return DONE;
       }
-      const hosted = snapshot().parties?.find(
-        (row) => row.hostedHere && !row.missing,
-      );
+      const hostedParty = () =>
+        snapshot().parties?.find((row) => row.hostedHere && !row.missing);
+      let hosted = hostedParty();
+      if (hosted === undefined && !snapshot().partiesComplete) {
+        // The key may have a party the list left out, and a second one is permanent: scanned once more, then refused
+        // (as `onboard` does without a hint). Only a hint the caller passes creates a party over an incomplete list.
+        const loaded = await controller.load({ recoverPreferred: true });
+        if (loaded.status !== "done") return loaded;
+        if (snapshot().partyId !== null) return DONE;
+        hosted = hostedParty();
+        if (hosted === undefined && !snapshot().partiesComplete) {
+          throw new CantonPrivyError(
+            "STATE_CONFLICT",
+            "state",
+            "This participant's party list is incomplete and shows no party of this key: list the parties (listCantonPrivyParties) and pass partyHint.",
+            { retryable: true },
+          );
+        }
+      }
       return hosted
         ? controller.choose(hosted.partyHint)
         : controller.create(snapshot().suggestedHint);

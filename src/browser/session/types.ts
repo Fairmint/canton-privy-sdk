@@ -423,7 +423,8 @@ export interface CantonPrivySessionLike {
    * Runs the whole setup and resolves with the provider: Privy login (the hook state's `login`) when logged out, the
    * user's `canton` wallet (created when the user has none), the key's party (the remembered or stored one recovered,
    * else the first hosted one chosen, else a new one created under the suggested hint: the user approves its
-   * topology), then the provider. Rejects with a `CantonPrivyError` when a step fails or is refused. While Privy's
+   * topology), then the provider. Over an incomplete party list that shows none, it rejects `STATE_CONFLICT` instead of
+   * creating one, unless `partyHint` is given. Rejects with a `CantonPrivyError` when a step fails or is refused. While Privy's
    * list still shows only another login's wallet (it lags a logout or a user switch), the user's wallet is created
    * when nothing holds the create, else the list is waited for; a wallet that does not arrive within 30 seconds
    * rejects `NO_CANTON_WALLET`. The login's wait is bounded too (see the hook state's `login`). Privy not `ready` within

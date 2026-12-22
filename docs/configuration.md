@@ -84,8 +84,8 @@ These options, plus one of the two ways to [reach the participant](#reaching-the
 ### partyListing
 
 The participant cannot list one key's parties, so the server reads its whole party list. When a bound is reached first,
-the list is incomplete: `onboard` without a `partyHint` may then refuse with `STATE_CONFLICT` rather than create a
-second party ([what to do](integration-guide.md#a-participant-with-many-parties)).
+the list is incomplete: `onboard` and `connect` without a `partyHint` may then refuse with `STATE_CONFLICT` rather than
+create a second party ([what to do](integration-guide.md#a-participant-with-many-parties)).
 
 <!-- options: CantonPrivyPartyListingOptions -->
 
