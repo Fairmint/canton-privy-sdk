@@ -1154,12 +1154,20 @@ describe("binding the prepared transaction's subject and times", () => {
   // transaction is correctly hashed, but not the operation's, or not under the backend's scheme.
   const differs = (field: string) =>
     `The prepared transaction's ${field} differs from the operation's.`;
+  /** Another scheme is the server's configuration, not a tampered operation, and is answered as such. */
+  const SCHEME_CHANGED = {
+    message:
+      "The operation was prepared under another hashing scheme than this server uses; it cannot be executed here.",
+    data: { category: "conflict", backendCode: "HASHING_SCHEME_CHANGED" },
+  };
   const forgedRows: readonly {
     readonly name: string;
     readonly cause: string;
     readonly scheme: TestHashingScheme;
     /** The backend's own scheme, when it is not the token's. */
     readonly backendScheme?: TestHashingScheme;
+    /** The answer, when it is not that the operation does not match its transaction. */
+    readonly answer?: typeof SCHEME_CHANGED;
     readonly build: () => Partial<
       Parameters<typeof buildPreparedTransaction>[0]
     >;
@@ -1238,6 +1246,7 @@ describe("binding the prepared transaction's subject and times", () => {
       name: "under V2, to a V3 backend",
       cause:
         "The prepared operation's hashingSchemeVersion differs from the backend's.",
+      answer: SCHEME_CHANGED,
       scheme: "HASHING_SCHEME_VERSION_V2",
       backendScheme: "HASHING_SCHEME_VERSION_V3",
       build: () => ({}),
@@ -1246,6 +1255,7 @@ describe("binding the prepared transaction's subject and times", () => {
       name: "under V3, to a V2 backend",
       cause:
         "The prepared operation's hashingSchemeVersion differs from the backend's.",
+      answer: SCHEME_CHANGED,
       scheme: "HASHING_SCHEME_VERSION_V3",
       backendScheme: "HASHING_SCHEME_VERSION_V2",
       build: () => ({
@@ -1253,7 +1263,14 @@ describe("binding the prepared transaction's subject and times", () => {
       }),
     },
   ];
-  for (const { name, cause, scheme, backendScheme, build } of forgedRows) {
+  for (const {
+    name,
+    cause,
+    scheme,
+    backendScheme,
+    build,
+    answer,
+  } of forgedRows) {
     it(`refuses to execute an operation whose binding token carries a transaction ${name}`, async () => {
       const key = await createEd25519Key();
       const built = await buildPreparedTransaction({
@@ -1303,8 +1320,10 @@ describe("binding the prepared transaction's subject and times", () => {
         body: {
           error: {
             code: -32603,
-            message: "The prepared operation does not match its transaction.",
-            data: { commandId: "cmd-1", submitted: false },
+            message:
+              answer?.message ??
+              "The prepared operation does not match its transaction.",
+            data: { commandId: "cmd-1", submitted: false, ...answer?.data },
           },
         },
       });

@@ -112,12 +112,17 @@ export async function transactionMismatch<TAuth>(
   const commandId = state.commandId;
   // Deny by default: only an operation prepared under this backend's scheme. A token from an instance configured for
   // another scheme (a V2 one carries no signed maxRecordTime) fails closed, in-flight operations during a scheme
-  // change included.
+  // change included. Named apart from a failed check: it is the server's configuration, not a tampered operation.
   if (state.hashingSchemeVersion !== hashingSchemeVersion) {
     return fail(
       CODES.internalError,
-      "The prepared operation does not match its transaction.",
-      { commandId, submitted: false, category: "integrity" },
+      "The operation was prepared under another hashing scheme than this server uses; it cannot be executed here.",
+      {
+        commandId,
+        submitted: false,
+        category: "conflict",
+        backendCode: "HASHING_SCHEME_CHANGED",
+      },
       new Error(
         "The prepared operation's hashingSchemeVersion differs from the backend's.",
       ),
