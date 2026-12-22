@@ -387,6 +387,19 @@ describe("a party that waits for its other hosts", () => {
       });
     },
   );
+
+  it("is not reported as waiting when the lookup after the submission failed", async () => {
+    const key = await createEd25519Key();
+    const { backend, partyLedger } = await createTestBackend({
+      partyHosting: HOSTING,
+    });
+    const operation = await prepared(backend, key);
+    partyLedger.allocate.mockRejectedValueOnce(new Error("lookup failed"));
+    const answer = await allocate(backend, key, operation);
+    expect(answer).toMatchObject({ body: { error: { code: -32002 } } });
+    expect(JSON.stringify(answer.body)).not.toContain("partyPending");
+    expect(JSON.stringify(answer.body)).not.toContain('"submitted":false');
+  });
 });
 
 describe("an operation prepared under another partyHosting", () => {

@@ -412,7 +412,8 @@ signs. Without the option, `hosting` is absent and the party is on the backend's
 
 `allocateParty` compares the operation with the hosting the backend is configured with then. When they differ it
 allocates nothing and answers `-32002`, because the operation may have been sent before the setting changed. An
-organization's proposal answers `-32000` with `submitted: false` instead when the replay store says it was never claimed.
+organization's proposal answers `-32000` with `submitted: false` instead once the backend has taken its replay claim
+itself, in a store that every instance shares (`shared: true`): then no other instance has sent it or can.
 
 **What the browser verifies** before it shows anything or signs (and again before and after the signature):
 

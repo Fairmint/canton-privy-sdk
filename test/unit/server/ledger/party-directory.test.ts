@@ -289,9 +289,6 @@ describe("built-in party port", () => {
     for (const details of [
       () => [],
       () => [{ party: key.partyId, isLocal: false }],
-      () => {
-        throw new Error("lookup failed");
-      },
     ]) {
       expect(await allocateWith(participants, details)).toEqual({
         result: { outcome: "pending" },
@@ -299,6 +296,12 @@ describe("built-in party port", () => {
         listed: 0,
       });
     }
+    // A failed lookup says nothing about the other hosts: thrown, so the backend answers outcome unknown.
+    await expect(
+      allocateWith(participants, () => {
+        throw new Error("lookup failed");
+      }),
+    ).rejects.toMatchObject({ name: "CantonLedgerPortError" });
     // One host: created as before, and no lookup.
     expect(
       await allocateWith(participants.slice(0, 1), () => []),

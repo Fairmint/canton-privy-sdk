@@ -77,7 +77,8 @@ interface PartyScan {
  *   mutation, with `userId` when set (so the participant grants it `CanActAs`). A party that exists comes back as a 400
  *   `INVALID_ARGUMENT` (the participant rewrites its `EXTERNAL_PARTY_ALREADY_EXISTS`) or a 409 `…ALREADY_EXISTS`;
  *   neither is trusted alone (both have other causes): `findParty` must find the party hosted here, else the error is
- *   rethrown. With several hosts it then looks the party up once: `created` when it is hosted here, else `pending`.
+ *   rethrown. With several hosts it then looks the party up once: `created` when it is hosted here, else `pending`; a
+ *   failed lookup is thrown.
  * - `findParty` reads `GET /v2/parties/{party}`: 404 (or Canton's `PARTY_NOT_FOUND`) is not found; else the party exists when the participant lists it,
  *   and `hostedHere` is its `isLocal`.
  * - `listParties` pages through `GET /v2/parties` and keeps the parties whose namespace is the key's fingerprint. The
@@ -430,10 +431,9 @@ export function createBuiltInPartyPort(
         input.hosting.participants.length > 1
       ) {
         // The participant answers as soon as it submitted the topology: the party exists only once every other host
-        // accepted it. Asked once; anything but "hosted here" (a failed lookup too) is not reported as created.
-        const found = await port
-          .findParty(input)
-          .catch((): ExternalPartyLookupAnswer => ({ exists: false }));
+        // accepted it. Asked once. A failed lookup is thrown: it says nothing about the other hosts, so the outcome is
+        // unknown, not pending.
+        const found = await port.findParty(input);
         if (!found.exists || found.hostedHere !== true) {
           return { outcome: "pending" };
         }
