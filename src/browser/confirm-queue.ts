@@ -57,8 +57,8 @@ interface QueuedRequest {
 /**
  * One approval dialog at a time, observable with `subscribe` and `getSnapshot` (`useSyncExternalStore`).
  * Requests made while one is open wait their turn, first in, first out (at most 8), whichever provider or `ask` made
- * them. When the open one closes, `getSnapshot` is null for a moment (600 ms) before the next opens, so a double click
- * cannot answer a request the user has not seen.
+ * them. When the open one closes, `getSnapshot` is null for a moment (600 ms) before a waiting one opens, so a double
+ * click cannot answer it unread. A request made while none is open and none waits opens at once.
  */
 export interface CantonPrivyConfirmQueue {
   subscribe(listener: () => void): () => void;
