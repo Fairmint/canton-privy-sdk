@@ -190,7 +190,8 @@ What happened to the operation (the **outcome**) is read from the code and `subm
   - an operation already claimed (a replay), or a replay store that could not answer;
   - an expired binding token at `execute` (expiry is checked before the claim, so the server cannot know that an earlier
     submission did not execute);
-  - a command policy's refusal at `execute` when the replay store does not declare `shared: true`;
+  - a command policy's refusal at `execute`, or an operation that no longer fits the server's settings, when the replay
+    store does not declare `shared: true`;
   - a lost or unreadable ledger answer, and a duplicate command.
 - `4001`, `4100`, `4200`, `4900`, `4901`, `-32700`, `-32600`, `-32601`, `-32602`, `-32000`, `-32001`, `-32004`,
   `-32005`: `not-submitted`.
@@ -457,7 +458,9 @@ carries `submitted: false`):
    settings: a transaction prepared under another hashing scheme than the server now uses is `-32603`,
    `category: "conflict"`, `backendCode: "HASHING_SCHEME_CHANGED"`, and one making an external call the server no longer
    allows is `-32000`, `backendCode: "EXTERNAL_CALL_REFUSED"`. Before any of these answers at `execute`, a server whose
-   replay store can look a claim up without claiming does so: already claimed, or no clear answer, is `-32002`.
+   replay store can look a claim up without claiming does so: already claimed, or no clear answer, is `-32002`. An
+   operation that no longer fits the settings is also `-32002` when the store cannot look claims up or, except for an
+   organization's operation, does not declare `shared: true`: the server may have executed it under its earlier settings.
 9. At `execute`, the app's command policy is asked again (`operation: "execute"`, or `"organization.execute"` after
    the organization's checks) with the commands, disclosed contracts, synchronizer and package preference the token
    kept, so the policy in force now decides. A denial is `-32000`, `category: "not-allowed"` (`4100` for an

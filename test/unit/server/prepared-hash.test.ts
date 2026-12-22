@@ -1286,6 +1286,11 @@ describe("binding the prepared transaction's subject and times", () => {
       const errors: CantonPrivyServerErrorEvent[] = [];
       const { backend, ledger } = await createTestBackend({
         hashingSchemeVersion: backendScheme ?? scheme,
+        // A changed scheme reads as not submitted only from a store that keeps its claims.
+        replayStore: {
+          ...createInMemoryCantonPrivyReplayStore(),
+          shared: true,
+        },
         onError: (event) => errors.push(event),
       });
       const forger = await createCantonPrivyOperationIssuer({
@@ -1335,6 +1340,57 @@ describe("binding the prepared transaction's subject and times", () => {
       expect((errors[0]?.cause as Error).message).toBe(cause);
     });
   }
+
+  it.each([
+    ["does not say it keeps its claims", {}],
+    ["cannot look a claim up", { shared: true, isClaimed: undefined }],
+  ] as const)(
+    "answers outcome unknown after a scheme change when the replay store %s",
+    async (_name, store) => {
+      const key = await createEd25519Key();
+      const session = { type: "session" } as const;
+      const before = await createTestBackend({
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      });
+      const prepared = (
+        (await before.backend.handle(
+          envelope("prepare", key, {
+            commandId: "cmd-1",
+            commands: [MINT_OFFER_ACCEPT],
+          }),
+          session,
+        )) as { body: { result: CantonPrivyPreparedOperation } }
+      ).body.result;
+      const executeBody = envelope("execute", key, {
+        operationId: prepared.operationId,
+        requestId: prepared.requestId,
+        bindingToken: prepared.bindingToken,
+        publicKeyDer: key.publicKeyDer,
+        signatureBase64: bytesToBase64(
+          await key.sign(fromHex(prepared.payloadHex)),
+        ),
+      });
+      await expect(
+        before.backend.handle(executeBody, session),
+      ).resolves.toMatchObject({ status: 200 });
+      // Restarted under the new scheme: this process never saw the claim.
+      const { isClaimed, ...memory } = createInMemoryCantonPrivyReplayStore();
+      const { backend, ledger } = await createTestBackend({
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+        replayStore: {
+          ...memory,
+          ...("isClaimed" in store ? {} : { isClaimed: isClaimed! }),
+          ...("shared" in store ? { shared: true as const } : {}),
+        },
+      });
+      const { body } = (await backend.handle(executeBody, session)) as {
+        body: { error: { code: number; data: object } };
+      };
+      expect(body.error.code).toBe(-32002);
+      expect(body.error.data).toEqual({ commandId: "cmd-1" });
+      expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    },
+  );
 
   it("answers a replay to a server under another scheme as outcome unknown, never not submitted", async () => {
     const key = await createEd25519Key();

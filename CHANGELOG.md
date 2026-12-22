@@ -100,7 +100,9 @@ Act on each line that names something your app does. Everything else in this sec
   call may have executed it. This needs a replay store with `isClaimed`.
 - **A changed `hashingSchemeVersion` refuses operations prepared under the old one** with its own message,
   and `data.backendCode: "HASHING_SCHEME_CHANGED"`, in the server's answer and in the browser provider's error. An
-  operation the replay store already claimed is -32002: look its outcome up.
+  operation the replay store already claimed is -32002: look its outcome up. So is every such operation, and one with an
+  external call no longer allowed, when the store does not declare `shared: true` (the in-memory default): the server may
+  have executed it before the restart. An organization's operation needs only a store with `isClaimed`.
 - **`server.serverWallet` accepts operations up to the server's `ttlMs`** when `maxPreparedTtlMs` is left out, for server and
   delegated wallets, so raising `ttlMs` no longer makes it refuse its own server's operations.
 - **Clearer errors:** missing options and a short `secret` at startup, `handle` given a Node or Express request, a body that
@@ -125,6 +127,9 @@ Act on each line that names something your app does. Everything else in this sec
 
 ### Fixed
 
+- **`session.connect()` never creates a second party for a key** when the participant's party list was cut short: it scans
+  once more, then rejects with `STATE_CONFLICT` (retryable), as `onboard` does. Pass `partyHint`, set
+  `partyPolicy.storedPartyId`, or raise `partyListing`.
 - `session.connect()` connects again after the dApp sent the provider a CIP-0103 `disconnect`.
 - Two `connect()` calls at once share the setup; the second no longer fails with `STATE_CONFLICT`.
 - A waiting `connect()` rejects when its user logs out or another logs in, so it never asks the next user.

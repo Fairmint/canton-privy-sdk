@@ -33,8 +33,10 @@ no earlier claim refuses. Before you send a payment again, follow
 - The organization functions report an already claimed operation at once instead of `pending`.
 - `execute` reads it before it refuses an operation the server's settings no longer fit (another hashing scheme, an
   external call no longer allowed), or an organization's operation for any reason. Already claimed, or no clear
-  answer, is -32002. Without `isClaimed` the refusal says nothing was submitted, although an earlier send may
-  have executed.
+  answer, is -32002. When the settings no longer fit, so is a store without `isClaimed`, and (except for an
+  organization's operation) one without `shared: true`: the server may have executed the operation before its settings
+  changed. Any other refusal of an organization's operation, without `isClaimed`, says nothing was submitted, although
+  an earlier send may have executed.
 
 **`shared: true`** tells the backend that a first claim proves the operation was never submitted
 ([below](#when-to-set-shared-true)).

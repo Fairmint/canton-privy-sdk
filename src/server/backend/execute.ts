@@ -240,6 +240,12 @@ export function executeCommandInput<TAuth>(
   };
 }
 
+/** The `backendCode` of {@link transactionMismatch}'s refusals that the server's settings decide, not the operation. */
+const SETTINGS_REFUSALS: ReadonlySet<unknown> = new Set([
+  "HASHING_SCHEME_CHANGED",
+  "EXTERNAL_CALL_REFUSED",
+]);
+
 /**
  * Whether the replay store says the operation was claimed, or did not answer. False for a store without `isClaimed`,
  * which cannot be asked without claiming.
@@ -267,6 +273,15 @@ async function unlessClaimed<TAuth>(
   commandId: string,
 ): Promise<CantonProviderError> {
   if (!(await mayBeClaimed(ctx, claimKey))) return refusal;
+  return mayHaveRun(ctx, refusal, commandId);
+}
+
+/** Outcome unknown in place of `refusal`, which `onError` still gets the cause of. */
+function mayHaveRun<TAuth>(
+  ctx: BackendContext<TAuth>,
+  refusal: CantonProviderError,
+  commandId: string,
+): CantonProviderError {
   return outcomeUnknown(
     ctx,
     commandId,
@@ -340,7 +355,21 @@ export async function execute<TAuth>(
           };
           // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
           const mismatch = await transactionMismatch(ctx, operation, state);
-          if (mismatch !== undefined) throw await refuse(mismatch);
+          if (mismatch !== undefined) {
+            // Under its earlier settings the server may have executed it, and changing them restarts the process: a
+            // store that cannot look a claim up, or does not say it keeps them (an organization's always must), does
+            // not know. An operation that does not match its transaction never ran under any settings.
+            if (
+              SETTINGS_REFUSALS.has(mismatch.data?.["backendCode"]) &&
+              (ctx.replayStore.isClaimed === undefined ||
+                (state.organization !== true &&
+                  ctx.replayStore.shared !== true))
+            ) {
+              actorRefusal = mayHaveRun(ctx, mismatch, state.commandId);
+              throw actorRefusal;
+            }
+            throw await refuse(mismatch);
+          }
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           if (state.organization !== true) {

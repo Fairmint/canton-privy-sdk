@@ -11,7 +11,7 @@
     "evidence": "tsx scripts/record-evidence.ts",
     "note:upload": "tsx --env-file-if-exists=.env scripts/upload-note-dar.ts",
     "smoke:localnet": "tsx scripts/localnet-smoke.ts",
-    "start": "tsx server.ts",
+    "start": "tsx --env-file-if-exists=.env server.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit && node scripts/check-wirings.mjs",
     "test": "tsx --test scripts/*.test.ts"
   },

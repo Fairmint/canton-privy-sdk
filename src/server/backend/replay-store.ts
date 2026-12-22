@@ -32,7 +32,8 @@ export interface CantonPrivyReplayStore {
    * Set `true` only for a store every instance shares and that keeps its claims across restarts (a database row, Redis
    * without expiry). Then a first claim shows the operation was never accepted, and a command policy's refusal at
    * `execute` is `submitted: false`. Without it (the in-memory store, or any store that does not say so), that refusal
-   * is -32002 (outcome unknown): another instance or an earlier process may have executed the operation.
+   * is -32002 (outcome unknown): another instance or an earlier process may have executed the operation. So is the
+   * refusal of an operation the server's settings no longer fit, an organization's excepted.
    * It must also hold every claim for tokens still valid: when you move to it from another store (the in-memory
    * default included), copy every old claim the ledger could still accept the payload of, or leave `shared` unset: an
    * operation executed against the old store reads as never accepted here, and waiting does not help, since the same

@@ -612,7 +612,10 @@ describe("the externalCalls option", () => {
 
   it("checks again at execute, under the option in force then, before the replay claim", async () => {
     // One replay store for both instances, so a claim the refusing one spent would stop the allowing one.
-    const replayStore = createInMemoryCantonPrivyReplayStore();
+    const replayStore = {
+      ...createInMemoryCantonPrivyReplayStore(),
+      shared: true as const,
+    };
     const claim = vi.spyOn(replayStore, "claim");
     const first = await preparing(
       undefined,
