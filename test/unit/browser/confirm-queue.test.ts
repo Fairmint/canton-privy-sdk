@@ -1,7 +1,7 @@
 /**
  * The app's approval dialog queue (`createCantonPrivyConfirmQueue`).
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   describeCantonPrivySigningIntent,
@@ -16,8 +16,15 @@ function messageIntent(message: string): CantonPrivySigningIntent {
   return { kind: "message", partyId: PARTY, message };
 }
 
+/** The pause between one request closing and the next waiting one opening. */
+const NEXT_REQUEST_DELAY_MS = 600;
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("createCantonPrivyConfirmQueue", () => {
-  it("opens one request at a time and declines a second one", async () => {
+  it("opens one request at a time", async () => {
     const queue = createCantonPrivyConfirmQueue();
     const listener = vi.fn();
     queue.subscribe(listener);
@@ -31,7 +38,6 @@ describe("createCantonPrivyConfirmQueue", () => {
     });
     const firstId = open!.id;
     expect(Object.isFrozen(open)).toBe(true);
-    await expect(queue.ask({ title: "Other", lines: [] })).resolves.toBe(false);
     expect(queue.getSnapshot()).toBe(open);
     queue.settle(firstId, true);
     await expect(first).resolves.toBe(true);
@@ -42,6 +48,111 @@ describe("createCantonPrivyConfirmQueue", () => {
     expect(nextId).toBeGreaterThan(firstId);
     queue.settle(nextId, false);
     await expect(next).resolves.toBe(false);
+  });
+
+  it("shows waiting requests in order, each only a moment after the one before it closed", async () => {
+    vi.useFakeTimers();
+    const queue = createCantonPrivyConfirmQueue();
+    const listener = vi.fn();
+    queue.subscribe(listener);
+    const signal = new AbortController().signal;
+    const answers: [string, boolean][] = [];
+    const note = (name: string) => (answer: boolean) => {
+      answers.push([name, answer]);
+    };
+    void queue.ask({ title: "A", lines: [] }).then(note("A"));
+    // Two providers on one queue: the second request waits, it is not a decline.
+    void queue.confirm(messageIntent("B"), { signal }).then(note("B"));
+    void queue.ask({ title: "C", lines: [] }).then(note("C"));
+    const a = queue.getSnapshot()!;
+    expect(a.title).toBe("A");
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    queue.settle(a.id, true);
+    // A double click: nothing is open for the second click, whatever id it reads.
+    expect(queue.getSnapshot()).toBeNull();
+    queue.settle(a.id, true);
+    await vi.advanceTimersByTimeAsync(NEXT_REQUEST_DELAY_MS - 1);
+    expect(queue.getSnapshot()).toBeNull();
+    expect(answers).toEqual([["A", true]]);
+    // A request made during the pause goes behind the ones already waiting.
+    void queue.ask({ title: "D", lines: [] }).then(note("D"));
+    expect(queue.getSnapshot()).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1);
+    const b = queue.getSnapshot()!;
+    expect(b.intent).toEqual(messageIntent("B"));
+    queue.settle(b.id, false);
+    await vi.advanceTimersByTimeAsync(NEXT_REQUEST_DELAY_MS);
+    const c = queue.getSnapshot()!;
+    expect(c.title).toBe("C");
+    queue.settle(c.id, true);
+    await vi.advanceTimersByTimeAsync(NEXT_REQUEST_DELAY_MS);
+    queue.settle(queue.getSnapshot()!.id, true);
+    await vi.advanceTimersByTimeAsync(NEXT_REQUEST_DELAY_MS);
+    expect(answers).toEqual([
+      ["A", true],
+      ["B", false],
+      ["C", true],
+      ["D", true],
+    ]);
+    expect(new Set([a.id, b.id, c.id]).size).toBe(3);
+    // Nothing waits: the next one opens at once.
+    void queue.ask({ title: "E", lines: [] });
+    expect(queue.getSnapshot()?.title).toBe("E");
+  });
+
+  it("removes a waiting request when its own signal aborts, and never shows it", async () => {
+    vi.useFakeTimers();
+    const queue = createCantonPrivyConfirmQueue();
+    const first = queue.ask({ title: "A", lines: [] });
+    const controller = new AbortController();
+    const second = queue.confirm(messageIntent("B"), {
+      signal: controller.signal,
+    });
+    const third = queue.ask({ title: "C", lines: [] });
+    const open = queue.getSnapshot()!;
+    controller.abort();
+    await expect(second).resolves.toBe(false);
+    expect(queue.getSnapshot()).toBe(open);
+    queue.settle(open.id, true);
+    await expect(first).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(NEXT_REQUEST_DELAY_MS);
+    expect(queue.getSnapshot()?.title).toBe("C");
+    queue.settle(queue.getSnapshot()!.id, true);
+    await expect(third).resolves.toBe(true);
+  });
+
+  it("bounds the line at 8 waiting: ask answers false, confirm fails rather than declining", async () => {
+    const queue = createCantonPrivyConfirmQueue();
+    const { signal } = new AbortController();
+    const asked = Array.from({ length: 9 }, (_, index) =>
+      queue.ask({ title: String(index), lines: [] }),
+    );
+    await expect(queue.ask({ title: "9", lines: [] })).resolves.toBe(false);
+    await expect(
+      queue.confirm(messageIntent("x"), { signal }),
+    ).rejects.toMatchObject({
+      code: "PRIVY_SIGNING_FAILED",
+      outcome: "not-submitted",
+      retryable: true,
+    });
+    queue.dispose();
+    // Disposed: the open request and all 8 waiting are declined, and none opens later.
+    await expect(Promise.all(asked)).resolves.toEqual(Array(9).fill(false));
+    expect(queue.getSnapshot()).toBeNull();
+  });
+
+  it("opens nothing after dispose, even in the pause before a waiting request", async () => {
+    vi.useFakeTimers();
+    const queue = createCantonPrivyConfirmQueue();
+    void queue.ask({ title: "A", lines: [] });
+    const waiting = queue.ask({ title: "B", lines: [] });
+    queue.settle(queue.getSnapshot()!.id, true);
+    queue.dispose();
+    await expect(waiting).resolves.toBe(false);
+    await vi.advanceTimersByTimeAsync(NEXT_REQUEST_DELAY_MS);
+    expect(queue.getSnapshot()).toBeNull();
   });
 
   it("ignores a repeated settle and one with nothing open", async () => {
@@ -142,13 +253,18 @@ describe("createCantonPrivyConfirmQueue", () => {
       id: expect.any(Number),
       title: described.title,
       lines: described.lines,
+      intent,
     });
+    // The very object confirm received, and none for the app's own ask.
+    expect(rendered.intent).toBe(intent);
     expect(knownContracts).toHaveBeenCalledTimes(1);
     queue.settle(rendered.id, true);
     await expect(pending).resolves.toBe(true);
+    void queue.ask({ title: "Own", lines: [], intent } as never);
+    expect(queue.getSnapshot()).not.toHaveProperty("intent");
   });
 
-  it("declines an intent too large to show in full, and survives a throwing getter", async () => {
+  it("rejects an intent too large to show in full, never as a decline, and survives a throwing getter", async () => {
     const queue = createCantonPrivyConfirmQueue({
       knownContracts: () => {
         throw new Error("not loaded");
@@ -157,7 +273,7 @@ describe("createCantonPrivyConfirmQueue", () => {
     const signal = new AbortController().signal;
     await expect(
       queue.confirm(messageIntent("x".repeat(9_000)), { signal }),
-    ).resolves.toBe(false);
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     expect(queue.getSnapshot()).toBeNull();
     const pending = queue.confirm(messageIntent("ok"), { signal });
     const rendered = queue.getSnapshot()!;

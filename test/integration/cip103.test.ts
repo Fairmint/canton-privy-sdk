@@ -49,7 +49,10 @@ import {
 } from "../support/privy-errors.js";
 import { createCantonPrivyProvider as createManagedProvider } from "../../src/server/managed/provider.js";
 import { onboardCantonPrivyParty as onboardManagedParty } from "../../src/server/managed/onboarding.js";
-import { onboardCantonPrivyParty as onboardUserParty } from "../../src/browser.js";
+import {
+  createCantonPrivyConfirmQueue,
+  onboardCantonPrivyParty as onboardUserParty,
+} from "../../src/browser.js";
 import {
   allowAllPolicy,
   buildPreparedTransaction,
@@ -937,6 +940,72 @@ describe("CIP-0103 provider", () => {
       retryable: false,
     });
     expect(slow.ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("reports a command too large to show as a bad request, never as the user declining", async () => {
+    const queue = createCantonPrivyConfirmQueue();
+    const shown = vi.fn();
+    queue.subscribe(shown);
+    const { key, provider, privy } = await setup({
+      confirm: queue.confirm,
+      authorizeCommand: () => true,
+    });
+    const error: unknown = await provider
+      .request(
+        prepareExecute({
+          commandId: "cmd-large",
+          commands: [
+            {
+              CreateCommand: {
+                templateId: "#bond:Bond:Terms",
+                createArguments: {
+                  issuer: key.partyId,
+                  terms: "x".repeat(17_000),
+                },
+              },
+            },
+          ],
+        }),
+      )
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: -32602,
+      message: expect.stringMatching(/too large to show in full/u) as unknown,
+      data: { commandId: "cmd-large", submitted: false },
+    });
+    expect(isCantonPrivyUserRejection(error)).toBe(false);
+    expect(toCantonPrivyError(error)).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(shown).not.toHaveBeenCalled();
+    expect(privy.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("two providers on one confirm queue: the second waits for the first, and both execute", async () => {
+    const queue = createCantonPrivyConfirmQueue();
+    const shown: string[] = [];
+    queue.subscribe(() => {
+      const open = queue.getSnapshot();
+      if (open === null) return;
+      if (open.intent?.kind === "transaction") {
+        shown.push(open.intent.commandId);
+      }
+      // The user reads it, then approves.
+      setTimeout(() => queue.settle(open.id, true), 5);
+    });
+    const first = await setup({ confirm: queue.confirm });
+    const second = await setup({ confirm: queue.confirm });
+    await expect(
+      Promise.all([
+        first.provider.request(prepareExecute({ commandId: "cmd-1" })),
+        second.provider.request(prepareExecute({ commandId: "cmd-2" })),
+      ]),
+    ).resolves.toMatchObject([
+      { tx: { status: "executed", commandId: "cmd-1" } },
+      { tx: { status: "executed", commandId: "cmd-2" } },
+    ]);
+    expect([...shown].sort()).toEqual(["cmd-1", "cmd-2"]);
   });
 
   it("validates params: 1 to 8 commands, its own party", async () => {
