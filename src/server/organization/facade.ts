@@ -315,8 +315,8 @@ export interface CantonPrivyOrganizationDeadline {
  * (`required`). `executed` carries what the proposal did, by `kind`. `rejected`, `expired` and `failed` are final:
  * nothing was submitted, allocated or changed, and nothing can be any more (propose again); `code` says why
  * (`USER_REJECTED`, `SIGNING_REQUEST_EXPIRED`, or for `failed` `PRIVY_POLICY_DENIED` when Privy's policy refused to
- * sign, `PRIVY_SIGNING_FAILED`, `STATE_CONFLICT` when the signers changed since the proposal, `LEDGER_REJECTED`). Every
- * other failure is thrown.
+ * sign, `PRIVY_SIGNING_FAILED`, `STATE_CONFLICT` when the signers changed since the proposal, `LEDGER_REJECTED`,
+ * `BACKEND_REFUSED` when the server had no ledger access token to execute with). Every other failure is thrown.
  */
 export type CantonPrivyOrganizationStatus =
   | {

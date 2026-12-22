@@ -625,7 +625,7 @@ Build `transferCommand` with any builder:
   context ([token-standard.md](token-standard.md#fetching-a-registrys-choice-context)), or
 - canton-protocol's builder from `@fairmint/canton-protocol/token-standard`, which works without this SDK.
 
-One transaction carries 1 to 8 commands. The SDK sets `actAs` to the user's party and `readAs` to `[]`. The browser
+One transaction carries 1 to 32 commands. The SDK sets `actAs` to the user's party and `readAs` to `[]`. The browser
 cannot change either.
 
 ## Handling outcomes
@@ -1183,8 +1183,8 @@ Every wallet kind runs the same two calls against the backend.
 **Prepare** (`prepare` on the wire):
 
 1. The server authenticates the caller and asks `policy.writes`, then `policy.account`.
-2. `policy.commands` checks the commands (1 to 8, prepared in order as one transaction; an organization's action
-   proposal carries exactly one, its raw submission 1 to 8) and disclosed contracts. A refusal never reaches the ledger.
+2. `policy.commands` checks the commands (1 to 32, prepared in order as one transaction; an organization's action
+   proposal carries exactly one, its raw submission 1 to 32) and disclosed contracts. A refusal never reaches the ledger.
 3. The server asks the participant to prepare, with `actAs` the caller's party and `readAs` `[]`.
 4. It recomputes the prepared transaction's hash from its bytes and refuses a mismatch. It checks the party, command ID,
    synchronizer and times, and under V4 refuses an external call the `externalCalls` option does not allow.

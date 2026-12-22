@@ -232,7 +232,7 @@ export interface CantonPrivyCommandCheckInput<TCaller = unknown> {
   readonly operation: "prepare" | "execute" | "organization.execute";
   /** The account the commands act as; `organization: true` for an organization operation. */
   readonly account: CantonPrivyAccount;
-  /** The submission's commands, in order (1 to 8). */
+  /** The submission's commands, in order (1 to 32). */
   readonly commands: readonly Cip103Command[];
   /** The contracts the caller discloses with the submission. */
   readonly disclosedContracts: readonly Cip103DisclosedContract[];

@@ -8,7 +8,7 @@
  * Call it only on a transaction whose hash was recomputed and matched (`checkPreparedTransaction`): the hashing library
  * refuses any field its scheme does not cover, so everything read here is what the party signs.
  *
- * - The commands are the transaction's root nodes, in order (1 to 8; a fetch or rollback root is refused): an exercise
+ * - The commands are the transaction's root nodes, in order (1 to 32; a fetch or rollback root is refused): an exercise
  *   (consuming or not) as an `ExerciseCommand`, a create as a `CreateCommand`, with the node's own arguments in the
  *   Ledger JSON API's encoding (numerics exactly as the transaction writes them, `100.0000000000`). A template is named
  *   `#<package name>:<module>:<entity>` (the node carries its package name). An interface exercise is named by the
@@ -32,7 +32,10 @@ import {
   type PreparedTransactionMetadata,
 } from "@fairmint/canton-protocol/transaction";
 
-import type { Cip103Command } from "../core/cip103-types.js";
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Command,
+} from "../core/cip103-types.js";
 import type {
   CantonKnownContracts,
   CantonKnownTransferOffer,
@@ -62,7 +65,7 @@ const DA_TRANSFER_OFFER_TEMPLATE =
 const MAX_INPUT_CONTRACTS = 256;
 
 /** The most root nodes a transaction may have: as many commands as one submission carries. */
-export const MAX_PREPARED_ROOTS = 8;
+export const MAX_PREPARED_ROOTS = MAX_COMMANDS_PER_SUBMISSION;
 
 /**
  * What a transaction says: its commands (one per root node, in order, 1 to {@link MAX_PREPARED_ROOTS}), the registry

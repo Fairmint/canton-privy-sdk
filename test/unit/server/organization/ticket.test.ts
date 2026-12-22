@@ -23,6 +23,7 @@ import {
   toSafeCantonPrivyError,
   type CantonChoiceDescriber,
   type Cip103Command,
+  MAX_COMMANDS_PER_SUBMISSION,
 } from "../../../../src/index.js";
 import { readPreparedCommands } from "../../../../src/internal/prepared-command.js";
 import {
@@ -1200,7 +1201,7 @@ describe("transaction tickets", () => {
   });
 
   it("returns every command of a raw submission of several, in order, and no token action", async () => {
-    for (const count of [2, 8]) {
+    for (const count of [2, MAX_COMMANDS_PER_SUBMISSION]) {
       const env = await setup({ appKeyMember: false });
       const notes = Array.from(
         { length: count },
@@ -1648,7 +1649,7 @@ describe("transaction tickets", () => {
       );
     });
 
-    it("refuses a transaction that is not 1 to 8 readable commands", async () => {
+    it("refuses a transaction of too many commands, or one that does not read back", async () => {
       const exercise: NodeSpec = {
         exercise: {
           template: MINT_OFFER,
@@ -1658,8 +1659,8 @@ describe("transaction tickets", () => {
         },
       };
       for (const roots of [
-        // Nine roots: more than any submission carries.
-        Array.from({ length: 9 }, () => exercise),
+        // More roots than any submission carries.
+        Array.from({ length: MAX_COMMANDS_PER_SUBMISSION + 1 }, () => exercise),
         // A record without its labels.
         [
           {

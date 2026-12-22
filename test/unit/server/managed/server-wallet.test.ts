@@ -25,11 +25,16 @@ import {
   createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
   TOKEN_WALLET_ACTIONS,
+  type CantonPrivyServerWalletAdapter,
   type CantonPrivyServerWalletSpec,
   type PrivyServerWalletPolicy,
 } from "../../../../src/server.js";
 import { assertDelegatedWallet } from "../../../../src/server/managed/delegated.js";
 import type { PrivyUserWalletRecord } from "../../../../src/server/managed/types.js";
+import {
+  resolveManagedWallet,
+  validateManagedSpec,
+} from "../../../../src/server/managed/wallet.js";
 import {
   AUDIENCE,
   createEd25519Key,
@@ -103,26 +108,32 @@ async function setup(
     privateKey: app.privateKey,
   });
   const ledger = createTestLedger();
-  const server = await createCantonPrivyServer<TestAuth>({
-    audience: AUDIENCE,
-    networkId: NETWORK_ID,
-    secret: SECRET,
-    replayStore: createInMemoryCantonPrivyReplayStore(),
-    ledger,
-    parties: createTestPartyLedger(),
-    policy: {
-      writes: () => true,
-      account: async (_auth, claimed) => claimed,
-      commands: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
-    },
-    synchronizerId: SYNCHRONIZER,
-    privy: privyServerWallets(client, {
+  const parties = createTestPartyLedger();
+  /** A server over the same Privy app and participant with another `privy` option (a later deploy of the app). */
+  const deploy = (privy: CantonPrivyServerWalletAdapter) =>
+    createCantonPrivyServer<TestAuth>({
+      audience: AUDIENCE,
+      networkId: NETWORK_ID,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      ledger,
+      parties,
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        commands: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
+      },
+      synchronizerId: SYNCHRONIZER,
+      privy,
+      ...options,
+    });
+  const server = await deploy(
+    privyServerWallets(client, {
       authorizationKey: keyOf(app.privateKey, appKey.publicKeyDer),
     }),
-    ...options,
-  });
+  );
   const rawSigns = () => api.calls("POST", /\/raw_sign$/u);
-  return { key, api, client, app, appKey, ledger, server, rawSigns };
+  return { key, api, client, app, appKey, ledger, server, deploy, rawSigns };
 }
 
 describe("server.serverWallet(spec): a server wallet", () => {
@@ -783,5 +794,205 @@ describe("assertDelegatedWallet", () => {
     ).toThrow(
       expect.objectContaining({ code: "WALLET_POLICY_MISMATCH" }) as Error,
     );
+  });
+});
+
+describe("moving to a new authorization key (previousAuthorizationKeys)", () => {
+  /** The next deploy after `s`: a new current key, with `s`'s key as the previous one unless `listed` is false. */
+  async function rotated(
+    s: Pick<Awaited<ReturnType<typeof setup>>, "app" | "client" | "deploy">,
+    listed = true,
+  ) {
+    const next = await generateP256KeyPair();
+    const adapter = privyServerWallets(s.client, {
+      authorizationKey: next.privateKey,
+      ...(listed ? { previousAuthorizationKeys: [s.app.privateKey] } : {}),
+    });
+    const previousKeys = vi.fn(
+      async () => (await adapter.previousAuthorizationKeys?.({})) ?? [],
+    );
+    const privy = { ...adapter, previousAuthorizationKeys: previousKeys };
+    return { next, privy, previousKeys, server: await s.deploy(privy) };
+  }
+  const spec = (resourceKey = "devnet/treasury") => ({
+    resourceKey,
+    policy: allowPolicy(),
+    auth: caller,
+  });
+  const pay = async (
+    wallet: ReturnType<
+      Awaited<ReturnType<typeof setup>>["server"]["serverWallet"]
+    >,
+    partyId: string,
+    commandId: string,
+  ) =>
+    (await wallet.provider({ partyId })).request({
+      method: "prepareExecuteAndWait",
+      params: { commands: [mintOfferAccept], commandId },
+    });
+  /** Privy's owner move: the wallet belongs to a new quorum of the new key alone. */
+  const moveWallets = (
+    s: Pick<Awaited<ReturnType<typeof setup>>, "api">,
+    publicKey: string,
+  ) => {
+    for (const wallet of s.api.wallets) {
+      const owner = s.api.quorums.get(wallet.owner_id ?? "");
+      if (!owner) throw new Error("no owner");
+      s.api.quorums.set("quorum-moved", {
+        ...owner,
+        id: "quorum-moved",
+        authorization_keys: [{ public_key: publicKey, display_name: null }],
+      });
+      wallet.owner_id = "quorum-moved";
+    }
+  };
+
+  it("signs with the previous key while it owns the wallet, and with the new one after the move, without a restart", async () => {
+    const s = await setup();
+    const { partyId } = await s.server
+      .serverWallet(spec())
+      .onboard({ partyHint: "treasury", create: true });
+    const { next, server, previousKeys } = await rotated(s);
+    const treasury = server.serverWallet(spec());
+    // The fake Privy accepts a raw sign only with a signature of the wallet's owner.
+    await expect(pay(treasury, partyId, "cmd-1")).resolves.toMatchObject({
+      tx: { status: "executed" },
+    });
+    await expect(treasury.onboard({})).resolves.toMatchObject({ partyId });
+    await expect(treasury.signer()).resolves.toBeDefined();
+    expect(previousKeys).toHaveBeenCalled();
+
+    moveWallets(s, next.publicKey);
+    previousKeys.mockClear();
+    await expect(pay(treasury, partyId, "cmd-2")).resolves.toMatchObject({
+      tx: { status: "executed" },
+    });
+    expect(previousKeys).not.toHaveBeenCalled();
+    // The old deploy no longer owns it.
+    await expect(
+      s.server.serverWallet(spec()).provider({ partyId }),
+    ).rejects.toMatchObject({ code: "WALLET_OWNERSHIP_MISMATCH" });
+  });
+
+  it("refuses an owner that is not listed, before anything is signed", async () => {
+    const s = await setup();
+    const { partyId } = await s.server
+      .serverWallet(spec())
+      .onboard({ partyHint: "treasury", create: true });
+    const signed = s.rawSigns().length;
+    const unlisted = await rotated(s, false);
+    const stranger = await generateP256KeyPair();
+    const otherListed = await s.deploy(
+      privyServerWallets(s.client, {
+        authorizationKey: unlisted.next.privateKey,
+        previousAuthorizationKeys: [stranger.privateKey],
+      }),
+    );
+    for (const server of [unlisted.server, otherListed]) {
+      await expect(
+        server.serverWallet(spec()).provider({ partyId }),
+      ).rejects.toMatchObject({ code: "WALLET_OWNERSHIP_MISMATCH" });
+    }
+    expect(s.rawSigns()).toHaveLength(signed);
+  });
+
+  it("creates new wallets owned by the current key", async () => {
+    const s = await setup();
+    const { next, server, previousKeys } = await rotated(s);
+    await server
+      .serverWallet(spec("devnet/new"))
+      .onboard({ partyHint: "new", create: true });
+    const [created] = s.api.calls("POST", /^\/v1\/wallets$/u);
+    expect(created?.body).toMatchObject({
+      owner: { public_key: next.publicKey },
+    });
+    expect(previousKeys).not.toHaveBeenCalled();
+  });
+
+  it("refuses when an adapter's previous keys cannot be read, or are malformed", async () => {
+    const s = await setup();
+    const { partyId } = await s.server
+      .serverWallet(spec())
+      .onboard({ partyHint: "treasury", create: true });
+    const { privy } = await rotated(s);
+    for (const previousAuthorizationKeys of [
+      async () => {
+        throw new Error("kms handle secret-1");
+      },
+      async () => "nope" as never,
+      async () => [{ keyRef: "old", publicKeyDer: "AAAA" }],
+    ]) {
+      const server = await s.deploy({ ...privy, previousAuthorizationKeys });
+      const error = await server
+        .serverWallet(spec())
+        .provider({ partyId })
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
+      expect(String(error)).not.toContain("secret-1");
+    }
+  });
+
+  it("never uses a previous key for a delegated wallet", async () => {
+    const d = await delegatedSetup();
+    const { partyId } = await d.server
+      .serverWallet(d.spec)
+      .onboard({ partyHint: "ada" });
+    const { next, server, previousKeys } = await rotated(d);
+    const delegated = server.serverWallet(d.spec);
+    // The signer quorum still holds the previous key only: Privy refuses the current key's signature.
+    await expect(pay(delegated, partyId, "cmd-1")).rejects.toMatchObject({
+      data: { submitted: false },
+    });
+    const quorum = d.api.quorums.get(d.quorum.keyQuorumId);
+    if (!quorum) throw new Error("no quorum");
+    d.api.quorums.set(quorum.id, {
+      ...quorum,
+      authorization_keys: [
+        ...quorum.authorization_keys,
+        { public_key: next.publicKey, display_name: null },
+      ],
+    });
+    await expect(pay(delegated, partyId, "cmd-2")).resolves.toMatchObject({
+      tx: { status: "executed" },
+    });
+    expect(previousKeys).not.toHaveBeenCalled();
+  });
+
+  it("never counts a previous key as an organization's member", async () => {
+    const s = await setup();
+    const { next, privy, previousKeys } = await rotated(s);
+    for (const [name, publicKeyDer, isMember] of [
+      ["previous", s.appKey.publicKeyDer, false],
+      ["current", next.publicKey, true],
+    ] as const) {
+      const quorum = await createPrivyKeyQuorum({
+        client: s.client,
+        userIds: ["did:privy:alice"],
+        includeAppKey: { publicKeyDer },
+        threshold: 1,
+        displayName: name,
+      });
+      const resolved = await resolveManagedWallet(
+        validateManagedSpec({
+          kind: "server",
+          resourceKey: `devnet/${name}`,
+          displayName: name,
+          privy,
+          policy: allowPolicy(),
+          keyQuorum: {
+            keyQuorumId: quorum.keyQuorumId,
+            threshold: 1,
+            userIds: ["did:privy:alice"],
+            authorizationPublicKeysDer: [publicKeyDer],
+          },
+        }),
+        { allowCreate: true },
+      );
+      expect(resolved).toMatchObject({
+        authorizationKeyRef: "app",
+        appKeyIsQuorumMember: isMember,
+      });
+    }
+    expect(previousKeys).not.toHaveBeenCalled();
   });
 });

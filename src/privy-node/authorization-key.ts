@@ -4,6 +4,7 @@ import type { AuthorizationContext } from "@privy-io/node";
 import { base64ToBytes, bytesToBase64 } from "../core/encoding.js";
 import { CantonPrivyError } from "../core/errors.js";
 import type { PrivyAuthorizationKeyRef } from "../server/managed/types.js";
+import { canonicalP256Spki } from "../server/managed/wallet.js";
 import { isRecord } from "./records.js";
 
 /** The options of {@link privyNodeAuthorizationKey}. */
@@ -93,8 +94,11 @@ export type CantonPrivyAuthorizationKey =
       readonly publicKeyDer?: string;
     };
 
-/** The key reference the adapter of {@link CantonPrivyAuthorizationKey} names its one key by. */
+/** The key reference `privyServerWallets` names the app's current key by. */
 export const APP_AUTHORIZATION_KEY_REF = "app";
+
+/** The most previous keys `privyServerWallets` takes; each is named `app-previous-1` and so on, in order. */
+export const MAX_PREVIOUS_AUTHORIZATION_KEYS = 3;
 
 /**
  * The {@link PrivyAuthorizationKeyRef} of the app's key: derived from a private key, or a KMS key's `publicKeyDer`,
@@ -105,12 +109,11 @@ export const APP_AUTHORIZATION_KEY_REF = "app";
  */
 export async function appAuthorizationKeyRef(
   authorizationKey: CantonPrivyAuthorizationKey,
+  /** The name of a previous key; the current one's by default. */
+  keyRef: string = APP_AUTHORIZATION_KEY_REF,
 ): Promise<PrivyAuthorizationKeyRef> {
   if (typeof authorizationKey === "string") {
-    return privyNodeAuthorizationKey({
-      keyRef: APP_AUTHORIZATION_KEY_REF,
-      privateKey: authorizationKey,
-    });
+    return privyNodeAuthorizationKey({ keyRef, privateKey: authorizationKey });
   }
   const publicKeyDer: unknown = isRecord(authorizationKey)
     ? authorizationKey.publicKeyDer
@@ -123,7 +126,109 @@ export async function appAuthorizationKeyRef(
     );
   }
   await proveKmsKey(authorizationKey, publicKeyDer);
-  return { keyRef: APP_AUTHORIZATION_KEY_REF, publicKeyDer };
+  return { keyRef, publicKeyDer };
+}
+
+/** The app's current key and its previous ones, each under its own reference. */
+export interface AppAuthorizationKeys {
+  /**
+   * The context `keyRef` signs with, or undefined for a reference that is not one of these keys. Only the current key
+   * approves (`"approval"`); a previous one signs for the server wallets it still owns (`"raw-sign"`), nothing else.
+   */
+  context(
+    keyRef: string,
+    use: "raw-sign" | "approval",
+  ): AuthorizationContext | undefined;
+  /** The current key, once no two of the keys are the same. */
+  current(): Promise<PrivyAuthorizationKeyRef>;
+  /** The previous keys, each proven as {@link appAuthorizationKeyRef} proves the current one. */
+  previous(): Promise<readonly PrivyAuthorizationKeyRef[]>;
+}
+
+/**
+ * `privyServerWallets`' keys. A malformed one, more than {@link MAX_PREVIOUS_AUTHORIZATION_KEYS} previous ones, or a
+ * previous KMS key without its `publicKeyDer` (no wallet's owner could be matched to it) is refused here. A key given
+ * twice is refused on first use, before any Privy request: deriving a public key is asynchronous.
+ */
+export function appAuthorizationKeys(
+  authorizationKey: CantonPrivyAuthorizationKey,
+  previousAuthorizationKeys: unknown = [],
+): AppAuthorizationKeys {
+  const unavailable = (message: string) =>
+    new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      message,
+    );
+  const currentContext = authorizationContextOf(authorizationKey);
+  if (
+    !Array.isArray(previousAuthorizationKeys) ||
+    previousAuthorizationKeys.length > MAX_PREVIOUS_AUTHORIZATION_KEYS
+  ) {
+    throw unavailable(
+      `previousAuthorizationKeys must be a list of at most ${String(MAX_PREVIOUS_AUTHORIZATION_KEYS)} authorization keys.`,
+    );
+  }
+  const previous = Array.from(
+    previousAuthorizationKeys as readonly CantonPrivyAuthorizationKey[],
+    (key, index) => {
+      const context = authorizationContextOf(key);
+      if (
+        typeof key !== "string" &&
+        canonicalP256Spki(key.publicKeyDer) === null
+      ) {
+        throw unavailable(
+          "A previous KMS authorization key needs its publicKeyDer (P-256 SPKI DER base64).",
+        );
+      }
+      const keyRef = `${APP_AUTHORIZATION_KEY_REF}-previous-${String(index + 1)}`;
+      return {
+        key,
+        keyRef,
+        context,
+        prove: cached(() => appAuthorizationKeyRef(key, keyRef)),
+      };
+    },
+  );
+  return {
+    context: (keyRef, use) =>
+      keyRef === APP_AUTHORIZATION_KEY_REF
+        ? currentContext
+        : use === "raw-sign"
+          ? previous.find((entry) => entry.keyRef === keyRef)?.context
+          : undefined,
+    current: cached(async () => {
+      const current = await appAuthorizationKeyRef(authorizationKey);
+      const publicKeys = [
+        canonicalP256Spki(current.publicKeyDer),
+        ...(await Promise.all(
+          previous.map(async ({ key, keyRef }) =>
+            typeof key === "string"
+              ? (await privyNodeAuthorizationKey({ keyRef, privateKey: key }))
+                  .publicKeyDer
+              : canonicalP256Spki(key.publicKeyDer),
+          ),
+        )),
+      ];
+      if (new Set(publicKeys).size !== publicKeys.length) {
+        throw unavailable(
+          "previousAuthorizationKeys repeats a key, or holds the current authorizationKey.",
+        );
+      }
+      return current;
+    }),
+    previous: () => Promise.all(previous.map(({ prove }) => prove())),
+  };
+}
+
+/** `read`, asked again only after a failure (a KMS key that could not sign its probe). */
+function cached<T>(read: () => Promise<T>): () => Promise<T> {
+  let value: Promise<T> | undefined;
+  return () =>
+    (value ??= read().catch((error: unknown) => {
+      value = undefined;
+      throw error;
+    }));
 }
 
 /** What a KMS key signs once to prove it holds its `publicKeyDer`: not JSON, so never a Privy request. */

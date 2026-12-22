@@ -12,7 +12,12 @@ import type {
 } from "../backend/ports.js";
 import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
 import { HASHING_SCHEMES, UNSERVED_HTTP_STATUSES } from "../ledger-shared.js";
-import { type CantonLedgerApi, toCantonLedgerPortError } from "./transport.js";
+import {
+  type CantonLedgerApi,
+  isFailureBeforeFetch,
+  LedgerNotSentError,
+  toCantonLedgerPortError,
+} from "./transport.js";
 
 /** What {@link createBuiltInLedgerPort} takes. */
 export interface BuiltInLedgerPortOptions {
@@ -55,8 +60,9 @@ export async function ledgerRequest(
  *   before anything is signed. A read: a transport may retry it.
  * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same user with the party's
  *   Ed25519 signature (`SIGNATURE_FORMAT_RAW`) and the backend's deduplication period, so the participant refuses a
- *   replay on any instance. A mutation. It reads the ledger end first (`/v2/state/ledger-end`); when the participant
- *   answers that it already has the command (`DUPLICATE_COMMAND` and the like: a transport retried the execute, or an
+ *   replay on any instance. A mutation. It reads the ledger end first (`/v2/state/ledger-end`); when the built-in
+ *   transport cannot send even that (no access token), it throws {@link LedgerNotSentError} and sends no execute. When
+ *   the participant answers that it already has the command (`DUPLICATE_COMMAND`: a transport retried the execute, or an
  *   earlier answer was lost), it looks the earlier attempt up in `/v2/commands/completions` by its `submissionId`,
  *   this user and the party, from that offset, and returns its `updateId` and offset when it succeeded. Not found,
  *   failed, or a lookup that fails: it throws the duplicate (outcome unknown). It never sends the execute again.
@@ -305,7 +311,11 @@ const COMPLETIONS_IDLE_TIMEOUT_MS = 1_000;
 /** Pages the duplicate lookup reads at most: bounded, whatever the participant answers. */
 const COMPLETIONS_MAX_PAGES = 5;
 
-/** The participant's ledger end (`GET /v2/state/ledger-end`), or undefined when it cannot be read (no lookup then). */
+/**
+ * The participant's ledger end (`GET /v2/state/ledger-end`), or undefined when it cannot be read (no lookup then).
+ * Called before the execute, so a failure before `fetch` proves nothing was sent: {@link LedgerNotSentError}. The same
+ * failure of the execute itself proves nothing (a retrying transport may have sent it before) and is never read so.
+ */
 async function ledgerEnd(
   ledgerApi: CantonLedgerApi,
 ): Promise<number | undefined> {
@@ -321,7 +331,8 @@ async function ledgerEnd(
       offset >= 0
       ? offset
       : undefined;
-  } catch {
+  } catch (error) {
+    if (isFailureBeforeFetch(error)) throw new LedgerNotSentError(error);
     return undefined;
   }
 }

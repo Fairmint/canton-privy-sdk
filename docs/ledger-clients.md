@@ -77,8 +77,32 @@ const ledgerApi = createLedgerApiFetch({
 
 It covers every request, `executeAndWait` and `allocate` included. One of those that runs out ends as [outcome
 unknown](integration-guide.md#when-the-outcome-is-unknown), so keep the deadline well above your participant's usual
-time. `token` is outside it: give the token request its own. When `token` fails during an execute, the answer is also
-outcome unknown, although nothing was sent.
+time. `token` is outside it: give the token request its own.
+
+### When the access token fails
+
+Before an execute, the built-in ledger port reads the ledger end. When the built-in transport cannot get a valid token
+for that read, the port does not send the execute. Nothing was sent by this call, and the answer depends on the
+replay store:
+
+| Replay store                          | The answer                                              |
+| ------------------------------------- | ------------------------------------------------------- |
+| Declares `shared: true`               | `-32603`, `submitted: false`, `category: "unavailable"` |
+| Any other (the in-memory default too) | `-32002`, outcome unknown, `category: "unavailable"`    |
+
+A store without [`shared: true`](replay-stores.md#when-to-set-shared-true) cannot rule out that another instance, or
+this one before a restart, executed the operation earlier.
+
+The operation's replay claim is spent either way: sending the same signed operation again answers `-32002`. After
+`submitted: false`, prepare a new operation and ask the user to approve again. After `-32002`,
+[look the outcome up](integration-guide.md#when-the-outcome-is-unknown) first.
+
+An organization's proposal ends the same way: with `submitted: false`, `status`, `approve` and `resumeByIntent` answer
+`{ state: "failed", code: "BACKEND_REFUSED" }`. Store it and propose again.
+
+When the token fails only on the execute itself, the answer stays outcome unknown. A transport may retry, so an earlier
+attempt may have reached the participant. An allocation request whose token fails is outcome unknown too, and so is an
+execute through any other client.
 
 ## The transport contract
 
@@ -136,7 +160,7 @@ still classified correctly.
 Whichever client carries it, the server builds every prepare and execute itself:
 
 - `actAs: [party]` and `readAs: []`. The browser cannot widen either.
-- The application's `commands` in order (1 to `MAX_COMMANDS_PER_SUBMISSION`, 8), the disclosed contracts, the
+- The application's `commands` in order (1 to `MAX_COMMANDS_PER_SUBMISSION`, 32), the disclosed contracts, the
   synchronizer, the command ID and the backend's `hashingSchemeVersion` (V3 by default).
 - Under `HASHING_SCHEME_VERSION_V3` or `HASHING_SCHEME_VERSION_V4`, the operation's expiry as `maxRecordTime`, which the
   prepared transaction must carry. V2's hash cannot cover it, so none is sent. V4 needs a synchronizer on protocol
@@ -157,7 +181,7 @@ Your app builds an organization wallet's transaction with any client, then propo
 organization's party.
 
 - A token action (`action`, a `CantonTokenActionRequest`) is exactly one command, bound to that action.
-- A raw submission (no `action`) carries 1 to 8 commands of the app's own templates.
+- A raw submission (no `action`) carries 1 to 32 commands of the app's own templates.
 - The command policy judges every command at prepare and again at execute, as it does any write.
 
 How to build the command:

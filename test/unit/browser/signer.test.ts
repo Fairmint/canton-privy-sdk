@@ -10,7 +10,10 @@ import {
   type CantonPrivyAppConfirm,
 } from "../../../src/browser.js";
 import { base64ToBytes } from "../../../src/core/encoding.js";
-import { CantonPrivyError } from "../../../src/index.js";
+import {
+  CantonPrivyError,
+  MAX_COMMANDS_PER_SUBMISSION,
+} from "../../../src/index.js";
 import {
   buildPreparedTransaction,
   createEd25519Key,
@@ -115,11 +118,14 @@ describe("createCantonPrivyBrowserSigner", () => {
     expect(s.signRawHash).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses a fetch root among creates and nine roots as UNSUPPORTED_TRANSACTION, before confirm or Privy", async () => {
+  it("refuses a fetch root among creates and one root too many as UNSUPPORTED_TRANSACTION, before confirm or Privy", async () => {
     const s = await setup();
     for (const roots of [
       ["create", "fetch"],
-      Array.from({ length: 9 }, () => "create" as const),
+      Array.from(
+        { length: MAX_COMMANDS_PER_SUBMISSION + 1 },
+        () => "create" as const,
+      ),
     ] as const) {
       const tx = await buildRootsTransaction(s.key.partyId, roots);
       expect(

@@ -1,6 +1,6 @@
 /**
  * The prepared-transaction reader (`readPreparedCommands`) over multi-root transactions: one command per root node, in
- * order, 1 to 8 roots; a fetch or rollback root, no root or more than 8 is refused (null; the only caller today, the
+ * order, 1 to 32 roots; a fetch or rollback root, no root or more than 32 is refused (null; the only caller today, the
  * organization ticket check, refuses it as `INVALID_SIGNING_REQUEST`). Most transactions are built with
  * `@canton-network/core-ledger-proto`'s encoders; the tests that read an accepted transaction also hash it with
  * `core-tx-hashing`, to show it is one the hash check accepts. One is a real participant's: DA's tx-hashing vector
@@ -277,7 +277,7 @@ describe("readPreparedCommands: multi-root transactions", () => {
   });
 
   it(`reads ${MAX_PREPARED_ROOTS} roots and refuses ${MAX_PREPARED_ROOTS + 1}`, async () => {
-    expect(MAX_PREPARED_ROOTS).toBe(8);
+    expect(MAX_PREPARED_ROOTS).toBe(32);
     const roots = Array.from({ length: MAX_PREPARED_ROOTS + 1 }, (_, index) =>
       exercise(index + 1),
     );
