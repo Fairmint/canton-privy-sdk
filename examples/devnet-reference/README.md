@@ -11,13 +11,14 @@ participant's Ledger JSON API through one of two clients. The wirings differ in 
 // LEDGER_CLIENT=wallet-sdk (default): DA's @canton-network/wallet-sdk 1.7.0, passed as it is
 ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider }),
 
-// LEDGER_CLIENT=node-sdk: @fairmint/canton-node-sdk 0.0.301's LedgerJsonApiClient
+// LEDGER_CLIENT=node-sdk: @fairmint/canton-node-sdk 0.0.316's LedgerJsonApiClient
 ledgerApi: nodeSdkLedgerApi(client),
 ```
 
 Everything else in `server.ts` is the same for both: user ID, audience, network, binding secret, Privy authentication
 and the policy. `nodeSdkLedgerApi` (`node-sdk-transport.ts`) is a 20-line adapter kept in this example, never in the
-SDK. It goes away once canton-node-sdk publishes `LedgerJsonApiClient.request` (then `ledgerApi: client`).
+SDK. canton-node-sdk 0.0.316 has a `LedgerJsonApiClient.request` of the same shape; the adapter
+stays until that is tested here.
 
 ## What the page does
 
@@ -63,13 +64,14 @@ network: the OIDC trio for DevNet, the shared secret for LocalNet, or a static t
 | `VALIDATOR_API_URL`                                                  | no       | The validator API, for wallet-sdk's amulet namespace.                                                                                                                                                    |
 | `NETWORK_ID`                                                         | no       | `canton:devnet` (default), `canton:testnet`, `canton:mainnet` or `canton:localnet`; also picks node-sdk's network. Every step but the tap works on each; Splice has the tap only on DevNet and LocalNet. |
 | `AUDIENCE`                                                           | no       | The binding audience; default `canton-privy-devnet-reference`.                                                                                                                                           |
-| `BINDING_SECRET`                                                     | yes      | At least 32 bytes, shared by every instance.                                                                                                                                                             |
-| `PRIVY_APP_ID`, `PRIVY_APP_SECRET`                                   | yes      | The Privy app; the server verifies each request's Privy identity token (`privy-id-token` header).                                                                                                        |
+| `BINDING_SECRET`                                                     | yes      | At least 32 bytes, shared by every instance: `openssl rand -hex 32`.                                                                                                                                     |
+| `PRIVY_APP_ID`, `PRIVY_APP_SECRET`                                   | yes      | The Privy app. The server verifies each request's Privy identity token (`privy-id-token` header), so turn on "Return user data in an identity token" in its dashboard.                                   |
+| `PRIVY_JWT_VERIFICATION_KEY`                                         | no       | The app's verification key (PEM). Without it the server fetches Privy's keys, and a failed fetch is a 401.                                                                                               |
 | `MAX_TAP_AMOUNT`                                                     | no       | The largest tap the policy allows, in CC; default 1000.                                                                                                                                                  |
 | `PORT`                                                               | no       | Default 8787.                                                                                                                                                                                            |
 
-canton-node-sdk loads a `.env` file from the working directory when it is imported. Keep secrets out of a committed
-one.
+Copy `.env.example` to `.env` and fill it in: canton-node-sdk loads a `.env` file from the working directory when it is
+imported. Never commit it.
 
 ## Non-CC example
 
