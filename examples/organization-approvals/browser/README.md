@@ -9,7 +9,7 @@ What the page does:
 1. The member signs in with Privy.
 2. It loads the proposal from the app's server: the ticket and the approval request (`verify.ts`). Both are untrusted.
 3. It reads the ticket's Privy intent from Privy itself, `GET https://api.privy.io/v1/intents/<id>` with the member's
-   own access token (`privy-intent.ts`), so the server that built the proposal never supplies the intent. An intent
+   own access token (the SDK's `readCantonPrivyOrganizationIntent`), so the server that built the proposal never supplies the intent. An intent
    that is not a pending raw signature is refused. Privy answers a user outside the quorum 404
    ([checked live](../../../docs/wire-spec.md#verified-against-privy)).
 4. It calls `verifyCantonPrivyOrganizationTicket` with that intent. The hash is recomputed in the browser from the

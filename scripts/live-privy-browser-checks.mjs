@@ -9,7 +9,7 @@
  * It serves `examples/organization-approvals/browser/live-check/` with Vite on http://127.0.0.1:5173 (an origin the dev
  * app allows), logs the test account in by email OTP, and checks:
  *
- *   a) The member's browser reads its intent from Privy with its own access token (`readPrivyIntent`): whether CORS lets
+ *   a) The member's browser reads its intent from Privy with its own access token (`readCantonPrivyOrganizationIntent`): whether CORS lets
  *      the page read the answer, and its status. A second account outside the quorum must be refused it (404 or 403).
  *   b) `useAuthorizationSignature().generateAuthorizationSignature` as the source of the SDK browser helper's signature:
  *      the server's approval request, checked against the intent read from Privy, signed in the browser and relayed by the

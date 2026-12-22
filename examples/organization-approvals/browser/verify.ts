@@ -2,21 +2,18 @@
  * The member's side of an organization approval, step 1: fetch the proposal and check it in the browser.
  *
  * The member trusts neither the ticket nor the approval request the app's server returns. The page reads the intent
- * from Privy itself (`privy-intent.ts`), `verifyCantonPrivyOrganizationTicket` recomputes the hash from the ticket's
+ * from Privy itself, `verifyCantonPrivyOrganizationTicket` recomputes the hash from the ticket's
  * own bytes, compares it with that intent's hash and reads the transaction back as the command it runs. Last, the
  * approval request is accepted only if it is exactly that intent's request over that hash.
  */
 import {
+  readCantonPrivyOrganizationIntent,
   verifyCantonPrivyOrganizationTicket,
   type CantonPrivyOrganizationIntentRequest,
   type CantonPrivyOrganizationTicketCheck,
 } from "@fairmint/canton-privy-sdk/browser";
 
-import {
-  checkApprovalRequest,
-  readPrivyIntent,
-  type ApprovalRequest,
-} from "./privy-intent";
+import { checkApprovalRequest, type ApprovalRequest } from "./privy-intent";
 
 /** What the example's server (`../server.ts`) answers for `GET <api>/proposals/<id>/review`. All of it is untrusted. */
 export interface ProposalView {
@@ -96,11 +93,11 @@ export async function verifyProposal(
   if (typeof intentId !== "string") {
     throw new Error("The ticket names no Privy intent.");
   }
-  const fromPrivy = await readPrivyIntent({
+  const fromPrivy = await readCantonPrivyOrganizationIntent({
     appId: options.appId,
     intentId,
     accessToken: options.accessToken,
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.fetchImpl ? { fetch: options.fetchImpl } : {}),
   });
   const check = await verifyCantonPrivyOrganizationTicket({
     ticket,
@@ -122,11 +119,6 @@ export async function verifyProposal(
   return {
     check,
     approvalRequest,
-    intentRequest: {
-      ...fromPrivy.request,
-      ...(fromPrivy.requestExpiry === undefined
-        ? {}
-        : { requestExpiry: fromPrivy.requestExpiry }),
-    },
+    intentRequest: fromPrivy.intentRequest,
   };
 }

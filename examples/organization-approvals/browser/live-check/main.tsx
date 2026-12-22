@@ -14,11 +14,14 @@ import {
   useLoginWithEmail,
   usePrivy,
 } from "@privy-io/react-auth";
-import { signCantonPrivyOrganizationApproval } from "@fairmint/canton-privy-sdk/browser";
+import {
+  readCantonPrivyOrganizationIntent,
+  signCantonPrivyOrganizationApproval,
+} from "@fairmint/canton-privy-sdk/browser";
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 
-import { checkApprovalRequest, readPrivyIntent } from "../privy-intent";
+import { checkApprovalRequest } from "../privy-intent";
 
 const APP_ID = new URLSearchParams(location.search).get("appId") ?? "";
 
@@ -41,7 +44,7 @@ interface UncheckedRequest {
 
 /** How the member's `GET /v1/intents/<id>` went, from the browser. */
 export interface IntentRead {
-  /** Privy answered and the intent passed `readPrivyIntent`. */
+  /** Privy answered and the intent passed `readCantonPrivyOrganizationIntent`. */
   readonly ok: boolean;
   /** Privy's HTTP status, when the browser could read the answer (CORS allowed it). */
   readonly status: number | null;
@@ -121,11 +124,11 @@ function Harness() {
         }
       };
       try {
-        const read = await readPrivyIntent({
+        const read = await readCantonPrivyOrganizationIntent({
           appId: APP_ID,
           intentId,
           accessToken: badToken ? "not-a-privy-token" : await token(),
-          fetchImpl,
+          fetch: fetchImpl,
         });
         return {
           ok: true,
@@ -157,15 +160,15 @@ function Harness() {
       readIntent,
       async approve(intentId, approvalRequest) {
         if (!user) throw new Error("Not signed in.");
-        const privy = await readPrivyIntent({
+        const privy = await readCantonPrivyOrganizationIntent({
           appId: APP_ID,
           intentId,
           accessToken: await token(),
         });
         const expiresAtMs =
-          privy.requestExpiry === undefined
+          privy.intentRequest.requestExpiry === undefined
             ? Date.now() + 5 * 60_000
-            : Number(privy.requestExpiry);
+            : Number(privy.intentRequest.requestExpiry);
         const ticket = {
           kind: "transaction",
           intentId,
@@ -182,12 +185,7 @@ function Harness() {
           request,
           // No ledger here, so no ticket to verify: the hash and the intent are Privy's own, as read above.
           verified: { ...ticket, expiresAtMs } as unknown as Verified,
-          intentRequest: {
-            ...privy.request,
-            ...(privy.requestExpiry === undefined
-              ? {}
-              : { requestExpiry: privy.requestExpiry }),
-          },
+          intentRequest: privy.intentRequest,
           appId: APP_ID,
           userId: user.id,
           generateAuthorizationSignature,

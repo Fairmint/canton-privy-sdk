@@ -578,7 +578,7 @@ export function createBlocker<TWallet extends PrivyCantonBrowserWallet>(
   hint: string,
 ): CantonPrivyPartyHintError | "policy" | null {
   const policy = session.context?.partyPolicy;
-  return cantonPrivyCreatePartyBlocker({
+  const blocker = cantonPrivyCreatePartyBlocker({
     hint: typeof hint === "string" ? hint : "",
     // A missing row's hint is free to create again (only an unlisted row is ever missing: a listed one is taken).
     choices:
@@ -587,6 +587,11 @@ export function createBlocker<TWallet extends PrivyCantonBrowserWallet>(
       [],
     ...(policy ? { partyPolicy: policy } : {}),
   });
+  // A missing row names a party that has its hint already, which the rule for new hints may not allow.
+  return blocker !== "policy" &&
+    choices(session)?.some((row) => row.missing && row.partyHint === hint)
+    ? null
+    : blocker;
 }
 
 export function create<TWallet extends PrivyCantonBrowserWallet>(

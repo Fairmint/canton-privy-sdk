@@ -32,6 +32,11 @@ export {
   type CantonPrivyOrganizationApprovalSignature,
   type CantonPrivyOrganizationIntentRequest,
 } from "./browser/organization-approval.js";
+export {
+  readCantonPrivyOrganizationIntent,
+  type ReadCantonPrivyOrganizationIntentOptions,
+  type CantonPrivyOrganizationIntentAsRead,
+} from "./browser/organization-intent.js";
 export type {
   PrivyAuthorizationRequest,
   PrivyAuthorizationJson,

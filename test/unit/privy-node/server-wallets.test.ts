@@ -300,24 +300,22 @@ describe("privyServerWallets: previousAuthorizationKeys", () => {
     }
   });
 
-  it("proves a previous KMS key once, and refuses one that does not sign for its publicKeyDer", async () => {
+  it("lists the previous keys without asking a KMS to sign, so one that is down stops only its own wallets", async () => {
     const [a, b, c] = await Promise.all([newKey(), newKey(), newKey()]);
-    const good = await kms(b);
+    const down = await kms(c);
     const privy = privyServerWallets(client, {
       authorizationKey: a,
-      previousAuthorizationKeys: [good],
+      previousAuthorizationKeys: [b, down],
     });
     await privy.appAuthorizationKey?.({});
-    expect(good.sign).not.toHaveBeenCalled();
-    await privy.previousAuthorizationKeys?.({});
-    await privy.previousAuthorizationKeys?.({});
-    expect(good.sign).toHaveBeenCalledTimes(1);
-    await expect(
-      privyServerWallets(client, {
-        authorizationKey: a,
-        previousAuthorizationKeys: [await kms(b, (await kms(c)).publicKeyDer)],
-      }).previousAuthorizationKeys?.({}),
-    ).rejects.toMatchObject(unavailable);
+    await expect(privy.previousAuthorizationKeys?.({})).resolves.toEqual([
+      {
+        keyRef: "app-previous-1",
+        publicKeyDer: (await kms(b)).publicKeyDer,
+      },
+      { keyRef: "app-previous-2", publicKeyDer: down.publicKeyDer },
+    ]);
+    expect(down.sign).not.toHaveBeenCalled();
   });
 
   it("refuses an unknown key reference, and any approval by a previous key, before any Privy request", async () => {

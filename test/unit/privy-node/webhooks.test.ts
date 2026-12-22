@@ -181,6 +181,64 @@ describe("verifyPrivyWebhook", () => {
           userId: "dan",
         },
       ],
+      [
+        {
+          type: "wallet.recovered",
+          event_id: "evt_7",
+          user_id: "did:privy:alice",
+          wallet_address: "1220abcd",
+          wallet_id: "wallet-1",
+        },
+        {
+          type: "wallet.recovered",
+          eventId: "evt_7",
+          walletId: "wallet-1",
+          address: "1220abcd",
+          userId: "alice",
+        },
+      ],
+      [
+        {
+          type: "mfa.disabled",
+          event_id: "evt_8",
+          method: "totp",
+          user_id: "did:privy:alice",
+        },
+        { type: "mfa.disabled", eventId: "evt_8", userId: "alice" },
+      ],
+      [
+        {
+          type: "user.deleted",
+          event_id: "evt_9",
+          user: { id: "did:privy:alice", linked_accounts: [] },
+        },
+        { type: "user.deleted", eventId: "evt_9", userId: "alice" },
+      ],
+      [
+        {
+          type: "user.unlinked_account",
+          event_id: "evt_10",
+          account: { type: "email", address: "a@example.com" },
+          user: { id: "did:privy:alice", linked_accounts: [] },
+        },
+        { type: "user.unlinked_account", eventId: "evt_10", userId: "alice" },
+      ],
+      [
+        {
+          type: "user.transferred_account",
+          event_id: "evt_11",
+          deletedUser: true,
+          account: { type: "email", address: "a@example.com" },
+          fromUser: { id: "did:privy:alice" },
+          toUser: { id: "did:privy:bob", linked_accounts: [] },
+        },
+        {
+          type: "user.transferred_account",
+          eventId: "evt_11",
+          fromUserId: "alice",
+          toUserId: "bob",
+        },
+      ],
     ] as const;
     for (const [event, expected] of events) {
       const payload = JSON.stringify(event);
@@ -192,6 +250,26 @@ describe("verifyPrivyWebhook", () => {
         }),
       ).toEqual(expected);
     }
+  });
+
+  it.each([
+    { type: "user.deleted", event_id: "evt_1", user: {} },
+    { type: "mfa.disabled", event_id: "evt_1" },
+    { type: "user.unlinked_account", user: { id: "did:privy:alice" } },
+    {
+      type: "user.transferred_account",
+      event_id: "evt_1",
+      fromUser: { id: "did:privy:alice" },
+    },
+  ])("refuses a $type that does not name its user or its event", (event) => {
+    const payload = JSON.stringify(event);
+    expect(() =>
+      verifyPrivyWebhook({
+        client: client(),
+        payload,
+        headers: signWebhook(payload),
+      }),
+    ).toThrow(expect.objectContaining({ code: "PRIVY_INVALID_RESPONSE" }));
   });
 
   it("reports any other event as other", () => {
@@ -206,7 +284,7 @@ describe("verifyPrivyWebhook", () => {
         payload,
         headers: signWebhook(payload),
       }),
-    ).toEqual({ type: "other", eventId: "evt_5" });
+    ).toEqual({ type: "other", eventId: "evt_5", privyType: "user.created" });
   });
 
   it("reads the svix headers case-insensitively from a record", () => {

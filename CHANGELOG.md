@@ -20,6 +20,8 @@ Act on each line that names something your app does. Everything else in this sec
   and the page together before you send more than 8: an earlier page refuses to show them.
 - **You draw your own approval prompt, or check signing intents in a policy:** a `party` intent has `hosting` (every
   host and how many must confirm) when the server sets `partyHosting`. Show or check it.
+- **You read these events from the raw webhook body because they came back as `other`:** `user.deleted`,
+  `user.unlinked_account`, `user.transferred_account`, `mfa.disabled` and `wallet.recovered` now have their own `type`.
 - **You call the `privyServerWallets` adapter's `rawSign` or `authorizeIntent` yourself:** pass the `keyRef` that
   `appAuthorizationKey()` returns. Any other is `AUTHORIZATION_KEY_UNAVAILABLE`.
 
@@ -33,13 +35,16 @@ Act on each line that names something your app does. Everything else in this sec
   ([allocations](docs/organizations.md#allocations)).
 - The window to approve a V2 accept or reject ends a minute before the offer's `executeBefore`, or its `expiresAt` when
   that is earlier.
+- **`readCantonPrivyOrganizationIntent`** (`/browser`) reads a proposal's intent from Privy with the member's own token, in
+  the shapes the two approval functions take. It replaces the reader each app had to write
+  ([member's browser](docs/integration-guide.md#members-browser)).
 
 ### Added: parties on several participants
 
 - **`partyHosting`** on `createCantonPrivyServer` creates parties hosted by several participants, with an explicit
   confirmation threshold ([guide](docs/integration-guide.md#parties-on-several-participants)). The SDK never contacts the
-  other participants: their operators accept the party with their own tools. Not tested on a live network with several
-  hosts.
+  other participants: each operator submits the `signedTopology` that `policy.party.allocate` now receives. Tested on two
+  LocalNet participants.
 - Until they accept, creating the party answers -32002 with `partyPending: true`. Connect again with the same `partyHint`
   afterwards. A `policy.party.allocate` hook sees `pending` as the result of `allocate()`, and a party port of your own
   must answer it.
@@ -55,6 +60,9 @@ Act on each line that names something your app does. Everything else in this sec
   you move them to a new one, so jobs keep running during a rotation. Everything else uses the current key only. Remove a
   key once its wallets are moved: a listed key is still trusted
   ([rotation](docs/privy-setup.md#rotate-the-secrets)).
+- **`verifyPrivyWebhook` reads the events on a user's own account:** `user.deleted`, `user.unlinked_account`,
+  `user.transferred_account`, `mfa.disabled` and `wallet.recovered` name the user, so you can stop signing for them. Every
+  other event carries Privy's own type as `privyType`.
 
 ### Changed: server
 

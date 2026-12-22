@@ -946,29 +946,30 @@ const status = await org.status(ticket);
 ### Member's browser
 
 The member must see what they approve. The browser reads the Privy intent from Privy itself, never from your server,
-which built the proposal and is the party being checked. It uses the member's own access token
-(`GET https://api.privy.io/v1/intents/<id>`; a user's token retrieves only intents that user created, must approve or
-has signed). It checks the ticket against that intent, and signs your server's approval request only if it is that
+which built the proposal and is the party being checked. It uses the member's own access token, which retrieves only
+intents that user created, must approve or has signed. It checks the ticket against that intent, and signs your server's approval request only if it is that
 intent's request over the verified hash:
 
 <!-- docs-typecheck: prelude
-import type { CantonPrivyOrganizationIntent, CantonPrivyOrganizationIntentRequest, PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
+import type { PrivyAuthorizationRequest } from "@fairmint/canton-privy-sdk/browser";
 import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
 import type { useAuthorizationSignature } from "@privy-io/react-auth";
 declare const ticket: CantonPrivyOrganizationTicket, ticketId: string, walletId: string, partyId: string, accessToken: string, appId: string;
 declare const approvalRequest: PrivyAuthorizationRequest, user: { readonly id: string };
-declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"];
-declare function readIntentFromPrivy(intentId: string, accessToken: string): Promise<{ intent: CantonPrivyOrganizationIntent; request: CantonPrivyOrganizationIntentRequest }>; -->
+declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"]; -->
 
 ```ts
 import {
+  readCantonPrivyOrganizationIntent,
   verifyCantonPrivyOrganizationTicket,
   signCantonPrivyOrganizationApproval,
 } from "@fairmint/canton-privy-sdk/browser";
 
-// The intent as Privy holds it, read with the member's token: { intentId, walletId: resource_id, hashHex } and its
-// request_details (method, URL, body) with its custom expiry.
-const fromPrivy = await readIntentFromPrivy(ticket.intentId, accessToken);
+const fromPrivy = await readCantonPrivyOrganizationIntent({
+  intentId: ticket.intentId,
+  appId, // your Privy app ID
+  accessToken, // the member's own, from usePrivy().getAccessToken()
+});
 const check = await verifyCantonPrivyOrganizationTicket({
   ticket,
   intent: fromPrivy.intent,
@@ -979,7 +980,7 @@ const check = await verifyCantonPrivyOrganizationTicket({
 const approval = await signCantonPrivyOrganizationApproval({
   request: approvalRequest, // from org.approvalRequest(ticket), via your API: refused unless it is check's intent and hash
   verified: check,
-  intentRequest: fromPrivy.request, // refused unless the server's request has exactly this URL, body and expiry
+  intentRequest: fromPrivy.intentRequest, // refused unless the server's request has exactly this URL, body and expiry
   appId, // your Privy app ID: refused unless the request names it
   userId: user.id, // usePrivy().user: the signed-in member
   generateAuthorizationSignature, // Privy's useAuthorizationSignature
@@ -1099,23 +1100,42 @@ const partyHosting: CantonPartyHosting = {
 - One topology transaction fits about 30 hosts with names of a usual length, and about 10 with the longest ones.
 
 **The other hosts accept the party themselves.** Signing is the user's part. Each other operator then accepts the same
-party on their own participant, with their own Canton tooling or `@fairmint/canton-node-sdk`. This SDK never contacts
-another participant, and does not tell the operators: send them the party ID yourself. Your server learns it here:
+party on their own participant. This SDK never contacts another participant, and does not tell the operators. Your
+server gets what they need here:
 
 ```ts
 import type { PrivyVerifiedCaller } from "@fairmint/canton-privy-sdk/privy-node";
-import type { CantonPrivyPolicy } from "@fairmint/canton-privy-sdk/server";
+import type {
+  CantonPrivyPolicy,
+  CantonPrivySignedPartyTopology,
+} from "@fairmint/canton-privy-sdk/server";
 
-declare function tellOperators(partyId: string): Promise<void>; // yours
+declare function tellOperators(
+  partyId: string,
+  topology: CantonPrivySignedPartyTopology,
+): Promise<void>; // yours
 
 // policy: { writes, account, commands, party }
 const party: CantonPrivyPolicy<PrivyVerifiedCaller>["party"] = {
-  allocate: async ({ partyId, allocate }) => {
+  allocate: async ({ partyId, signedTopology, allocate }) => {
     const { outcome } = await allocate();
-    if (outcome === "pending") await tellOperators(partyId);
+    if (outcome === "pending" && signedTopology) {
+      await tellOperators(partyId, signedTopology);
+    }
   },
 };
 ```
+
+Each operator submits the same signed topology to their own participant, with their own credentials:
+`POST /v2/parties/external/allocate` (`allocateExternalParty` in `@fairmint/canton-node-sdk`), with
+
+- `synchronizer`: `synchronizerId`
+- `onboardingTransactions`: one `{ transaction }` for each of `topologyTransactions`
+- `multiHashSignatures`: one `{ format: "SIGNATURE_FORMAT_RAW", signature: signatureBase64, signedBy:
+publicKeyFingerprint, signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519" }`
+
+It holds no secret and names every host, so an operator can check the party, hosts and threshold before submitting it.
+An operator who has only the party ID can instead authorize the pending proposal from the Canton console.
 
 **Until they have, connecting fails with a pending error.** Its `code` is `LEDGER_OUTCOME_UNKNOWN` (`rpcCode` -32002), and
 its `safeContext.partyPending` is `true`:
@@ -1125,8 +1145,8 @@ its `safeContext.partyPending` is `true`:
 Nothing was lost. `policy.party.onAllocated` does not run yet, so do not treat the user as connected. A row you
 reserved in `policy.party.allocate` stays. Connect again with the same `partyHint`: the part before `::` in the error's `safeContext.partyId`. Once the last host has
 accepted, that finds the party, `onAllocated` runs with outcome `recovered`, and nothing is signed again. A user who
-connects earlier is asked to sign the same party again. What Canton answers to that second signature has not been tested
-on a live network. Without the hint, and without the party in `partyPolicy.storedPartyId`, connecting creates a second
+connects earlier is asked to sign the same party again, which is harmless
+(`demo/scripts/localnet-party-hosting.ts` runs all of this on two LocalNet participants). Without the hint, and without the party in `partyPolicy.storedPartyId`, connecting creates a second
 party under the default name.
 
 - **Transactions go through one participant.** Your server's participant prepares and executes all of them. The other

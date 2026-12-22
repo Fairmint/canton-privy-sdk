@@ -56,6 +56,7 @@ export type {
   CantonPrivyOrganizationChangeAction,
   CantonPrivyPartyAllowInput,
   CantonPrivyPartyAllocateInput,
+  CantonPrivySignedPartyTopology,
   CantonPrivyPartyAllocatedEvent,
   CantonPrivyPolicyDecision,
   CantonPrivyPolicyRefusalCode,

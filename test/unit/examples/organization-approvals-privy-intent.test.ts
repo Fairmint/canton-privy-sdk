@@ -9,10 +9,12 @@ import {
   authorizationPayloadBase64,
   canonicalJson,
   checkApprovalRequest,
-  readPrivyIntent,
   type Json,
-  type PrivyIntentAsRead,
 } from "../../../examples/organization-approvals/browser/privy-intent.js";
+import {
+  readCantonPrivyOrganizationIntent,
+  type CantonPrivyOrganizationIntentAsRead,
+} from "../../../src/browser.js";
 
 const APP_ID = "app-test";
 const HASH = "ab".repeat(32);
@@ -91,93 +93,14 @@ const verified = {
   hashHex: HASH,
 } as const;
 
-async function readOne(): Promise<PrivyIntentAsRead> {
-  return readPrivyIntent({
+async function readOne(): Promise<CantonPrivyOrganizationIntentAsRead> {
+  return readCantonPrivyOrganizationIntent({
     appId: APP_ID,
     intentId: "intent-1",
     accessToken: "member-token",
-    fetchImpl: fetchAnswering(privyIntent()) as unknown as typeof fetch,
+    fetch: fetchAnswering(privyIntent()) as unknown as typeof fetch,
   });
 }
-
-describe("readPrivyIntent", () => {
-  it("without fetchImpl, calls the global fetch as globalThis.fetch, looked up at call time", async () => {
-    const receivers: unknown[] = [];
-    const answer = fetchAnswering(privyIntent());
-    vi.stubGlobal("fetch", function (this: unknown) {
-      receivers.push(this);
-      if (this !== globalThis) throw new TypeError("Illegal invocation");
-      return answer();
-    });
-    try {
-      const read = await readPrivyIntent({
-        appId: APP_ID,
-        intentId: "intent-1",
-        accessToken: "member-token",
-      });
-      expect(read.intent.intentId).toBe("intent-1");
-      expect(receivers).toEqual([globalThis]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("reads the intent from Privy with the member's own token", async () => {
-    const fetchImpl = fetchAnswering(privyIntent());
-    const read = await readPrivyIntent({
-      appId: APP_ID,
-      intentId: "intent-1",
-      accessToken: "member-token",
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-    });
-    expect(fetchImpl).toHaveBeenCalledWith(
-      "https://api.privy.io/v1/intents/intent-1",
-      {
-        headers: {
-          "privy-app-id": APP_ID,
-          authorization: "Bearer member-token",
-        },
-      },
-    );
-    expect(read.intent).toEqual({
-      intentId: "intent-1",
-      walletId: "wallet-1",
-      hashHex: HASH,
-    });
-  });
-
-  it.each([
-    ["another intent", { intent_id: "intent-2" }],
-    ["another kind", { intent_type: "KEY_QUORUM" }],
-    ["an intent no longer pending", { status: "executed" }],
-    [
-      "no hash",
-      { request_details: { method: "POST", url: URL_RAW_SIGN, body: {} } },
-    ],
-  ])("refuses %s", async (_label, overrides) => {
-    await expect(
-      readPrivyIntent({
-        appId: APP_ID,
-        intentId: "intent-1",
-        accessToken: "member-token",
-        fetchImpl: fetchAnswering(
-          privyIntent(overrides),
-        ) as unknown as typeof fetch,
-      }),
-    ).rejects.toThrow();
-  });
-
-  it("refuses when Privy does not show the member the intent", async () => {
-    await expect(
-      readPrivyIntent({
-        appId: APP_ID,
-        intentId: "intent-1",
-        accessToken: "member-token",
-        fetchImpl: fetchAnswering({}, 404) as unknown as typeof fetch,
-      }),
-    ).rejects.toThrow(/404/u);
-  });
-});
 
 describe("checkApprovalRequest", () => {
   it("accepts the request of the intent read from Privy over the verified hash", async () => {
@@ -305,15 +228,15 @@ describe("checkApprovalRequest", () => {
   });
 
   it("signs the intent's own expiry header, and refuses a request without it or with another", async () => {
-    const privy = await readPrivyIntent({
+    const privy = await readCantonPrivyOrganizationIntent({
       appId: APP_ID,
       intentId: "intent-1",
       accessToken: "member-token",
-      fetchImpl: fetchAnswering(
+      fetch: fetchAnswering(
         privyIntent({ custom_expiry: true, expires_at: NOW + 3_600_000 }),
       ) as unknown as typeof fetch,
     });
-    expect(privy.requestExpiry).toBe(String(NOW + 3_600_000));
+    expect(privy.intentRequest.requestExpiry).toBe(String(NOW + 3_600_000));
     const headers = {
       "privy-app-id": APP_ID,
       "privy-request-expiry": String(NOW + 3_600_000),

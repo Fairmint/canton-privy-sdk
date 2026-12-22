@@ -175,7 +175,7 @@ repository's tests do not cover the Privy calls below: rehearse them on a dev ap
    const authorization_context = {
      authorization_private_keys: [oldPrivateKey],
    };
-   // Step 2: a quorum of the app's key alone. In step 6, list the new key only.
+   // Step 2: a quorum of the app's key alone. In step 7, list the new key only.
    await client.keyQuorums().update(signerQuorumId, {
      public_keys: [oldPublicKeyDer, newPublicKeyDer],
      authorization_threshold: 1,
@@ -191,10 +191,28 @@ repository's tests do not cover the Privy calls below: rehearse them on a dev ap
    - `createPrivyCantonPolicy` finds a policy by its owner. Call it with the new key only after the policy moved, or it
      creates a second one.
 
-6. Remove the old key from `previousAuthorizationKeys` and from the app's key quorum, and deploy. A listed key is still
+6. Check that nothing still needs the old key. Page through its wallets, archived ones included, until no server wallet
+   is left (organization and delegated wallets are listed by their quorum's keys too). For policies, compare each
+   `client.policies().list()` item's `owner_id` with the old key's.
+
+   <!-- docs-typecheck: prelude
+   import type { PrivyClient } from "@privy-io/node";
+   declare const client: PrivyClient, oldPublicKeyDer: string; -->
+
+   ```ts
+   import { listPrivyCantonWallets } from "@fairmint/canton-privy-sdk/privy-node";
+
+   const page = await listPrivyCantonWallets({
+     client,
+     owner: { publicKeyDer: oldPublicKeyDer },
+     includeArchived: true,
+   });
+   ```
+
+7. Remove the old key from `previousAuthorizationKeys` and from the app's key quorum, and deploy. A listed key is still
    trusted: whoever holds it can sign for the wallets it owns, and the SDK accepts it as an owner. If it may have leaked,
    remove it as soon as the wallets are moved.
-7. Destroy the old key.
+8. Destroy the old key.
 
 The wallet keeps its ID, its key and its party.
 
@@ -258,7 +276,9 @@ const quorum = await createPrivyKeyQuorum({
 ## Webhooks
 
 1. In the dashboard, add an endpoint (your route) for `intent.authorized`, `intent.executed`, `intent.failed`,
-   `intent.rejected`, `wallet.private_key_export` and `wallet.archived`.
+   `intent.rejected`, `wallet.private_key_export` and `wallet.archived`. If users own wallets, or let your server sign
+   with them, add `user.deleted`, `user.unlinked_account`, `user.transferred_account`, `mfa.disabled` and
+   `wallet.recovered`: each names the user, so you can pause signing for them.
 2. Copy its signing secret to the server (`PRIVY_WEBHOOK_SECRET`). Pass it to `verifyPrivyWebhook`, or give it to
    `PrivyClient` as `webhookSigningSecret`.
 3. Run the sweep too: Privy sends no event when an intent expires

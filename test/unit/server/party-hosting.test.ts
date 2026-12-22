@@ -334,6 +334,7 @@ describe("a party that waits for its other hosts", () => {
       const key = await createEd25519Key();
       const onAllocated = vi.fn();
       const seen: string[] = [];
+      let signed: unknown;
       const { backend, partyLedger } = await createTestBackend({
         partyHosting: HOSTING,
         policy: {
@@ -341,7 +342,8 @@ describe("a party that waits for its other hosts", () => {
             onAllocated,
             ...(step !== "the built-in step"
               ? {
-                  allocate: async ({ allocate: run }) => {
+                  allocate: async ({ allocate: run, signedTopology }) => {
+                    signed = signedTopology;
                     seen.push((await run()).outcome);
                     if (step !== "the allocate hook") throw new Error("no row");
                   },
@@ -362,6 +364,16 @@ describe("a party that waits for its other hosts", () => {
       });
       expect(partyLedger.allocate.mock.calls[0]![0].hosting).toEqual(HOSTING);
       expect(seen).toEqual(step === "the built-in step" ? [] : ["pending"]);
+      if (step !== "the built-in step") {
+        // What the other hosts submit is exactly what this participant was given.
+        const sent = partyLedger.allocate.mock.calls[0]![0];
+        expect(signed).toEqual({
+          synchronizerId: sent.synchronizerId,
+          topologyTransactions: sent.topologyTransactions,
+          signatureBase64: sent.signatureBase64,
+          publicKeyFingerprint: sent.publicKeyFingerprint,
+        });
+      }
       expect(onAllocated).not.toHaveBeenCalled();
 
       partyLedger.parties.add(key.partyId);

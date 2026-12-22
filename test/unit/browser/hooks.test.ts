@@ -717,19 +717,23 @@ describe("useCantonPrivy's partyPolicy", () => {
   });
 
   it.each([
-    ["no hint", true, undefined],
-    ["its hint", true, "savings"],
-    ["no hint, the list cut short", false, undefined],
+    ["no hint", true, undefined, "savings"],
+    ["its hint", true, "savings", "savings"],
+    ["no hint, the list cut short", false, undefined, "savings"],
+    // Canton takes these; the rule for a hint a user types does not.
+    ["a hint the rule for new ones refuses", true, undefined, "app:user_1"],
+    ["a longer hint than a new one's", true, undefined, "a".repeat(45)],
+    ["that hint, passed", true, "app:user_1", "app:user_1"],
   ])(
     "asks for the stored party again while it waits for its other hosts, never for a second one: %s",
-    async (_name, complete, partyHint) => {
+    async (_name, complete, partyHint, storedHint) => {
       const key = await createEd25519Key();
       const partyLedger = createTestPartyLedger();
       partyLedger.listPartiesMock.mockImplementation(async () => ({
         parties: [],
         complete,
       }));
-      const storedPartyId = `savings::${key.fingerprint}`;
+      const storedPartyId = `${storedHint}::${key.fingerprint}`;
       const { controller } = await harness(
         key,
         {},

@@ -177,6 +177,18 @@ export interface CantonPrivyPartyAllowInput<TCaller> {
   readonly partyHint: string;
 }
 
+/** A party's topology and its key's signature: the content of `POST /v2/parties/external/allocate` on any host. */
+export interface CantonPrivySignedPartyTopology {
+  /** The synchronizer the party is created on. */
+  readonly synchronizerId: string;
+  /** The serialized topology transactions, base64. */
+  readonly topologyTransactions: readonly string[];
+  /** The party key's raw Ed25519 signature over their multi-hash, base64. */
+  readonly signatureBase64: string;
+  /** The fingerprint of the key that signed (`signedBy`): the part of the party ID after `::`. */
+  readonly publicKeyFingerprint: string;
+}
+
 /**
  * What `policy.party.allocate` receives: the verified party about to be allocated for `caller`, and `allocate`, the
  * ledger allocation itself. The hook runs the app's critical section around it (lock, recheck, `await allocate()`,
@@ -191,6 +203,11 @@ export interface CantonPrivyPartyAllocateInput<TCaller> {
   readonly partyId: string;
   /** The party ID's hint, the part before `::`. */
   readonly partyHint: string;
+  /**
+   * With the server's `partyHosting`: what each other host submits to its own participant to accept the party. Send it
+   * to their operators; it holds no secret.
+   */
+  readonly signedTopology?: CantonPrivySignedPartyTopology;
   /**
    * The caller's request, when the transport gave one (`handle` passes the HTTP request's signal). The server sets no
    * deadline on the hook: it must settle on its own, and may use this to give up waiting on a lock.

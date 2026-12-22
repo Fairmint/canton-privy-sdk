@@ -17,7 +17,8 @@ Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown.
 - Members see an offer's amount only for a DA Utility Registry offer, which the SDK reads from the transaction. For an
   offer from any other registry they see its contract ID. If your app shows an amount there, say that it comes from
   your app: the SDK did not check it.
-- Nested key quorums are refused (`WALLET_OWNERSHIP_MISMATCH`). List every member in the organization's own quorum.
+- Nested key quorums are refused (`WALLET_OWNERSHIP_MISMATCH`). List every member in the organization's own quorum. A
+  rule across two groups ("2 of 3 directors and 1 of 2 compliance officers") cannot be enforced at Privy with this SDK.
 - `approve` signs with one key only, the app's own. The holder of another key in the quorum
   [approves at Privy](#approving-with-another-quorum-key).
 - An organization's party is hosted on your server's participant alone, unless the server sets

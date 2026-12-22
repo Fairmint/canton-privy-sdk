@@ -186,7 +186,12 @@ export function appAuthorizationKeys(
         key,
         keyRef,
         context,
-        prove: cached(() => appAuthorizationKeyRef(key, keyRef)),
+        // Never probed: a KMS key that is down must not stop the wallets another previous key owns.
+        ref: cached(async (): Promise<PrivyAuthorizationKeyRef> =>
+          typeof key === "string"
+            ? privyNodeAuthorizationKey({ keyRef, privateKey: key })
+            : { keyRef, publicKeyDer: key.publicKeyDer as string },
+        ),
       };
     },
   );
@@ -202,11 +207,8 @@ export function appAuthorizationKeys(
       const publicKeys = [
         canonicalP256Spki(current.publicKeyDer),
         ...(await Promise.all(
-          previous.map(async ({ key, keyRef }) =>
-            typeof key === "string"
-              ? (await privyNodeAuthorizationKey({ keyRef, privateKey: key }))
-                  .publicKeyDer
-              : canonicalP256Spki(key.publicKeyDer),
+          previous.map(async ({ ref }) =>
+            canonicalP256Spki((await ref()).publicKeyDer),
           ),
         )),
       ];
@@ -217,7 +219,7 @@ export function appAuthorizationKeys(
       }
       return current;
     }),
-    previous: () => Promise.all(previous.map(({ prove }) => prove())),
+    previous: () => Promise.all(previous.map(({ ref }) => ref())),
   };
 }
 

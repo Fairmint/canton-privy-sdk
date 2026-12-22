@@ -87,6 +87,7 @@ export {
 export {
   type CantonPrivyIntentWebhookType,
   type CantonPrivyWalletWebhookType,
+  type CantonPrivyUserWebhookType,
   type CantonPrivyWebhookEvent,
   verifyPrivyWebhook,
   type VerifyPrivyWebhookOptions,
