@@ -100,6 +100,8 @@ async function setup(
       CantonPrivyPolicy<Caller>["party"]
     >["allocate"];
     readonly commands?: () => unknown;
+    /** Runs before `organization.keyQuorum` answers. */
+    readonly keyQuorum?: () => void;
     readonly replayStore?: CantonPrivyReplayStore;
   } = {},
 ) {
@@ -158,12 +160,15 @@ async function setup(
     authenticate: async () => ({ subject: "user-1" }),
     policy,
     organization: {
-      keyQuorum: () => ({
-        keyQuorumId: "kq-trace",
-        threshold: 1,
-        userIds: ["did:privy:alice"],
-        authorizationPublicKeysDer: [],
-      }),
+      keyQuorum: () => {
+        answers.keyQuorum?.();
+        return {
+          keyQuorumId: "kq-trace",
+          threshold: 1,
+          userIds: ["did:privy:alice"],
+          authorizationPublicKeysDer: [],
+        };
+      },
     },
     onError: (event) => events.push(event),
   });
@@ -658,7 +663,12 @@ describe("a policy hook that could not ask Privy", () => {
           },
         });
         expect(events).toHaveLength(1);
-        expect(events[0]).toMatchObject({ status: 503, code, category });
+        expect(events[0]).toMatchObject({
+          status: 503,
+          code,
+          category,
+          backendCode: error().code,
+        });
         expect(String(events[0]?.cause)).toContain(LEAK);
         expect(events[0]?.decisions?.at(-1)).toEqual({
           step,
@@ -781,6 +791,83 @@ describe("a policy hook that could not ask Privy", () => {
       expect((await s.handle(executeBody)).status).toBe(200);
       expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("answers 503 when organization.keyQuorum could not ask Privy, at prepare and prepareParty", async () => {
+    for (const [op, params] of [
+      ["prepare", prepareParams(true)],
+      ["prepareParty", { ...partyParams, organization: {} }],
+    ] as const) {
+      const s = await setup({
+        account: (claimed) => ({ ...claimed, organization: true }),
+        keyQuorum: throwing(limited),
+      });
+      const response = await s.handle(envelope(op, accountOf(s.key), params));
+      expect(response.status, op).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("3");
+      await expect(response.json()).resolves.toEqual({
+        error: {
+          code: -32005,
+          message: "Privy rate-limited the request; try again later.",
+          data: {
+            category: "rate-limited",
+            backendCode: "PRIVY_RATE_LIMITED",
+            retryAfterMs: 2_500,
+            submitted: false,
+          },
+        },
+      });
+      expect(String(s.events.at(-1)?.cause)).toContain(LEAK);
+      expect(s.ledger.prepareSubmission).not.toHaveBeenCalled();
+    }
+    // Any other throw stays the hook's failure.
+    const s = await setup({
+      account: (claimed) => ({ ...claimed, organization: true }),
+      keyQuorum: throwing(() => new Error("database down")),
+    });
+    const failed = await s.handle(
+      envelope("prepare", accountOf(s.key), prepareParams(true)),
+    );
+    expect(failed.status).toBe(500);
+    await expect(failed.json()).resolves.toEqual({
+      error: {
+        code: -32603,
+        message: "The organization's signers could not be read.",
+        data: { submitted: false },
+      },
+    });
+  });
+
+  it("claims nothing when organization.keyQuorum could not ask Privy at execute, so the same operation runs later", async () => {
+    let down = false;
+    const replayStore = createInMemoryCantonPrivyReplayStore();
+    const claim = vi.spyOn(replayStore, "claim");
+    const s = await setup({
+      account: (claimed) => ({ ...claimed, organization: true }),
+      keyQuorum: () => {
+        if (down) throw unavailable();
+      },
+      replayStore,
+    });
+    const executeBody = envelope("execute", accountOf(s.key), {
+      ...(await signed(s, "prepare", prepareParams(true))),
+      organization: true,
+    });
+    down = true;
+    const response = await s.handle(executeBody);
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        code: -32603,
+        message: "Privy is unavailable; try again.",
+        data: { backendCode: "PRIVY_UNAVAILABLE", submitted: false },
+      },
+    });
+    expect(claim).not.toHaveBeenCalled();
+    expect(s.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    down = false;
+    expect((await s.handle(executeBody)).status).toBe(200);
+    expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
   it("answers 503 with submitted: false when policy.account fails at execute, and claims nothing", async () => {

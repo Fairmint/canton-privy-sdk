@@ -6,6 +6,7 @@ import {
   CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import { RPC_PROTOCOL, PROTOCOL_VERSION } from "../../core/wire.js";
+import { readBackendCode } from "../../internal/backend-codes.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -89,6 +90,7 @@ export function report<TAuth>(
 ): void {
   const category = failure.data?.["category"];
   const cantonErrorId = failure.data?.["cantonErrorId"];
+  const backendCode = readBackendCode(failure.data);
   const cause = ctx.causes.get(failure);
   const subject = ctx.subjectOf(auth);
   const decisions = refusedDecisions(trace.decisions);
@@ -99,6 +101,7 @@ export function report<TAuth>(
     message: failure.message,
     status: failureHttpStatus(failure),
     ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
+    ...(backendCode !== undefined ? { backendCode } : {}),
     ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
     ...(subject !== undefined ? { subject } : {}),
     ...(cause !== undefined ? { cause } : {}),

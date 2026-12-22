@@ -662,7 +662,11 @@ describe("the externalCalls option", () => {
       },
     });
     expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
-    expect(errors[0]).toMatchObject({ op: "execute", code: -32000 });
+    expect(errors[0]).toMatchObject({
+      op: "execute",
+      code: -32000,
+      backendCode: "EXTERNAL_CALL_REFUSED",
+    });
     expect(claim).not.toHaveBeenCalled();
     // Refused before the claim: the instance that allows it still executes the same submission.
     await expect(

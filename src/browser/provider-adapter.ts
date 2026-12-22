@@ -103,7 +103,9 @@ function notConnected(method: string): CantonProviderError {
 
 /**
  * The session's failure as a provider error, with the failure as its local `cause`: 4001 when the user declined, else
- * 4900. An SDK failure keeps its own message (bounded, no values), and its code as `data.backendCode`.
+ * 4900. An SDK failure keeps its own message (bounded, no values), and its code as `data.backendCode`. One whose outcome
+ * is unknown (a party creation whose answer was lost, or an error the SDK does not know) has no `data.submitted` and
+ * `outcome` `unknown`: the party may exist, and connecting again finds it.
  */
 function connectFailed(error: unknown): CantonProviderError {
   if (error instanceof CantonProviderError) return error;
@@ -111,8 +113,8 @@ function connectFailed(error: unknown): CantonProviderError {
     return new CantonProviderError(
       CODES.disconnected,
       "The Privy session could not connect a Canton wallet.",
-      { submitted: false },
-      { cause: error },
+      undefined,
+      { cause: error, outcome: "unknown" },
     );
   }
   if (error.code === "USER_REJECTED") {
@@ -123,19 +125,26 @@ function connectFailed(error: unknown): CantonProviderError {
       { cause: error },
     );
   }
-  return new CantonProviderError(
-    CODES.disconnected,
-    error.message,
-    { submitted: false, backendCode: error.code, retryable: error.retryable },
-    { cause: error },
-  );
+  const data = { backendCode: error.code, retryable: error.retryable };
+  return error.outcome === "unknown"
+    ? new CantonProviderError(CODES.disconnected, error.message, data, {
+        cause: error,
+        outcome: "unknown",
+      })
+    : new CantonProviderError(
+        CODES.disconnected,
+        error.message,
+        { submitted: false, ...data },
+        { cause: error },
+      );
 }
 
 /**
  * A dapp-sdk `ProviderAdapter` over a Privy session. dapp-sdk calls `provider()` synchronously and then sends it
  * `connect`; the returned provider asks the session for the real one at that point. `restore()` hands dapp-sdk a
- * returning visit's provider. A user who declines while connecting is 4001; any other failure is 4900. Requests other than `connect`, `isConnected` and `disconnect` are refused 4900 with
- * `data.submitted: false` until a provider is connected.
+ * returning visit's provider. A user who declines while connecting is 4001; any other failure is 4900, with `outcome`
+ * `unknown` and no `data.submitted` when a party creation may have run. Requests other than `connect`, `isConnected` and
+ * `disconnect` are refused 4900 with `data.submitted: false` until a provider is connected.
  */
 export function createCantonPrivyProviderAdapter(
   options: CantonPrivyProviderAdapterOptions,

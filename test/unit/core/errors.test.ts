@@ -355,6 +355,18 @@ describe("toCantonPrivyError", () => {
     expect(toCantonPrivyError(other)).toBe(other);
   });
 
+  it("lets the thrower say the outcome is unknown where the code reads as not submitted", () => {
+    expect(new CantonProviderError(4900, "x").outcome).toBe("not-submitted");
+    const error = new CantonProviderError(4900, "x", undefined, {
+      outcome: "unknown",
+    });
+    expect(error.outcome).toBe("unknown");
+    expect(toCantonPrivyError(error)).toMatchObject({
+      outcome: "unknown",
+      retryable: false,
+    });
+  });
+
   it("keeps only primitive, bounded data in safeContext", () => {
     const wrapped = toCantonPrivyError(
       new CantonProviderError(-32000, "x", {

@@ -173,12 +173,16 @@ export class CantonProviderError extends Error {
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
-    options: { readonly cause?: unknown } = {},
+    options: {
+      readonly cause?: unknown;
+      /** Says the outcome is unknown where the code and `data` alone read as not submitted. */
+      readonly outcome?: "unknown";
+    } = {},
   ) {
     super(message);
     this.name = "CantonProviderError";
     this.code = code;
-    this.outcome = rpcOutcome(code, data);
+    this.outcome = options.outcome ?? rpcOutcome(code, data);
     this.category = rpcCategory(code, data);
     if (options.cause !== undefined) {
       Object.defineProperty(this, "cause", {
