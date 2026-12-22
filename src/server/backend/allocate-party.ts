@@ -9,11 +9,13 @@ import type { CantonPrivyRpcOps } from "../../core/wire.js";
 import { isRecord } from "../../internal/cip103.js";
 import type { VerifiedCantonPrivySubmission } from "../../internal/issuer.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
+import { partyHostingOf, sameHosting } from "../../internal/party-hosting.js";
 import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
 import { checkPartyTopology } from "../party-topology.js";
 import { readSubmission } from "./authenticate.js";
 import type { BackendContext } from "./context.js";
 import { recordDecision, tracedStep } from "./decisions.js";
+import { mayBeClaimed } from "./execute.js";
 import {
   CantonPrivyPartyRefusedError,
   causeData,
@@ -29,7 +31,11 @@ import {
   assertAttributed,
   supersededOperation,
 } from "./organization-op.js";
-import { participantUid, type PartyState } from "./parties.js";
+import { hostingInForce, type PartyState } from "./parties.js";
+
+/** What a party answers that its other hosts have not accepted yet. */
+const PARTY_PENDING_MESSAGE =
+  "The party is signed and waiting for its other hosts to accept. Connect again once they have.";
 
 export async function allocateParty<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -201,8 +207,33 @@ export async function allocateParty<TAuth>(
       "The prepared operation carries no party topology.",
     );
   }
-  // Defense in depth: the topology allocated is the one whose hash the party signed, for this party and key, on this
-  // participant. `prepareParty` already checked it, so this fails only on a forged binding token (a leaked secret) or
+  // The hosting in force now decides, not only the one at prepare (another instance, or `partyHosting` changed since):
+  // the user approved the hosts the operation names.
+  const { hosting, single, includesOwn } = await hostingInForce(ctx, party);
+  if (!includesOwn || !sameHosting(operation.hosting ?? single, hosting)) {
+    const message =
+      "The party was prepared for other hosts than the server's partyHosting names now.";
+    // Under its earlier setting the server may have submitted it: only an organization's proposal is claimed, and only a
+    // store that can look the claim up knows.
+    if (
+      !isOrganization ||
+      ctx.replayStore.isClaimed === undefined ||
+      (await mayBeClaimed(ctx, organizationPartyIssuer.claimKeyOf(operation)))
+    ) {
+      throw outcomeUnknown(
+        ctx,
+        undefined,
+        "The party allocation outcome is unknown.",
+        { partyId: operation.partyId },
+        new Error(message),
+      );
+    }
+    throw fail(CODES.invalidInput, `${message} Prepare it again.`, {
+      submitted: false,
+    });
+  }
+  // Defense in depth: the topology allocated is the one whose hash the party signed, for this party and key, on these
+  // hosts. `prepareParty` already checked it, so this fails only on a forged binding token (a leaked secret) or
   // a bug; nothing reaches the ledger or the app's allocate hook.
   const checked = checkPartyTopology(
     state.topologyTransactions,
@@ -210,7 +241,7 @@ export async function allocateParty<TAuth>(
     {
       partyId: operation.partyId,
       publicKeyDer: operation.publicKeyDer,
-      participantUid: await participantUid(ctx, party),
+      hosting,
     },
   );
   if (!checked.ok) {
@@ -248,6 +279,9 @@ export async function allocateParty<TAuth>(
       signatureBase64,
       topologyTransactions: [...state.topologyTransactions],
       submissionId: operation.operationId,
+      ...(ctx.partyHosting !== undefined
+        ? { hosting: partyHostingOf(ctx.partyHosting) }
+        : {}),
     });
   };
   let result: unknown;
@@ -285,6 +319,13 @@ export async function allocateParty<TAuth>(
     );
   }
   const outcome = isRecord(result) ? result["outcome"] : undefined;
+  if (outcome === "pending") {
+    // Submitted, but not a party yet: `onAllocated` runs once `findParty` finds it.
+    throw outcomeUnknown(ctx, undefined, PARTY_PENDING_MESSAGE, {
+      partyPending: true,
+      partyId: operation.partyId,
+    });
+  }
   if (outcome !== "created" && outcome !== "already-existed") {
     throw outcomeUnknown(
       ctx,
@@ -359,7 +400,11 @@ export async function allocateThroughHook<TAuth>(
         .then(input.ledgerAllocate)
         .then((result) => {
           const outcome = isRecord(result) ? result["outcome"] : undefined;
-          if (outcome !== "created" && outcome !== "already-existed") {
+          if (
+            outcome !== "created" &&
+            outcome !== "already-existed" &&
+            outcome !== "pending"
+          ) {
             throw new Error("The ledger returned an invalid allocation.");
           }
           return Object.freeze({ outcome });
@@ -368,7 +413,7 @@ export async function allocateThroughHook<TAuth>(
       allocation.catch(() => undefined);
     }
     return allocation as Promise<{
-      readonly outcome: "created" | "already-existed";
+      readonly outcome: "created" | "already-existed" | "pending";
     }>;
   };
   try {

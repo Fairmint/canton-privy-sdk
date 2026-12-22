@@ -63,6 +63,7 @@ export {
   type Cip103ProviderEvents,
 } from "./core/cip103-types.js";
 export {
+  type CantonPartyHosting,
   type CantonPrivyWalletKind,
   type CantonPrivyPartyResult,
   type CantonPrivyPartyDiscovery,

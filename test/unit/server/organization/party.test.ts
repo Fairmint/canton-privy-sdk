@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   PROTOCOL_VERSION,
+  type CantonPartyHosting,
   CantonProviderError,
   deriveCantonPrivyStableId,
 } from "../../../../src/index.js";
@@ -978,6 +979,84 @@ describe("organization party under the backend's topology checks", () => {
     expect(env.policy.authorize).not.toHaveBeenCalled();
     expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
   });
+
+  const HOSTING: CantonPartyHosting = {
+    participants: [
+      { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+      {
+        participantUid: `second::1220${"cd".repeat(32)}`,
+        permission: "CONFIRMATION",
+      },
+    ],
+    confirmationThreshold: 2,
+  };
+
+  it("answers partyPending while the other hosts have not accepted, then recovers the party", async () => {
+    const env = await setup({ appKeyMember: false, partyHosting: HOSTING });
+    const ticket = await proposeParty(env);
+    // The wallet's own policy sees the hosts too.
+    expect(env.policy.authorize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "party",
+        hosting: { participants: HOSTING.participants, threshold: 2 },
+      }),
+      expect.anything(),
+    );
+    await approve(env, ticket, ALICE);
+    await expect(approve(env, ticket, BOB)).rejects.toMatchObject({
+      code: -32002,
+      message: expect.stringContaining("waiting for its other hosts") as string,
+      data: { partyPending: true },
+    });
+    const resume = () =>
+      resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket });
+    await expect(resume()).rejects.toMatchObject({ code: -32002 });
+    env.partyLedger.parties.add(env.partyId);
+    await expect(resume()).resolves.toMatchObject({
+      status: "allocated",
+      outcome: "recovered",
+    });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["not submitted while unclaimed", true, false, -32000],
+    ["unknown once claimed", true, true, -32002],
+    ["unknown when the store cannot tell", false, false, -32002],
+  ])(
+    "refuses a proposal made under another partyHosting: %s",
+    async (_name, canTell, claimed, code) => {
+      const replayStore = canTell
+        ? createInMemoryCantonPrivyReplayStore()
+        : claimOnlyStore();
+      const env = await setup({
+        appKeyMember: false,
+        partyHosting: HOSTING,
+        replayStore,
+      });
+      const ticket = await proposeParty(env);
+      await approve(env, ticket, ALICE);
+      if (claimed) await approve(env, ticket, BOB).catch(() => undefined);
+      const sent = env.partyLedger.allocate.mock.calls.length;
+      const changed = await env.makeBackend(replayStore, {
+        ...HOSTING,
+        confirmationThreshold: 1,
+      });
+      const answer = claimed
+        ? resumeCantonPrivyOrganizationParty({
+            ...env.partyBase("job", changed),
+            ticket,
+          })
+        : approve(env, ticket, BOB, { backend: changed });
+      const error = (await answer.catch((caught: unknown) => caught)) as {
+        code: number;
+        data?: { submitted?: boolean };
+      };
+      expect(error.code).toBe(code);
+      expect(error.data?.submitted).toBe(code === -32000 ? false : undefined);
+      expect(env.partyLedger.allocate).toHaveBeenCalledTimes(sent);
+    },
+  );
 
   it("checks the topology again before the claim: a refused allocation leaves the approved proposal allocatable", async () => {
     const env = await setup({ appKeyMember: false });

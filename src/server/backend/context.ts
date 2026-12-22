@@ -10,6 +10,7 @@ import type {
   CantonPrivyPolicyDecision,
 } from "../../core/policy-types.js";
 import { CantonProviderError } from "../../core/rpc-errors.js";
+import type { CantonPrivyTopologyHosting } from "../../core/wire.js";
 import type {
   CantonPrivyJsonValue,
   CantonPrivyOperationIssuer,
@@ -72,6 +73,8 @@ export interface BackendContext<TAuth> {
   /** The extensions a prepared transaction may call (`options.externalCalls`), or undefined to allow every call. */
   readonly externalCallExtensions: ReadonlySet<string> | undefined;
   readonly onboarding: PartyOnboarding<TAuth> | undefined;
+  /** `options.partyHosting`, checked, or undefined to host each party on this participant alone. */
+  readonly partyHosting: CantonPrivyTopologyHosting | undefined;
   readonly organization: OrganizationSupport<TAuth> | undefined;
   readonly organizationMaxTtlMs: number;
   readonly organizationPartyMaxTtlMs: number;

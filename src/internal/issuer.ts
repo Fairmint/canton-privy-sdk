@@ -10,6 +10,7 @@ import type {
   CantonPrivyExternalCall,
   CantonPrivyPreparedOperation,
   CantonPrivySignedSubmission,
+  CantonPrivyTopologyHosting,
   CantonSigningPurpose,
 } from "../core/wire.js";
 import { MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
@@ -66,6 +67,8 @@ export interface IssueCantonPrivyOperationInput<
    * `payloadHex`: shown to the signer and signed with the operation. Leave it out (or empty) when there are none.
    */
   readonly externalCalls?: readonly CantonPrivyExternalCall[];
+  /** Where a party's topology hosts it, read from the bytes whose hash is `payloadHex`: shown, and signed, likewise. */
+  readonly hosting?: CantonPrivyTopologyHosting;
   /**
    * What the backend needs to finish the operation once it is signed (for example the prepared transaction or the
    * topology transactions). It is signed but not encrypted: the browser can read it, so never put secrets in it.
@@ -399,6 +402,7 @@ export async function createCantonPrivyOperationIssuer(options: {
         ...(input.externalCalls !== undefined && input.externalCalls.length > 0
           ? { externalCalls: input.externalCalls }
           : {}),
+        ...(input.hosting !== undefined ? { hosting: input.hosting } : {}),
       };
       const body = bytesToBase64Url(
         new TextEncoder().encode(
@@ -727,6 +731,7 @@ function signingRequestOf(operation: CantonPrivyPreparedOperation) {
     requestId: _requestId,
     bindingToken: _bindingToken,
     externalCalls: _externalCalls,
+    hosting: _hosting,
     ...signingRequest
   } = operation;
   return signingRequest;

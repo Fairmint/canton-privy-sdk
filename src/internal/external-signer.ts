@@ -21,7 +21,6 @@ import {
   readPartyNamespace,
 } from "@fairmint/canton-protocol/party";
 import {
-  decodePartyToParticipantTransaction,
   isCantonProtocolError,
   isParticipantUid,
   verifyPartyOnboardingTopology,
@@ -72,7 +71,7 @@ import {
   cantonPublicKeyFingerprint,
   decodeCantonPublicKey,
 } from "./keys.js";
-import { confirmingHosts } from "./party-hosting.js";
+import { confirmingHosts, readSignedHosting } from "./party-hosting.js";
 import { MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH } from "./party-topology.js";
 import { readPreparedCommands } from "./prepared-command.js";
 import { externalCallsToShow } from "./prepared-transaction.js";
@@ -718,28 +717,6 @@ function topologyRefusal(error: unknown): CantonPrivyError {
 }
 
 /**
- * The hosting a verified topology transaction states, read from its bytes: what the approver is shown is what is signed,
- * whatever the caller expected.
- */
-function signedHosting(transaction: string): CantonPrivyTopologyHosting {
-  const { participants, threshold } =
-    decodePartyToParticipantTransaction(transaction);
-  return Object.freeze({
-    participants: Object.freeze(
-      participants.map(({ participantUid, permission }) => {
-        // Canton numbers them from 1 in this order.
-        const name = PERMISSIONS[permission - 1];
-        if (name === undefined) {
-          throw unsupported("The party topology cannot be read.");
-        }
-        return Object.freeze({ participantUid, permission: name });
-      }),
-    ),
-    threshold,
-  });
-}
-
-/**
  * Checks a party's onboarding topology for `key` under the external signer rule: exactly the party being onboarded
  * (its namespace the key's fingerprint), hosted on `expected.participants` (or `participantId` with `CONFIRMATION`),
  * the key alone with its usages, and the participant's multi-hash recomputed. The intent is the party variant,
@@ -788,7 +765,7 @@ export function checkExternalTopology(
       expected: { partyId, publicKey: key.der, ...expected },
     }));
     // The check above accepts exactly one transaction.
-    hosting = signedHosting(transactions[0] as string);
+    hosting = readSignedHosting(transactions[0] as string);
   } catch (error) {
     throw topologyRefusal(error);
   }

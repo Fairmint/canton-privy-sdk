@@ -14,6 +14,7 @@ import {
 import { isParticipantUid } from "@fairmint/canton-protocol/topology";
 import { base64ToBytes } from "../../core/encoding.js";
 import { CantonPrivyError } from "../../core/errors.js";
+import type { CantonPartyHosting } from "../../core/party.js";
 import { isRecord } from "../../internal/cip103.js";
 import { bytesToHex } from "../../provider/seam.js";
 import type { CantonPartyPort } from "../backend/ports.js";
@@ -69,13 +70,14 @@ interface PartyScan {
  * - `participantId` reads `GET /v2/parties/participant-id` once and checks it is a participant's unique identifier,
  *   `name::1220…`. A failure, or no answer within {@link PARTICIPANT_ID_TIMEOUT_MS}, is asked again on the next call.
  * - `generateTopology` posts `/v2/parties/external/generate-topology` for the party's Ed25519 key (DER SPKI), as a read,
- *   and checks the participant answered for the same party and key. The backend then reads the transactions and
+ *   and checks the participant answered for the same party and key. With `hosting` it names the other hosts, this
+ *   participant's own role and the threshold. The backend then reads the transactions and
  *   recomputes the multi-hash itself.
  * - `allocate` posts `/v2/parties/external/allocate` with the signed multi-hash (`SIGNATURE_FORMAT_RAW`), as a
  *   mutation, with `userId` when set (so the participant grants it `CanActAs`). A party that exists comes back as a 400
  *   `INVALID_ARGUMENT` (the participant rewrites its `EXTERNAL_PARTY_ALREADY_EXISTS`) or a 409 `…ALREADY_EXISTS`;
  *   neither is trusted alone (both have other causes): `findParty` must find the party hosted here, else the error is
- *   rethrown.
+ *   rethrown. With several hosts it then looks the party up once: `created` when it is hosted here, else `pending`.
  * - `findParty` reads `GET /v2/parties/{party}`: 404 (or Canton's `PARTY_NOT_FOUND`) is not found; else the party exists when the participant lists it,
  *   and `hostedHere` is its `isLocal`.
  * - `listParties` pages through `GET /v2/parties` and keeps the parties whose namespace is the key's fingerprint. The
@@ -281,6 +283,33 @@ export function createBuiltInPartyPort(
   }
 
   let participant: Promise<string> | undefined;
+  /** The hosting fields of generate-topology: this participant's own role, and the other hosts. */
+  const topologyHosting = async (hosting: CantonPartyHosting | undefined) => {
+    if (hosting === undefined) {
+      return {
+        localParticipantObservationOnly: false,
+        confirmationThreshold: 0,
+      };
+    }
+    const own = await port.participantId();
+    const local = hosting.participants.find(
+      ({ participantUid }) => participantUid === own,
+    );
+    if (local === undefined) {
+      throw invalidInput("The hosting does not list this participant.");
+    }
+    const others = (permission: "CONFIRMATION" | "OBSERVATION") =>
+      hosting.participants
+        .filter((host) => host !== local && host.permission === permission)
+        .map(({ participantUid }) => participantUid);
+    return {
+      localParticipantObservationOnly: local.permission === "OBSERVATION",
+      otherConfirmingParticipantUids: others("CONFIRMATION"),
+      observingParticipantUids: others("OBSERVATION"),
+      // Always the number itself: Canton reads 0 as every confirming host.
+      confirmationThreshold: hosting.confirmationThreshold,
+    };
+  };
   const port: Required<CantonPartyPort> = {
     participantId() {
       participant ??= readParticipantId();
@@ -306,8 +335,7 @@ export function createBuiltInPartyPort(
               keyData: input.publicKeyDer,
               keySpec: "SIGNING_KEY_SPEC_EC_CURVE25519",
             },
-            localParticipantObservationOnly: false,
-            confirmationThreshold: 0,
+            ...(await topologyHosting(input.hosting)),
           },
         },
         "read",
@@ -396,6 +424,19 @@ export function createBuiltInPartyPort(
         throw invalidResponse(
           "The participant allocated another party than the one signed.",
         );
+      }
+      if (
+        input.hosting !== undefined &&
+        input.hosting.participants.length > 1
+      ) {
+        // The participant answers as soon as it submitted the topology: the party exists only once every other host
+        // accepted it. Asked once; anything but "hosted here" (a failed lookup too) is not reported as created.
+        const found = await port
+          .findParty(input)
+          .catch((): ExternalPartyLookupAnswer => ({ exists: false }));
+        if (!found.exists || found.hostedHere !== true) {
+          return { outcome: "pending" };
+        }
       }
       noteAllocated(input.partyId);
       return { outcome: "created" };

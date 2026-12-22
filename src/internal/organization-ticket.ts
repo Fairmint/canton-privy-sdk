@@ -19,9 +19,11 @@ import {
   type CantonPrivyIntentDescription,
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
+import type { CantonPartyHosting } from "../core/party.js";
 import type {
   CantonPrivyExternalCall,
   CantonPrivyPreparedOperation,
+  CantonPrivyTopologyHosting,
 } from "../core/wire.js";
 import type {
   PrivyAuthorizationJson,
@@ -32,6 +34,11 @@ import type { CantonTokenCommand } from "../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
 import { cantonPublicKeyFingerprint } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
+import {
+  readPartyHosting,
+  sameHosting,
+  singleHosting,
+} from "./party-hosting.js";
 import { checkPartyTopology } from "./party-topology.js";
 import {
   isPrivyHashingScheme,
@@ -50,14 +57,14 @@ import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
  * - `input`: an argument other than the ticket is malformed (the intent, the wallet, the party, the participant).
  * - `ticket`: the ticket is not an organization ticket of this package (shape, version, its binding token, its state),
  *   or its visible operation is not the one its binding token carries, or names other external calls than the
- *   transaction makes.
+ *   transaction makes or other hosts than the topology states.
  * - `wallet`, `intent`, `party`: it names another wallet, Privy intent or party than the app expects.
  * - `hash`: the intent's hash, the ticket's payload and the hash recomputed from the transaction (or topology) differ.
  * - `transaction`: the prepared transaction cannot be verified (undecodable, too large, a platform without WebCrypto),
  *   or its external calls cannot be shown in full (hashing scheme V4).
  * - `command`: the transaction is not 1 to 8 commands that read back (root creates or exercises, labelled values).
- * - `topology`: the party topology is not this party's onboarding, hosted on `participantUid` alone with the wallet's
- *   key, or cannot be read.
+ * - `topology`: the party topology is not this party's onboarding on exactly the hosts the app pinned
+ *   (`participantUid` or `partyHosting`) with the wallet's key, or cannot be read.
  * - `expired`: the proposal expired (code `SIGNING_REQUEST_EXPIRED`).
  */
 export type CantonPrivyOrganizationTicketRefusal =
@@ -183,8 +190,14 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
   readonly walletId: string;
   /** The organization's party (for a party ticket, the party being created), as the app knows it. */
   readonly partyId: string;
-  /** The participant that must host a party being created (`name::1220…`): required for a party ticket. */
+  /**
+   * The one participant that must host a party being created (`name::1220…`), confirming. A party ticket takes exactly
+   * one of `participantUid` and `partyHosting`, from the app's own configuration: never from the server that made the
+   * ticket.
+   */
   readonly participantUid?: string;
+  /** Every participant that must host a party being created and the threshold: the server's `partyHosting`. */
+  readonly partyHosting?: CantonPartyHosting;
   /**
    * The app's describers, as `describeCantonPrivySigningIntent` and `createCantonPrivyConfirmQueue` take them (pass the
    * same list): `description` shows a command a describer matches in the app's words. They are given the commands read
@@ -212,7 +225,8 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
  *    another party than `partyId`; when the intent's hash is not the ticket's payload; and when the payload is not the
  *    hash recomputed from the prepared transaction (with `@fairmint/canton-protocol/transaction`, under the ticket's
  *    hashing scheme) acting as `partyId` alone under the ticket's command ID on its synchronizer, or, for a party, the
- *    multi-hash of a topology that onboards exactly `partyId` with the wallet's key on `participantUid` alone.
+ *    multi-hash of a topology that onboards exactly `partyId` with the wallet's key on `participantUid` alone, or on
+ *    exactly the hosts of `partyHosting` at its threshold. The prompt names every host the topology states.
  * 3. `SIGNING_REQUEST_EXPIRED` once the proposal expired (by `now`, default `Date.now`).
  * 4. `INVALID_SIGNING_REQUEST` (`command`) for a transaction that is not 1 to 8 commands reading back: every proposal is.
  *
@@ -426,13 +440,16 @@ async function checkTransaction(
 }
 
 function checkParty(
-  input: { readonly participantUid?: string; readonly now?: () => number },
+  input: Pick<
+    VerifyCantonPrivyOrganizationTicketOptions,
+    "participantUid" | "partyHosting" | "now"
+  >,
   operation: CantonPrivyPreparedOperation,
   state: Record<string, unknown>,
   intent: CantonPrivyOrganizationIntent,
   walletId: string,
 ): CantonPrivyOrganizationTicketCheck {
-  const participantUid = identifier(input.participantUid, "participantUid");
+  const pinned = readPinnedHosting(input);
   const { topologyTransactions, partyHint } = state;
   if (
     !hasOnlyKeys(state, [
@@ -462,7 +479,7 @@ function checkParty(
     {
       partyId: operation.partyId,
       publicKeyDer: operation.publicKeyDer,
-      participantUid,
+      hosting: pinned,
     },
   );
   if (!checked.ok) {
@@ -476,7 +493,7 @@ function checkParty(
       case "unexpected":
         throw mismatch(
           "topology",
-          "The party topology is not this party's onboarding on this participant.",
+          "The party topology is not this party's onboarding on the expected hosts.",
           checked.cause,
         );
       default:
@@ -486,6 +503,17 @@ function checkParty(
           checked.cause,
         );
     }
+  }
+  // The server's `partyHosting` travels with the operation; without it the party is on one participant.
+  if (
+    operation.hosting === undefined
+      ? checked.hosting.participants.length !== 1
+      : !sameHosting(operation.hosting, checked.hosting)
+  ) {
+    throw invalid(
+      "ticket",
+      "The ticket's hosts are not the ones its party topology states.",
+    );
   }
   assertUnexpired(input, operation);
   const { bindingToken: _bindingToken, ...shown } = operation;
@@ -503,9 +531,40 @@ function checkParty(
       partyId: operation.partyId,
       partyHint,
       publicKeyDer: operation.publicKeyDer,
+      hosting: checked.hosting,
       prepared: shown,
     }),
   });
+}
+
+/** The hosting the member's own app pins for a party ticket: exactly one of `participantUid` and `partyHosting`. */
+function readPinnedHosting(
+  input: Pick<
+    VerifyCantonPrivyOrganizationTicketOptions,
+    "participantUid" | "partyHosting"
+  >,
+): CantonPrivyTopologyHosting {
+  if (
+    (input.participantUid === undefined) ===
+    (input.partyHosting === undefined)
+  ) {
+    throw invalid(
+      "input",
+      "A party ticket needs exactly one of participantUid and partyHosting.",
+    );
+  }
+  if (input.partyHosting === undefined) {
+    return singleHosting(identifier(input.participantUid, "participantUid"));
+  }
+  try {
+    return readPartyHosting(input.partyHosting);
+  } catch (error) {
+    throw invalid(
+      "input",
+      "partyHosting is invalid.",
+      error instanceof Error ? error : undefined,
+    );
+  }
 }
 
 function assertUnexpired(

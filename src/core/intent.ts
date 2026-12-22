@@ -86,7 +86,8 @@ export type CantonPrivySigningIntent =
       readonly publicKeyDer: string;
       /**
        * Every participant the topology hosts the party on, and how many of them must confirm. A standalone signer
-       * always reads it from the bytes it signs. A dialog with its own words must show it: signing the topology accepts
+       * always reads it from the bytes it signs; onboarding through a backend gets it from the backend, and only when the
+       * server sets `partyHosting` (otherwise the party is on the server's one participant). A dialog with its own words must show it: signing the topology accepts
        * these hosts.
        */
       readonly hosting?: CantonPrivyTopologyHosting;

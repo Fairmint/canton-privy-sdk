@@ -88,8 +88,12 @@ MainNet mistakes cost real funds. These apply on DevNet too.
 
 - [ ] **The participant hosts the parties.** Every party the SDK creates is an external party hosted on the participant
       behind `ledgerApi`, with confirmation rights (threshold 1), and that participant prepares and executes every
-      transaction your users sign. The backend refuses a topology that hosts the party anywhere else. With a hosting
-      provider, their participant hosts it and you agree the terms with them.
+      transaction your users sign. The backend refuses a topology that hosts the party anywhere else, unless you set
+      `partyHosting`. With a hosting provider, their participant hosts it and you agree the terms with them.
+- [ ] **Other hosts, if you set `partyHosting`.** The SDK has not been tested on a live network with several hosts: run
+      the whole path on DevNet first. Agree with each operator how and when they accept a party. Choose the threshold
+      on purpose: at 1, any confirming host can confirm for the party alone; at the number of confirming hosts, one that
+      is offline stops the party ([how it works](integration-guide.md#parties-on-several-participants)).
 - [ ] **Traffic is funded and monitored.** See [Traffic](#traffic).
 - [ ] **Deduplication.** Keep the participant's maximum deduplication duration (Canton's default is 7 days) above the
       longest operation lifetime plus 5 minutes: at most 24 hours and 5 minutes.

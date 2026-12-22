@@ -395,6 +395,8 @@ export function createTestPartyLedger(
     readonly list?: { readonly complete: boolean };
     /** Parties the participant knows but does not host. */
     readonly notHosted?: readonly string[];
+    /** Whether a party with several hosts waits for them (the default) until the test adds it to `parties`. */
+    readonly pending?: boolean;
   } = {},
 ) {
   const parties = new Set<string>(options.existing ?? []);
@@ -412,12 +414,30 @@ export function createTestPartyLedger(
           ...(options.protoVersion !== undefined
             ? { protoVersion: options.protoVersion }
             : {}),
+          ...(input.hosting !== undefined
+            ? {
+                participants: input.hosting.participants.map(
+                  ({ participantUid, permission }) => ({
+                    participantUid,
+                    permission: permission === "CONFIRMATION" ? 2 : 3,
+                  }),
+                ),
+                threshold: input.hosting.confirmationThreshold,
+              }
+            : {}),
         })),
       };
     },
   );
   const allocate = vi.fn<CantonPartyPort["allocate"]>(async (input) => {
     const existed = parties.has(input.partyId);
+    if (
+      !existed &&
+      (input.hosting?.participants.length ?? 1) > 1 &&
+      options.pending !== false
+    ) {
+      return { outcome: "pending" };
+    }
     parties.add(input.partyId);
     return { outcome: existed ? "already-existed" : "created" };
   });
@@ -545,6 +565,7 @@ export async function createTestBackend(
     readonly ttlMs?: number;
     readonly hashingSchemeVersion?: TestHashingScheme;
     readonly externalCalls?: CantonPrivyServerOptions<TestAuth>["externalCalls"];
+    readonly partyHosting?: CantonPrivyServerOptions<TestAuth>["partyHosting"];
     /** The replay store (defaults to a new in-memory one), so two instances can share one. */
     readonly replayStore?: CantonPrivyServerOptions<TestAuth>["replayStore"];
     /** Use the server's default command policy instead of the token-wallet rules alone. */
@@ -579,6 +600,9 @@ export async function createTestBackend(
       : {}),
     ...(options.externalCalls !== undefined
       ? { externalCalls: options.externalCalls }
+      : {}),
+    ...(options.partyHosting !== undefined
+      ? { partyHosting: options.partyHosting }
       : {}),
     synchronizerId: SYNCHRONIZER,
   });

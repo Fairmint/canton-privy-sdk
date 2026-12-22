@@ -54,6 +54,12 @@ export interface CantonPrivyPreparedOperation {
    * V2 or V3. Signed with the operation; the approval shows each one in full (`describeCantonPrivySigningIntent`).
    */
   readonly externalCalls?: readonly CantonPrivyExternalCall[];
+  /**
+   * Where a new party's topology hosts it, read by the backend from the bytes it hashed. Present only when the server
+   * has a `partyHosting` option; without it the party is on the server's one participant. Signed with the operation; the
+   * approval shows every host.
+   */
+  readonly hosting?: CantonPrivyTopologyHosting;
 }
 
 /**

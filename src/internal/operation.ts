@@ -11,12 +11,14 @@ import {
   type CantonPrivyOperationReceipt,
   type CantonPrivyPreparedOperation,
 } from "../core/wire.js";
+import { copyHosting } from "./party-hosting.js";
 import {
   MAX_BINDING_TOKEN_LENGTH,
   boundedIdentifierSchema,
   contextValueSchema,
   externalCallsSchema,
   fingerprintSchema,
+  hostingSchema,
   payloadHexSchema,
   publicKeySchema,
   purposeSchema,
@@ -42,6 +44,7 @@ const cantonPrivyPreparedOperationSchema = z
     bindingToken: z.string().trim().min(1).max(MAX_BINDING_TOKEN_LENGTH),
     context: z.record(z.string(), contextValueSchema).optional(),
     externalCalls: externalCallsSchema.optional(),
+    hosting: hostingSchema.optional(),
   })
   .strict();
 
@@ -85,6 +88,7 @@ export function parseCantonPrivyPreparedOperation(
             ),
           }
         : {}),
+      ...(parsed.hosting ? { hosting: copyHosting(parsed.hosting) } : {}),
     };
   } catch (cause) {
     throw new CantonPrivyError(

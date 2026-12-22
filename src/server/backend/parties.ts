@@ -9,7 +9,10 @@ import {
 import type { Cip103Account } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import { CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
-import type { CantonPrivyRpcOps } from "../../core/wire.js";
+import type {
+  CantonPrivyRpcOps,
+  CantonPrivyTopologyHosting,
+} from "../../core/wire.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -17,6 +20,7 @@ import {
 } from "../../internal/cip103.js";
 import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
+import { partyHostingOf, singleHosting } from "../../internal/party-hosting.js";
 import { checkPartyTopology } from "../party-topology.js";
 import type { BackendContext } from "./context.js";
 import {
@@ -39,8 +43,34 @@ export interface PartyState {
   readonly [key: string]: CantonPrivyJsonValue;
 }
 
-/** The port's participant, the only one a party may be hosted on. A failure creates nothing. */
-export async function participantUid<TAuth>(
+/**
+ * The hosting a party is created with now: the server's `partyHosting`, else this participant alone. `includesOwn` is
+ * false when the option does not list this participant, which then cannot create the party. A failure to name the
+ * participant creates nothing.
+ */
+export async function hostingInForce<TAuth>(
+  ctx: BackendContext<TAuth>,
+  party: NonNullable<BackendContext<TAuth>["onboarding"]>,
+): Promise<{
+  readonly hosting: CantonPrivyTopologyHosting;
+  /** What a party without a stated hosting has: this participant alone. */
+  readonly single: CantonPrivyTopologyHosting;
+  readonly includesOwn: boolean;
+}> {
+  const own = await participantUid(ctx, party);
+  const single = singleHosting(own);
+  const hosting = ctx.partyHosting ?? single;
+  return {
+    hosting,
+    single,
+    includesOwn: hosting.participants.some(
+      (host) => host.participantUid === own,
+    ),
+  };
+}
+
+/** The port's participant. A failure creates nothing. */
+async function participantUid<TAuth>(
   ctx: BackendContext<TAuth>,
   party: NonNullable<BackendContext<TAuth>["onboarding"]>,
 ): Promise<string> {
@@ -171,6 +201,14 @@ export async function prepareParty<TAuth>(
     throw fail(CODES.invalidInput, "Party not allowed.");
   }
   recordDecision(ctx, "party.allow");
+  const { hosting, includesOwn } = await hostingInForce(ctx, party);
+  if (!includesOwn) {
+    throw fail(
+      CODES.internalError,
+      "The server's partyHosting does not list its own participant.",
+      { submitted: false },
+    );
+  }
   const synchronizerId = await resolveSynchronizer(
     ctx,
     undefined,
@@ -185,6 +223,9 @@ export async function prepareParty<TAuth>(
       publicKeyDer: account.publicKeyDer,
       publicKeyFingerprint: cantonPublicKeyFingerprint(account.publicKeyDer),
       synchronizerId,
+      ...(ctx.partyHosting !== undefined
+        ? { hosting: partyHostingOf(ctx.partyHosting) }
+        : {}),
       ...(signal !== undefined ? { signal } : {}),
     });
   } catch (error) {
@@ -213,15 +254,15 @@ export async function prepareParty<TAuth>(
       "The ledger returned an invalid party topology.",
     );
   }
-  // Never the participant's word for what the key signs: the topology must be exactly this party, hosted here, with
-  // this key alone, and its multi-hash is recomputed from the bytes; refused before any signature or app hook.
+  // Never the participant's word for what the key signs: the topology must be exactly this party, on exactly these hosts,
+  // with this key alone, and its multi-hash is recomputed from the bytes; refused before any signature or app hook.
   const checked = checkPartyTopology(
     topology.topologyTransactions,
     topology.multiHashHex,
     {
       partyId: account.partyId,
       publicKeyDer: account.publicKeyDer,
-      participantUid: await participantUid(ctx, party),
+      hosting,
     },
   );
   if (!checked.ok) {
@@ -243,6 +284,8 @@ export async function prepareParty<TAuth>(
       synchronizerId,
       payloadHex: checked.multiHashHex,
       context: { partyHint },
+      // Read from the topology's bytes, for the approval.
+      ...(ctx.partyHosting !== undefined ? { hosting: checked.hosting } : {}),
       state: {
         topologyTransactions: [...topology.topologyTransactions],
         partyHint,

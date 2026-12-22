@@ -19,6 +19,7 @@ import {
 import * as root from "../../../../src/index.js";
 import {
   CantonPrivyError,
+  type CantonPartyHosting,
   toSafeCantonPrivyError,
   type CantonChoiceDescriber,
   type Cip103Command,
@@ -1516,6 +1517,135 @@ describe("party tickets", () => {
     const { kind: _kind, ...withoutKind } = ticket;
     const error = await refusal(check({ ticket: withoutKind }));
     expect(error.safeContext).toEqual({ reason: "ticket" });
+    expectNothingWritten(env);
+  });
+
+  const SECOND = `second::1220${"cd".repeat(32)}`;
+  const HOSTING: CantonPartyHosting = {
+    participants: [
+      { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+      { participantUid: SECOND, permission: "OBSERVATION" },
+    ],
+    confirmationThreshold: 1,
+  };
+  const hostLines = (lines: readonly (readonly [string, string])[]) =>
+    lines.filter(([label]) => /^(?:Host|Confirmations needed)$/u.test(label));
+
+  it("names the hosts the topology states, with one participant or several", async () => {
+    const single = await setup({ appKeyMember: false });
+    const alone = await proposeParty(single);
+    expect(alone.prepared).not.toHaveProperty("hosting");
+    const one = await verifyCantonPrivyOrganizationTicket({
+      ticket: alone,
+      intent: intentOf(single, alone),
+      walletId: "org-wallet",
+      partyId: single.partyId,
+      participantUid: TEST_PARTICIPANT_UID,
+      now: single.now,
+    });
+    expect(hostLines(one.description.lines)).toEqual([
+      ["Host", `${TEST_PARTICIPANT_UID} confirms`],
+      ["Confirmations needed", "1 of 1"],
+    ]);
+
+    const env = await setup({ appKeyMember: false, partyHosting: HOSTING });
+    const ticket = await proposeParty(env);
+    const several = await verifyCantonPrivyOrganizationTicket({
+      ticket,
+      intent: intentOf(env, ticket),
+      walletId: "org-wallet",
+      partyId: env.partyId,
+      partyHosting: HOSTING,
+      now: env.now,
+    });
+    expect(hostLines(several.description.lines)).toEqual([
+      ["Host", `${TEST_PARTICIPANT_UID} confirms`],
+      ["Host", `${SECOND} observes only`],
+      ["Confirmations needed", "1 of 1"],
+    ]);
+  });
+
+  it("refuses another pinned hosting, both or neither option, and an operation that names other hosts", async () => {
+    const env = await setup({ appKeyMember: false, partyHosting: HOSTING });
+    const ticket = await proposeParty(env);
+    const check = (
+      pinned: Pick<
+        Parameters<typeof verifyCantonPrivyOrganizationTicket>[0],
+        "participantUid" | "partyHosting"
+      >,
+      given = ticket,
+    ) =>
+      refusal(
+        verifyCantonPrivyOrganizationTicket({
+          ticket: given,
+          intent: intentOf(env, ticket),
+          walletId: "org-wallet",
+          partyId: env.partyId,
+          now: env.now,
+          ...pinned,
+        }),
+      );
+    const [own, second] = HOSTING.participants as [
+      CantonPartyHosting["participants"][number],
+      CantonPartyHosting["participants"][number],
+    ];
+    for (const pinned of [
+      { participantUid: TEST_PARTICIPANT_UID },
+      {
+        partyHosting: {
+          ...HOSTING,
+          participants: [own, { ...second, permission: "CONFIRMATION" }],
+        },
+      },
+      {
+        partyHosting: {
+          ...HOSTING,
+          participants: [
+            own,
+            { ...second, participantUid: `third::1220${"ef".repeat(32)}` },
+          ],
+        },
+      },
+    ] as const) {
+      expect((await check(pinned)).safeContext).toEqual({ reason: "topology" });
+    }
+    for (const pinned of [
+      {},
+      { participantUid: TEST_PARTICIPANT_UID, partyHosting: HOSTING },
+      { partyHosting: { ...HOSTING, confirmationThreshold: 2 } },
+    ]) {
+      expect((await check(pinned)).safeContext).toEqual({ reason: "input" });
+    }
+    // The topology is the pinned one, but the operation says otherwise, or says nothing.
+    for (const hosting of [
+      {
+        participants: [
+          { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+        ],
+        threshold: 1,
+      },
+      undefined,
+    ]) {
+      const forged = forge(
+        ticket,
+        (body) => {
+          if (hosting === undefined) delete body.operation["hosting"];
+          else body.operation["hosting"] = hosting;
+        },
+        false,
+      );
+      const { hosting: _hosting, ...rest } = forged.prepared;
+      const prepared = {
+        ...rest,
+        ...(hosting !== undefined ? { hosting } : {}),
+      } as typeof forged.prepared;
+      const error = await check(
+        { partyHosting: HOSTING },
+        { ...forged, prepared },
+      );
+      expect(error.safeContext).toEqual({ reason: "ticket" });
+      expect(error.message).toContain("hosts");
+    }
     expectNothingWritten(env);
   });
 });

@@ -3,6 +3,7 @@
 import { PRIVY_INTENT_MAX_TTL_MS } from "../../core/privy-limits.js";
 import type { Cip103Account } from "../../core/cip103-types.js";
 import type { CantonPrivyErrorCategory } from "../../core/errors.js";
+import type { CantonPartyHosting } from "../../core/party.js";
 import type {
   CantonPrivyOperation,
   CantonPrivyOrganizationOperationKind,
@@ -363,6 +364,16 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    */
   readonly externalCalls?:
     "refuse" | { readonly allowExtensions: readonly string[] };
+  /**
+   * Every participant that hosts the parties this server creates, its own included, and how many must confirm. Omitted,
+   * a party is hosted on the server's own participant alone. The generated topology must state exactly this; the user
+   * is shown every host and the threshold before signing.
+   *
+   * The other hosts accept the party with their own operators' tools: the SDK never contacts them. Until they have,
+   * `allocateParty` answers -32002 with `data.partyPending: true`, and connecting again after that recovers the party.
+   * Do not change it while a party is pending. Not yet tested on a live network with several hosts.
+   */
+  readonly partyHosting?: CantonPartyHosting;
   /** The largest `maxPageSize` of a paged read. Defaults to 1000; at least 200. */
   readonly maxPageSize?: number;
   readonly now?: () => number;
