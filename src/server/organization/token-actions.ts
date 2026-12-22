@@ -69,7 +69,9 @@ const DECLARABLE_ACTIONS = Object.freeze([
  * `allocation.allocate` and `allocation.withdraw`.
  */
 export type CantonPrivyOrganizationTokenAction =
-  (typeof DECLARABLE_ACTIONS)[number];
+  | (typeof ORGANIZATION_TOKEN_ACTIONS)[number]
+  | "allocation.allocate"
+  | "allocation.withdraw";
 
 /** Whether the value names an action an organization may declare. */
 export function isOrganizationTokenAction(
