@@ -71,7 +71,7 @@ jobs:
         run: npm --prefix demo run build
 
   # Every example under examples/ typechecks against its own pinned dependencies (devnet-reference: DA's
-  # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.308). The examples compile the SDK from src, so the root installs first.
+  # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.316). The examples compile the SDK from src, so the root installs first.
   examples-typecheck:
     name: Examples typecheck (every example, organization-approvals page)
     if: github.event_name != 'schedule'
