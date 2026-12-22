@@ -321,6 +321,9 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
    * burn request's `executeBefore` and to the `maxRecordTime` the prepared transaction carries. Every execute asks the
    * ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime, plus
    * {@link DEDUPLICATION_MARGIN_MS}.
+   *
+   * A browser refuses an operation that lives longer than its own `maxPreparedTtlMs`, also 5 minutes by default: when
+   * you raise `ttlMs`, set `maxPreparedTtlMs` there to at least the same. `server.serverWallet` follows `ttlMs`.
    */
   readonly ttlMs?: number;
   /**
