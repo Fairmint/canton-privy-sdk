@@ -1021,7 +1021,7 @@ describe("CIP-56 V2 transfers and answers", () => {
 });
 
 describe("declared allocations", () => {
-  /** An organization that may allocate only while `allowed.now` is true, withdraw and execute, and transfer. */
+  /** An organization that may allocate only while `allowed.now` is true, withdraw, and transfer. */
   function allocationActions(allowed: { now: boolean }) {
     return cantonPrivyOrganizationTokenActions({
       transfer: true,
@@ -1033,7 +1033,6 @@ describe("declared allocations", () => {
               (side) => side.otherside.owner === FIXTURE_RECEIVER,
             )),
       "allocation.withdraw": true,
-      "allocation.execute": true,
     });
   }
   const approveBoth = async (
@@ -1056,7 +1055,6 @@ describe("declared allocations", () => {
     ["v2.allocation.allocate", "allocation.allocate"],
     ["v1.allocation.withdraw", "allocation.withdraw"],
     ["v2.allocation.withdraw", "allocation.withdraw"],
-    ["v1.allocation.execute", "allocation.execute"],
   ] as const)(
     "proposes %s as the submission's only command, and it executes once approved",
     async (id, name) => {

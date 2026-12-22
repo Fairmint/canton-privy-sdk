@@ -239,7 +239,7 @@ export const ERROR_MEANINGS = {
     retryable:
       "yes when `category` is `rate-limited`, `timeout` or `unavailable`; no otherwise",
     meaning:
-      "Any other backend refusal; `rpcCode` and `category` say which (`unavailable`: the backend could not ask Privy). The outcome is `unknown` unless `data.submitted` is false. Also a config `GET` the server refused: `safeContext.status` holds the HTTP status, and nothing was submitted.",
+      "Any other backend refusal; `rpcCode` and `category` say which (`unavailable`: the backend could not ask Privy, or got no ledger access token). The outcome is `unknown` unless `data.submitted` is false. Also a config `GET` the server refused: `safeContext.status` holds the HTTP status, and nothing was submitted.",
   },
   APPROVAL_ATTRIBUTION_MISMATCH: {
     retryable: "no: propose the action again",

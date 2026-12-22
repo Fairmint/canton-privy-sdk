@@ -153,8 +153,8 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
   /**
    * The token actions the organization may propose (default {@link ORGANIZATION_TOKEN_ACTIONS}, every CNTN action and
    * `lock.release`). An action proposal outside the list is `POLICY_DENIED`, and a proposal whose action left the list
-   * since is refused before it executes. An allocation (`allocation.allocate`, `allocation.withdraw`,
-   * `allocation.execute`) is allowed only when named here, and the wallet's and the server's policies must allow it too:
+   * since is refused before it executes. An allocation (`allocation.allocate`, `allocation.withdraw`)
+   * is allowed only when named here, and the wallet's and the server's policies must allow it too:
    * pass `cantonPrivyOrganizationTokenActions(...).actions`, whose policies ask the app's rule about each one.
    */
   readonly actions?: readonly CantonTokenAction[];

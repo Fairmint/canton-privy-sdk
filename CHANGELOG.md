@@ -41,9 +41,48 @@ Act on each line that names something your app does. Everything else in this sec
 - **You copied the sweep of `examples/organization-approvals`:** wrap each `resumeByIntent` in its own `try`/`catch`, so one
   failing proposal does not stop the others.
 - **You test the exact arguments of a ledger port:** they may include a `signal`.
+- **You have an organization wallet:** its `transfer` and transfer answers now admit CIP-56 V2 commands, the default list
+  included, and your rule functions see them. To stay on V1: `transfer: ({ command }) => command.standard === "v1"`. Code
+  that switches over every `CantonPrivyOrganizationTokenAction` needs the two allocation actions.
+- **Your command policy relied on at most 8 commands:** a transaction may carry 32. Add your own check. Deploy the server
+  and the page together before you send more than 8: an earlier page refuses to show them.
+- **You draw your own approval prompt, or check signing intents in a policy:** a `party` intent has `hosting`, every host
+  of the party and how many must confirm. Show or check it.
+- **You call the `privyServerWallets` adapter's `rawSign` or `authorizeIntent` yourself:** pass the `keyRef` that
+  `appAuthorizationKey()` returns. Any other is `AUTHORIZATION_KEY_UNAVAILABLE`.
+
+### Added: organizations
+
+- **CIP-56 V2 transfers**, and accepting, rejecting and withdrawing them, built by any library. The command's `actors` must
+  be exactly the organization's party. The `transfer` action takes `senderAccount` and `receiverAccount`
+  (`{ provider, id }`); left out, the command must use the default account.
+- **Allocations** (`allocation.allocate`, `allocation.withdraw`), off until the app declares them. `allocation.allocate`
+  needs a rule function, because its legs decide who is paid
+  ([allocations](docs/organizations.md#allocations)).
+- The window to approve a V2 accept or reject ends a minute before the offer's `executeBefore`, or its `expiresAt` when
+  that is earlier.
+
+### Added: parties on several participants
+
+- **`partyHosting`** on `createCantonPrivyServer` creates parties hosted by several participants, with an explicit
+  confirmation threshold ([guide](docs/integration-guide.md#parties-on-several-participants)). The SDK never contacts the
+  other participants: their operators accept the party with their own tools. Not tested on a live network with several
+  hosts.
+- Until they accept, creating the party answers -32002 with `partyPending: true`. Connect again with the same `partyHint`
+  afterwards. A `policy.party.allocate` hook sees `pending` as the result of `allocate()`, and a party port of your own
+  must answer it.
+- **Every host and the threshold are shown** when a party is created, and by `signTopology`, which
+  reads them from the signed bytes. A threshold above the number of hosts that confirm is refused; observers no longer count.
+- `verifyCantonPrivyOrganizationTicket` takes `partyHosting` instead of `participantUid` for such a party.
+- Deploy pages with this version before you set `partyHosting`: an earlier one refuses the party. Do not change it while
+  a party is pending.
 
 ### Added: server
 
+- **`previousAuthorizationKeys`** on `privyServerWallets`: at most 3 earlier keys that may still own server wallets while
+  you move them to a new one, so jobs keep running during a rotation. Everything else uses the current key only. Remove a
+  key once its wallets are moved: a listed key is still trusted
+  ([rotation](docs/privy-setup.md#rotate-the-secrets)).
 - **`previousSecrets`** (at most 3, each at least 32 bytes) verifies operations prepared under a secret that `secret`
   replaced, so rotating it no longer refuses operations in flight.
 - **`partyListing`** (with `ledgerApi`) sets the built-in party listing's `pageSize`, `maxPages`, `timeoutMs` and `cacheMs`.
@@ -90,6 +129,11 @@ Act on each line that names something your app does. Everything else in this sec
 
 ### Changed: server
 
+- **A transaction may carry 32 commands**, not 8 (`MAX_COMMANDS_PER_SUBMISSION`). The approval lists every one, and the
+  command policy checks every one. An organization's token action still carries exactly one.
+- **An execute that was never sent, because the server got no ledger access token, is not submitted** (-32603, category
+  `unavailable`) when the replay store declares `shared: true`; otherwise it stays -32002. The operation is spent: prepare
+  it again. An organization's proposal ends `failed` then: propose it again.
 - **`limits.writesPerMinute` counts prepares and executes apart**, so the default of 10 allows 10 transactions a minute, not
   5, and preparing cannot use up the budget for submitting what a user signed.
 - **A Privy outage or rate limit is HTTP 503**, with `retry-after` when Privy gave one, when `authenticate`, a policy hook

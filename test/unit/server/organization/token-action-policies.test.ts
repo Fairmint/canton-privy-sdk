@@ -271,17 +271,17 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       ).toBe(false);
       expect(
         cantonPrivyOrganizationTokenActions({
-          "allocation.execute": true,
           "allocation.withdraw": true,
           "allocation.allocate": () => true,
           "lock.release": true,
         }).actions,
-      ).toEqual([
-        "lock.release",
-        "allocation.allocate",
-        "allocation.withdraw",
-        "allocation.execute",
-      ]);
+      ).toEqual(["lock.release", "allocation.allocate", "allocation.withdraw"]);
+      // It needs other parties' authority too, so an organization cannot declare it.
+      expect(() =>
+        cantonPrivyOrganizationTokenActions({
+          "allocation.execute": true,
+        } as never),
+      ).toThrow("allocation.execute");
     });
 
     it("allow only the declared ones, and nothing else when only allocations are declared", async () => {
@@ -307,17 +307,14 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       ]) {
         await expect(judged(withdrawOnly, command)).resolves.toBe(false);
       }
-      const executing = cantonPrivyOrganizationTokenActions({
-        "allocation.execute": true,
+      const accepting = cantonPrivyOrganizationTokenActions({
+        "allocation.withdraw": true,
         "transfer.accept": true,
       });
       await expect(
-        judged(executing, allocation("v1.allocation.execute")),
+        judged(accepting, commands.acceptTransferOffer()),
       ).resolves.toBe(true);
-      await expect(
-        judged(executing, commands.acceptTransferOffer()),
-      ).resolves.toBe(true);
-      await expect(judged(executing, commands.transfer())).resolves.toBe(false);
+      await expect(judged(accepting, commands.transfer())).resolves.toBe(false);
     });
 
     it("give the rule every leg, and refuse what it refuses, another party's tokens and another actor", async () => {

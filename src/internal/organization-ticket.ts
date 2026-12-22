@@ -62,7 +62,7 @@ import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
  * - `hash`: the intent's hash, the ticket's payload and the hash recomputed from the transaction (or topology) differ.
  * - `transaction`: the prepared transaction cannot be verified (undecodable, too large, a platform without WebCrypto),
  *   or its external calls cannot be shown in full (hashing scheme V4).
- * - `command`: the transaction is not 1 to 8 commands that read back (root creates or exercises, labelled values).
+ * - `command`: the transaction is not 1 to 32 commands that read back (root creates or exercises, labelled values).
  * - `topology`: the party topology is not this party's onboarding on exactly the hosts the app pinned
  *   (`participantUid` or `partyHosting`) with the wallet's key, or cannot be read.
  * - `expired`: the proposal expired (code `SIGNING_REQUEST_EXPIRED`).
@@ -115,7 +115,7 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly maxRecordTimeMs?: number;
       /**
        * The transaction's commands, in order, read back from its root nodes (Ledger JSON API encoding): one for an
-       * action proposal, 1 to 8 for a raw submission. Approving signs all of them as one transaction.
+       * action proposal, 1 to 32 for a raw submission. Approving signs all of them as one transaction.
        */
       readonly commands: readonly [Cip103Command, ...Cip103Command[]];
       /**
@@ -228,7 +228,7 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
  *    multi-hash of a topology that onboards exactly `partyId` with the wallet's key on `participantUid` alone, or on
  *    exactly the hosts of `partyHosting` at its threshold. The prompt names every host the topology states.
  * 3. `SIGNING_REQUEST_EXPIRED` once the proposal expired (by `now`, default `Date.now`).
- * 4. `INVALID_SIGNING_REQUEST` (`command`) for a transaction that is not 1 to 8 commands reading back: every proposal is.
+ * 4. `INVALID_SIGNING_REQUEST` (`command`) for a transaction that is not 1 to 32 commands reading back: every proposal is.
  *
  * What it proves: approving the intent signs exactly the returned commands (or party) for this party, and nothing else.
  * What it does not: the transaction's consequences are computed by the packages the confirming participants vetted
@@ -365,7 +365,7 @@ async function checkTransaction(
   }
   assertUnexpired(input, operation);
   const read = readPreparedCommands(preparedTransaction);
-  // Every root is read back and returned (1 to 8: the reader refuses more, and any root it cannot read), never
+  // Every root is read back and returned (1 to 32: the reader refuses more, and any root it cannot read), never
   // shortened to the first.
   const [first, ...rest] = read?.commands ?? [];
   if (!read || first === undefined) {

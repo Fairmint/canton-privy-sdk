@@ -569,10 +569,10 @@ const ticket = await org.propose({
 });
 ```
 
-- `allocation.allocate` and `allocation.withdraw` are V1 and V2, `allocation.execute` is V1. `true` for
-  `allocation.allocate` throws when the organization's actions are built.
-- The ledger runs `allocation.execute` with the authority of the executor, the sender and the receiver together. The
-  organization signs alone, so it succeeds only when the organization is all three.
+- `allocation.allocate` and `allocation.withdraw` are V1 and V2. `true` for `allocation.allocate` throws when the
+  organization's actions are built.
+- `allocation.execute` cannot be declared: the ledger needs the executor, the sender and the receiver to sign together,
+  and the organization signs alone.
 - The app sends no `action`, so the SDK does not compare the command with what the app meant, V2 accounts included. Your
   rule is that check. It is asked at the proposal and again before execution.
 - The spec's `actions` alone holds no rule. Take the list and both policies from the same helper.

@@ -48,11 +48,14 @@ export const ORGANIZATION_TOKEN_ACTIONS = Object.freeze([
   "lock.release",
 ] as const);
 
-/** The CIP-56 allocation actions, which an organization may take only when the app declares them. */
+/**
+ * The CIP-56 allocation actions, which an organization may take only when the app declares them. Not
+ * `allocation.execute`: the ledger wants the executor's, the sender's and the receiver's authority together, and an
+ * organization signs alone.
+ */
 const ORGANIZATION_ALLOCATION_ACTIONS = Object.freeze([
   "allocation.allocate",
   "allocation.withdraw",
-  "allocation.execute",
 ] as const);
 
 /** Every action an organization may declare: the default ones, then the allocations. */
@@ -63,7 +66,7 @@ const DECLARABLE_ACTIONS = Object.freeze([
 
 /**
  * The token actions an organization may declare: {@link ORGANIZATION_TOKEN_ACTIONS} (its default), and the opt-in
- * `allocation.allocate`, `allocation.withdraw` and `allocation.execute`.
+ * `allocation.allocate` and `allocation.withdraw`.
  */
 export type CantonPrivyOrganizationTokenAction =
   (typeof DECLARABLE_ACTIONS)[number];
@@ -333,7 +336,7 @@ export function cantonPrivyOrganizationTokenActions<
       }
       const organizationPolicy = tokenStandardPolicy<TCaller>({
         // `actions` is always given (empty with allocations only), so the policy never falls back to its default list.
-        // The pack allows the three allocations; `authorize` refuses the ones not declared.
+        // The pack also allows allocations not declared here; `authorize` refuses those.
         actions: actions.filter((action) => !isAllocationAction(action)),
         ...(actions.some(isAllocationAction)
           ? { packs: [allocationPack] }

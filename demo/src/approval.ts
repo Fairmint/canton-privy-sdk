@@ -22,6 +22,7 @@ export function intentSummary(intent: CantonPrivySigningIntent): IntentSummary {
       rows: [
         ["Party hint", intent.partyHint],
         ["Party", intent.partyId],
+        ...hostRows(intent.hosting),
         ["Expires", intent.prepared.expiresAt],
       ],
     };
@@ -110,6 +111,20 @@ export function intentSummary(intent: CantonPrivySigningIntent): IntentSummary {
       ["Arguments", JSON.stringify(args ?? null, null, 2)],
     ],
   };
+}
+
+/** Every host of the party, what it may do, and how many must confirm. */
+function hostRows(
+  hosting: Extract<CantonPrivySigningIntent, { kind: "party" }>["hosting"],
+): readonly (readonly [label: string, value: string])[] {
+  if (hosting === undefined) return [];
+  return [
+    ...hosting.participants.map(
+      ({ participantUid, permission }) =>
+        ["Host", `${participantUid} (${permission.toLowerCase()})`] as const,
+    ),
+    ["Confirmations needed", String(hosting.threshold)],
+  ];
 }
 
 /** Receiver, amount, instrument and memo of a token-standard transfer (`TransferFactory_Transfer`), when present. */

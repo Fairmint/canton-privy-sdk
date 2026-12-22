@@ -34,7 +34,7 @@ export interface CantonLedgerPort {
     input: {
       readonly partyId: string;
       readonly commandId: string;
-      /** 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) commands, in order. */
+      /** 1 to `MAX_COMMANDS_PER_SUBMISSION` (32) commands, in order. */
       readonly commands: readonly Cip103Command[];
       readonly disclosedContracts: readonly Cip103DisclosedContract[];
       readonly synchronizerId: string;
