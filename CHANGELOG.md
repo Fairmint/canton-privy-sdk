@@ -110,8 +110,8 @@ Act on each line that names something your app does. Everything else in this sec
 
 ### Changed: browser and React
 
-- **Approval requests wait in line:** up to 8, first in, first out. When the open one closes and others wait, `getSnapshot()`
-  is null for 600 ms before the next opens, so a double click cannot approve it unread.
+- **Approval requests wait in line:** up to 8, first in, first out. When the open one closes, `getSnapshot()` is null for
+  600 ms before the next opens, one made in that moment included, so a double click cannot approve it unread.
 - **An approval left open ends when its operation expires** (5 minutes by default), not only when the user answers.
 - **`/react` starts with `"use client"`**, so a Next.js server component can render a component that uses it.
 - **Failures say what to fix:** a failing `getHeaders`, each way reading the route's config can fail (401, 404, another

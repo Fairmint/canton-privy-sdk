@@ -5609,7 +5609,8 @@ describe("prepared-operation lifetime (user provider)", () => {
       });
       expect(privy.signRawHash).toHaveBeenCalledTimes(1);
       expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
-      // Neither approval left its expiry timer behind.
+      // Neither approval left its expiry timer behind, nor the queue its pause.
+      await vi.advanceTimersByTimeAsync(600);
       expect(vi.getTimerCount()).toBe(0);
     });
 

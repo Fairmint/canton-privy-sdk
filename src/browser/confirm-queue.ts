@@ -22,7 +22,7 @@ let lastRequestId = 0;
 const MAX_WAITING_REQUESTS = 8;
 
 /**
- * How long the dialog stays closed before a waiting request opens. Longer than a double click, so the second click on
+ * How long the dialog stays closed before the next request opens. Longer than a double click, so the second click on
  * one request's button never lands on the next request's, which the user has not read.
  */
 const NEXT_REQUEST_DELAY_MS = 600;
@@ -58,8 +58,8 @@ interface QueuedRequest {
 /**
  * One approval dialog at a time, observable with `subscribe` and `getSnapshot` (`useSyncExternalStore`).
  * Requests made while one is open wait their turn, first in, first out (at most 8), whichever provider or `ask` made
- * them. When the open one closes, `getSnapshot` is null for a moment (600 ms) before a waiting one opens, so a double
- * click cannot answer it unread. A request made while none is open and none waits opens at once.
+ * them. When the open one closes, `getSnapshot` is null for a moment (600 ms) before the next one opens, one made in that
+ * moment included, so a double click cannot answer it unread. Any other request made while none is open opens at once.
  */
 export interface CantonPrivyConfirmQueue {
   /** Calls `listener` when the open request changes; returns the unsubscribe function. */
@@ -138,13 +138,14 @@ export function createConfirmQueue(
   let nextTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
-  /** Closes the open request with its answer; a waiting one opens after {@link NEXT_REQUEST_DELAY_MS}. */
+  /** Closes the open request with its answer; the next one opens after {@link NEXT_REQUEST_DELAY_MS} at the earliest. */
   function closeOpen(approved: boolean): void {
     const closing = open;
     if (closing === null) return;
     open = null;
     closing.finish(approved);
-    if (waiting.length > 0) {
+    // Also with none waiting: the same provider's next request may come before the second click does.
+    if (!disposed) {
       nextTimer = setTimeout(() => {
         nextTimer = null;
         openRequest(waiting.shift());

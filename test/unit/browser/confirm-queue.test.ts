@@ -1,7 +1,7 @@
 /**
  * The app's approval dialog queue (`createCantonPrivyConfirmQueue`).
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   describeCantonPrivySigningIntent,
@@ -16,9 +16,13 @@ function messageIntent(message: string): CantonPrivySigningIntent {
   return { kind: "message", partyId: PARTY, message };
 }
 
-/** The pause between one request closing and the next waiting one opening. */
+/** The pause between one request closing and the next one opening. */
 const NEXT_REQUEST_DELAY_MS = 600;
+const pause = () => vi.advanceTimersByTimeAsync(NEXT_REQUEST_DELAY_MS);
 
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -43,6 +47,7 @@ describe("createCantonPrivyConfirmQueue", () => {
     await expect(first).resolves.toBe(true);
     expect(queue.getSnapshot()).toBeNull();
     expect(listener).toHaveBeenCalledTimes(2);
+    await pause();
     const next = queue.ask({ title: "Again", lines: [] });
     const nextId = queue.getSnapshot()!.id;
     expect(nextId).toBeGreaterThan(firstId);
@@ -51,7 +56,6 @@ describe("createCantonPrivyConfirmQueue", () => {
   });
 
   it("shows waiting requests in order, each only a moment after the one before it closed", async () => {
-    vi.useFakeTimers();
     const queue = createCantonPrivyConfirmQueue();
     const listener = vi.fn();
     queue.subscribe(listener);
@@ -97,13 +101,29 @@ describe("createCantonPrivyConfirmQueue", () => {
       ["D", true],
     ]);
     expect(new Set([a.id, b.id, c.id]).size).toBe(3);
-    // Nothing waits: the next one opens at once.
+    // Nothing waits, and the pause is over: the next one opens at once.
     void queue.ask({ title: "E", lines: [] });
     expect(queue.getSnapshot()?.title).toBe("E");
   });
 
+  it("never opens a request made just after one closed under a double click, with none waiting", async () => {
+    const queue = createCantonPrivyConfirmQueue();
+    const first = queue.ask({ title: "A", lines: [] });
+    queue.settle(queue.getSnapshot()!.id, true);
+    await expect(first).resolves.toBe(true);
+    // The first signature was fast: the same provider's next request comes before the second click.
+    await vi.advanceTimersByTimeAsync(100);
+    const answer = vi.fn();
+    void queue.ask({ title: "B", lines: [] }).then(answer);
+    expect(queue.getSnapshot()).toBeNull();
+    await vi.advanceTimersByTimeAsync(NEXT_REQUEST_DELAY_MS - 101);
+    expect(queue.getSnapshot()).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(queue.getSnapshot()?.title).toBe("B");
+    expect(answer).not.toHaveBeenCalled();
+  });
+
   it("removes a waiting request when its own signal aborts, and never shows it", async () => {
-    vi.useFakeTimers();
     const queue = createCantonPrivyConfirmQueue();
     const first = queue.ask({ title: "A", lines: [] });
     const controller = new AbortController();
@@ -144,7 +164,6 @@ describe("createCantonPrivyConfirmQueue", () => {
   });
 
   it("opens nothing after dispose, even in the pause before a waiting request", async () => {
-    vi.useFakeTimers();
     const queue = createCantonPrivyConfirmQueue();
     void queue.ask({ title: "A", lines: [] });
     const waiting = queue.ask({ title: "B", lines: [] });
@@ -163,6 +182,7 @@ describe("createCantonPrivyConfirmQueue", () => {
     queue.settle(firstId, false);
     queue.settle(firstId, true);
     await expect(first).resolves.toBe(false);
+    await pause();
     const second = queue.ask({ title: "Send", lines: [] });
     // The dialog binds its buttons to the request it rendered, never to getSnapshot() read at click time.
     const rendered = queue.getSnapshot()!;
@@ -200,6 +220,7 @@ describe("createCantonPrivyConfirmQueue", () => {
       void b.then((answer) => {
         bAnswer = answer;
       });
+      await pause();
       const bOpen = queue.getSnapshot()!;
       expect(bOpen.id).not.toBe(aId);
       staleHandler();
@@ -219,8 +240,9 @@ describe("createCantonPrivyConfirmQueue", () => {
     queue.settle(aId, false);
     await expect(a).resolves.toBe(false);
     const b = queue.ask({ title: "B", lines: [] });
+    await pause();
     const bOpen = queue.getSnapshot()!;
-    // A double click: the second settle for A lands while B is open.
+    // A late click: the second settle for A lands while B is open.
     queue.settle(aId, true);
     expect(queue.getSnapshot()).toBe(bOpen);
     queue.settle(bOpen.id, false);
@@ -261,6 +283,7 @@ describe("createCantonPrivyConfirmQueue", () => {
     queue.settle(rendered.id, true);
     await expect(pending).resolves.toBe(true);
     void queue.ask({ title: "Own", lines: [], intent } as never);
+    await pause();
     expect(queue.getSnapshot()).not.toHaveProperty("intent");
   });
 
@@ -328,6 +351,7 @@ describe("createCantonPrivyConfirmQueue", () => {
         queue.settle(id, true);
         await expect(pending).resolves.toBe(true);
       }
+      await pause();
     }
   });
 
