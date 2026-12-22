@@ -1117,10 +1117,10 @@ declare function tellOperators(
 
 // policy: { writes, account, commands, party }
 const party: CantonPrivyPolicy<PrivyVerifiedCaller>["party"] = {
-  allocate: async ({ partyId, signedTopology, allocate }) => {
-    const { outcome } = await allocate();
-    if (outcome === "pending" && signedTopology) {
-      await tellOperators(partyId, signedTopology);
+  allocate: async ({ partyId, allocate }) => {
+    const allocation = await allocate();
+    if (allocation.outcome === "pending") {
+      await tellOperators(partyId, allocation.signedTopology);
     }
   },
 };

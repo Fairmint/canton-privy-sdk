@@ -6,7 +6,10 @@ import {
   CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import type { CantonPrivyRpcOps } from "../../core/wire.js";
-import type { CantonPrivySignedPartyTopology } from "../../core/policy-types.js";
+import type {
+  CantonPrivyPartyAllocation,
+  CantonPrivySignedPartyTopology,
+} from "../../core/policy-types.js";
 import { isRecord } from "../../internal/cip103.js";
 import type { VerifiedCantonPrivySubmission } from "../../internal/issuer.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
@@ -300,18 +303,14 @@ export async function allocateParty<TAuth>(
             account,
             partyId: operation.partyId,
             partyHint: state.partyHint,
-            ...(ctx.partyHosting !== undefined
-              ? {
-                  signedTopology: Object.freeze({
-                    synchronizerId: operation.synchronizerId,
-                    topologyTransactions: Object.freeze([
-                      ...(state.topologyTransactions as string[]),
-                    ]),
-                    signatureBase64,
-                    publicKeyFingerprint: operation.publicKeyFingerprint,
-                  }),
-                }
-              : {}),
+            signedTopology: Object.freeze({
+              synchronizerId: operation.synchronizerId,
+              topologyTransactions: Object.freeze([
+                ...(state.topologyTransactions as string[]),
+              ]),
+              signatureBase64,
+              publicKeyFingerprint: operation.publicKeyFingerprint,
+            }),
             ledgerAllocate,
             progress,
             signal,
@@ -403,14 +402,15 @@ export async function allocateThroughHook<TAuth>(
     readonly account: Cip103Account;
     readonly partyId: string;
     readonly partyHint: string;
-    readonly signedTopology?: CantonPrivySignedPartyTopology;
+    /** Given to the hook only with a `pending` outcome: anyone who has it can submit the party. */
+    readonly signedTopology: CantonPrivySignedPartyTopology;
     readonly ledgerAllocate: () => Promise<unknown>;
     readonly progress: { handedToLedger: boolean };
     readonly signal: AbortSignal | undefined;
   },
 ): Promise<unknown> {
   const { fail } = ctx;
-  let allocation: Promise<unknown> | undefined;
+  let allocation: Promise<CantonPrivyPartyAllocation> | undefined;
   let pending = false;
   let open = true;
   const allocate = () => {
@@ -436,14 +436,16 @@ export async function allocateThroughHook<TAuth>(
             throw new Error("The ledger returned an invalid allocation.");
           }
           pending = outcome === "pending";
-          return Object.freeze({ outcome });
+          return Object.freeze(
+            outcome === "pending"
+              ? { outcome, signedTopology: input.signedTopology }
+              : { outcome },
+          );
         });
       // The hook may not await it; its rejection is read below.
       allocation.catch(() => undefined);
     }
-    return allocation as Promise<{
-      readonly outcome: "created" | "already-existed" | "pending";
-    }>;
+    return allocation;
   };
   try {
     await hook(
@@ -452,9 +454,6 @@ export async function allocateThroughHook<TAuth>(
         account: input.account,
         partyId: input.partyId,
         partyHint: input.partyHint,
-        ...(input.signedTopology
-          ? { signedTopology: input.signedTopology }
-          : {}),
         ...(input.signal ? { signal: input.signal } : {}),
         allocate,
       }),

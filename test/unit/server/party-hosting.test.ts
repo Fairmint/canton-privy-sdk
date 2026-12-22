@@ -342,9 +342,20 @@ describe("a party that waits for its other hosts", () => {
             onAllocated,
             ...(step !== "the built-in step"
               ? {
-                  allocate: async ({ allocate: run, signedTopology }) => {
-                    signed = signedTopology;
-                    seen.push((await run()).outcome);
+                  allocate: async (input) => {
+                    // Before allocate(), nothing a host could submit: a throw here is "not submitted".
+                    expect(Object.keys(input).sort()).toEqual([
+                      "account",
+                      "allocate",
+                      "caller",
+                      "partyHint",
+                      "partyId",
+                    ]);
+                    const allocation = await input.allocate();
+                    seen.push(allocation.outcome);
+                    if (allocation.outcome === "pending") {
+                      signed = allocation.signedTopology;
+                    }
                     if (step !== "the allocate hook") throw new Error("no row");
                   },
                 }

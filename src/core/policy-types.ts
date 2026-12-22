@@ -177,6 +177,19 @@ export interface CantonPrivyPartyAllowInput<TCaller> {
   readonly partyHint: string;
 }
 
+/** What `allocate()` resolves with in `policy.party.allocate`. */
+export type CantonPrivyPartyAllocation =
+  | { readonly outcome: "created" | "already-existed" }
+  | {
+      /** Submitted, and not a party until its other hosts accept it. */
+      readonly outcome: "pending";
+      /**
+       * What each other host submits to its own participant to accept the party. Send it to their operators; it holds
+       * no secret. Given only now: whoever has it can submit the party.
+       */
+      readonly signedTopology: CantonPrivySignedPartyTopology;
+    };
+
 /** A party's topology and its key's signature: the content of `POST /v2/parties/external/allocate` on any host. */
 export interface CantonPrivySignedPartyTopology {
   /** The synchronizer the party is created on. */
@@ -204,11 +217,6 @@ export interface CantonPrivyPartyAllocateInput<TCaller> {
   /** The party ID's hint, the part before `::`. */
   readonly partyHint: string;
   /**
-   * With the server's `partyHosting`: what each other host submits to its own participant to accept the party. Send it
-   * to their operators; it holds no secret.
-   */
-  readonly signedTopology?: CantonPrivySignedPartyTopology;
-  /**
    * The caller's request, when the transport gave one (`handle` passes the HTTP request's signal). The server sets no
    * deadline on the hook: it must settle on its own, and may use this to give up waiting on a lock.
    */
@@ -218,9 +226,7 @@ export interface CantonPrivyPartyAllocateInput<TCaller> {
    * while the hook runs. Its result is checked before it resolves (`created`, `already-existed`, or `pending` while the
    * party's other hosts have not accepted it; anything else rejects). Once called, any failure is "outcome unknown" (-32002): the party may exist.
    */
-  readonly allocate: () => Promise<{
-    readonly outcome: "created" | "already-existed" | "pending";
-  }>;
+  readonly allocate: () => Promise<CantonPrivyPartyAllocation>;
 }
 
 /** What `policy.party.onAllocated` receives: a party allocated or recovered for `caller`. */

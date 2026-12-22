@@ -43,11 +43,10 @@ Act on each line that names something your app does. Everything else in this sec
 
 - **`partyHosting`** on `createCantonPrivyServer` creates parties hosted by several participants, with an explicit
   confirmation threshold ([guide](docs/integration-guide.md#parties-on-several-participants)). The SDK never contacts the
-  other participants: each operator submits the `signedTopology` that `policy.party.allocate` now receives. Tested on two
-  LocalNet participants.
+  other participants: each operator submits the signed topology. Tested on two LocalNet participants.
 - Until they accept, creating the party answers -32002 with `partyPending: true`. Connect again with the same `partyHint`
-  afterwards. A `policy.party.allocate` hook sees `pending` as the result of `allocate()`, and a party port of your own
-  must answer it.
+  afterwards. A `policy.party.allocate` hook gets `pending` from `allocate()`, with the `signedTopology` for the other
+  operators. A party port of your own must answer `pending`.
 - **Every host and the threshold are shown** when a party is created under `partyHosting`, and by `signTopology`, which
   reads them from the signed bytes. A threshold above the number of hosts that confirm is refused; observers no longer count.
 - `verifyCantonPrivyOrganizationTicket` takes `partyHosting` instead of `participantUid` for such a party.

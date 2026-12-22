@@ -116,9 +116,11 @@ async function main(): Promise<void> {
       commands: { check: async () => ({ allow: true }) },
       party: {
         allow: () => true,
-        allocate: async ({ allocate, signedTopology }) => {
-          if (signedTopology) topologies.push(signedTopology);
-          await allocate();
+        allocate: async ({ allocate }) => {
+          const allocation = await allocate();
+          if (allocation.outcome === "pending") {
+            topologies.push(allocation.signedTopology);
+          }
         },
         onAllocated: async ({ outcome }) => {
           allocated.push(outcome);
