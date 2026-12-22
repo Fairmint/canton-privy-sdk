@@ -24,7 +24,7 @@ Act on each line that names something your app does. Everything else in this sec
   `DISCLOSED_CONTRACT_REFUSED`) where it was a number. The provider passes on no other string, so a backend of your own
   that sends other names must use one of these, or `reason`.
 - **You use the dapp-sdk adapter:** a user who declines while connecting is 4001, not 4900. Every other connect failure is
-  4900, with `data.backendCode` and `data.retryable`. When a party creation's answer was lost, its `outcome` is `unknown`
+  4900, with `data.backendCode`, `data.retryable` and the failure's own `category` (a timeout is not `aborted`). When a party creation's answer was lost, its `outcome` is `unknown`
   and it has no `data.submitted`: connect again, which finds the party if it was created.
 - **You treat -32002 from `execute` as the only Canton timeout or contention answer:** these final verdicts are -32003
   (`LEDGER_REJECTED`, nothing executed): `LOCAL_VERDICT_LOCKED_CONTRACTS`, `INACTIVE_CONTRACTS`,

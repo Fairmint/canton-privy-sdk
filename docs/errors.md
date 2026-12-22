@@ -60,7 +60,7 @@ What to do next, by `outcome`, is in the integration guide's
   not passed on. Without a name it is the backend's wire code as a number (`-32005` for a rate limit). It is left out when
   `prepare` was refused with `-32000`, `-32602` or another code for an invalid request, which the error then keeps.
 - Through the `@canton-network/dapp-sdk` adapter, a user who declines while connecting is `4001`. Any other failure to
-  connect is `4900`, with `data.backendCode` and `data.retryable`. When a party creation's answer was lost, `outcome` is
+  connect is `4900`, with `data.backendCode`, `data.retryable` and the failure's own `category`. When a party creation's answer was lost, `outcome` is
   `unknown` and `data.submitted` is left out: connect again, which finds the party if it was created.
 
 ## SDK codes

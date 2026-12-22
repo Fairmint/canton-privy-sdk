@@ -103,7 +103,7 @@ function notConnected(method: string): CantonProviderError {
 
 /**
  * The session's failure as a provider error, with the failure as its local `cause`: 4001 when the user declined, else
- * 4900. An SDK failure keeps its own message (bounded, no values), and its code as `data.backendCode`. One whose outcome
+ * 4900. An SDK failure keeps its own message (bounded, no values), its category (a timeout is no abort), and its code as `data.backendCode`. One whose outcome
  * is unknown (a party creation whose answer was lost, or an error the SDK does not know) has no `data.submitted` and
  * `outcome` `unknown`: the party may exist, and connecting again finds it.
  */
@@ -125,7 +125,14 @@ function connectFailed(error: unknown): CantonProviderError {
       { cause: error },
     );
   }
-  const data = { backendCode: error.code, retryable: error.retryable };
+  const data = {
+    backendCode: error.code,
+    retryable: error.retryable,
+    category: error.category,
+    ...(error.retryAfterMs !== undefined
+      ? { retryAfterMs: error.retryAfterMs }
+      : {}),
+  };
   return error.outcome === "unknown"
     ? new CantonProviderError(CODES.disconnected, error.message, data, {
         cause: error,

@@ -2,6 +2,7 @@
 
 import { readCip103Reason } from "../internal/reason.js";
 import {
+  CANTON_PRIVY_ERROR_CODES,
   CantonPrivyError,
   type CantonPrivyErrorCategory,
   type CantonPrivyErrorCode,
@@ -232,7 +233,14 @@ function codeForRpc(error: CantonProviderError): CantonPrivyErrorCode {
   if (error.code === CODES.userRejected) return "USER_REJECTED";
   if (error.code === CODES.resourceUnavailable) return "LEDGER_OUTCOME_UNKNOWN";
   if (error.code === CODES.transactionRejected) return "LEDGER_REJECTED";
-  if (error.code === CODES.disconnected) return "SIGNING_ABORTED";
+  if (error.code === CODES.disconnected) {
+    // The dapp-sdk adapter's failure to connect names the SDK code behind it.
+    const named = error.data?.["backendCode"];
+    return (
+      CANTON_PRIVY_ERROR_CODES.find((code) => code === named) ??
+      "SIGNING_ABORTED"
+    );
+  }
   if (transportFailure(error.code, error.data) !== undefined) {
     return "TRANSPORT_FAILED";
   }
@@ -288,7 +296,7 @@ const PRIVY_BACKEND_CODES: readonly CantonPrivyErrorCode[] = [
 
 /**
  * Whether a wrapped backend failure may be retried: a signing failure says so itself (`data.retryable`, true only
- * when exactly true); a transport failure only when nothing was submitted (a read, or a call never sent), since a sent
+ * when exactly true), and so does a failure to connect (4900); a transport failure only when nothing was submitted (a read, or a call never sent), since a sent
  * write's outcome is unknown; anything else is retryable when its category is a rate limit, a timeout or an outage.
  * -32002 never is, whatever its `data` says: the ledger may have executed the operation.
  */
@@ -298,7 +306,10 @@ function rpcRetryable(error: CantonProviderError): boolean {
     return error.outcome === "not-submitted";
   }
   const backendCode = error.data?.["backendCode"];
-  if (PRIVY_BACKEND_CODES.some((code) => code === backendCode)) {
+  if (
+    error.code === CODES.disconnected ||
+    PRIVY_BACKEND_CODES.some((code) => code === backendCode)
+  ) {
     return (
       error.data?.["retryable"] === true || error.category === "rate-limited"
     );
