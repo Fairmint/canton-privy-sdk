@@ -82,8 +82,9 @@ The supported ranges are in [supported-versions.md](supported-versions.md#privy)
 
 - Fixes, security fixes included, go into the latest release only. There are no backports: to get a fix, upgrade (across
   a major version when the latest release is one). See [SECURITY.md](../SECURITY.md).
-- Fairmint maintains the latest release for at least 12 months after the grant's adoption milestone (Milestone 3) is
-  accepted: security fixes, Canton and Splice compatibility, Privy API changes, and integrator questions.
+- Fairmint maintains the latest release for at least 12 months after the adoption milestone of its development grant is
+  accepted: security fixes, Canton and Splice compatibility, Privy API changes, and integrator questions. The milestone
+  has no date yet; this page names the end date once it has one.
 
 ## Contact
 
