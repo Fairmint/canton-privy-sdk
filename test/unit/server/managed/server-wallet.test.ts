@@ -874,10 +874,43 @@ describe("moving to a new authorization key (previousAuthorizationKeys)", () => 
     ).rejects.toMatchObject({ code: "WALLET_OWNERSHIP_MISMATCH" });
   });
 
+  it("signs with the previous key while the new KMS key cannot sign, and refuses what needs the new one", async () => {
+    const s = await setup();
+    const { partyId } = await s.server
+      .serverWallet(spec())
+      .onboard({ partyHint: "treasury", create: true });
+    const next = await generateP256KeyPair();
+    const server = await s.deploy(
+      privyServerWallets(s.client, {
+        authorizationKey: {
+          sign: async () => {
+            throw new Error("kms down");
+          },
+          publicKeyDer: next.publicKey,
+        },
+        previousAuthorizationKeys: [s.app.privateKey],
+      }),
+    );
+    await expect(
+      pay(server.serverWallet(spec()), partyId, "cmd-1"),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    const keyDown = { code: "AUTHORIZATION_KEY_UNAVAILABLE", retryable: true };
+    await expect(
+      server
+        .serverWallet(spec("devnet/new"))
+        .onboard({ partyHint: "new", create: true }),
+    ).rejects.toMatchObject(keyDown);
+    moveWallets(s, next.publicKey);
+    await expect(
+      server.serverWallet(spec()).provider({ partyId }),
+    ).rejects.toMatchObject(keyDown);
+  });
+
   it("takes the wallet an instance with a previous key created at the same time", async () => {
     const s = await setup();
     const { privy } = await rotated(s);
-    // The first lookup finds nothing; the create then answers the wallet the other instance made meanwhile.
+    // The first lookup finds nothing, and the other instance creates it meanwhile: Privy then answers 400 to the same
+    // idempotency key with another owner.
     const server = await s.deploy({
       ...privy,
       createWallet: async (input) => {
@@ -885,11 +918,7 @@ describe("moving to a new authorization key (previousAuthorizationKeys)", () => 
           partyHint: "treasury",
           create: true,
         });
-        const made = await privy.findWalletByExternalId({
-          externalId: input.externalId,
-        });
-        if (!made) throw new Error("no wallet");
-        return made;
+        return privy.createWallet(input);
       },
     });
     await expect(
@@ -897,6 +926,7 @@ describe("moving to a new authorization key (previousAuthorizationKeys)", () => 
         .serverWallet(spec())
         .onboard({ partyHint: "treasury", create: true }),
     ).resolves.toMatchObject({ partyId: expect.any(String) as string });
+    expect(s.api.wallets).toHaveLength(1);
   });
 
   it("refuses an owner that is not listed, before anything is signed", async () => {

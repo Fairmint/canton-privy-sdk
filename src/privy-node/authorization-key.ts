@@ -4,6 +4,7 @@ import type { AuthorizationContext } from "@privy-io/node";
 import { base64ToBytes, bytesToBase64 } from "../core/encoding.js";
 import { CantonPrivyError } from "../core/errors.js";
 import type { PrivyAuthorizationKeyRef } from "../server/managed/types.js";
+import { validateAuthorizationKey } from "../server/managed/records.js";
 import { canonicalP256Spki } from "../server/managed/wallet.js";
 import { isRecord } from "./records.js";
 
@@ -147,8 +148,9 @@ export interface AppAuthorizationKeys {
 
 /**
  * `privyServerWallets`' keys. A malformed one, more than {@link MAX_PREVIOUS_AUTHORIZATION_KEYS} previous ones, or a
- * previous KMS key without its `publicKeyDer` (no wallet's owner could be matched to it) is refused here. A key given
- * twice is refused on first use, before any Privy request: deriving a public key is asynchronous.
+ * previous KMS key without its `publicKeyDer` (no wallet's owner could be matched to it) is refused here. What takes an
+ * asynchronous check is refused on first use, before any wallet is created: a key given twice, and a previous key that
+ * is corrupted (its reference is named).
  */
 export function appAuthorizationKeys(
   authorizationKey: CantonPrivyAuthorizationKey,
@@ -187,11 +189,20 @@ export function appAuthorizationKeys(
         keyRef,
         context,
         // Never probed: a KMS key that is down must not stop the wallets another previous key owns.
-        ref: cached(async (): Promise<PrivyAuthorizationKeyRef> =>
-          typeof key === "string"
-            ? privyNodeAuthorizationKey({ keyRef, privateKey: key })
-            : { keyRef, publicKeyDer: publicKeyDer as string },
-        ),
+        ref: cached(async (): Promise<PrivyAuthorizationKeyRef> => {
+          try {
+            return typeof key === "string"
+              ? await privyNodeAuthorizationKey({ keyRef, privateKey: key })
+              : await validateAuthorizationKey({
+                  keyRef,
+                  publicKeyDer: publicKeyDer as string,
+                });
+          } catch {
+            throw unavailable(
+              `The previous authorization key ${keyRef} is not a valid P-256 key.`,
+            );
+          }
+        }),
       };
     },
   );

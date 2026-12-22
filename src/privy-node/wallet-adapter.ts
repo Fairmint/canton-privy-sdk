@@ -73,8 +73,8 @@ export interface PrivyServerWalletsOptions {
  * The server's `privy` option over `@privy-io/node`: `createCantonPrivyServer({ ..., privy: privyServerWallets(client,
  * { authorizationKey }) })`. `client` is the app's `PrivyClient` (`new PrivyClient({ appId, appSecret })`; keep its
  * `logLevel` below `debug`). The key is the app's one authorization key (see {@link CantonPrivyAuthorizationKey}), with
- * the ones it replaces in `previousAuthorizationKeys` during a rotation; a malformed one is refused here with
- * `AUTHORIZATION_KEY_UNAVAILABLE`.
+ * the ones it replaces in `previousAuthorizationKeys` during a rotation. A malformed one is `AUTHORIZATION_KEY_UNAVAILABLE`,
+ * here or, when only its use shows it, on the first call.
  *
  * The adapter is thin: it maps Privy's wallets and intents onto the core's records and leaves every check to the core
  * (see the module notes below for what it refuses on its own and how Privy's failures map to error codes).

@@ -3584,7 +3584,7 @@ describe("server.organization(spec)", () => {
       }
     }
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
-    // A stored ticket whose binding token carries such a command is refused before the backend or Privy is asked.
+    // A stored ticket whose binding token carries such a command is refused as the forgery it is, before Privy counts it.
     const ticket = (await orgFor(env, ALICE).propose({
       kind: "transaction",
       submission: {
@@ -3613,14 +3613,14 @@ describe("server.organization(spec)", () => {
     };
     const authorizations = env.privy.adapter.authorizeIntent.mock.calls.length;
     await expect(orgFor(env, "job").status(carrying)).rejects.toMatchObject({
-      code: "SUBMISSION_MISMATCH",
+      code: "POLICY_DENIED",
     });
     await expect(
       orgFor(env, CAROL).approve(carrying, {
         userId: CAROL,
         jwt: JWTS[CAROL] as string,
       }),
-    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    ).rejects.toMatchObject({ code: "POLICY_DENIED" });
     expect(env.privy.adapter.authorizeIntent.mock.calls.length).toBe(
       authorizations,
     );

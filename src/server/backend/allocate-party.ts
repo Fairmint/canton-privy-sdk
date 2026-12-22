@@ -6,10 +6,7 @@ import {
   CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import type { CantonPrivyRpcOps } from "../../core/wire.js";
-import type {
-  CantonPrivyPartyAllocation,
-  CantonPrivySignedPartyTopology,
-} from "../../core/policy-types.js";
+import type { CantonPrivyPartyAllocation } from "../../core/policy-types.js";
 import { isRecord } from "../../internal/cip103.js";
 import type { VerifiedCantonPrivySubmission } from "../../internal/issuer.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
@@ -19,7 +16,9 @@ import { checkPartyTopology } from "../party-topology.js";
 import { readSubmission } from "./authenticate.js";
 import type { BackendContext } from "./context.js";
 import { recordDecision, tracedStep } from "./decisions.js";
+import { unlessClaimed } from "./execute.js";
 import {
+  CantonPrivyPartyOutcomeUnknownError,
   CantonPrivyPartyRefusedError,
   causeData,
   outcomeUnknown,
@@ -48,6 +47,47 @@ export async function allocateParty<TAuth>(
   progress: { handedToLedger: boolean },
   auth: TAuth,
   signal: AbortSignal | undefined,
+): Promise<CantonPrivyRpcOps["allocateParty"]["result"]> {
+  const proposal: OpenProposal = { claimKey: undefined };
+  try {
+    return await allocateOnce(
+      ctx,
+      party,
+      account,
+      params,
+      progress,
+      auth,
+      signal,
+      proposal,
+    );
+  } catch (error) {
+    if (
+      proposal.claimKey === undefined ||
+      progress.handedToLedger ||
+      !(error instanceof CantonProviderError) ||
+      error.code === CODES.resourceUnavailable
+    ) {
+      throw error;
+    }
+    // Whatever refused it here, another call may have submitted the same proposal.
+    throw await unlessClaimed(ctx, error, proposal.claimKey, undefined);
+  }
+}
+
+/** The organization's proposal being allocated, until this call closes it. */
+interface OpenProposal {
+  claimKey: string | undefined;
+}
+
+async function allocateOnce<TAuth>(
+  ctx: BackendContext<TAuth>,
+  party: NonNullable<BackendContext<TAuth>["onboarding"]>,
+  account: Cip103Account,
+  params: unknown,
+  progress: { handedToLedger: boolean },
+  auth: TAuth,
+  signal: AbortSignal | undefined,
+  proposal: OpenProposal,
 ): Promise<CantonPrivyRpcOps["allocateParty"]["result"]> {
   const {
     organization,
@@ -105,6 +145,7 @@ export async function allocateParty<TAuth>(
                 );
                 throw refusal;
               }
+              proposal.claimKey = organizationPartyIssuer.claimKeyOf(operation);
               // As for a transaction: only the signers it was proposed under may have approved it.
               let changed: boolean;
               try {
@@ -187,6 +228,7 @@ export async function allocateParty<TAuth>(
   } catch (error) {
     if (refusal !== undefined && error === refusal) throw error;
     if (superseded !== undefined && error === superseded) {
+      proposal.claimKey = undefined;
       return supersededOperation(
         ctx,
         organizationTarget(ctx, "party"),
@@ -234,7 +276,9 @@ export async function allocateParty<TAuth>(
         new Error(message),
       );
     }
+    proposal.claimKey = undefined;
     throw fail(CODES.invalidInput, `${message} Prepare it again.`, {
+      hostingChanged: true,
       submitted: false,
     });
   }
@@ -272,25 +316,49 @@ export async function allocateParty<TAuth>(
       new Error("The party hint is not the hint of the party."),
     );
   }
-  const ledgerAllocate = async () => {
+  const signedTopology = Object.freeze({
+    synchronizerId: operation.synchronizerId,
+    topologyTransactions: Object.freeze([
+      ...(state.topologyTransactions as string[]),
+    ]),
+    signatureBase64,
+    publicKeyFingerprint: operation.publicKeyFingerprint,
+  });
+  const ledgerAllocate = async (): Promise<CantonPrivyPartyAllocation> => {
     // Once `progress.handedToLedger` is set: a failed claim is -32002 like any failure from here on.
     await claimBeforeDispatch?.();
-    return party.ledger.allocate({
-      partyId: operation.partyId,
-      partyHint: state.partyHint,
-      synchronizerId: operation.synchronizerId,
-      publicKeyDer: operation.publicKeyDer,
-      publicKeyFingerprint: operation.publicKeyFingerprint,
-      multiHashHex: operation.payloadHex,
-      signatureBase64,
-      topologyTransactions: [...state.topologyTransactions],
-      submissionId: operation.operationId,
-      ...(ctx.partyHosting !== undefined
-        ? { hosting: partyHostingOf(ctx.partyHosting) }
-        : {}),
-    });
+    let result: unknown;
+    try {
+      result = await party.ledger.allocate({
+        partyId: operation.partyId,
+        partyHint: state.partyHint,
+        synchronizerId: operation.synchronizerId,
+        publicKeyDer: operation.publicKeyDer,
+        publicKeyFingerprint: operation.publicKeyFingerprint,
+        multiHashHex: operation.payloadHex,
+        signatureBase64,
+        topologyTransactions: [...state.topologyTransactions],
+        submissionId: operation.operationId,
+        ...(ctx.partyHosting !== undefined
+          ? { hosting: partyHostingOf(ctx.partyHosting) }
+          : {}),
+      });
+    } catch (error) {
+      throw new CantonPrivyPartyOutcomeUnknownError(signedTopology, error);
+    }
+    const outcome = isRecord(result) ? result["outcome"] : undefined;
+    if (outcome === "pending") {
+      return Object.freeze({ outcome, signedTopology });
+    }
+    if (outcome === "created" || outcome === "already-existed") {
+      return Object.freeze({ outcome });
+    }
+    throw new CantonPrivyPartyOutcomeUnknownError(
+      signedTopology,
+      new Error("The ledger returned an invalid allocation."),
+    );
   };
-  let result: unknown;
+  let result: CantonPrivyPartyAllocation;
   try {
     result =
       party.allocate === undefined
@@ -303,14 +371,6 @@ export async function allocateParty<TAuth>(
             account,
             partyId: operation.partyId,
             partyHint: state.partyHint,
-            signedTopology: Object.freeze({
-              synchronizerId: operation.synchronizerId,
-              topologyTransactions: Object.freeze([
-                ...(state.topologyTransactions as string[]),
-              ]),
-              signatureBase64,
-              publicKeyFingerprint: operation.publicKeyFingerprint,
-            }),
             ledgerAllocate,
             progress,
             signal,
@@ -324,25 +384,22 @@ export async function allocateParty<TAuth>(
     ) {
       throw error;
     }
+    const failure =
+      error instanceof CantonPrivyPartyOutcomeUnknownError
+        ? error.cause
+        : error;
     throw outcomeUnknown(
       ctx,
       undefined,
       "The party allocation outcome is unknown.",
-      causeData(classifyLedgerFailure(error)),
-      error,
+      causeData(classifyLedgerFailure(failure)),
+      failure,
     );
   }
-  const outcome = isRecord(result) ? result["outcome"] : undefined;
+  const { outcome } = result;
   if (outcome === "pending") {
     // Submitted, but not a party yet: `onAllocated` runs once `findParty` finds it.
     throw partyPending(ctx, operation.partyId);
-  }
-  if (outcome !== "created" && outcome !== "already-existed") {
-    throw outcomeUnknown(
-      ctx,
-      undefined,
-      "The party allocation outcome is unknown.",
-    );
   }
   try {
     await party.onAllocated?.(
@@ -402,13 +459,11 @@ export async function allocateThroughHook<TAuth>(
     readonly account: Cip103Account;
     readonly partyId: string;
     readonly partyHint: string;
-    /** Given to the hook only with a `pending` outcome: anyone who has it can submit the party. */
-    readonly signedTopology: CantonPrivySignedPartyTopology;
-    readonly ledgerAllocate: () => Promise<unknown>;
+    readonly ledgerAllocate: () => Promise<CantonPrivyPartyAllocation>;
     readonly progress: { handedToLedger: boolean };
     readonly signal: AbortSignal | undefined;
   },
-): Promise<unknown> {
+): Promise<CantonPrivyPartyAllocation> {
   const { fail } = ctx;
   let allocation: Promise<CantonPrivyPartyAllocation> | undefined;
   let pending = false;
@@ -423,24 +478,11 @@ export async function allocateThroughHook<TAuth>(
       input.progress.handedToLedger = true;
       // The hook allowed the party: it handed it to the ledger.
       recordDecision(ctx, "party.allocate");
-      // The hook sees only a checked outcome; anything else rejects, and the backend answers "outcome unknown".
       allocation = Promise.resolve()
         .then(input.ledgerAllocate)
         .then((result) => {
-          const outcome = isRecord(result) ? result["outcome"] : undefined;
-          if (
-            outcome !== "created" &&
-            outcome !== "already-existed" &&
-            outcome !== "pending"
-          ) {
-            throw new Error("The ledger returned an invalid allocation.");
-          }
-          pending = outcome === "pending";
-          return Object.freeze(
-            outcome === "pending"
-              ? { outcome, signedTopology: input.signedTopology }
-              : { outcome },
-          );
+          pending = result.outcome === "pending";
+          return result;
         });
       // The hook may not await it; its rejection is read below.
       allocation.catch(() => undefined);

@@ -254,7 +254,8 @@ export function managedWalletExternalId(resourceKey: string): string {
 
 /**
  * The app's authorization key, checked, and the managed wallet found by its external ID (or null), parsed but not yet
- * checked against the configuration.
+ * checked against the configuration. While the current key cannot sign, a single-key wallet that a listed previous
+ * key owns is still found, with that key: it neither signs for the wallet nor needs the current one.
  */
 export async function findManagedWallet(
   spec: ManagedSpec,
@@ -265,13 +266,45 @@ export async function findManagedWallet(
   readonly externalId: string;
 }> {
   throwIfAborted(signal, "wallet");
-  const authorizationKey = await resolveAppAuthorizationKey(
-    spec.privy,
-    spec.authorizationKey,
-    signal,
-  );
+  let authorizationKey: PrivyAuthorizationKeyRef | undefined;
+  let keyFailure: unknown;
+  try {
+    authorizationKey = await resolveAppAuthorizationKey(
+      spec.privy,
+      spec.authorizationKey,
+      signal,
+    );
+  } catch (error) {
+    throwIfAborted(signal, "wallet");
+    // Only an outage (a KMS that did not sign), never a malformed or repeated key.
+    if (
+      !(error instanceof CantonPrivyError && error.retryable) ||
+      spec.keyQuorum !== undefined ||
+      typeof spec.privy.previousAuthorizationKeys !== "function"
+    ) {
+      throw error;
+    }
+    keyFailure = error;
+  }
   throwIfAborted(signal, "wallet");
   const externalId = managedWalletExternalId(spec.resourceKey);
+  const wallet = await recoverManagedWallet(spec, externalId, signal);
+  if (authorizationKey === undefined) {
+    const owner =
+      wallet === null
+        ? undefined
+        : await previousOwnerKey(spec.privy, wallet, signal);
+    if (owner === undefined) throw keyFailure;
+    authorizationKey = owner;
+  }
+  return { wallet, authorizationKey, externalId };
+}
+
+async function recoverManagedWallet(
+  spec: ManagedSpec,
+  externalId: string,
+  signal: AbortSignal | undefined,
+): Promise<PrivyServerWalletRecord | null> {
   try {
     // Raced against the signal too: an adapter that ignores it must not leave onboarding hanging.
     const recovered = await raceAbortSignal(
@@ -284,11 +317,7 @@ export async function findManagedWallet(
       "wallet",
     );
     throwIfAborted(signal, "wallet");
-    return {
-      wallet: recovered === null ? null : parseManagedWallet(recovered),
-      authorizationKey,
-      externalId,
-    };
+    return recovered === null ? null : parseManagedWallet(recovered);
   } catch (cause) {
     throwIfAborted(signal, "wallet");
     throw wrapManagedError(
@@ -350,15 +379,21 @@ async function resolveOwnerKey(
   current: PrivyAuthorizationKeyRef,
   signal: AbortSignal | undefined,
 ): Promise<PrivyAuthorizationKeyRef> {
+  return canonicalP256Spki(wallet.ownerAuthorizationPublicKeyDer) ===
+    current.publicKeyDer
+    ? current
+    : ((await previousOwnerKey(privy, wallet, signal)) ?? current);
+}
+
+/** The listed previous key that owns the wallet, or undefined. */
+async function previousOwnerKey(
+  privy: CantonPrivyServerWalletAdapter,
+  wallet: PrivyServerWalletRecord,
+  signal: AbortSignal | undefined,
+): Promise<PrivyAuthorizationKeyRef | undefined> {
   const owner = canonicalP256Spki(wallet.ownerAuthorizationPublicKeyDer);
   const read = privy.previousAuthorizationKeys;
-  if (
-    owner === null ||
-    owner === current.publicKeyDer ||
-    typeof read !== "function"
-  ) {
-    return current;
-  }
+  if (owner === null || typeof read !== "function") return undefined;
   let listed: unknown;
   try {
     listed = await raceAbortSignal(
@@ -382,7 +417,7 @@ async function resolveOwnerKey(
   const previous = await Promise.all(
     (listed as PrivyAuthorizationKeyRef[]).map(validateAuthorizationKey),
   );
-  return previous.find((key) => key.publicKeyDer === owner) ?? current;
+  return previous.find((key) => key.publicKeyDer === owner);
 }
 
 /**
@@ -470,13 +505,25 @@ export async function resolveManagedWallet(
       wallet = parseManagedWallet(created);
     } catch (cause) {
       throwIfAborted(signal, "wallet");
-      throw wrapManagedError(
-        cause,
-        "PRIVY_UNAVAILABLE",
-        "wallet",
-        "The managed Privy wallet could not be created.",
-        true,
-      );
+      // During a rotation, an instance with the other current key may have created it at the same time: Privy refuses
+      // the same idempotency key with another owner.
+      wallet =
+        keyQuorum === undefined &&
+        typeof spec.privy.previousAuthorizationKeys === "function"
+          ? await recoverManagedWallet(spec, externalId, signal).catch(
+              () => null,
+            )
+          : null;
+      throwIfAborted(signal, "wallet");
+      if (wallet === null) {
+        throw wrapManagedError(
+          cause,
+          "PRIVY_UNAVAILABLE",
+          "wallet",
+          "The managed Privy wallet could not be created.",
+          true,
+        );
+      }
     }
   }
 

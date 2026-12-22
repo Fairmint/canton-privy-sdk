@@ -185,7 +185,7 @@ export type CantonPrivyPartyAllocation =
       readonly outcome: "pending";
       /**
        * What each other host submits to its own participant to accept the party. Send it to their operators; it holds
-       * no secret. Given only now: whoever has it can submit the party.
+       * no secret. Not available before the submission: whoever has it can submit the party.
        */
       readonly signedTopology: CantonPrivySignedPartyTopology;
     };
@@ -224,7 +224,9 @@ export interface CantonPrivyPartyAllocateInput<TCaller> {
   /**
    * Hands the signed topology to the ledger. Call it at most once (a second call returns the same promise), and only
    * while the hook runs. Its result is checked before it resolves (`created`, `already-existed`, or `pending` while the
-   * party's other hosts have not accepted it; anything else rejects). Once called, any failure is "outcome unknown" (-32002): the party may exist.
+   * party's other hosts have not accepted it). Once called, any failure is "outcome unknown" (-32002): the party may
+   * exist. When the ledger was asked and its answer is not known, it rejects with
+   * `CantonPrivyPartyOutcomeUnknownError`, which holds the `signedTopology` too.
    */
   readonly allocate: () => Promise<CantonPrivyPartyAllocation>;
 }

@@ -46,7 +46,8 @@ Act on each line that names something your app does. Everything else in this sec
   other participants: each operator submits the signed topology. Tested on two LocalNet participants.
 - Until they accept, creating the party answers -32002 with `partyPending: true`. Connect again with the same `partyHint`
   afterwards. A `policy.party.allocate` hook gets `pending` from `allocate()`, with the `signedTopology` for the other
-  operators. A party port of your own must answer `pending`.
+  operators. When the ledger's answer is not known, `allocate()` rejects with `CantonPrivyPartyOutcomeUnknownError`, which
+  holds it too. A party port of your own must answer `pending`.
 - **Every host and the threshold are shown** when a party is created under `partyHosting`, and by `signTopology`, which
   reads them from the signed bytes. A threshold above the number of hosts that confirm is refused; observers no longer count.
 - `verifyCantonPrivyOrganizationTicket` takes `partyHosting` instead of `participantUid` for such a party.
@@ -71,6 +72,12 @@ Act on each line that names something your app does. Everything else in this sec
   `unavailable`) when the replay store declares `shared: true`: prepare it again (an organization's
   proposal ends `failed`: propose it again). Otherwise it stays -32002, which is not safe to repeat: look the outcome up
   first.
+
+### Fixed: organizations
+
+- **A proposal that was already submitted could be answered as not submitted**, which reads as safe to propose again. It
+  happened when `status`, `approve` or `resumeByIntent` refused its action because the app no longer declares it, and when
+  a `policy.party.allocate`, actor or signers hook refused a party another call had just submitted. Both are -32002 now.
 
 ## 0.5.0 - 2026-12-22
 

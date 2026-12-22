@@ -70,6 +70,7 @@ export {
 } from "./server/rate-limit.js";
 export {
   cantonPrivyRpcHttpStatus,
+  CantonPrivyPartyOutcomeUnknownError,
   CantonPrivyPartyRefusedError,
 } from "./server/backend/errors.js";
 

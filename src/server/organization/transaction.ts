@@ -366,6 +366,22 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   return organizationStatus(org, ticket, record, options.signal);
 }
 
+/**
+ * Throws -32002 when the ticket's transaction was already closed or submitted, and the ticket's own refusal when its
+ * binding token does not authenticate it. Asks no hook. For a caller about to refuse the ticket as not submitted.
+ */
+export async function assertOrganizationTransactionUnclaimed<TAuth>(
+  options: ResumeCantonPrivyOrganizationTransactionOptions<TAuth>,
+): Promise<void> {
+  const org = await openOrganization(options, ["getIntent"]);
+  await authenticateOrganizationTicket(
+    org,
+    parseOrganizationTicket(options.ticket, org),
+    "inspect",
+    options.signal,
+  );
+}
+
 /** The options of {@link approveCantonPrivyOrganizationTransaction} (`server.organization(spec).approve()`). */
 export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {

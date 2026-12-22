@@ -87,6 +87,8 @@ export function createFakePrivyApi(key: TestKey) {
   const intents = new Map<string, FakeIntent>();
   const users = new Map<string, FakeUser>();
   const byIdempotencyKey = new Map<string, Wallet>();
+  /** The body each idempotency key was first sent with: Privy answers 400 to another one. */
+  const idempotentBodies = new Map<string, string>();
   /** The Privy user (`did:privy:<id>`) each user-owned wallet belongs to. */
   const walletUsers = new Map<string, string>();
   const policyByIdempotencyKey = new Map<string, Record<string, unknown>>();
@@ -422,8 +424,16 @@ export function createFakePrivyApi(key: TestKey) {
     }
     if (request.method === "POST" && request.path === "/v1/wallets") {
       const idempotencyKey = headers.get("privy-idempotency-key") ?? "";
+      const sent = JSON.stringify(body);
       const existing = byIdempotencyKey.get(idempotencyKey);
-      if (existing) return json(200, existing);
+      if (existing) {
+        return idempotentBodies.get(idempotencyKey) === sent
+          ? json(200, existing)
+          : json(400, {
+              error: "Idempotency key already used with another body",
+            });
+      }
+      idempotentBodies.set(idempotencyKey, sent);
       const owner = body?.owner as
         { public_key?: unknown; user_id?: unknown } | undefined;
       const ownerId = body?.owner_id;

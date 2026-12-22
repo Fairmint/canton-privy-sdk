@@ -281,7 +281,11 @@ function organizationAllocationFailure(
     (error.code === CODES.resourceUnavailable ||
       error.data?.["submitted"] === false)
   ) {
-    return error;
+    // The backend closed it for good (it was approved for other hosts): final, never `claimed` on the next run.
+    return error.data?.["submitted"] === false &&
+      error.data["hostingChanged"] === true
+      ? terminal(error)
+      : error;
   }
   return new CantonProviderError(
     CODES.resourceUnavailable,

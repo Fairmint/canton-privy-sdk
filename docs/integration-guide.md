@@ -1105,9 +1105,10 @@ server gets what they need here:
 
 ```ts
 import type { PrivyVerifiedCaller } from "@fairmint/canton-privy-sdk/privy-node";
-import type {
-  CantonPrivyPolicy,
-  CantonPrivySignedPartyTopology,
+import {
+  CantonPrivyPartyOutcomeUnknownError,
+  type CantonPrivyPolicy,
+  type CantonPrivySignedPartyTopology,
 } from "@fairmint/canton-privy-sdk/server";
 
 declare function tellOperators(
@@ -1118,9 +1119,17 @@ declare function tellOperators(
 // policy: { writes, account, commands, party }
 const party: CantonPrivyPolicy<PrivyVerifiedCaller>["party"] = {
   allocate: async ({ partyId, allocate }) => {
-    const allocation = await allocate();
-    if (allocation.outcome === "pending") {
-      await tellOperators(partyId, allocation.signedTopology);
+    try {
+      const allocation = await allocate();
+      if (allocation.outcome === "pending") {
+        await tellOperators(partyId, allocation.signedTopology);
+      }
+    } catch (error) {
+      // Your participant may have accepted it. An organization's hook does not run again for this proposal.
+      if (error instanceof CantonPrivyPartyOutcomeUnknownError) {
+        await tellOperators(partyId, error.signedTopology);
+      }
+      throw error;
     }
   },
 };
@@ -1151,7 +1160,8 @@ party under the default name.
 
 - **Transactions go through one participant.** Your server's participant prepares and executes all of them, also when it
   only observes the party. The other hosts confirm or observe. They are not a fallback when yours is down.
-- **Do not change `partyHosting` while a party is pending.** Its operation is refused, and connecting again would create
+- **Do not change `partyHosting` while a party is pending.** Its operation is refused, an organization's open proposal
+  can end as `failed` (propose it again), and connecting again would create
   the same party with other hosts. Changing the option never changes a party that exists.
 - **Update every page before you set the option.** A page built with an earlier version refuses the party, because it does
   not know the `hosting` field.

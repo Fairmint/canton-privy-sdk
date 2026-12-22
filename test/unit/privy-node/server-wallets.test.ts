@@ -283,6 +283,22 @@ describe("privyServerWallets: previousAuthorizationKeys", () => {
     }
   });
 
+  it("names a corrupted previous key on first use", async () => {
+    const [a, b] = await Promise.all([newKey(), newKey()]);
+    const { sign: kmsSign, publicKeyDer } = await kms(b);
+    const flipped = Buffer.from(publicKeyDer, "base64");
+    flipped[60] = (flipped[60] as number) ^ 1;
+    const offCurve = flipped.toString("base64");
+    const privy = privyServerWallets(client, {
+      authorizationKey: a,
+      previousAuthorizationKeys: [b, { sign: kmsSign, publicKeyDer: offCurve }],
+    });
+    await expect(privy.appAuthorizationKey?.({})).rejects.toMatchObject({
+      ...unavailable,
+      message: expect.stringContaining("app-previous-2") as string,
+    });
+  });
+
   it("refuses a key given twice, in whichever form, before any Privy request", async () => {
     const [a, b] = await Promise.all([newKey(), newKey()]);
     for (const [authorizationKey, previousAuthorizationKeys] of [

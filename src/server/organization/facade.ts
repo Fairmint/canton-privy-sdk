@@ -129,6 +129,7 @@ import {
 } from "./token-actions.js";
 import {
   approveCantonPrivyOrganizationTransaction,
+  assertOrganizationTransactionUnclaimed,
   openCantonPrivyOrganizationIntent,
   prepareCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
@@ -704,7 +705,7 @@ export function createOrganizationFacade<TCaller>(
    * A command that targets a token template or choice in a form the SDK does not read is refused as well.
    * The ticket's own `action` field is not trusted on its own: stripping it does not skip the declared list.
    */
-  const recheckAction = (ticket: unknown): void => {
+  const checkAction = (ticket: unknown): void => {
     const named = isRecord(ticket) ? ticket["action"] : undefined;
     const prepared = isRecord(ticket) ? ticket["prepared"] : undefined;
     const state = isRecord(prepared)
@@ -754,6 +755,23 @@ export function createOrganizationFacade<TCaller>(
       );
     }
     if (named !== token.action) throw notTheAction();
+  };
+
+  /** {@link checkAction}, whose refusal never hides that the proposal was already closed or submitted (-32002). */
+  const recheckAction = async (
+    ticket: unknown,
+    signal: AbortSignal | undefined,
+  ): Promise<void> => {
+    try {
+      checkAction(ticket);
+    } catch (refusal) {
+      await assertOrganizationTransactionUnclaimed({
+        ...transactionOptions(),
+        ...(signal ? { signal } : {}),
+        ticket: ticket as CantonPrivyOrganizationTransactionTicket,
+      });
+      throw refusal;
+    }
   };
 
   /** Runs a status-returning call; a proposal's final refusal is returned as its terminal state. */
@@ -969,7 +987,7 @@ export function createOrganizationFacade<TCaller>(
       settle(async () => {
         switch (organizationTicketKind(ticket)) {
           case "transaction":
-            recheckAction(ticket);
+            await recheckAction(ticket, options?.signal);
             return transactionStatus(
               await resumeCantonPrivyOrganizationTransaction({
                 ...transactionOptions(),
@@ -1018,7 +1036,7 @@ export function createOrganizationFacade<TCaller>(
       settle(async () => {
         switch (organizationTicketKind(ticket)) {
           case "transaction":
-            recheckAction(ticket);
+            await recheckAction(ticket, options?.signal);
             return transactionStatus(
               await approveCantonPrivyOrganizationTransaction({
                 ...transactionOptions(),

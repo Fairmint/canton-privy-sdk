@@ -23,6 +23,7 @@ import {
   rejectCantonPrivyOrganizationParty,
   resumeCantonPrivyOrganizationParty,
 } from "../../../../src/server/organization/party.js";
+import { isTerminalError } from "../../../../src/server/organization/status.js";
 import { createCantonPrivyOrganizationWallet } from "../../../../src/server/organization/wallet.js";
 
 import {
@@ -65,6 +66,17 @@ const DECLARED = {
   userIds: [ALICE],
   authorizationPublicKeysDer: [],
 } as const;
+
+const HOSTING: CantonPartyHosting = {
+  participants: [
+    { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+    {
+      participantUid: `second::1220${"cd".repeat(32)}`,
+      permission: "CONFIRMATION",
+    },
+  ],
+  confirmationThreshold: 2,
+};
 
 /** Proposes the party `acme` (the env's `partyId`), and returns its ticket as the app would store and read it back. */
 async function proposeParty(
@@ -759,6 +771,38 @@ describe("organization party: the app's allocation hook", () => {
     expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
   });
 
+  it("answers outcome unknown when the hook refuses a proposal another call has submitted", async () => {
+    let row = false;
+    const env = await setup({
+      appKeyMember: false,
+      partyHosting: HOSTING,
+      onboardingAllocate: async ({ allocate }) => {
+        if (row) throw new CantonPrivyPartyRefusedError("the row is taken");
+        row = true;
+        await allocate();
+      },
+    });
+    const ticket = await proposeParty(env);
+    await approve(env, ticket, ALICE);
+    // Both read the proposal as unclaimed; the first submits it while the second is at the hook.
+    const resume = () =>
+      resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket });
+    const answers = await Promise.allSettled([
+      approve(env, ticket, BOB),
+      approve(env, ticket, CAROL),
+      resume(),
+      resume(),
+    ]);
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+    for (const answer of answers) {
+      if (answer.status === "fulfilled") {
+        expect(answer.value.status).toBe("pending");
+        continue;
+      }
+      expect(answer.reason).toMatchObject({ code: -32002 });
+    }
+  });
+
   it("leaves the proposal allocatable when the hook returns without calling allocate()", async () => {
     let skip = true;
     const env = await setup({
@@ -969,17 +1013,6 @@ describe("organization party under the backend's topology checks", () => {
     expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
   });
 
-  const HOSTING: CantonPartyHosting = {
-    participants: [
-      { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
-      {
-        participantUid: `second::1220${"cd".repeat(32)}`,
-        permission: "CONFIRMATION",
-      },
-    ],
-    confirmationThreshold: 2,
-  };
-
   it("answers partyPending while the other hosts have not accepted, then recovers the party", async () => {
     const env = await setup({ appKeyMember: false, partyHosting: HOSTING });
     const ticket = await proposeParty(env);
@@ -1042,6 +1075,8 @@ describe("organization party under the backend's topology checks", () => {
         code: number;
         data?: { submitted?: boolean };
       };
+      // Closed for good is the proposal's final state: a later run would only read it as claimed.
+      expect(isTerminalError(error)).toBe(code === -32000);
       expect(error.code).toBe(code);
       expect(error.data?.submitted).toBe(code === -32000 ? false : undefined);
       expect(env.partyLedger.allocate).toHaveBeenCalledTimes(sent);

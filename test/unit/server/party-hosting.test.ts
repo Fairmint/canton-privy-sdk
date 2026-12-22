@@ -18,7 +18,10 @@ import {
   type TestKey,
 } from "../../support/index.js";
 import { generatedTopology } from "../../support/topology.js";
-import { createCantonPrivyServer } from "../../../src/server.js";
+import {
+  CantonPrivyPartyOutcomeUnknownError,
+  createCantonPrivyServer,
+} from "../../../src/server.js";
 
 const SECOND = `second::1220${"cd".repeat(32)}`;
 const THIRD = `third::1220${"ef".repeat(32)}`;
@@ -398,6 +401,43 @@ describe("a party that waits for its other hosts", () => {
       });
     },
   );
+
+  it("gives the hook the signed topology when the ledger's answer is not known", async () => {
+    const key = await createEd25519Key();
+    const seen: unknown[] = [];
+    const { backend, partyLedger } = await createTestBackend({
+      partyHosting: HOSTING,
+      policy: {
+        party: {
+          allocate: async ({ allocate: run }) => {
+            await run().catch((error: unknown) => {
+              seen.push(error);
+              throw error;
+            });
+          },
+        },
+      },
+    });
+    const operation = await prepared(backend, key);
+    const lost = new Error("socket hang up");
+    partyLedger.allocate.mockRejectedValueOnce(lost);
+    expect(await allocate(backend, key, operation)).toMatchObject({
+      body: {
+        error: {
+          code: -32002,
+          message: "The party allocation outcome is unknown.",
+        },
+      },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBeInstanceOf(CantonPrivyPartyOutcomeUnknownError);
+    expect(seen[0]).toMatchObject({
+      cause: lost,
+      signedTopology: {
+        signatureBase64: partyLedger.allocate.mock.calls[0]![0].signatureBase64,
+      },
+    });
+  });
 
   it("is not reported as waiting when the lookup after the submission failed", async () => {
     const key = await createEd25519Key();

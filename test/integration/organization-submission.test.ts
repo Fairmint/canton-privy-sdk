@@ -1117,6 +1117,32 @@ describe("declared allocations", () => {
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
+  it("answers outcome unknown for a submitted proposal whose action is no longer declared", async () => {
+    const declared = allocationActions({ now: true });
+    const env = await helperEnv(declared);
+    const ticket = (await orgFor(env, ALICE, declared.actions).propose({
+      kind: "transaction",
+      submission: daSubmission("v2.allocation.allocate", env.partyId),
+    })) as CantonPrivyOrganizationTransactionTicket;
+    const later = orgFor(env, ALICE, ["transfer"]);
+    await expect(later.status(ticket)).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      outcome: "not-submitted",
+    });
+    env.ledger.executeSubmissionAndWait.mockRejectedValueOnce(
+      new Error("socket hang up"),
+    );
+    const unknown = { rpcCode: -32002, outcome: "unknown" };
+    await expect(
+      approveBoth(env, declared.actions, ticket),
+    ).rejects.toMatchObject(unknown);
+    await expect(later.status(ticket)).rejects.toMatchObject(unknown);
+    await expect(
+      later.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string }),
+    ).rejects.toMatchObject(unknown);
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses an allocation among other commands, another party's or another actor's, before anything is asked", async () => {
     const declared = allocationActions({ now: true });
     const env = await helperEnv(declared);

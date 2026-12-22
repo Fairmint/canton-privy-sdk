@@ -6,6 +6,7 @@ import {
   CIP103_ERROR_CODES as CODES,
   isCip103ErrorCode,
 } from "../../core/rpc-errors.js";
+import type { CantonPrivySignedPartyTopology } from "../../core/policy-types.js";
 import { boundedText, isRecord } from "../../internal/cip103.js";
 import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
 import { readCip103Reason } from "../../internal/reason.js";
@@ -130,6 +131,22 @@ export class CantonPrivyPartyRefusedError extends Error {
     super(message);
     this.name = "CantonPrivyPartyRefusedError";
     this.reason = readCip103Reason(options.reason);
+  }
+}
+
+/**
+ * What `allocate()` rejects with in `policy.party.allocate` once the party was handed to the ledger and the ledger's
+ * answer is not known: this participant may have accepted it. `cause` is the ledger's failure. Let it reach the server
+ * (rethrow it), which answers "outcome unknown".
+ */
+export class CantonPrivyPartyOutcomeUnknownError extends Error {
+  /** As in a `pending` result: with `partyHosting`, send it to the other operators, who may be waited for. */
+  readonly signedTopology: CantonPrivySignedPartyTopology;
+
+  constructor(signedTopology: CantonPrivySignedPartyTopology, cause: unknown) {
+    super("The party allocation outcome is unknown.", { cause });
+    this.name = "CantonPrivyPartyOutcomeUnknownError";
+    this.signedTopology = signedTopology;
   }
 }
 

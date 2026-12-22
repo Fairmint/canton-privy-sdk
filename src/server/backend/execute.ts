@@ -266,11 +266,12 @@ export async function mayBeClaimed<TAuth>(
  * `refusal` (`submitted: false`), or outcome unknown when the operation may already have been submitted: a replay never
  * reads as safe to prepare again.
  */
-async function unlessClaimed<TAuth>(
+export async function unlessClaimed<TAuth>(
   ctx: BackendContext<TAuth>,
   refusal: CantonProviderError,
   claimKey: string,
-  commandId: string,
+  /** Absent for a party, which has none. */
+  commandId: string | undefined,
 ): Promise<CantonProviderError> {
   if (!(await mayBeClaimed(ctx, claimKey))) return refusal;
   return mayHaveRun(ctx, refusal, commandId);
@@ -280,7 +281,7 @@ async function unlessClaimed<TAuth>(
 function mayHaveRun<TAuth>(
   ctx: BackendContext<TAuth>,
   refusal: CantonProviderError,
-  commandId: string,
+  commandId: string | undefined,
 ): CantonProviderError {
   return outcomeUnknown(
     ctx,
