@@ -16,8 +16,8 @@ npm install --save-exact @fairmint/canton-privy-sdk
 - **A change you must act on raises the minor version** (0.4.x to 0.5.0): anything the table below calls Major, and
   anything an operator must do during a rollout. Its changelog entry says what to do, after "Upgrading".
 - **Other changes are patches**, new exports and options included.
-- **Releases up to 0.4.14 did not follow this rule.** Some 0.4.x patches changed defaults or added required options, and a
-  `^0.4.0` range accepts them all. Read each 0.4.x section of the changelog.
+- **Releases up to 0.4.14 did not follow this rule.** Some 0.4.x patches changed defaults or added required options, and
+  a `^0.4.0` range accepts them all. Read each 0.4.x section of the changelog.
 
 ## What the 1.0 API covers
 
@@ -82,9 +82,9 @@ The supported ranges are in [supported-versions.md](supported-versions.md#privy)
 
 - Fixes, security fixes included, go into the latest release only. There are no backports: to get a fix, upgrade (across
   a major version when the latest release is one). See [SECURITY.md](../SECURITY.md).
-- Fairmint maintains the latest release for at least 12 months after the adoption milestone of its development grant is
-  accepted: security fixes, Canton and Splice compatibility, Privy API changes, and integrator questions. The milestone
-  has no date yet; this page names the end date once it has one.
+- Fairmint will maintain the latest release for at least 12 months from a start date that is not set yet: security
+  fixes, Canton and Splice compatibility, Privy API changes, and integrator questions. This page will name the start and
+  end dates once they are set. Until then, it promises no period.
 
 ## Contact
 

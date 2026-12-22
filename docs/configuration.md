@@ -33,7 +33,7 @@ These options, plus one of the two ways to [reach the participant](#reaching-the
 | ------------------------ | -------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `audience`               | `string`                               | required                       | Names your app and environment in every signed operation. Any stable string, such as your origin. Changing it refuses operations in flight and changes every operation ID, so a shared replay store no longer matches earlier claims. |
 | `networkId`              | `string`                               | required                       | `canton:<name>`, such as `canton:devnet`: a label the page reads from `GET` and dApps see. `<name>` is 1 to 32 letters, digits, `-` or `_`. It selects nothing: `ledgerApi` decides the network.                                      |
-| `secret`                 | `string \| Uint8Array`                 | required                       | At least 32 random bytes, the same on every instance. Signs the binding token of every prepared operation.                                                                                                                            |
+| `secret`                 | `string \| Uint8Array`                 | required                       | At least 32 random bytes (`openssl rand -hex 32`), the same on every instance. Signs the binding token of every prepared operation.                                                                                                   |
 | `previousSecrets`        | list of `string \| Uint8Array`         | none                           | Up to 3 replaced secrets, which only verify. Use it to [rotate `secret`](integration-guide.md#rotate-the-binding-secret).                                                                                                             |
 | `policy`                 | `CantonPrivyPolicy`                    | required                       | Every decision about a caller. See [Policy](#policy).                                                                                                                                                                                 |
 | `authenticate`           | `(request) => Promise<caller \| null>` | none: `handle` answers 401     | Turns the request's headers into your caller, or `null` for 401. Use [`verifyPrivyRequest`](#verifyprivyrequest). Leave it out only when you pass `handle(request, { caller })` yourself.                                             |
@@ -53,8 +53,9 @@ These options, plus one of the two ways to [reach the participant](#reaching-the
 | `organization`           | `CantonPrivyServerOrganizationOptions` | none                           | Turns on key-quorum wallets. See [Organization](#organization).                                                                                                                                                                       |
 | `now`                    | `() => number`                         | `Date.now`                     | The clock, for tests.                                                                                                                                                                                                                 |
 
-`limits` apply to `handle` only, not to `call`, server wallets or organizations. `GET` is not limited, and `authenticate`
-runs before the limit is counted, so put an IP or edge limit in front. A refused call is HTTP 429 with `Retry-After`.
+`limits` apply to `handle` only, not to `call`, server wallets or organizations. `GET` is not limited, and
+`authenticate` runs before the limit is counted, so put an IP or edge limit in front. A refused call is HTTP 429 with
+`Retry-After`.
 
 ### Reaching the participant
 
@@ -83,8 +84,8 @@ runs before the limit is counted, so put an IP or edge limit in front. A refused
 ### partyListing
 
 The participant cannot list one key's parties, so the server reads its whole party list. When a bound is reached first,
-the list is incomplete: `onboard` without a `partyHint` may then refuse with `STATE_CONFLICT` rather than create a second
-party ([what to do](integration-guide.md#a-participant-with-many-parties)).
+the list is incomplete: `onboard` without a `partyHint` may then refuse with `STATE_CONFLICT` rather than create a
+second party ([what to do](integration-guide.md#a-participant-with-many-parties)).
 
 <!-- options: CantonPrivyPartyListingOptions -->
 

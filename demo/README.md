@@ -98,7 +98,7 @@ and Privy signs it.
 
 | Path                      | Code                                                  | Where it runs                                                                                                                                                                                   |
 | ------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| canton-node-sdk `0.0.301` | [`integrations/node-sdk/`](integrations/node-sdk)     | `createWallet` runs in the page, on the CIP-0103 provider (`wallet.ts`). The app server only mounts node-sdk's ownership challenger (`server.ts`).                                              |
+| canton-node-sdk `0.0.316` | [`integrations/node-sdk/`](integrations/node-sdk)     | `createWallet` runs in the page, on the CIP-0103 provider (`wallet.ts`). The app server only mounts node-sdk's ownership challenger (`server.ts`).                                              |
 | DA wallet-sdk `1.7.0`     | [`integrations/wallet-sdk/`](integrations/wallet-sdk) | The app server reads the participant and builds each command (`server.ts`, served by `routes.ts`); the page calls it (`client.ts`) and submits each command through the provider (`wallet.ts`). |
 
 Each folder holds its whole path, page half and server half, so a consumer can copy one folder. Both implement

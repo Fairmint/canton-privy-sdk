@@ -26,9 +26,9 @@ The peer ranges in `package.json` are the supported versions.
 
 ## Verifying a user's request
 
-`verifyPrivyRequest` (`/privy-node`) is the server's `authenticate`. It verifies Privy's access token and identity token,
-and requires both to name the same user. The tokens come from the `authorization: Bearer` and `privy-id-token` headers,
-which `useCantonPrivy` sends.
+`verifyPrivyRequest` (`/privy-node`) is the server's `authenticate`. It verifies Privy's access token and identity
+token, and requires both to name the same user. The tokens come from the `authorization: Bearer` and `privy-id-token`
+headers, which `useCantonPrivy` sends.
 
 ```ts
 import { PrivyClient } from "@privy-io/node";
@@ -63,8 +63,8 @@ members of organizations, exclude those wallets twice:
   at a time, and keeps each answer for a minute. If your app keeps its own list, pass it as `excludedWalletAddresses` to
   `assertPrivyIdentityLinkedCantonKey` instead.
 - **In the page:** answer the organization wallets' addresses from your server, and pass them to `useCantonPrivy` or
-  `userWallet` as `excludedWalletAddresses`. For the hook, pass `null` until the answer arrives: no wallet is selected or
-  created meanwhile. Never fall back to an empty list when the call fails.
+  `userWallet` as `excludedWalletAddresses`. For the hook, pass `null` until the answer arrives: no wallet is selected
+  or created meanwhile. Never fall back to an empty list when the call fails.
 
 `classifyPrivyCantonWallet` (`/privy-node`) tells the two apart. A user's own wallet has no policy and no external ID,
 and its owner is that user alone.
@@ -126,20 +126,21 @@ const privy = privyServerWallets(client, {
 
 ### Rotate the secrets
 
-**The app secret.** A Privy app can have [several at once](https://docs.privy.io/basics/get-started/dashboard/app-secrets):
-create a new one, deploy it, then delete the old one.
+**The app secret.** A Privy app can have [several at
+once](https://docs.privy.io/basics/get-started/dashboard/app-secrets): create a new one, deploy it, then delete the old
+one.
 
 **The authorization key**, while you still hold the old one. (Lost or leaked:
-[Recovery](recovery.md#the-apps-authorization-key-was-lost-or-leaked).) The SDK takes one key and refuses a server wallet
-that any other key owns (`WALLET_OWNERSHIP_MISMATCH`). It has no helper to move a wallet, and this repository's tests do
-not cover the Privy calls below: rehearse them on a dev app.
+[Recovery](recovery.md#the-apps-authorization-key-was-lost-or-leaked).) The SDK takes one key and refuses a server
+wallet that any other key owns (`WALLET_OWNERSHIP_MISMATCH`). It has no helper to move a wallet, and this repository's
+tests do not cover the Privy calls below: rehearse them on a dev app.
 
 1. Generate the new key. Keep the old one deployed.
 2. **Organizations** whose quorum has the app's key as a member: open a
    [signers change](organizations.md#signers-changes) with the new `publicKeysDer`, and have it approved.
 3. **Delegated signers:** put the new key in the app's key quorum. Its ID stays the same, so users grant nothing again.
-4. **Server wallets:** pause the jobs that use them. Move each policy the old key owns (those of delegated signers too), then each wallet, to the new key.
-   The old key signs each change:
+4. **Server wallets:** pause the jobs that use them. Move each policy the old key owns (those of delegated signers too),
+   then each wallet, to the new key. The old key signs each change:
 
    <!-- docs-typecheck: prelude
    import type { PrivyClient } from "@privy-io/node";
@@ -215,6 +216,8 @@ const quorum = await createPrivyKeyQuorum({
 
 - If the quorum's keys alone meet the threshold, the app can sign without any person. Keep the threshold above the
   number of keys unless that is the point.
+- For an organization of users only, leave out `includeAppKey`. The app's authorization key then signs none of its
+  approvals, though `privyServerWallets` still needs one ([Organizations](organizations.md#lifecycle)).
 - A single member is a disaster-recovery risk: losing that login loses the wallet, its party and what it holds.
 - Privy returns user IDs without `did:privy:` in an intent's approvals and with it in the quorum. The SDK compares them
   canonically, so store either form.
@@ -241,19 +244,20 @@ signers proposals live at most 72 hours, organization transactions at most 24 ho
 
 ## Server wallets
 
-A server wallet is owned by the app's authorization key alone. `server.serverWallet({ resourceKey, policy, auth })` finds
-it by a name derived from `resourceKey`, and creates it only with `create: true`
-([integration guide](integration-guide.md#policy-managed-server-wallet)).
+A server wallet is owned by the app's authorization key alone. `server.serverWallet({ resourceKey, policy, auth })`
+finds it by a name derived from `resourceKey`, and creates it only with `create: true` ([integration
+guide](integration-guide.md#policy-managed-server-wallet)).
 
 - **Checked before every signature:** its address is its key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH`), the app's key
   alone owns it, with no other signer than the configured ones (`WALLET_OWNERSHIP_MISMATCH`), and its Privy policies are
-  exactly the configured ones (`WALLET_POLICY_MISMATCH`). A wallet that is archived, exported, imported or derived is refused, never replaced.
-- **Who is asked, in order:** the server's `policy.account`, `policy.party` and `policy.commands`, with the spec's `auth`
-  as the caller (`policy.writes` is not asked), then the wallet's own `policy.authorize`, then Privy's policy. A denial is
-  `MANAGED_POLICY_DENIED`, or `PRIVY_POLICY_DENIED` when it is Privy's.
+  exactly the configured ones (`WALLET_POLICY_MISMATCH`). A wallet that is archived, exported, imported or derived is
+  refused, never replaced.
+- **Who is asked, in order:** the server's `policy.account`, `policy.party` and `policy.commands`, with the spec's
+  `auth` as the caller (`policy.writes` is not asked), then the wallet's own `policy.authorize`, then Privy's policy. A
+  denial is `MANAGED_POLICY_DENIED`, or `PRIVY_POLICY_DENIED` when it is Privy's.
 - **For another Canton client:** `treasury.signer()` (behind the server's policy) and `createPrivyCantonSigner`
-  (`/privy-node`, no backend) give the same wallet as a signer. It recomputes the hash from the prepared bytes, reads the
-  commands from them, asks the policy, and refuses what it cannot read (`UNSUPPORTED_TRANSACTION`).
+  (`/privy-node`, no backend) give the same wallet as a signer. It recomputes the hash from the prepared bytes, reads
+  the commands from them, asks the policy, and refuses what it cannot read (`UNSUPPORTED_TRANSACTION`).
 
 ## Delegated wallets
 
@@ -273,8 +277,8 @@ signing, and the SDK's own policy is asked either way.
 
 ## Verified against Privy
 
-Checked live on Privy's dev app on 10 December 2026 (CI jobs `live-privy-owner` and `live-privy-browser`). The user-wallet
-checks (`npm run live:privy-user`) need no app secret; how to run every live check is in
+Checked live on Privy's dev app on 10 December 2026 (CI jobs `live-privy-owner` and `live-privy-browser`). The
+user-wallet checks (`npm run live:privy-user`) need no app secret; how to run every live check is in
 [CONTRIBUTING.md](../CONTRIBUTING.md#live-checks), and what each proves is in its script's header.
 
 - **Policies:** a policy that denies export refuses `exportPrivateKey` (HTTP 400). A wallet's policy is enforced on
@@ -284,10 +288,10 @@ checks (`npm run live:privy-user`) need no app secret; how to run every live che
 - **Quorums:** DER keys come back byte for byte, and a `PATCH` keeps the fields it omits. A member removed from a
   quorum cannot approve its pending intent, and an approval they gave before removal no longer counts.
 - **Intent expiry:** 72 hours is accepted, 7 days refused (HTTP 400).
-- **Delegated wallets:** the wallet is listed under its user (`owner_id` set, not under another user), its quorum is the user alone
-  (threshold 1), and the user's linked accounts name it.
-- **Reject:** the SDK's reject (an empty JSON body) is answered `rejected` and reads back `rejected`. `@privy-io/node`'s own
-  `intents().reject(id)`, with no body, is refused (HTTP 415).
+- **Delegated wallets:** the wallet is listed under its user (`owner_id` set, not under another user), its quorum is the
+  user alone (threshold 1), and the user's linked accounts name it.
+- **Reject:** the SDK's reject (an empty JSON body) is answered `rejected` and reads back `rejected`. `@privy-io/node`'s
+  own `intents().reject(id)`, with no body, is refused (HTTP 415).
 - **From a member's browser page:**
   - The member reads their pending intent (`GET /v1/intents/<id>`) with their own access token (200, no CORS block).
     A made-up token gets 401, an unknown intent 404, and a user outside the quorum 404.

@@ -14,6 +14,10 @@ interface CantonPrivyReplayStore {
 }
 ```
 
+A claim covers one prepared operation, not a payment. Preparing the same `commandId` again gives a new operation, which
+no earlier claim refuses. Before you send a payment again, follow
+[When the outcome is unknown](integration-guide.md#when-the-outcome-is-unknown).
+
 **`claim`** answers exactly `true` the first time an operation ID is claimed, and exactly `false` every time after.
 
 - When the store cannot answer, `claim` rejects. It never answers a `true` or `false` it did not record. The backend
@@ -66,8 +70,8 @@ who then tries again pays twice.
 - Every instance uses this store.
 - Claims survive restarts and failovers. A replica that receives writes asynchronously can lose the newest ones.
 - It holds every claim whose payload the ledger could still accept. When you move from another store, the in-memory
-  default included, copy its claims or leave `shared` unset. Waiting does not help: the same payload can be prepared
-  again under the same operation ID.
+  default included, copy its claims or leave `shared` unset. Waiting is no substitute: an operation ID names a payload,
+  and a token issued later for the same payload has the same one.
 - The server's `audience` did not change. It is part of the operation ID, so a change hides every earlier claim: leave
   `shared` unset for as long as the ledger could accept a payload signed under the old one.
 

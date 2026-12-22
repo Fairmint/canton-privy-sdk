@@ -13,9 +13,12 @@ data is in [`vectors/error-codes.json`](vectors/error-codes.json) and
 ## Reading an error
 
 - `outcome`: what happened to the operation.
-  - `not-submitted`: nothing reached the ledger. Preparing again is safe.
-  - `unknown`: the ledger may have executed it. Never resubmit automatically; look the outcome up.
-  - `rejected`: the ledger refused it. Nothing executed.
+  - `not-submitted`: this call submitted nothing. Preparing again is safe, unless an earlier send of the same payment is
+    still `unknown`.
+  - `unknown`: the ledger may have executed it. Never resubmit automatically;
+    [look the outcome up](integration-guide.md#when-the-outcome-is-unknown).
+  - `rejected`: the ledger refused this submission, and it did not execute. An earlier send of the same payment that is
+    still `unknown` may be the cause: it spent the contracts. Look that one up first.
 - `category`: why it failed, a bounded value to branch on: `invalid-input`, `not-allowed`, `user-rejected`, `aborted`,
   `identity`, `integrity`, `expired`, `conflict`, `invalid-command`, `ledger-rejected`, `duplicate`, `rate-limited`,
   `timeout`, `unavailable`, `schema`, `unknown`.

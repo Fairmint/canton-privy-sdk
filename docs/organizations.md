@@ -28,7 +28,8 @@ of 1, a member's browser could sign with it alone, past your actor hook. Exclude
 - **Server.** Pass `personalWalletsOnly: true` to `verifyPrivyRequest`, or classify the wallet with
   `classifyPrivyCantonWallet` in `policy.account`.
 
-The [integration guide](integration-guide.md) has the wiring for both.
+Why Privy lists it there: [privy-setup.md](privy-setup.md#linked-wallets-are-not-always-the-users-own). The wiring for
+both: [Members' own wallets](integration-guide.md#members-own-wallets).
 
 ## Lifecycle
 
@@ -380,8 +381,8 @@ have `policy.account` mark the organization's party, so it refuses that party's 
 
 ### Building the command
 
-Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.308 and later). The playground runs this and
-every other organization token action, the read-only provider included
+Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.316). The playground runs this and every
+other organization token action, the read-only provider included
 ([`demo/integrations/node-sdk/organizationWallet.ts`](../demo/integrations/node-sdk/organizationWallet.ts)):
 
 <!-- docs-typecheck: skip canton-node-sdk is not a dependency of this package -->
@@ -389,7 +390,10 @@ every other organization token action, the read-only provider included
 ```ts
 // @fairmint/canton-node-sdk: `provider` reads as the organization's party; prepare never signs or submits.
 const wallet = createWallet({ provider, partyId, network: "devnet" });
-const submission = await wallet.prepare("acceptMintOffer", { mintOfferCid });
+const submission = await wallet.prepare({
+  type: "acceptMintOffer",
+  mintOfferCid,
+});
 const ticket = await org.propose({
   kind: "transaction",
   action: { type: "mintOffer.accept", contractId: mintOfferCid },
@@ -398,8 +402,8 @@ const ticket = await org.propose({
 ```
 
 DA's wallet SDK has no Utility Registry builder. Use `buildCntnRegistryCommand` (root entry, browser-safe; every CNTN
-action, the same JSON as node-sdk 0.0.301). It does no I/O: the app passes the registry's choice-context answer, which
-carries the disclosed contracts.
+action, [tested against node-sdk's builders](token-standard.md#fetching-a-registrys-choice-context)). It does no I/O:
+the app passes the registry's choice-context answer, which carries the disclosed contracts.
 
 <!-- docs-typecheck: prelude
 import { buildCntnRegistryCommand } from "@fairmint/canton-privy-sdk";
@@ -586,8 +590,9 @@ ticket. When a change is `executed`, it also stores, in the same database transa
 Three cases to expect:
 
 - A transaction that keeps answering `claimed` was executed or closed by a call that stopped before it stored the
-  answer. Look its command ID (`ticket.prepared.requestId`) up on the participant before you propose it again
-  ([handling outcomes](integration-guide.md#handling-outcomes)).
+  answer. Look its command ID (`ticket.prepared.requestId`) up on the participant
+  ([how](integration-guide.md#when-the-outcome-is-unknown)). A new proposal gets a new command ID, which the ledger does
+  not deduplicate against the first: propose again only when the first can no longer execute.
 - When two changes executed before either was adopted, one ticket may answer `WALLET_OWNERSHIP_MISMATCH` until the
   other is adopted. Keep it open: the next run adopts it.
 - A ticket whose action you removed from `actions` answers `POLICY_DENIED` on every run until you call

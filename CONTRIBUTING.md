@@ -25,9 +25,10 @@ npm run validate                        # formatting, types and tests; no secret
 
 ## Find the code
 
-New to the code? Read [`docs/concepts.md`](docs/concepts.md) for the parts and how a signature travels through them, then
-start from the entry file you use: `src/index.ts`, `src/browser.ts`, `src/server.ts`, `src/privy-node.ts`, `src/react.ts`
-or `src/expo.ts`. Each only re-exports what is public.
+New to the code? Read [`docs/concepts.md`](docs/concepts.md) for the words and the integration guide's [How the pieces
+fit](docs/integration-guide.md#how-the-pieces-fit) for the path of a signature, then start from the entry file you use:
+`src/index.ts`, `src/browser.ts`, `src/server.ts`, `src/privy-node.ts`, `src/react.ts` or `src/expo.ts`. Each only
+re-exports what is public.
 
 | Folder                                 | What is there                                                                                                                                      |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -100,16 +101,16 @@ pull request against `main`.
 - **No backward compatibility.** Rename or remove a thing outright. Do not leave an alias, a deprecated name or a
   shim.
 - **Document what you export.** Give an exported type, option or method one true sentence in TSDoc, with its default and
-  unit, unless the name already says it. Examples in `docs/` must compile, and none may resubmit after an unknown outcome
-  or trust a party ID the client sent.
+  unit, unless the name already says it. Examples in `docs/` must compile, and none may resubmit after an unknown
+  outcome or trust a party ID the client sent.
 - **Do not hand-edit `src/core/version.ts`.** `npm run build` writes it from `package.json`.
 - **Every merge to `main` publishes.** CI publishes `package.json`'s version when it is new, else the next patch (the
   next candidate after a release candidate; `.github/workflows/publish.yml`, `scripts/prepare-release.mjs`). Set
   `version` in `package.json` only for a minor or major release.
 - **A change an upgrader must act on raises the minor version before 1.0** (a new required option, a changed default, a
   removed name, a rollout step; [`docs/versioning.md`](docs/versioning.md#before-10)). In the same pull request, set
-  `version` in `package.json` to the next minor and run `npm run build`, which updates `src/core/version.ts`. Skip it when
-  `main` already holds a minor that is not published yet.
+  `version` in `package.json` to the next minor and run `npm run build`, which updates `src/core/version.ts`. Skip it
+  when `main` already holds a minor that is not published yet.
 - **Keep entries separate.** The root and `./browser` run in browsers: no Node imports. Optional peers
   (`react`, `@privy-io/*`) are imported only by the entries that need them.
 - **Strict TypeScript.** No `any`. Avoid `unknown` unless the value really is unknown at that point.
@@ -218,11 +219,11 @@ hours). It says nothing about the tolerance a given network runs.
 
 ## Changelog
 
-Add a line for every user-visible change under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), in one or two sentences:
-under `Added`, `Changed` or `Fixed`, for the area you changed. When an integrator must act on it, also add a line to the
-`Upgrading` list at the top: who is affected, and what to do. A line that matters only to people developing the SDK goes
-under `### Internal`; leave out changes to tests and docs. Do not add a version heading: the release owner does, from the
-git tags.
+Add a line for every user-visible change under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), in one or two
+sentences: under `Added`, `Changed` or `Fixed`, for the area you changed. When an integrator must act on it, also add a
+line to the `Upgrading` list at the top: who is affected, and what to do. A line that matters only to people developing
+the SDK goes under `### Internal`; leave out changes to tests and docs. Do not add a version heading: the release owner
+does, from the git tags.
 
 ## Pull requests
 

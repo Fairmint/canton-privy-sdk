@@ -585,6 +585,6 @@ The DA Utility Registry's own actions use DA's endpoints, for example
 `POST /api/utilities/v0/registry/mint/v0/offer/{cid}/choice-contexts/accept` and
 `POST /api/utilities/v0/registry/burn/v0/request`. Pass their answer to `buildCntnRegistryCommand` (root entry,
 browser-safe; canton-protocol's builder, with its refusals as `INVALID_SIGNING_REQUEST`). It builds every CNTN action's
-one command exactly as node-sdk 0.0.301 does: see
+one command, tested against the output of node-sdk 0.0.301's own builders: see
 [organizations](organizations.md#token-actions-over-client-built-submissions). A transfer and a burn request take
 `requestedAt` (a `Date`, required): the builder reads no clock, so the app passes its own time.
