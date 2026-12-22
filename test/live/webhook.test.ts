@@ -1,7 +1,7 @@
 /**
- * Live check of `verifyPrivyWebhook` over self-signed svix deliveries with a secret made for the run. Privy's own
- * delivery format and the app's configured secret are checked in privy.test.ts (PRIVY_WEBHOOK_SECRET). Verification is
- * local (`webhooks().verify`): no Privy API call is made, but the `@privy-io/node` client is the installed one.
+ * Live check of `verifyPrivyWebhook` over self-signed svix deliveries with a secret made for the run (privy.test.ts
+ * checks the app's configured secret). Verification is local: no Privy API call is made, but the `@privy-io/node`
+ * client is the installed one.
  */
 import { randomBytes } from "node:crypto";
 

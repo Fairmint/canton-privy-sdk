@@ -1,7 +1,6 @@
 /**
- * Shared by the organization tests: a fake of Privy's organization wallet API (no live credentials) that counts quorum
- * approvals exactly as its API does for `rawSign` with an authorization context, and runs raw-sign intents through
- * pending, executed (with the wallet's signature), rejected and expired; and a backend with `organization`.
+ * A fake of Privy's organization wallet API that counts quorum approvals as the real one does and runs intents through
+ * pending, executed, rejected and expired; and a backend with `organization`.
  */
 import { vi } from "vitest";
 import type { OrganizationTransactionStatus } from "../../src/server/organization/status.js";
@@ -68,7 +67,7 @@ export type Auth = { readonly userId: string };
 /** An app's own template (not a CNTN token action), proposed as a raw submission judged by command policy only. */
 export const APP_TEMPLATE = "#acme-app-v1:Acme.App.Note:Note";
 
-/** One exercise of the app's own template: a raw submission's command (a token command must be proposed as its action). */
+/** One exercise of the app's own template, as a raw submission's command. */
 export function appCommand(
   contractId = "00a100000000000000000000000000000000000000000000000000000000000000",
 ): Cip103Command {
@@ -84,7 +83,7 @@ export function appCommand(
   };
 }
 
-/** The server's default `policy.commands` in these tests: the token-wallet rules, plus the app's own template. */
+/** The default `policy.commands`: the token-wallet rules, plus the app's own template. */
 function defaultCommands(now: () => number): CantonPrivyCommandPolicy<Auth> {
   const tokens = allowChoices(Object.values(TOKEN_WALLET_ACTIONS), { now });
   return {
@@ -100,7 +99,6 @@ function defaultCommands(now: () => number): CantonPrivyCommandPolicy<Auth> {
   };
 }
 
-/** The resource an intent record acts on. */
 function resourceOf(record: PrivyIntentRecord): string {
   switch (record.intentType) {
     case "RAW_SIGN":
@@ -120,7 +118,6 @@ function typeOf(record: PrivyIntentRecord): string {
     : record.intentType;
 }
 
-/** One intent as the fake Privy keeps it. */
 export interface StoredIntent {
   intentId: string;
   /** `RAW_SIGN` (the default), a key-quorum update, or any other intent (`privyIntentType`). */
@@ -147,8 +144,8 @@ export interface StoredIntent {
   signatureHex?: string;
   actionStatusCode?: number;
   /**
-   * The quorum Privy asked when the intent was opened: Privy keeps an intent's members as they were then (a member
-   * removed since is still listed, seen live on DevNet). Defaults to the quorum at creation.
+   * The quorum when the intent was opened: Privy keeps listing a member removed since. Defaults to the quorum at
+   * creation.
    */
   members?: {
     readonly threshold: number;
@@ -231,14 +228,14 @@ export function createFakePrivyOrganization(input: {
       {
         threshold: members.threshold,
         approved: intent.signers.size,
-        // As Privy lists them: no key_quorum_id, and user IDs without did:privy: (live fact 1).
+        // As Privy lists them: no key_quorum_id, and user IDs without did:privy:.
         signedUserIds: [...intent.signers]
           .filter((signer) => signer !== "app-key")
           .map((id) => id.replace(/^did:privy:/u, "")),
         signedAuthorizationPublicKeysDer: intent.signers.has("app-key")
           ? [appKey.publicKeyDer]
           : [],
-        // As Privy lists them: user IDs without did:privy: (seen live on DevNet).
+        // As Privy lists them: user IDs without did:privy:.
         memberUserIds: members.userIds.map((id) =>
           id.replace(/^did:privy:/u, ""),
         ),
@@ -626,7 +623,6 @@ export function createFakePrivyOrganization(input: {
     intents,
     /** How many intents one `listIntentPage` page holds. */
     pageSize,
-    /** Privy's key quorum now. */
     quorum: () => quorum,
     /** Adds an intent the SDK did not create (another proposal, or one opened at Privy directly). */
     addIntent: (
@@ -651,7 +647,6 @@ export function createFakePrivyOrganization(input: {
     addQuorum: (next: PrivyKeyQuorumOwner) => {
       otherQuorums.set(next.keyQuorumId, next);
     },
-    /** The policy and rule changes Privy applied. */
     appliedChanges,
     /** Each policy's owner at Privy (a key quorum ID; undefined: none). */
     policyOwners,
@@ -708,7 +703,7 @@ export async function setup(
     clock: now,
   });
   const ledger = createTestLedger({ now });
-  // The real topology Canton generates, so the same multi-hash for every generation of the same party, as Canton's.
+  // Real topology encoding, so every generation of one party has the same multi-hash, as Canton's does.
   const partyLedger = createTestPartyLedger();
   const authorizeParty = vi.fn(() => true);
   const resolveAccount = vi.fn(
@@ -841,10 +836,7 @@ export async function setup(
 
 export type OrganizationEnv = Awaited<ReturnType<typeof setup>>;
 
-/**
- * Proposes a transaction as the facade's `propose({ kind: "transaction" })` does: prepare, then open the intent over the
- * draft.
- */
+/** Proposes as the facade's `propose({ kind: "transaction" })` does: prepare, then open the intent over the draft. */
 export async function proposeOrganizationTransaction<TAuth>(
   options: CantonPrivyOrganizationTransactionOptions<TAuth>,
 ): Promise<OrganizationTransactionStatus> {

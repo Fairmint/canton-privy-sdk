@@ -1,10 +1,3 @@
-/**
- * The evidence recorder (scripts/evidence.ts) against a fake ledger and a fake Scan: old log lines (no key, no
- * signatures) still parse and record `absent`; a logged key is checked against the party ID's namespace and each
- * logged signature against the key; Scan's hosting lookup records a 404 as `not-listed`.
- *
- *   npm test
- */
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, it } from "node:test";

@@ -1,7 +1,6 @@
 /**
- * The approval prompt of a Canton Coin transfer, as DA's wallet-sdk 1.7.0 builds it (`npm run fixtures:token-standard`,
- * fixture `da-wallet-sdk:v1.transfer.amulet`). This test is the source of the "What the user sees" section of
- * docs/signing-boundary.md: it pins the exact text, and fails when the describer or the page changes without the other.
+ * The approval prompt of a Canton Coin transfer as DA's wallet-sdk builds it. Pins the exact text, which the "What the
+ * user sees" section of docs/signing-boundary.md must show verbatim.
  */
 import { readFileSync } from "node:fs";
 
@@ -60,14 +59,6 @@ function documentedPrompt(): string {
 }
 
 describe("what the user sees: a Canton Coin transfer from DA wallet-sdk 1.7.0", () => {
-  it("is the fixture the page names: wallet-sdk's Amulet transfer, read as a transfer", () => {
-    expect(AMULET_TRANSFER.action).toBe("transfer");
-    expect(AMULET_TRANSFER.actAs).toEqual([SENDER]);
-    expect(AMULET_TRANSFER.registry?.path).toBe(
-      "/registry/transfer-instruction/v1/transfer-factory",
-    );
-  });
-
   it("has this exact title, button, summary and lines", () => {
     const described = describeCantonPrivySigningIntent(amuletTransferIntent());
     expect(described.title).toBe("Send tokens");

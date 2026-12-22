@@ -1,10 +1,7 @@
 /**
- * CIP-56 V2 allocations as DA's Utility Registry receives them on DevNet (canton-protocol 0.7.0 reads them): an
- * automated market maker's iterated-settlement allocation, with no transfer legs, `nextIterationFunding` and its own
- * metadata, committed and with no settlement deadline. The command below has exactly the shape observed on DevNet
- * (Tradecraft's AMM allocating CNTN), with fake parties, contract IDs and metadata values: nothing is copied from the
- * ledger. Also the allocation metadata of V1 and V2 (every entry shown, a V1 settlement's extra executors named) and
- * zero or no next-iteration funding.
+ * CIP-56 V2 iterated-settlement allocations in the shape DA's Utility Registry receives them on DevNet: no transfer
+ * legs, `nextIterationFunding`, own metadata, committed, no settlement deadline. All values are fake. Also the
+ * allocation metadata of V1 and V2 in the prompt.
  */
 import { describe, expect, it } from "vitest";
 

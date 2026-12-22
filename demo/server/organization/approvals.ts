@@ -1,7 +1,6 @@
 /**
- * Shared steps of the organization examples: members approving a proposal one after the other, each with their own
- * access token, and an organization created with its party allocated. Each member's approval is a separate call in a
- * real app (their own request, often hours apart); here they run in turn.
+ * Shared steps of the organization examples. Each member's approval is a separate call in a real app (their own
+ * request, often hours apart); here they run in turn.
  */
 import type {
   CantonPrivyOrganizationStatus,

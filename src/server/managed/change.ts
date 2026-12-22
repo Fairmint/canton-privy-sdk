@@ -1,7 +1,7 @@
 /**
  * The Privy request of an organization wallet's resource change (its owner, additional signers, a policy or a policy
- * rule): what the adapter sends, and how a Privy intent's `request_details` read back as one change. Pure: shared by the
- * `/privy-node` adapter and the server's organization core, which compares the two exactly.
+ * rule): what the adapter sends, and how a Privy intent's `request_details` reads back as one change. The server's
+ * organization core compares the two exactly.
  */
 
 import { CantonPrivyError } from "../../core/errors.js";
@@ -14,7 +14,7 @@ import type {
 
 /** Privy's limit for a policy name. */
 const MAX_POLICY_NAME = 100;
-/** Privy's limit for a policy rule name (a 54-character name was refused live on DevNet). */
+/** Privy's limit for a policy rule name. */
 const MAX_RULE_NAME = 50;
 /** The most rules one policy change carries, and the most conditions one rule carries. */
 const MAX_RULES = 32;
@@ -141,8 +141,8 @@ function requestPath(url: unknown): string[] | undefined {
 
 /**
  * A Privy intent's request read back as one change, or undefined for anything else (another method, path, field, or a
- * malformed body). The URL's path must be the resource's own (`/v1/...`) or its intents path (`/v1/intents/...`);
- * additional signers carry no override policies. Never throws.
+ * malformed body). The URL's path may be the resource's own (`/v1/...`) or its intents path (`/v1/intents/...`).
+ * Additional signers carry no override policies. Never throws.
  */
 export function readPrivyChangeRequest(input: {
   readonly privyIntentType: string;
@@ -252,8 +252,8 @@ function readRequest(input: {
 }
 
 /**
- * A policy update's `name` and `rules`, checked: at least one; a name of 1 to 100 characters on one line; 1 to 32 rules
- * (an empty rule set denies every request, so the organization could no longer sign: refused).
+ * A policy update's `name` and `rules`, checked; at least one of them. An empty rule set is refused: it denies every
+ * request, so the organization could no longer sign.
  */
 export function readPolicyUpdate(
   value: {
@@ -298,9 +298,8 @@ export function readPolicyUpdate(
 }
 
 /**
- * One policy rule, checked and copied: exactly `{ name, method, action, conditions }`, a name of 1 to 50 characters on
- * one line, a method of 1 to 64 characters without spaces, `ALLOW` or `DENY`, and 1 to 32 conditions, each a JSON
- * object (finite numbers, at most 8 deep, 16 KiB in all). `INVALID_SIGNING_REQUEST` otherwise.
+ * One policy rule, checked against the limits above and copied: exactly `{ name, method, action, conditions }`, with 1
+ * to 32 conditions, each a JSON object. `INVALID_SIGNING_REQUEST` otherwise.
  */
 export function readPolicyRule(value: unknown, label: string): PrivyPolicyRule {
   if (

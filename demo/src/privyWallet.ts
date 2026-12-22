@@ -2,11 +2,7 @@ import type { CantonPrivyUserWallet } from "@fairmint/canton-privy-sdk/browser";
 
 import type { AppConfirm } from "./useAppConfirm";
 
-/**
- * The user's Privy `canton` wallet as the page uses it, live (`useLivePrivyWallet`) or simulated
- * (`useSimulatedPrivyWallet`). Everything after it (onboarding, the CIP-0103 provider, the token wallets, the backend) is
- * the same code in both modes.
- */
+/** The user's Privy `canton` wallet as the page uses it, live or simulated. */
 export interface PagePrivyWallet extends Omit<AppConfirm, "confirm"> {
   /** The `user` wallet the SDK's provider and onboarding take, once there is one. */
   readonly wallet: CantonPrivyUserWallet | null;
@@ -35,5 +31,4 @@ export interface PrivyWalletOptions {
   readonly onSilentSign?: () => void;
 }
 
-/** The hook that gives the page its wallet: `useLivePrivyWallet` or `useSimulatedPrivyWallet`. */
 export type UsePrivyWallet = (options: PrivyWalletOptions) => PagePrivyWallet;

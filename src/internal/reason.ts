@@ -1,7 +1,4 @@
-/**
- * The app's refusal reason on the wire (`error.data.reason`). Shared by the root (the client reads it) and the server
- * (which sends it). Browser-safe.
- */
+/** The app's refusal reason on the wire (`error.data.reason`), shared by the client and the server. Browser-safe. */
 
 /** The longest refusal reason the wire carries; a longer one is left out, never cut. */
 export const MAX_REASON_LENGTH = 300;

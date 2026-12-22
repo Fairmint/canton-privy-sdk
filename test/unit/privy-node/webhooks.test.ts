@@ -1,7 +1,4 @@
-/**
- * `verifyPrivyWebhook` against a real `PrivyClient` (its svix verification) and payloads in the shape Privy documents for
- * `@privy-io/node` 0.42's webhooks.
- */
+/** `verifyPrivyWebhook` with a real `PrivyClient` (its svix verification) and payloads in Privy's documented shape. */
 import { PrivyClient } from "@privy-io/node";
 import { describe, expect, it, vi } from "vitest";
 
@@ -149,7 +146,7 @@ describe("verifyPrivyWebhook", () => {
         },
       ],
       [
-        // 0.42 types this wallet as `LinkedAccountBaseWallet`: no `id`, or an embedded wallet's `id: null`.
+        // Privy types this wallet as `LinkedAccountBaseWallet`: no `id`, or an embedded wallet's `id: null`.
         {
           type: "user.wallet_created",
           event_id: "evt_5",

@@ -1,7 +1,6 @@
 /**
- * The one interface both SDK paths implement: what the playground's token-wallet panel needs, in demo types only.
- * There is no adapter layer: each path (`node-sdk/`, `wallet-sdk/`) calls its SDK directly, and those files are the
- * ones to compare.
+ * The one interface both SDK paths implement: what the playground's token-wallet panel needs, in demo types only. Each
+ * path (`node-sdk/`, `wallet-sdk/`) calls its SDK directly; compare those files.
  */
 import type { OwnershipVerdict } from "../server/ownershipChallenges.js";
 

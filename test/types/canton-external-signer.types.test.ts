@@ -1,7 +1,6 @@
 /**
- * The SDK's signers are canton-protocol's `CantonExternalSigner` (`@fairmint/canton-protocol/signature`, a type only):
- * a server or browser `CantonPrivySigner` can be handed to any code written against it. `tsc -p tsconfig.test.json` is
- * the check.
+ * Every entry's `CantonPrivySigner` is assignable to canton-protocol's `CantonExternalSigner`. Checked by `tsc -p
+ * tsconfig.test.json`.
  */
 import type {
   CantonExternalSigner,
@@ -18,7 +17,6 @@ import type {
 } from "../../src/privy-node.js";
 import type { CantonPrivySigner as ServerSigner } from "../../src/server.js";
 
-/** Compiles only while a signer is assignable to canton-protocol's. */
 function assignable(signer: CantonPrivySigner): CantonExternalSigner {
   return signer;
 }
@@ -28,7 +26,7 @@ function assignableBrowser(signer: BrowserSigner): CantonExternalSigner {
 function assignableServer(signer: ServerSigner): CantonExternalSigner {
   return signer;
 }
-/** The entries re-export canton-protocol's request types, not copies. */
+/** Assignable while the entries re-export canton-protocol's request types. */
 function sameRequests(
   transaction: SignPreparedTransactionRequest,
   topology: SignTopologyRequest,

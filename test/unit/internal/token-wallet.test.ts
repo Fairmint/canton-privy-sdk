@@ -72,9 +72,8 @@ const extraArgs = () => ({
   meta: { values: {} },
 });
 
-// Hand-copied from `@fairmint/canton-node-sdk` 0.0.286's `wallets/commands.js`, kept as the base the refusal tests
-// mutate. The reference is node-sdk 0.0.301's generated output (`test/fixtures/token-standard`); delete this copy with
-// the reader rewrite, deriving the mutations from the generated fixtures.
+// Base commands the refusal tests mutate, copied by hand from `@fairmint/canton-node-sdk`'s `wallets/commands.js`.
+// TODO: derive the mutations from the generated fixtures (`test/fixtures/token-standard`) and delete this copy.
 const nodeSdk = {
   transfer: (
     overrides: { transfer?: Record<string, unknown> } & Record<
@@ -270,7 +269,6 @@ const allowed = (command: Cip103Command) =>
 
 describe("token-wallet rules", () => {
   it("allow every action node-sdk's createWallet builds, exactly as it builds it", async () => {
-    // node-sdk 0.0.301's own builder output (generated fixtures), acting as the party that submits it, at their clock.
     const generated = loadTokenStandardFixtures().filter(
       (entry) => entry.source === "node-sdk",
     );
@@ -286,9 +284,8 @@ describe("token-wallet rules", () => {
         await allow({ command, account: { partyId, publicKeyDer: "unused" } }),
       ]).toEqual([entry.id, true]);
     }
-    // The hand bases the refusal tests below mutate: each is allowed unmutated, so a refusal there is the mutation's
-    // doing, not the base's. Then variants of the same builders: preapproval of every instrument, a self-transfer, a
-    // transfer with no memo.
+    // The bases the refusal tests mutate, each allowed unmutated, and variants: every instrument, a self-transfer, no
+    // memo.
     const commands = {
       transfer: nodeSdk.transfer(),
       accept: nodeSdk.instruction("TransferInstruction_Accept"),
@@ -1006,8 +1003,6 @@ describe("token-wallet policy", () => {
     expect(ledger.read.mock.calls.length).toBe(before);
   });
 });
-
-// ---------------------------------------------------------------------------
 
 type Backend = Awaited<ReturnType<typeof createTestBackend>>["backend"];
 
@@ -2138,10 +2133,8 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(detail(show("a\u202Eb\tc"), "Warning")).toBe(
       "Contains hidden characters",
     );
-    // Not trimmed, not truncated.
     const long = `x${"y".repeat(1_000)}z `;
     expect(detail(show(long), "Message")).toBe(`x${"y".repeat(1_000)}z\\u{20}`);
-    // Too large to show in full: refused, never cut.
     expect(() => show("a".repeat(8_193))).toThrow(/too large to show in full/u);
     expect(detail(show("a".repeat(8_192)), "Message")).toHaveLength(8_192);
   });
@@ -2598,8 +2591,8 @@ describe("describeCantonPrivySigningIntent", () => {
         partyId: ALICE,
         message,
       } as unknown as CantonPrivySigningIntent);
-    // The format of canton-node-sdk's `buildWalletOwnershipMessage` (src/wallets/ownership.ts): a title, an intro
-    // sentence, one blank line, then the fields.
+    // The format of canton-node-sdk's `buildWalletOwnershipMessage`: a title, an intro sentence, one blank line, the
+    // fields.
     const ownership = [
       "Canton wallet ownership proof",
       "Sign this message only to prove to app.example.com that you control the Canton party below. It is not a transaction: it moves no assets and authorizes nothing on the ledger.",

@@ -36,7 +36,7 @@ const SDK_SUMMARY: Readonly<Record<SdkId, string>> = {
 
 /**
  * The token wallet of the selected SDK path over the CIP-0103 provider, against the simulated registry. Pure UI: the
- * path's code is in `integrations/<sdk>/`. Every write goes through the provider, so through the approval dialog.
+ * path's code is in `integrations/<sdk>/`.
  */
 export function TokenWalletPanel({
   backend,

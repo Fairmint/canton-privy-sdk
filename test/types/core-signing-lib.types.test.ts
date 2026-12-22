@@ -1,14 +1,12 @@
 /**
- * `privySigningDriverMethods` is structurally `@canton-network/core-signing-lib`'s `Methods` (1.18), the nine methods a
- * Wallet Gateway signing driver's `controller(userId)` returns. Type-only: nothing from Digital Asset loads at runtime,
- * here or in the SDK. `tsc -p tsconfig.test.json` is the check.
+ * `privySigningDriverMethods` is structurally `@canton-network/core-signing-lib`'s `Methods`, what a Wallet Gateway
+ * signing driver's `controller(userId)` returns. Checked by `tsc -p tsconfig.test.json`.
  */
 import type { Methods } from "@canton-network/core-signing-lib";
 import { describe, expect, it } from "vitest";
 
 import type { PrivySigningDriverMethods } from "../../src/privy-node.js";
 
-/** Compiles only while the driver's methods are assignable to core-signing-lib's. */
 function assignable(methods: PrivySigningDriverMethods): Methods {
   return methods;
 }

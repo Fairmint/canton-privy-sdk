@@ -145,9 +145,9 @@ async function main(settings: RecordTimeSettings): Promise<number> {
   const secret = globalThis.crypto.getRandomValues(new Uint8Array(32));
 
   /**
-   * One server, with its own record of the Canton error ids it reported and of when it last sent a prepare (and had
-   * the answer) and an execute: the participant fixes the preparation time between the first two, and the ledger
-   * judges lateness from the execute, not from the approval's ledger reads before it.
+   * One server, with its own record of the Canton error ids it reported and of when it last sent a prepare (and had the
+   * answer) and an execute: the participant fixes the preparation time between the first two, and the ledger judges
+   * lateness from the execute.
    */
   async function server(scheme: CaseScheme, lagMs: number) {
     const cantonErrorIds: string[] = [];
@@ -308,8 +308,8 @@ async function main(settings: RecordTimeSettings): Promise<number> {
           updateId = status.updateId;
         }
       } catch (error) {
-        // A refusal throws; the Canton error id the server reported says which. The SDK's error says where it stopped
-        // (its messages hold no token or secret).
+        // The Canton error id the server reported says why; the SDK's error says where it stopped (its messages hold no
+        // token or secret).
         refusal = describeRefusal(error);
       }
       // Timed from the execute request; a refusal before one is timed from the approval.

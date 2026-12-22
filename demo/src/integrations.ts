@@ -5,8 +5,7 @@ import type { DemoBackend } from "./backend";
 
 /**
  * The token wallet of one SDK path, loaded on demand: each path is its own chunk, so the page loads only the SDK the
- * user picked. `appFetch` reaches the path's own app server routes (HTTP on the local server, in the page in the
- * static build).
+ * user picked. `appFetch` reaches the path's own app server routes.
  */
 export async function loadTokenWallet(
   sdk: SdkId,

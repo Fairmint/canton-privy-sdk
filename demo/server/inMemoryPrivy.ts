@@ -16,7 +16,7 @@ import type {
   CantonPrivyServerWalletAdapter,
 } from "@fairmint/canton-privy-sdk/server";
 
-/** A non-empty list of strings (Privy policy IDs). */
+/** Privy policy IDs. */
 type NonEmptyStrings = readonly [string, ...string[]];
 
 interface StoredManagedWallet {
@@ -127,7 +127,7 @@ export class InMemoryPrivyAdapter implements CantonPrivyServerWalletAdapter {
       address: fingerprintEd25519PublicKey(publicKeyDer),
       publicKeyDer,
       ownerAuthorizationPublicKeyDer: input.ownerAuthorizationPublicKeyDer,
-      // Privy's additional_signers: a wallet this adapter creates has none.
+      // A wallet this adapter creates has no additional signers.
       additionalSignerIds: [],
       policyIds: [...input.policyIds] as NonEmptyStrings,
     };

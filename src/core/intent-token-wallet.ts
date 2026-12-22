@@ -19,7 +19,6 @@ import {
   contextLines,
 } from "./intent.js";
 
-/** A command described in plain language: the title, a one-line summary, the button and the facts. */
 export interface DescribedCommand {
   readonly title: string;
   readonly summary: string;
@@ -37,8 +36,7 @@ export function describeTokenWalletCommand(
   const party = (value: string) => (value === partyId ? "you" : show(value));
   switch (command.action) {
     case "transfer": {
-      // A V1 factory checks the admin it is asked to expect; one that is not the instrument's is shown raw. V2 names no
-      // expected admin: its accounts and actors are shown instead.
+      // A V1 factory checks the admin it is asked to expect: one that is not the instrument's is shown raw.
       if (
         command.standard === "v1" &&
         command.expectedAdmin !== command.instrumentId.admin
@@ -87,8 +85,8 @@ export function describeTokenWalletCommand(
           : command.action === "transfer.reject"
             ? "Reject"
             : "Withdraw";
-      // An offer is described only in the direction the action takes: the receiver accepts or rejects an incoming offer,
-      // the sender withdraws an outgoing one. Any other match reads as an unknown offer.
+      // The receiver accepts or rejects an incoming offer, the sender withdraws an outgoing one. Any other match reads as
+      // an unknown offer.
       const withdraw = command.action === "transfer.withdraw";
       const offer = (
         withdraw
@@ -366,14 +364,10 @@ function describeAllocateV1(
 }
 
 /**
- * A V2 allocation: the authorizer's account, each transfer leg side it funds or receives, the settlement and its
- * deadline, and every metadata entry (the settlement's, each leg side's, the allocation's own). Every leg side is listed
- * (the prompt scrolls), up to the token reader's own bound ({@link MAX_TOKEN_LIST_LENGTH}, which it already enforces).
- * An allocation with no leg sides (iterated settlement only, which the standard allows) says so: its executors add the
- * legs at settlement, funded by what it reserves for the next iteration. With no settlement deadline (the standard
- * allows none), the summary says plainly that the holdings stay allocated until the allocation is withdrawn or settled
- * (or, committed, that it cannot be withdrawn at all). Whether iterated settlement is enabled is always shown: a null
- * `nextIterationFunding` disables it, any map (an empty one too) enables it.
+ * A V2 allocation: the authorizer's account, each transfer leg side, the settlement and its deadline, and every metadata
+ * entry. Every leg side is listed; the token reader bounds them ({@link MAX_TOKEN_LIST_LENGTH}). With no settlement
+ * deadline (the standard allows none) the summary says the holdings stay allocated until the allocation is withdrawn or
+ * settled or, when committed, that it cannot be withdrawn at all.
  */
 function describeAllocateV2(
   command: AllocateV2,
@@ -397,14 +391,14 @@ function describeAllocateV2(
   const party = (value: string) => (value === partyId ? "you" : show(value));
   const mine = allocation.authorizer.owner === partyId;
   const { settlementDeadline: deadline, committed } = allocation;
-  // `nextIterationFunding`: null disables iterated settlement (settled once, with exactly these legs); a map, even an
-  // empty one, enables it, reserving these amounts for the next iteration (splice-api-token-allocation-v2).
+  // Null disables iterated settlement; a map, even an empty one, enables it and reserves these amounts for the next
+  // iteration (splice-api-token-allocation-v2).
   const iterated = allocation.nextIterationFunding !== null;
   const funding = Object.entries(allocation.nextIterationFunding ?? {});
   const executors = settlement.executors.map(party).join(", ");
   const before = deadline === null ? "" : ` before ${show(deadline)}`;
-  // With no leg sides (only with iterated settlement on, as the standard requires), the executors name the legs when
-  // they settle (`extraTransferLegSides`), funded by the amounts reserved for the next iteration.
+  // With no leg sides (iterated settlement only) the executors name the legs when they settle
+  // (`extraTransferLegSides`), funded by the reserved amounts.
   const what =
     sides.length === 0
       ? `a settlement with no transfer legs yet: ${
@@ -514,22 +508,19 @@ function describeAllocateV2(
 }
 
 /**
- * The metadata key a V1 settlement names its extra executors under (Splice's `extraExecutorsMetaKey`, `cip-112/` +
- * `extra-executors`): party IDs joined by `,`. A registry that implements token standard V2 reads a V1 allocation's
- * executors as its executor followed by these (`executorsFromSettlementInfoV1`), and by default settling then needs the
- * instrument admin and every executor, cancelling every executor. V2 has no such key: its settlement names `executors`
- * itself, and Splice's `isValidSettlementInfoV2` refuses this key in a V2 settlement's metadata.
+ * The metadata key a V1 settlement names its extra executors under (Splice's `extraExecutorsMetaKey`): party IDs joined
+ * by `,`. A registry that implements token standard V2 adds them to a V1 allocation's executor
+ * (`executorsFromSettlementInfoV1`); by default settling then needs the instrument admin and every executor, cancelling
+ * every executor. Splice's `isValidSettlementInfoV2` refuses this key in a V2 settlement.
  */
 const EXTRA_EXECUTORS_META_KEY = "cip-112/extra-executors";
 
 /**
- * The most characters (keys and values together) of the metadata one allocation shows. The token reader bounds each
- * map (100 entries, each key and value at most 512 characters), not their sum over a settlement and 100 leg sides, so a
- * larger total is refused rather than cut.
+ * The most metadata characters (keys and values together) one allocation shows. The token reader bounds each map, not
+ * their sum over a settlement and 100 leg sides, so a larger total is refused rather than cut.
  */
 const MAX_METADATA_DISPLAY_LENGTH = 65_536;
 
-/** Refuses an allocation whose metadata, in all, is too large to show in full. */
 function checkMetadataSize(...metas: readonly CantonTokenMetadata[]): void {
   let length = 0;
   for (const meta of metas) {
@@ -547,8 +538,8 @@ function checkMetadataSize(...metas: readonly CantonTokenMetadata[]): void {
 }
 
 /**
- * Every metadata entry, as signed, one line each: the key (an identifier, written in ASCII) and the value (possibly
- * empty), both quoted so neither reads as more text, in the order the command lists them.
+ * Every metadata entry, as signed, one line each in the command's order. Key and value are quoted so neither reads as
+ * more text.
  */
 function metadataLines(
   show: Show,
@@ -575,8 +566,8 @@ function settlementLines(
 }
 
 /**
- * A V2 account's provider and ID, after the line naming its owner (none for V1, which has no accounts). The default
- * account (ID `""`) reads `Default account`, unquoted; any other ID is quoted, so no ID reads as the default.
+ * A V2 account's provider and ID (none for V1). The default account (ID `""`) reads `Default account`, unquoted; any
+ * other ID is quoted, so no ID reads as the default.
  */
 function accountLines(
   show: Show,
@@ -614,8 +605,7 @@ function amountOf(
   amount: string,
   instrumentId: CantonInstrumentId,
 ) {
-  // The id may hold spaces, digits and any punctuation, so it is quoted (a quote in it escaped): "1" of "000 USDC" never
-  // reads as 1000 USDC, and an id cannot continue the sentence ("USDC to you. Fee").
+  // Quoted: "1" of "000 USDC" must never read as 1000 USDC, and an id cannot continue the sentence ("USDC to you. Fee").
   return `${show(amount)} of instrument ${show(instrumentId.id, { quote: true, ascii: true })}`;
 }
 
@@ -639,8 +629,8 @@ function instrumentCount(ids: readonly string[]): string {
 }
 
 /**
- * A preapproval's instruments, one line per id (`Instrument 1`, `Instrument 2`, ...), or a `Scope` line when it covers
- * every instrument of the admin: no list of ids, joined or not, reads like another list or like "every instrument".
+ * A preapproval's instruments, one line per id, or a `Scope` line when it covers every instrument of the admin: no list
+ * of ids reads like another list or like "every instrument".
  */
 function instrumentScope(
   show: Show,

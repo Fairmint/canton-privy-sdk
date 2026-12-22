@@ -1,8 +1,4 @@
-/**
- * What only the wallet-sdk path has, or does differently: every read goes to the participant from the app server (none
- * through the user's provider, which cannot start DA's SDK), DA's transfer command passes the SDK's default policy
- * unchanged, and the ownership message is the app's own.
- */
+/** What only the wallet-sdk path has, or does differently. */
 import { SDK } from "@canton-network/wallet-sdk";
 import { describe, expect, it } from "vitest";
 
@@ -155,7 +151,6 @@ describe("the wallet-sdk path", () => {
     // Over the local server's routes: the JSON round trip and the route's body checks included.
     const server = createWalletSdkClient(localApiFetch(runtime));
     const proof = { partyId, message, signature, publicKey };
-    // Single use: the second verification of the same challenge fails.
     expect(await server.verifyOwnership(challenge.nonce, proof)).toStrictEqual({
       verified: true,
       partyId,
@@ -164,7 +159,6 @@ describe("the wallet-sdk path", () => {
       verified: false,
       reason: "unknown-challenge",
     });
-    // A signature over another text does not verify.
     const other = runtime.challenges.issue(partyId);
     expect(
       await server.verifyOwnership(other.nonce, {

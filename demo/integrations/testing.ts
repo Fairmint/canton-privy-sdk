@@ -1,7 +1,7 @@
 /**
- * Tests only: a simulated user and party over a `SimulationRuntime`, the simulated network for a test file, and one
- * `DemoTokenWallet` per SDK path. Each path's page reaches its app server over the local server's own API
- * (`createLocalApi`, Fetch API in and out), so the tests run every path's HTTP routes and JSON round trips.
+ * Tests only: a simulated user and party over a `SimulationRuntime`, and one `DemoTokenWallet` per SDK path. Each
+ * path's page reaches its app server over the local server's own API (`createLocalApi`), so the tests run every path's
+ * HTTP routes and JSON round trips.
  */
 import { generateKeyPairSync, sign } from "node:crypto";
 

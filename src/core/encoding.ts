@@ -46,8 +46,8 @@ export function base64ToBytes(value: string): Uint8Array {
     );
   }
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  // Canonical only: padding, when present, completes the last quantum, and no trailing bits are dropped (the encoding
-  // round-trips), as @fairmint/canton-protocol reads base64. One value, one byte string.
+  // Canonical only (padding completes the last quantum, no trailing bits are dropped), as @fairmint/canton-protocol
+  // reads base64. One value, one byte string.
   if (
     (unpadded.length !== normalized.length && normalized.length % 4 !== 0) ||
     bytesToBase64(bytes).replace(/=+$/u, "") !== unpadded

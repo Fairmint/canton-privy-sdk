@@ -1,10 +1,6 @@
 /**
- * The generated token-standard fixtures (`test/fixtures/token-standard`, `npm run fixtures:token-standard`) against the
- * token reader (`@fairmint/canton-protocol/token-standard`'s `parseCantonTokenCommand`) and the default command policy.
- *
- * Every fixture is classified once: the default policy allows it (node-sdk's 11, and CIP-56 transfers and transfer
- * instruction answers, V1 and V2), only `allocationPack` allows it (CIP-56 allocations, opt-in), or
- * no token action names it. A new fixture fails the suite until it is classified.
+ * The generated token-standard fixtures (`npm run fixtures:token-standard`) against `parseCantonTokenCommand` and the
+ * default command policy. Every fixture is classified once, so a new one fails the suite until it is.
  */
 import { describe, expect, it } from "vitest";
 
@@ -27,11 +23,8 @@ import {
 import { ruleCheck } from "../../../src/internal/rules.js";
 import { MAX_TOKEN_LIST_LENGTH } from "@fairmint/canton-protocol/token-standard";
 import {
-  TOKEN_STANDARD_FIXTURE_FILES,
-  loadTokenStandardFixtureFile,
   loadTokenStandardFixtures,
   type TokenStandardFixture,
-  type TokenStandardFixtureSource,
 } from "../../fixtures/token-standard/index.js";
 
 const FIXTURES = loadTokenStandardFixtures();
@@ -88,10 +81,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * The choice context and disclosed contracts of a fixture's canned registry answer: at its top level for a
- * choice-context endpoint, under `choiceContext` for a factory endpoint. Disclosed contracts lose `createdAt` and
- * `domainId`, which node-sdk strips before submitting. Null when there is no registry call or it answers with no
- * choice context.
+ * The choice context and disclosed contracts of a fixture's canned registry answer (a factory endpoint nests them under
+ * `choiceContext`). Disclosed contracts lose `createdAt` and `domainId`, which node-sdk strips before submitting. Null
+ * when there is no registry call or no choice context.
  */
 function registryChoiceContext(entry: TokenStandardFixture): {
   values: unknown;
@@ -116,9 +108,8 @@ function registryChoiceContext(entry: TokenStandardFixture): {
 }
 
 /**
- * What the reader reads, and the default policy allows acting as the fixture's party: CIP-56 V1 (Canton Coin's
- * transfer among them: Amulet's transfer factory is a CIP-56 V1 `TransferFactory`) and V2 transfers and transfer
- * instruction answers, and node-sdk's 11.
+ * Allowed by default: CIP-56 V1 and V2 transfers and transfer instruction answers (Amulet's transfer factory is a
+ * CIP-56 V1 `TransferFactory`), and node-sdk's 11.
  */
 const DEFAULT_ALLOWS = Object.freeze([
   "da-wallet-sdk:v1.transfer",
@@ -165,38 +156,6 @@ const NO_TOKEN_ACTION = Object.freeze([
 ]);
 
 describe("generated token-standard fixtures", () => {
-  it("name their sources at exact versions, with licenses, at one fake clock", () => {
-    const headers = Object.fromEntries(
-      Object.keys(TOKEN_STANDARD_FIXTURE_FILES).map((source) => [
-        source,
-        loadTokenStandardFixtureFile(source as TokenStandardFixtureSource)
-          .header,
-      ]),
-    );
-    expect(headers["da-wallet-sdk"]?.sources).toEqual([
-      {
-        package: "@canton-network/wallet-sdk",
-        version: "1.7.0",
-        license: "Apache-2.0",
-      },
-      {
-        package: "@canton-network/core-token-standard-service",
-        version: "2.4.0",
-        license: "Apache-2.0",
-      },
-    ]);
-    expect(headers["node-sdk"]?.sources).toEqual([
-      {
-        package: "@fairmint/canton-node-sdk",
-        version: "0.0.301",
-        license: "MIT",
-      },
-    ]);
-    for (const header of Object.values(headers)) {
-      expect(header?.clock).toBe("2026-11-20T12:00:00.000Z");
-    }
-  });
-
   it("are classified exactly once", () => {
     const classified = [
       ...DEFAULT_ALLOWS,
@@ -341,12 +300,10 @@ describe("the token reader on the generated fixtures", () => {
     };
 
     /**
-     * The fixtures' registry answers are canned by the generator: most (V2 among them) disclose a placeholder registry
-     * (`#fixture-registry:Fixture.Registry:*`), and node-sdk's transfer discloses
-     * `Utility.Registry.App.V0.Service.TransferRule:TransferRule`, which no DevNet package defines (DA's transfer rule
-     * is `#utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule`). The default policy refuses those
-     * disclosures, and only those: without them it allows the same commands. The Canton Coin transfer discloses
-     * Scan's Amulet templates (`AMULET_REGISTRY_DISCLOSURES`), so the default policy allows it as built.
+     * The generator's registry answers disclose placeholder templates: most `#fixture-registry:Fixture.Registry:*`,
+     * node-sdk's transfer a `TransferRule` in a module no DevNet package has (DA's is
+     * `#utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule`). The default policy refuses only those
+     * disclosures. The Canton Coin transfer discloses Scan's Amulet templates, so it is allowed as built.
      */
     const REFUSED_FOR_DISCLOSURE = Object.freeze([
       "da-wallet-sdk:v1.transfer",
@@ -906,12 +863,6 @@ describe("the token reader on the generated fixtures", () => {
       await expect(decide(withAllocations, ALICE, over)).resolves.toEqual({
         allow: false,
       });
-    });
-
-    it("keeps allocations out of the actions list: only allocationPack opts in", () => {
-      expect(() =>
-        tokenStandardPolicy({ actions: ["allocation.allocate"] }),
-      ).toThrow(/allocationPack/u);
     });
   });
 

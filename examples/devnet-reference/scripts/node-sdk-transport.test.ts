@@ -1,10 +1,3 @@
-/**
- * The inline node-sdk adapter (`nodeSdkLedgerApi`) against a stub `LedgerJsonApiClient`: the URL, query, body and
- * options it hands node-sdk for a GET, a POST read and a POST mutation, and that node-sdk's `ApiError` for a duplicate
- * command still classifies as a duplicate once it passes through the adapter.
- *
- *   npm test
- */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 

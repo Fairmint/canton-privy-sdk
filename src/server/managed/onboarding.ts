@@ -30,8 +30,8 @@ import {
 export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
   readonly wallet: ManagedWalletConfig;
   /**
-   * Required. True only for a new lifecycle: a wallet that is not found is created. False for an existing or uncertain
-   * resource: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced.
+   * Required. True only for a new lifecycle: a wallet that is not found is created. When false, a missing wallet is
+   * `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced.
    */
   readonly allowCreate: boolean;
   readonly audience: string;
@@ -45,8 +45,8 @@ export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
    */
   readonly partyHint?: string;
   /**
-   * With no `partyHint`: the key's hosted party is recovered (the first by hint), else a new party gets a short suggested
-   * hint, as for a user. Without this flag a missing `partyHint` is refused.
+   * With no `partyHint`: the key's hosted party is recovered (the first by hint), else a new party gets a short
+   * suggested hint. Without this flag a missing `partyHint` is refused.
    */
   readonly discoverPartyHint?: true;
   /**
@@ -59,12 +59,10 @@ export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
 }
 
 /**
- * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "server"`), finding
- * the wallet or, only when `allowCreate` is true, creating it. Server only. `partyHint` is required and checked before
- * any Privy, policy or ledger call. Calls `backend` in-process with `auth`:
- * backend `findParty` first, and a party the participant already has is returned as `recovered` with no policy call
- * and no Privy signature. Otherwise backend `prepareParty`, the policy's approval of the topology, Privy raw signing
- * (verified here), backend `allocateParty`.
+ * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "server"`), finding the
+ * wallet or, only when `allowCreate` is true, creating it. Server only. Calls `backend` in-process with `auth`: a party
+ * the participant already has is returned as `recovered` with no policy call and no Privy signature; otherwise backend
+ * `prepareParty`, the policy's approval of the topology, Privy raw signing (verified here), backend `allocateParty`.
  *
  * A wallet owned by a key quorum is an organization's and is refused (`INVALID_SIGNING_REQUEST`, before Privy is
  * asked): its party is proposed and approved through `server.organization(spec)`.
@@ -83,7 +81,7 @@ export async function onboardCantonPrivyParty<TAuth>(
   const spec = refuseKeyQuorum(validateManagedSpec(options.wallet));
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  // Before any Privy, policy or ledger call: the hint is checked first, or (only when asked for) left to discovery.
+  // An explicit hint is checked before any Privy, policy or ledger call; with `discoverPartyHint` it is left to discovery.
   const partyHint =
     options.partyHint === undefined && options.discoverPartyHint === true
       ? undefined
@@ -110,9 +108,8 @@ export async function onboardCantonPrivyParty<TAuth>(
 }
 
 /**
- * Onboarding once the wallet is resolved and its seam built: the backend in process with `auth` (resolved per call from
- * the account it acts as), the party `partyHint::fingerprint`, or with no hint the key's hosted party (else a suggested
- * hint), as `onboardCantonPrivyParty` in `/browser` does for a user.
+ * Onboarding once the wallet is resolved and its seam built: the party `partyHint::fingerprint`, or with no hint the
+ * key's hosted party (else a suggested hint). `auth` is resolved per call from the account it acts as.
  */
 export function runManagedOnboarding<TAuth, TContext>(options: {
   readonly seam: Cip103SigningSeam<TContext>;
@@ -146,9 +143,8 @@ export function runManagedOnboarding<TAuth, TContext>(options: {
 }
 
 /**
- * A managed party's required hint, checked against every rule the party ID will be held to (characters, no `::`, no
- * trailing `:`, length), none of which needs the key: a hint the party ID would refuse must not first find or create a
- * Privy wallet. `INVALID_SIGNING_REQUEST`.
+ * A managed party's required hint, checked against every rule the party ID will be held to before anything else: a hint
+ * the party ID would refuse must not first find or create a Privy wallet. `INVALID_SIGNING_REQUEST`.
  */
 export function readManagedPartyHint(value: unknown): string {
   if (value === undefined) {
@@ -173,8 +169,8 @@ export function readManagedPartyHint(value: unknown): string {
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  // canton-protocol's own hint rules and messages (the ones buildExternalPartyId applies): its refusal is the one the
-  // party ID would get, carried as the cause.
+  // canton-protocol's own hint rules (the ones buildExternalPartyId applies), so the refusal is the one the party ID
+  // would get.
   withInputErrors(() => {
     assertPartyHint(partyHint);
   });

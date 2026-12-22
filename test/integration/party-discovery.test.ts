@@ -51,7 +51,7 @@ type PartyLedger = ReturnType<typeof createTestPartyLedger>;
 
 /** A long hint another tool made: listed and recovered by its own hint, never suggested. */
 const TOOL_HINT = "made-by-another-tool-0123456789";
-/** The `privy-<16 hex>` hint earlier tools made for a key: an ordinary existing party now. */
+/** The `privy-<16 hex>` hint some tools make for a key: an ordinary existing party here. */
 const privyHintOf = (key: TestKey) => `privy-${key.fingerprint.slice(4, 20)}`;
 
 function envelope(op: string, account: Cip103Account, params: unknown) {
@@ -272,7 +272,6 @@ describe("backend listParties", () => {
       list: { complete: false },
       existing: [privyParty, `wallet::${key.fingerprint}`],
     });
-    // The truncated list saw neither party.
     partyLedger.listPartiesMock.mockResolvedValueOnce({
       parties: [],
       complete: false,
@@ -575,9 +574,8 @@ describe("backend listParties", () => {
       error: { code: -32603, data: { submitted: false } },
     });
     // Discovery passes only an ExternalPartyDiscoveryError ABORTED or INVALID_RESPONSE through. Anything else a port
-    // throws (its own discovery codes, a CantonProtocolError, such as node-sdk's directory throws before its bump to
-    // canton-protocol 0.2) is wrapped as the port's failure (LIST_FAILED), and the backend classifies it like any other
-    // port error, still not submitted: a port's INVALID_INPUT is never the caller's bad params.
+    // throws is wrapped as the port's failure (LIST_FAILED), still not submitted: a port's INVALID_INPUT is never the
+    // caller's bad params.
     for (const thrown of [
       new ExternalPartyDiscoveryError("INVALID_INPUT", "port INVALID_INPUT"),
       new ExternalPartyDiscoveryError("LIST_FAILED", "port LIST_FAILED"),
@@ -627,7 +625,6 @@ describe("backend listParties", () => {
     expect((await pending).body).toMatchObject({
       error: { data: { submitted: false } },
     });
-    // Already aborted: the port is never called.
     const aborted = new AbortController();
     aborted.abort();
     await backend.handle(envelope("listParties", accountOf(key), {}), "s", {
@@ -667,7 +664,6 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         transport: backend,
       }),
     ).resolves.toMatchObject({ partyId: walletParty, outcome: "recovered" });
-    // One scan, then the lookup: nothing prepared or signed, no second party for the same key.
     expect(ops).toEqual(["listParties", "findParty"]);
     expect(partyLedger.generateTopology).not.toHaveBeenCalled();
     expect(wallet.signRawHash).not.toHaveBeenCalled();
@@ -885,7 +881,6 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         outcome: "not-submitted",
         safeContext: { submitted: false },
       });
-      // Nothing looked up, prepared, approved or signed.
       expect(ops, String(code)).toEqual(["listParties", "listParties"]);
       expect(partyLedger.findPartyMock).not.toHaveBeenCalled();
       expect(partyLedger.generateTopology).not.toHaveBeenCalled();
@@ -1123,7 +1118,6 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         transport: backend,
       }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT", retryable: true });
-    // Two scans of four batches each; nothing looked up, prepared or signed.
     expect(ops).toEqual(Array.from({ length: 8 }, () => "listParties"));
     expect(partyLedger.generateTopology).not.toHaveBeenCalled();
     expect(wallet.signRawHash).not.toHaveBeenCalled();
@@ -1844,7 +1838,6 @@ describe("createTestPartyPort listParties", () => {
       complete: true,
     });
     expect(gets).toHaveLength(2);
-    // A complete scan is cached as before.
     await port.listParties(input);
     expect(gets).toHaveLength(2);
   });

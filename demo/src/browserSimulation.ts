@@ -30,11 +30,9 @@ import type { SimulationState } from "./types";
 type Routes = (request: Request) => Promise<Response | null>;
 
 /**
- * Runs the app server's side of the simulation in the page, so the static Pages build needs no `/api` server: the
- * SDK's server over the in-memory participant, reached through the same fetch client as the local server, and each SDK
- * path's app server routes (`appFetch`), answered in the page. It is a stand-in for a server, with a throwaway binding
- * secret and an in-memory replay store; a real app never runs the backend in the browser. There is no managed wallet
- * here: that wallet kind is server-only.
+ * Runs the app server's side of the simulation in the page, so the static Pages build needs no `/api` server: the SDK's
+ * server over the in-memory participant, and each SDK path's app server routes (`appFetch`). A real app never runs the
+ * backend in the browser.
  */
 export class BrowserSimulation {
   #ledger = new SimulationLedger();
@@ -44,7 +42,7 @@ export class BrowserSimulation {
   #routes = new Map<SdkId, Promise<Routes>>();
 
   constructor() {
-    // The simulated participant and registry answer at their fixed URLs in the page too (once: never uninstalled).
+    // Installed once and never uninstalled.
     installSimulatedNetwork(() => this.#ledger);
   }
 
@@ -60,7 +58,6 @@ export class BrowserSimulation {
     },
   });
 
-  /** The playground's hand-written challenge store, for the parties of this ledger. */
   readonly #challengeStore: ChallengeStore = {
     issue: (partyId, network = SIMULATION_NETWORK_ID) => {
       if (!this.#ledger.getState().parties.some((p) => p.partyId === partyId)) {
@@ -71,7 +68,6 @@ export class BrowserSimulation {
     take: (nonce) => this.#challenges.take(nonce),
   };
 
-  /** How the path's page reaches its app server here: its routes, answered in the page. */
   appFetch(sdk: SdkId): AppFetch {
     return async (url, init) => {
       try {

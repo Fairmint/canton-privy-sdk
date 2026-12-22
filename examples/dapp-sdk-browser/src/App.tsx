@@ -91,7 +91,6 @@ function ConfirmDialog(props: {
   );
 }
 
-/** One confirm queue, session, adapter and dapp-sdk instance for the page. */
 interface Page {
   readonly queue: ReturnType<typeof createCantonPrivyConfirmQueue>;
   readonly session: ReturnType<typeof createCantonPrivySession>;
@@ -136,8 +135,8 @@ function createPage(): Page {
 }
 
 export function App() {
-  // The page is created in an effect and disposed by that same effect's cleanup, so StrictMode's replayed
-  // setup and cleanup (and a remount) always get a live session instead of one an earlier cleanup disposed.
+  // Created in an effect and disposed by its cleanup, so StrictMode's replayed effects (and a remount) get a live
+  // session.
   const [page, setPage] = useState<Page | null>(null);
   useEffect(() => {
     const next = createPage();

@@ -1,7 +1,6 @@
 /**
- * The one rule for caller-supplied identifiers (audience, party hint, request ID, URL): trimmed, non-empty, at most
- * 256 characters, no line break. A module of its own with no runtime imports, so the root entry (which derives party
- * IDs) and the provider core (which imports the root) share it. Not a package entry point.
+ * The one rule for caller-supplied identifiers (audience, party hint, request ID, URL): trimmed, non-empty, at most 256
+ * characters, no line break. Keep this module free of runtime imports: the root entry and the provider core share it.
  */
 export function normalizeIdentifier(value: unknown): string | undefined {
   const normalized = typeof value === "string" ? value.trim() : "";
@@ -13,8 +12,7 @@ export function normalizeIdentifier(value: unknown): string | undefined {
 
 /**
  * Whether `value` is a string with leading or trailing whitespace. A party hint is refused then, never trimmed: the hint
- * is permanent on the ledger and canton-protocol keeps whatever it is given, so the app (or its form) trims a typed
- * hint before passing it, and every layer derives the same party ID from the same hint.
+ * is permanent on the ledger, and every layer must derive the same party ID from it.
  */
 export function hasSurroundingWhitespace(value: unknown): boolean {
   if (typeof value !== "string") return false;

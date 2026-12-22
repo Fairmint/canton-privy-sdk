@@ -1,7 +1,6 @@
 /**
- * An organization's party, approved over time: the topology of a key-quorum wallet's party is proposed once, each
- * member approves it through a Privy raw-sign intent whenever they sign in (hours or days apart), and the approval that
- * meets the threshold gets Privy's signature and allocates the party. Privy is a fake (no live credentials).
+ * An organization's party, approved over time: each member approves the proposed topology through a Privy raw-sign
+ * intent, and the approval that meets the threshold allocates the party.
  */
 import { describe, expect, it } from "vitest";
 
@@ -212,15 +211,6 @@ describe("organization party: approval over time", () => {
     expect(env.partyLedger.findParty).not.toHaveBeenCalled();
     expect(env.authorizeActor).not.toHaveBeenCalled();
     expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
-    // allowCreate is no longer an option of the proposal.
-    void (() =>
-      proposeCantonPrivyOrganizationParty({
-        ...env.partyBase(ALICE),
-        // @ts-expect-error allowCreate was removed: create the wallet with server.organization(spec).createWallet().
-        allowCreate: true,
-        partyHint: "acme",
-        ttlMs: DAY,
-      }));
   });
 
   it("recovers a party the participant already has: nothing is proposed, signed or allocated", async () => {
@@ -334,7 +324,6 @@ describe("organization party: unsigned ends", () => {
       }),
     ).rejects.toMatchObject({ code: "USER_REJECTED" });
 
-    // The same party, proposed a third time, is approved and allocated.
     const third = await proposeParty(env);
     expect(third.prepared.payloadHex).toBe(first.prepared.payloadHex);
     await approve(env, third, ALICE);

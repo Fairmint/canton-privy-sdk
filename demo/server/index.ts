@@ -63,7 +63,6 @@ server.listen(port, "127.0.0.1", () => {
   );
 });
 
-/** Node's request to the Fetch API and back: `createLocalApi` answers it. */
 async function handleApi(
   request: IncomingMessage,
   response: ServerResponse,

@@ -1,6 +1,4 @@
-/**
- * The wallet-sdk path's HTTP client: the page's calls to the app server's routes (`routes.ts`). Browser-safe.
- */
+/** The page's calls to the app server's routes (`routes.ts`). Browser-safe. */
 import type { OwnershipChallenge } from "../../server/ownershipChallenges.js";
 import type { AppFetch } from "../tokenWallet.js";
 import type { WalletSdkAppApi } from "./server.js";

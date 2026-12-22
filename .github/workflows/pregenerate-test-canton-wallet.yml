@@ -2,8 +2,8 @@ name: Pregenerate test Canton wallet
 
 # One-off setup for the live-checks test member. `live-privy-user` logs that user in and requires that member's own
 # linked Privy `canton` wallet; it never creates one. This workflow resolves the user and ensures that embedded wallet
-# (organization wallets linked to the member are ignored). Manual only. It is not part of ci.yml, so "Run workflow"
-# on CI does not create a wallet and does not race that login.
+# (organization wallets linked to the member are ignored). Separate from ci.yml, so a manual CI run neither creates a
+# wallet nor races that login.
 
 on:
   workflow_dispatch:

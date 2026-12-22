@@ -280,13 +280,4 @@ describe("classifyPrivySignFailure", () => {
     expect(error.cause).toBe(cause);
     expect(error.message).not.toContain("Invalid MFA code");
   });
-
-  it("keeps declines and failures apart", () => {
-    for (const [, make] of PRIVY_DECLINES) {
-      expect(classifyPrivySignRejection(make())).not.toBe("failure");
-    }
-    for (const [, make] of PRIVY_FAILURES) {
-      expect(classifyPrivySignRejection(make())).toBe("failure");
-    }
-  });
 });

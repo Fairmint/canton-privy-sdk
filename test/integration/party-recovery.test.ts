@@ -177,7 +177,6 @@ describe("backend findParty", () => {
       recovered: true,
     });
     expect(resolveAccount.mock.calls[0]?.[2]).toEqual("findParty");
-    // A lookup creates nothing.
     expect(partyLedger?.generateTopology).not.toHaveBeenCalled();
   });
 
@@ -807,7 +806,6 @@ describe("onboarding with recovery", () => {
     expect(refused).toBe(7);
     expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(adapter.createWallet).not.toHaveBeenCalled();
-    // The hints it accepts reach the wallet lookup: the hint check refuses nothing the party ID would accept.
     for (const partyHint of ["x".repeat(185), "a:b", "with space"]) {
       expect(() =>
         buildExternalPartyId(partyHint, key.fingerprint),

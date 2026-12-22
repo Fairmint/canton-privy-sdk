@@ -1,7 +1,6 @@
 /**
- * `exportPrivyCantonKey` against a real `PrivyClient` over the fake Privy API: the request is signed by the owner's
- * authorization key over the URL the client sends to, Privy encrypts the key to the caller's HPKE recipient, the SDK
- * hands back only the ciphertext, and nothing it throws carries key material.
+ * `exportPrivyCantonKey` with a real `PrivyClient` over the fake Privy API: the owner's key signs the request over the
+ * client's URL, Privy encrypts to the caller's HPKE recipient, and the SDK handles only ciphertext.
  */
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 import { CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core";

@@ -1,6 +1,6 @@
 /**
  * `createPrivyCantonSigner` and `server.serverWallet(spec).signer()`: standalone signers over a Privy `canton` wallet,
- * following the external signer rule, over a real `PrivyClient` and the fake Privy API in its live shape.
+ * with a real `PrivyClient` over the fake Privy API.
  */
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
@@ -551,7 +551,6 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
     await refused({ ...v3, hashingSchemeVersion: "HASHING_SCHEME_VERSION_V5" });
     await refused({ ...v3, hashingSchemeVersion: undefined as never });
     expect(s.rawSigns()).toHaveLength(0);
-    // The expected scheme signs.
     const wallet = fakeWalletSdk(v3);
     await expect(
       signer.submit(wallet.sdk, {

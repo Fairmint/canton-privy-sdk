@@ -1,7 +1,7 @@
 /**
- * The evidence recorder's checks, without I/O of its own: scripts/record-evidence.ts reads the rows and writes
- * evidence.json; this confirms each row on the ledger (through the row's own wiring) and on Scan, and checks the logged
- * signer key and signatures. Tests pass a stub ledger and fetch.
+ * The evidence recorder's checks, without I/O of its own (scripts/record-evidence.ts reads the rows and writes
+ * evidence.json): confirms each row on the ledger, through the row's own wiring, and on Scan, and checks the logged
+ * signer key and signatures.
  */
 import { createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -47,25 +47,21 @@ export interface InputRow {
   readonly wiring: LedgerClientKind;
   readonly partyId: string;
   /**
-   * The step's update. Null on input for a party step (the allocation answers the party, not an update): the recorder
-   * fills in the topology update that hosted the party. Given on a party step, it must be that update.
+   * The step's update. Null on input for a party step: the recorder fills in the topology update that hosted the party.
+   * Given on a party step, it must be that update.
    */
   readonly updateId: string | null;
   /**
-   * A party step only, optional: the ledger end read before the allocation, so the topology lookup starts there. Without
-   * it the lookup starts at the participant's pruning offset (the participant filters the party's events, and the scan
-   * is bounded).
+   * A party step only, optional: the ledger end read before the allocation, where the topology lookup starts. Without
+   * it the lookup, which is bounded, starts at the participant's pruning offset.
    */
   readonly allocatedAfter?: number;
   /**
-   * A party step's onboarding outcome as the page logged it (`created`, `already-existed` or `recovered`). Only a
-   * `created` party-allocation row shows that this wiring allocated the party.
+   * A party step's onboarding outcome as the page logged it. Only a `created` party-allocation row shows that this
+   * wiring allocated the party.
    */
   readonly outcome?: PartyOutcome;
-  /**
-   * The signing wallet's Ed25519 public key as the page logged it (raw, hex). Absent in logs from before the page
-   * logged it.
-   */
+  /** The signing wallet's Ed25519 public key as the page logged it (raw, hex). Older logs have none. */
   readonly publicKey?: string;
   /** Each signature the wallet made during the step: the bytes it signed (`0x` hex, as given to Privy) and Privy's signature. */
   readonly signatures?: readonly SignedHash[];
@@ -79,10 +75,7 @@ export interface SignedHash {
 const PARTY_OUTCOMES = ["created", "already-existed", "recovered"] as const;
 export type PartyOutcome = (typeof PARTY_OUTCOMES)[number];
 
-/**
- * What anyone can check from the row alone, with no ledger access: the logged key against the party ID, and each
- * logged signature against the key.
- */
+/** What anyone can check from the row alone, with no ledger access. */
 export interface SignerEvidence {
   /** The key as raw hex, or null when the row has none (or it is not an Ed25519 key: `partyNamespace` says which). */
   readonly publicKey: string | null;
@@ -115,7 +108,6 @@ export interface EvidenceRow extends InputRow {
   readonly synchronizerId?: string;
 }
 
-/** What the recorder reads with: the row's ledger client, Scan, and the synchronizer when the environment names one. */
 export interface RecorderDeps {
   readonly ledgerFor: (wiring: LedgerClientKind) => CantonLedgerApi;
   readonly scanApiUrl: string;
@@ -278,8 +270,8 @@ export function readArgs(args: readonly string[]): {
 }
 
 /**
- * The party is on the participant, and the topology update that hosted it (found from `allocatedAfter`, else from the
- * pruning offset). The row's update id is that update's; a given one must match it.
+ * The party is on the participant, and the topology update that hosted it. The row's update id is that update's; a
+ * given one must match it.
  */
 async function confirmParty(
   ledger: CantonLedgerApi,
@@ -408,7 +400,6 @@ async function confirmUpdate(
   };
 }
 
-/** Scan's public view of the update (Amulet moves only). */
 /** Covers the response body too: `fetch` keeps the signal for the body read. */
 const SCAN_TIMEOUT_MS = 15_000;
 

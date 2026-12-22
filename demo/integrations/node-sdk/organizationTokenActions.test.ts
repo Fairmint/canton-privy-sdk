@@ -1,4 +1,3 @@
-/** The organization token-actions example, end to end over the real SDK and node-sdk's builders. */
 import { describe, expect, it } from "vitest";
 
 import { runOrganizationTokenActions } from "./organizationTokenActions.js";

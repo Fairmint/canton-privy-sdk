@@ -1,7 +1,6 @@
 /**
- * The package's entry boundaries, checked on the built `dist/` by walking each entry's import graph: from
- * `dist/<entry>.js` and `dist/<entry>.d.ts`, follow every relative import and collect every bare specifier. Nothing is
- * matched on text: a doc comment or a string naming a package is fine; an import of it is not.
+ * The package's entry boundaries, checked on the built `dist/` by walking each entry's import graph (`.js` and
+ * `.d.ts`). Nothing is matched on text: a doc comment or a string naming a package is fine; an import of it is not.
  *
  *   node scripts/check-entry-boundaries.mjs   (after `npm run build`; `npm run check:boundaries` does both)
  */
@@ -9,12 +8,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-/**
- * The packages the core entries may depend on at runtime: `@fairmint/canton-protocol` (Canton's formats, hashes and
- * cryptography, the token-standard reader and CNTN builders of `./token-standard`, and the prepared-transaction decoder
- * the server and the browser's organization-ticket check read transactions back with), `@noble/hashes` (synchronous
- * SHA-256) and zod.
- */
+/** The packages the core entries may depend on at runtime. */
 export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
   "@fairmint/canton-protocol",
   "@noble/hashes",
@@ -22,28 +16,26 @@ export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
 ]);
 
 /**
- * The prepared-transaction stack: canton-protocol's `/transaction` entry (which loads `@canton-network/core-tx-hashing`,
- * `@canton-network/core-ledger-proto` and their protobuf runtime). Only {@link TRANSACTION_ENTRIES} may reach it.
+ * The prepared-transaction stack: canton-protocol's `/transaction` entry (which loads the hashing library and its
+ * protobuf runtime). Only {@link TRANSACTION_ENTRIES} may reach it.
  */
 export const TRANSACTION_SPECIFIERS = Object.freeze([
   "@fairmint/canton-protocol/transaction",
 ]);
 
 /**
- * The entries that may reach the prepared-transaction stack: the server (the backend's own checks) and the browser (the
- * organization-ticket check a member's browser runs before approving) and `/privy-node` (the standalone signer and the
- * Wallet Gateway driver recompute hashes and read transactions back). The root never does.
+ * The entries that recompute prepared-transaction hashes and read transactions back. The root must never load that
+ * stack.
  */
 export const TRANSACTION_ENTRIES = Object.freeze([
   "server",
   "browser",
-  // The standalone signer and Wallet Gateway driver recompute hashes and read transactions back.
   "privy-node",
 ]);
 
 /**
- * Packages no built module may name at all: this SDK depends on no Canton client. Fairmint's node SDK is spelled from
- * its parts so a repository-wide search for its package name finds no remaining dependency on it.
+ * Packages no built module may name at all: this SDK depends on no Canton client. The name is spelled from its parts so
+ * a repository-wide search for it finds no remaining dependency.
  */
 export const REFUSED_PACKAGES = Object.freeze([
   ["@fairmint/canton", "node-sdk"].join("-"),
@@ -55,10 +47,7 @@ export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);
 /** The browser-safe entries: their graphs reach no server module and no `node:` builtin. */
 export const BROWSER_SAFE_ENTRIES = Object.freeze(["index", "browser"]);
 
-/**
- * Optional entries, each with the optional peer dependency it alone may import. Add a row (and its peer) for another
- * optional entry.
- */
+/** Optional entries, each with the optional peer dependency it alone may import. */
 export const OPTIONAL_ENTRY_PEERS = Object.freeze({
   "privy-node": Object.freeze(["@privy-io/node"]),
   react: Object.freeze(["react", "@privy-io/react-auth"]),
@@ -66,25 +55,21 @@ export const OPTIONAL_ENTRY_PEERS = Object.freeze({
 });
 
 /**
- * Optional peers no entry imports: the app passes their values in (`@privy-io/react-auth`'s `useSignRawHash`,
- * `useCreateWallet` and `usePrivy().user`) and the SDK takes them structurally. Declared to state the supported range;
- * a devDependency for the tests; never installed with the package.
+ * Optional peers no entry imports: the app passes their values in and the SDK takes them structurally. Declared to
+ * state the supported range; a devDependency for the tests.
  */
 export const STRUCTURAL_PEERS = Object.freeze(["@privy-io/react-auth"]);
 
 /**
  * Optional entries that use their peer's types only: the app passes in the peer's client, so the built JavaScript never
- * imports the peer (or a `node:` builtin, or the browser entry) and the entry loads without it. Only the declaration
- * files name the peer.
+ * imports the peer and the entry loads without it. Only the declaration files name the peer.
  */
 export const TYPE_ONLY_PEER_ENTRIES = Object.freeze(["privy-node"]);
 
-/** Whether `specifier` is `name` or a subpath of it. */
 function isUnder(specifier, name) {
   return specifier === name || specifier.startsWith(`${name}/`);
 }
 
-/** Whether `specifier` is (or is under) a {@link TRANSACTION_SPECIFIERS} entry. */
 export function isTransactionSpecifier(specifier) {
   return TRANSACTION_SPECIFIERS.some((name) => isUnder(specifier, name));
 }
@@ -112,11 +97,7 @@ export function collectSpecifiers(source) {
   return [...specifiers];
 }
 
-/**
- * The refusal (a message) for one bare `specifier` a module of `entry` imports, or null. Applies everywhere:
- * {@link REFUSED_PACKAGES}; any `@canton-network/*` package (canton-protocol is the one that loads them); the
- * prepared-transaction stack outside {@link TRANSACTION_ENTRIES}; and a package outside `allowedPackages`.
- */
+/** The refusal (a message) for one bare `specifier` a module of `entry` imports, or null. */
 export function specifierRefusal(entry, specifier, allowedPackages) {
   const name = packageNameOf(specifier);
   if (REFUSED_PACKAGES.includes(name)) {
@@ -217,10 +198,7 @@ export function checkEntryImportGraph({
   };
 }
 
-/**
- * Every built module, reached from an entry or not: none may import a {@link REFUSED_PACKAGES} package or any
- * `@canton-network/*` package.
- */
+/** Every built module, reached from an entry or not. */
 export function checkAllModules(distDir) {
   const files = readdirSync(distDir, { recursive: true })
     .map((name) => String(name).split(sep).join("/"))
@@ -243,10 +221,6 @@ export function checkAllModules(distDir) {
   return files.length;
 }
 
-/**
- * A type-only optional entry's built JavaScript: no runtime import of its peer, no `node:` builtin, and never the
- * browser entry.
- */
 export function checkTypeOnlyEntry({ distDir, entry, allowedPackages }) {
   const result = checkEntryImportGraph({
     distDir,
@@ -264,11 +238,7 @@ export function checkTypeOnlyEntry({ distDir, entry, allowedPackages }) {
   return result;
 }
 
-/**
- * The package's dependency policy: `dependencies` hold only {@link ALLOWED_CORE_DEPENDENCIES}; each optional entry's
- * peer, and each {@link STRUCTURAL_PEERS} entry, is an optional peer dependency (and a devDependency, for the tests),
- * never a dependency; no {@link REFUSED_PACKAGES} package is depended on in any way; every optional entry is exported.
- */
+/** The package's dependency policy, over `package.json`. */
 export function assertDependencyPolicy(pkg) {
   const dependencies = Object.keys(pkg.dependencies ?? {});
   for (const name of dependencies) {
@@ -340,7 +310,6 @@ export function checkBuiltEntryBoundaries() {
       allowedPackages: [...core, ...peers],
     });
   }
-  // A type-only entry's JavaScript imports only the core dependencies: it loads without its peer.
   for (const entry of TYPE_ONLY_PEER_ENTRIES) {
     checkTypeOnlyEntry({ distDir, entry, allowedPackages: core });
   }
@@ -355,7 +324,6 @@ export function checkBuiltEntryBoundaries() {
       );
     }
   }
-  // The React and Expo entries run in a browser or React Native: no `node:` builtin and nothing under server/.
   for (const entry of CLIENT_HOOK_ENTRIES) {
     checkEntryImportGraph({
       distDir,
@@ -369,8 +337,8 @@ export function checkBuiltEntryBoundaries() {
 }
 
 /**
- * Optional entries that run in the browser or React Native (`/react`, `/expo`): checked like the other optional
- * entries (so never the prepared-transaction stack), and also refused any `node:` builtin and any module under `server/`.
+ * Optional entries that run in the browser or React Native: checked like the other optional entries, and also refused
+ * any `node:` builtin and any module under `server/`.
  */
 export const CLIENT_HOOK_ENTRIES = Object.freeze(["react", "expo"]);
 

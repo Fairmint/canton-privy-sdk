@@ -1,11 +1,9 @@
 /**
- * Stand-in for DA's Utility Registry: its Utilities API and the CIP-56 token-standard registry API both SDK paths
- * call (node-sdk's `createWallet` registry client, DA wallet-sdk's `TokenStandardClient`). Contracts use DA's real
- * qualified template names only because the token-wallet rules (`TOKEN_WALLET_ACTIONS`) and both SDKs' parsers match
- * on them: nothing here is DA's code or data.
+ * Stand-in for DA's Utility Registry: its Utilities API and the CIP-56 token-standard registry API both SDK paths call.
+ * Contracts use DA's real qualified template names only because the token-wallet rules (`TOKEN_WALLET_ACTIONS`) and
+ * both SDKs' parsers match on them: nothing here is DA's code or data.
  *
- * Plain Fetch API (`Request` in, `Response` out) at a fixed URL that `simulatedNetwork.ts` answers, so neither SDK's
- * code names the simulation. Browser-safe, and imports neither SDK.
+ * Plain Fetch API at a fixed URL that `simulatedNetwork.ts` answers. Browser-safe, and imports neither SDK.
  */
 
 /**
@@ -63,10 +61,9 @@ export function packageNameOf(id: string): string {
 }
 
 /**
- * The package-id form the ledger reports for a `#pkg:Module:Entity` id. A participant reports a package id of 64
- * lowercase hex characters (a SHA-256); the simulation's is derived from the package name (eight FNV-1a hashes), so it
- * stays deterministic, synchronous and browser-safe, and is a package id the SDK's checks (canton-protocol's
- * `parseTemplateId`, the disclosed-contracts check among them) accept.
+ * The package-id form the ledger reports for a `#pkg:Module:Entity` id: 64 lowercase hex characters, as a participant's
+ * (which the SDK's checks require), derived from the package name (eight FNV-1a hashes) so it stays deterministic,
+ * synchronous and browser-safe.
  */
 export function reportedId(id: string): string {
   const name = packageNameOf(id);
@@ -158,10 +155,8 @@ function json(status: number, body: unknown): Response {
 }
 
 /**
- * Answers one request to the simulated registrar in DA's wire format: the operator, the registry metadata (info and
- * the DEMO instrument), the transfer and burn factories, and the transfer-instruction and mint-offer choice contexts.
- * The wallet trusts only `SIM_REGISTRAR`'s own signature, as it trusts a registrar that is its own provider by default.
- * Preapprovals need no registry call.
+ * Answers one request to the simulated registrar in DA's wire format: the operator, the registry metadata (info and the
+ * DEMO instrument), the transfer and burn factories, and the transfer-instruction and mint-offer choice contexts.
  */
 export async function handleSimulatedRegistry(
   request: Request,

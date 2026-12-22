@@ -1,64 +1,53 @@
 #!/usr/bin/env node
 /**
  * Live checks of Privy behaviour the SDK relies on but cannot prove with its fakes. It creates users, key quorums,
- * policies and `canton` wallets on the Privy app it is pointed at (Privy cannot delete them). Run it against Privy's DEV
- * app only, by hand or in CI: the manual job `live-privy-owner` ("Run workflow" on ci.yml) runs it with no check named
- * against the SDK's dev app. Node 24 (it runs as TypeScript with type stripping; `npx tsx` works too):
+ * policies and `canton` wallets that Privy cannot delete. Run it against Privy's DEV app only, by hand or in CI (the
+ * manual job `live-privy-owner` runs it with no check named). Node 24 (it runs as TypeScript with type stripping;
+ * `npx tsx` works too):
  *
  *   npm run build
  *   PRIVY_APP_ID=... PRIVY_APP_SECRET=... node scripts/live-privy-checks.ts [check ...]
  *
  * With no check named, it runs every check but the two `window-*` ones. Optional: PRIVY_API_URL (Privy's default
- * otherwise). Every check makes its own fresh P-256 authorization keys, except `window-open` and `window-approve`, which
- * need the same key a day apart: PRIVY_AUTHORIZATION_KEY (base64 PKCS#8).
+ * otherwise). Every check makes its own fresh P-256 authorization keys, except `window-open` and `window-approve`,
+ * which need the same key a day apart: PRIVY_AUTHORIZATION_KEY (base64 PKCS#8).
  *
- * It never prints the app secret, a private key, a token or an exported key: only Privy IDs, booleans, statuses, SDK
- * error codes and HTTP status codes. Privy's error bodies are not printed either (they can echo the request).
+ * It never prints the app secret, a private key, a token, an exported key or a Privy error body (which can echo the
+ * request): only Privy IDs, booleans, statuses, SDK error codes and HTTP status codes.
  *
  * Exit codes: 0 done, 1 a check did not complete or a regression check below printed FAILED (the open questions are
  * reported, never failed), 2 a missing setting or an unknown check.
  *
  * Open questions it answers (each printed as a finding):
- *   delegated-owner  What `owner_id` a user's pregenerated canton wallet has, that another user's listing never includes
- *                    it, and whether the user's `linked_accounts` name it (the SDK's delegated ownership check).
- *   deny-export      Does `createPrivyCantonPolicy`'s DENY `exportPrivateKey` rule stop an export of a canton wallet?
- *   override-policy  Does Privy apply a delegated signer's `override_policy_ids` to its canton raw signing?
- *   reject-body      Does the adapter's reject (an empty JSON body) reach `rejected`? And does @privy-io/node's own
- *                    `intents().reject(id)` (no body) still get 415 (live fact 8)?
- *   window-open      With `window-approve` a day later: does an intent approved near the end of its 24-hour window
- *   window-approve   still execute at Privy? Open: prints the intent ID and its deadline. Approve (pass the ID as
- *                    `--intent <id>`), between 23 and 24 hours later: authorizes it and checks the signature. The Canton
- *                    side (a prepared transaction executed near the end of the record-time tolerance) is a LocalNet
- *                    check (CONTRIBUTING.md, Live checks); it needs a ledger, which this script does not drive.
  *
- * Regression checks of facts answered on 30 November 2026 (live facts 3 to 7):
- *   policy-enforced  A canton wallet whose Privy policy allows nothing yet: raw sign refused with 400
- *                    (`PRIVY_POLICY_DENIED`); any other error FAILS.
- *   quorum-keys-der  Key-quorum authorization keys come back as the DER SPKI sent, byte for byte.
- *   app-secret-alone The app secret alone cannot raw-sign with a key-quorum-owned wallet (401; any other error FAILS).
- *   quorum-patch     A key-quorum update is a `PATCH`: an update naming only the display name keeps keys and threshold.
- *   removed-member   A key removed from the quorum that first approves an intent opened before the change is refused
- *                    (400; any other error FAILS), and the intent then reads `pending`.
+ * - delegated-owner: What `owner_id` a user's pregenerated canton wallet has, whether another user's listing includes
+ *   it, and whether the user's `linked_accounts` name it (the SDK's delegated ownership check).
+ * - deny-export: Does `createPrivyCantonPolicy`'s DENY `exportPrivateKey` rule stop an export of a canton wallet?
+ * - override-policy: Does Privy apply a delegated signer's `override_policy_ids` to its canton raw signing?
+ * - reject-body: Does the adapter's reject (an empty JSON body) reach `rejected`? And does `@privy-io/node`'s own
+ *   `intents().reject(id)` (no body) still get 415?
+ * - window-open, window-approve: Does an intent approved near the end of its 24-hour window still execute at Privy?
+ *   `window-open` prints the intent ID and its deadline; `window-approve --intent <id>`, run 23 to 24 hours later,
+ *   authorizes it and checks the signature. The Canton side is a LocalNet check (CONTRIBUTING.md, Live checks).
+ * - removed-earlier-approval: Does an approval a key gave before its removal still count when another member approves?
+ * - expiry-cap: Is an intent expiring in 72 hours accepted, and one in 7 days refused with 400?
  *
- *   change-intents   Does each organization change's Privy intent (WALLET additional signers, POLICY update and owner,
- *                    RULE create, update and delete) read back as exactly the change the SDK asked for (`CHANGE`, not
- *                    `OTHER`: the adapter matches `request_details` exactly), the record's resource (a rule intent's is its
- *                    policy) beside Privy's raw `resource_id` (read with @privy-io/node), and does a listing
- *                    of the policy's intents include its rule intents? Each intent is rejected after it is read. A rule
- *                    create, update or delete Privy or the adapter refuses, or that does not read back as `CHANGE` on
- *                    its policy, or whose raw `resource_id` is not the rule (empty on a create), or a policy listing
- *                    the adapter cannot read or that lacks any of the three rule intents (by intent ID, as `CHANGE`),
- *                    FAILS (fixed after the 10 December 2026 run). A refused rule create or listing then prints
- *                    Privy's answer's shape (`shapeOf`:
- *                    field names, value types and which known ID `resource_id` is, never a value).
- *   rule-create-executed  A rule create on a throwaway policy whose one-key quorum the script holds, authorized to
- *                    execution, then read raw (`shapeOf`, which known ID `resource_id` is, the new rule included; whether
- *                    the intent's `policy` object lists the new rule) and through the adapter (`getIntent` and the
- *                    policy's executed listing). The adapter refusing the executed create FAILS.
+ * Regression checks (anything else FAILS, except that `change-intents` only reports a WALLET or POLICY change):
  *
- * Also reported, not yet a live fact:
- *   removed-earlier-approval  Does an approval a key gave before its removal still count when another member approves?
- *   expiry-cap       An intent expiring in 72 hours is accepted; in 7 days, refused with 400.
+ * - policy-enforced: A canton wallet whose Privy policy allows nothing yet: raw sign refused with 400
+ *   (`PRIVY_POLICY_DENIED`).
+ * - quorum-keys-der: Key-quorum authorization keys come back as the DER SPKI sent, byte for byte.
+ * - app-secret-alone: The app secret alone cannot raw-sign with a key-quorum-owned wallet (401).
+ * - quorum-patch: A key-quorum update is a `PATCH`: one naming only the display name keeps keys and threshold.
+ * - removed-member: A key removed from the quorum that first approves an intent opened before the change is refused
+ *   (400), and the intent then reads `pending`.
+ * - change-intents: Each organization change's Privy intent (WALLET additional signers, POLICY update and owner, RULE
+ *   create, update and delete) reads back as exactly the change the SDK asked for (`CHANGE`), a rule intent's raw
+ *   `resource_id` is the rule (empty on a create), and a listing of the policy's intents includes its rule intents.
+ *   Each intent is rejected after it is read. On a refusal it prints the shape of Privy's answer (`shapeOf`), never a
+ *   value.
+ * - rule-create-executed: A rule create on a throwaway policy, authorized to execution, reads back through the adapter
+ *   (`getIntent` and the policy's executed listing).
  */
 import { randomBytes } from "node:crypto";
 
@@ -79,7 +68,6 @@ function required(name: string): string {
   return value;
 }
 
-/** The SDK's error code of a failed call, if it has one. */
 function codeOf(error: unknown): string | undefined {
   return typeof error === "object" &&
     error !== null &&
@@ -119,9 +107,8 @@ function failure(error: unknown): string {
 }
 
 /**
- * The shape of an answer of Privy's the SDK refused: its field names and value types, `intent_type` and `status` when
- * they are Privy's known words, which known ID `resource_id` is, the request's method and URL path with every ID
- * segment named or masked, and the body's and authorization entries' field names. Never a value.
+ * The shape of an answer of Privy's the SDK refused: field names, value types and Privy's known words, with every ID
+ * named or masked. Never a value.
  */
 function shapeOf(raw: unknown, ids: Readonly<Record<string, string>>): string {
   const kind = (value: unknown): string =>
@@ -183,7 +170,7 @@ function shapeOf(raw: unknown, ids: Readonly<Record<string, string>>): string {
   ].join("; ");
 }
 
-/** Set when a regression check (live facts 3 to 7) no longer holds; the run then exits 1. */
+/** Set when a regression check no longer holds; the run then exits 1. */
 let regressed = false;
 
 /** Prints a finding. `holds` is given by the regression checks only: `false` marks the line FAILED. */
@@ -393,7 +380,6 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       keyQuorum: keyQuorumId,
     };
     const opened: string[] = [];
-    /** The adapter's intent ID of each rule change it opened. */
     const ruleIntents = new Map<string, string>();
     for (const change of changes) {
       try {
@@ -411,7 +397,8 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
             : "";
         const expected =
           "walletId" in change ? change.walletId : change.policyId;
-        // The record names a rule intent's policy; Privy's own resource_id is read raw (the rule, or empty on a create).
+        // The record names a rule intent's policy; Privy's own resource_id (the rule, or empty on a create) is read
+        // raw.
         const raw = await run.client
           .intents()
           .get(record.intentId)
@@ -441,7 +428,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
           }; record resource is ${
             resource === expected ? "the wallet or policy" : "something else"
           }; Privy's resource_id is ${rawName}`,
-          // Rule intents (10 December 2026): Privy's resource_id is the rule (empty on a create), the record's the policy.
+          // Privy's resource_id is the rule (empty on a create), the record's the policy.
           change.type.startsWith("rule.")
             ? record.intentType === "CHANGE" &&
                 resource === expected &&
@@ -497,8 +484,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       listingError = error;
       return undefined;
     });
-    // Privy lists the policy's rule intents with it, which the SDK attributes to the policy (10 December 2026): each
-    // rule intent opened must be listed as a CHANGE.
+    // Privy lists the policy's rule intents with it, and each must be listed as a CHANGE.
     const missing = ["rule.create", "rule.update", "rule.delete"].filter(
       (type) => {
         const intentId = ruleIntents.get(type);
@@ -618,7 +604,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
       "rule-create-executed policy",
       `${String(added.length)} rule(s) added, ${String(before.length)} before`,
     );
-    // Privy's executed intent, read raw: its shape and which known ID resource_id is (the new rule is now known).
+    // Read raw: its shape and which known ID resource_id is (the new rule is now known).
     let status: unknown;
     try {
       const raw: unknown = await run.client.intents().get(intentId);
@@ -665,8 +651,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
     } catch (error) {
       finding("rule-create-executed raw", `refused (${failure(error)})`);
     }
-    // The SDK reads the executed rule create as the policy's change (records.ts accepts the new rule as its resource_id
-    // only when the intent's policy object lists it).
+    // records.ts accepts the new rule as resource_id only when the intent's policy object lists it.
     try {
       const record = await method(a.adapter, "getIntent")({ intentId });
       finding(
@@ -1082,7 +1067,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
   },
 
   async "removed-member"(run) {
-    // Live fact 6: C never approved before the change. Open the intent, remove C, then C approves for the first time.
+    // C never approved before the change: open the intent, remove C, then C approves for the first time.
     const setup = await removalSetup(run, "removed");
     const { a, c, earlier } = setup;
     await removeC(run, setup, "removed-member");
@@ -1121,7 +1106,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
   },
 
   async "removed-earlier-approval"(run) {
-    // Not a live fact yet: does an approval C gave BEFORE its removal still count toward the old threshold?
+    // Open question: does an approval C gave BEFORE its removal still count toward the old threshold?
     const setup = await removalSetup(run, "earlier");
     const { a, c, earlier } = setup;
     try {
@@ -1161,7 +1146,7 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
   },
 
   async "quorum-patch"(run) {
-    // Live fact 4: a key-quorum update is a PATCH. Send only a new display name; the keys and threshold must stay.
+    // A key-quorum update is a PATCH: send only a new display name; the keys and threshold must stay.
     const [a, b] = await Promise.all([freshKey(run), freshKey(run)]);
     const sent = [a.publicKeyDer, b.publicKeyDer];
     const quorum = await sdk.createPrivyKeyQuorum({

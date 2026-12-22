@@ -1,6 +1,6 @@
 /**
- * A one-signer organization: one member approves everything alone. It works, and it is discouraged: the party's key
- * can never be rotated, so the one member losing their login loses the wallet, its party and everything it holds. The
+ * A one-signer organization: one member approves everything alone. It works, and it is discouraged: the party's key can
+ * never be rotated, so the one member losing their login loses the wallet, its party and everything it holds. The
  * example ends by adding a backup signer, keeping the same wallet and party.
  *
  * Run it with `npm run org:one-signer`.
@@ -20,7 +20,6 @@ export interface OneSignerResult {
   readonly mintAccepted: { readonly updateId: string; readonly title: string };
   readonly signersAfter: readonly string[];
   readonly partyIdAfterSignerChange: string;
-  /** The simulated ledger's token contracts afterwards. */
   readonly tokens: SimulationState["tokens"];
 }
 

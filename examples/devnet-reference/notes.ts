@@ -1,7 +1,7 @@
 /**
- * The non-CC example on the participant: examples/daml's `canton-privy-note` package. The page builds the Note commands
- * itself (src/note-commands.ts); the server reads a party's active notes for it, so the page can name the contract its
- * `Note_Edit` exercises. Its DAR must be uploaded to the participant first (README.md, "Non-CC example").
+ * The non-CC example on the participant: examples/daml's `canton-privy-note` package. The server reads a party's active
+ * notes so the page can name the contract its `Note_Edit` exercises. Its DAR must be uploaded to the participant first
+ * (README.md, "Non-CC example").
  */
 import { readFileSync } from "node:fs";
 
@@ -16,7 +16,6 @@ export const NOTE_PACKAGE_ID = readFileSync(
   "utf8",
 ).trim();
 
-/** An active `Note` of the party. */
 export interface ActiveNote {
   readonly contractId: string;
   readonly text: string;
@@ -27,10 +26,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Whether the participant lists the Note package (`GET /v2/packages`): its DAR was uploaded. It proves presence only.
- * The commands, the ACS filter and the policy name the template by package name, and the policy refuses a
- * `packageIdSelectionPreference`, so the participant runs the highest vetted `canton-privy-note` version, which may be
- * another one than this package ID.
+ * Whether the participant lists the Note package (`GET /v2/packages`). It proves presence only: the commands, the ACS
+ * filter and the policy name the template by package name, so the participant runs the highest vetted
+ * `canton-privy-note` version, which may be another one than this package ID.
  */
 export async function noteDarUploaded(
   ledgerApi: CantonLedgerApi,
@@ -130,12 +128,11 @@ function toNotes(entries: readonly unknown[]): ActiveNote[] {
 }
 
 /**
- * The party's active notes at the ledger end (the Note template only), in the participant's order.
+ * The party's active notes at the ledger end, in the participant's order.
  *
- * Reads one page of `POST /v2/state/active-contracts-page` with `maxPageSize` {@link MAX_NOTES_READ}: more notes than
- * that come back with `truncated: true`. Canton 3.5 does not serve the paged endpoint (404/405/501), so then it reads
- * the unpaged `POST /v2/state/active-contracts`. That read has no cap to claim: the participant refuses an answer above
- * its `http-list-max-elements-limit` (413) instead of cutting it, which throws {@link LIST_LIMIT_MESSAGE}.
+ * Reads one page of `POST /v2/state/active-contracts-page`. Canton 3.5 does not serve it (404/405/501), so then it
+ * reads the unpaged `POST /v2/state/active-contracts`: there the participant refuses an answer above its
+ * `http-list-max-elements-limit` (413) instead of cutting it, which throws {@link LIST_LIMIT_MESSAGE}.
  */
 export async function readActiveNotes(
   ledgerApi: CantonLedgerApi,

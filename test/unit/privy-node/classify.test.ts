@@ -1,7 +1,6 @@
 /**
- * `classifyPrivyCantonWallet` and `verifyPrivyRequest({ personalWalletsOnly })`. Privy lists an
- * organization's key-quorum wallet among a member's linked accounts like the member's own wallet; only the wallet's own
- * record (no policy, no external ID, an owner quorum of only the user) tells them apart.
+ * Privy lists an organization's key-quorum wallet among a member's linked accounts like the member's own; only the
+ * wallet's own record (no policy, no external ID, an owner quorum of only the user) tells them apart.
  */
 import type { KeyQuorum, User, Wallet } from "@privy-io/node";
 import { describe, expect, it, vi } from "vitest";

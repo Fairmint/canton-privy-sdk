@@ -1,7 +1,6 @@
 /**
- * This package's reading of Ed25519 public keys (src/internal/keys.ts): `@fairmint/canton-protocol`'s decoding,
- * fingerprint and DER encoding, with every refusal as `INVALID_SIGNING_REQUEST`. canton-protocol's own suite checks the
- * curve arithmetic against RFC 8032; this one checks what this package answers, against `node:crypto`.
+ * src/internal/keys.ts against `node:crypto`: `@fairmint/canton-protocol`'s decoding, fingerprint and DER encoding,
+ * with every refusal as `INVALID_SIGNING_REQUEST`. canton-protocol's own suite checks the curve arithmetic.
  */
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 

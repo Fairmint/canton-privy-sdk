@@ -1,7 +1,6 @@
 /**
- * Organization signers: changing an organization wallet's key quorum (users, keys and threshold) through a Privy
- * key-quorum update intent the current signers approve. Privy is the in-memory fake of the organization tests, which
- * applies an executed update to the wallet's owner quorum.
+ * Changing an organization wallet's key quorum through a Privy key-quorum update intent the current signers approve.
+ * The fake Privy applies an executed update to the wallet's owner quorum.
  */
 import type { ServerWalletConfig } from "../../../../src/server/managed/types.js";
 import { describe, expect, it, vi } from "vitest";
@@ -848,8 +847,8 @@ describe("whose approval Privy counted", () => {
       outcome: "unknown",
       safeContext: { intentStatus: "pending", rejected: false },
     });
-    // The misattributed approval is still counted at Privy: a later correct approval through this process is not
-    // counted on top of it. The reject is tried again, and this time it lands.
+    // The misattributed approval still counts at Privy, so no later approval is counted on top of it. The reject is
+    // tried again and lands.
     const counted = env.privy.adapter.authorizeIntent.mock.calls.length;
     await expect(approve(env, ticket, CAROL)).rejects.toMatchObject({
       code: "APPROVAL_ATTRIBUTION_MISMATCH",
@@ -867,8 +866,7 @@ describe("whose approval Privy counted", () => {
     const timestamp = env.now();
     const bobs = fakeApprovalSignature(BOB, ticket.intentId, timestamp);
     env.privy.adapter.authorizeIntent.mockClear();
-    // Carol is named, but Bob's signature would meet the threshold: Privy would apply the change itself, so it is
-    // never relayed.
+    // Carol is named, but Privy would apply the change on Bob's signature itself, so it is never relayed.
     const error: unknown = await approveCantonPrivyOrganizationSigners({
       ...env.signers(),
       ticket,
@@ -1569,8 +1567,8 @@ describe("resumeCantonPrivyOrganizationSigners", () => {
     again.privy.adapter.rejectIntent.mockRejectedValueOnce(
       new Error("500 privy failed"),
     );
-    // A reject Privy fails is tolerated: the adoption goes ahead, the intent stays pending at Privy and is not reported
-    // superseded; its operation can still never execute (the backend's signers digest), and the sweep closes it.
+    // A failed reject is tolerated: the intent stays pending and unreported, but its operation can never execute (the
+    // backend's signers digest) and the sweep closes it.
     await expect(
       resumeCantonPrivyOrganizationSigners({
         ...again.signers(),
@@ -1692,8 +1690,8 @@ describe("intents opened under the old signers", () => {
       supersededIntentIds: [],
     });
     const to = target(env, REPLACE_BOB);
-    // Of the current signers only Alice approved: below the threshold of 2, so it is never submitted. The backend
-    // closed the operation first (its claim was the first), which is what lets the answer say nothing was submitted.
+    // Of the current signers only Alice approved. The backend closed the operation first, so the answer can say nothing
+    // was submitted.
     const resume = () =>
       resumeCantonPrivyOrganizationTransaction({
         ...env.base("job"),
@@ -1736,8 +1734,8 @@ describe("intents opened under the old signers", () => {
     });
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
     const to = await replaceBob(env);
-    // Of the current signers only Alice approved it, but it was submitted: -32002, so the app does not propose (and
-    // pay) it again.
+    // Submitted though only Alice of the current signers approved: -32002, so the app does not propose (and pay) it
+    // again.
     const error = await resumeCantonPrivyOrganizationTransaction({
       ...env.base("job"),
       wallet: { ...env.wallet, keyQuorum: to },
@@ -2200,8 +2198,8 @@ describe("secrets", () => {
 });
 
 describe("Privy user IDs with and without did:privy:", () => {
-  // Privy's key quorum names a user `did:privy:<id>`; an intent's authorization_details names the same user without
-  // the prefix (seen live on DevNet, 30 November 2026).
+  // Privy's key quorum names a user `did:privy:<id>`; an intent's authorization_details names the same user without the
+  // prefix.
   const prefixed = {
     keyQuorumId: "kq-acme",
     threshold: 2,
@@ -2223,9 +2221,9 @@ describe("Privy user IDs with and without did:privy:", () => {
     ).toBe(false);
   });
 
-  it("keeps the binding digest over the declared IDs, as operations prepared before the fix recorded it", async () => {
-    // SHA-256 hex of JSON ["kq-acme", 2, ["did:privy:alice", "did:privy:bob"], []]: the digest an operation prepared
-    // before the did:privy: fix carries in its state. A different value would close every such operation as superseded.
+  it("keeps the binding digest over the declared IDs, which stored operations carry", async () => {
+    // SHA-256 hex of JSON ["kq-acme", 2, ["did:privy:alice", "did:privy:bob"], []]. Pending operations carry this
+    // digest in their state: a different value would close every one as superseded.
     await expect(keyQuorumDigest(prefixed)).resolves.toBe(
       "41d298b3b954f20be64a82405db7351430f60315e38970c8286f07d411baebeb",
     );

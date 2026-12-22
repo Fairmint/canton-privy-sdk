@@ -1,11 +1,9 @@
 /**
- * Records evidence of a run against your participant (DevNet or LocalNet): reads the steps' update ids from the page's log (its `EVIDENCE {...}` lines, saved with
- * "Download the log") or from arguments, confirms each on the ledger through the row's own wiring (and on Scan where the
- * update is public), and writes evidence.json with one row per step: `{ step, walletKind, updateId, wiring, ... }`.
- * A party step's update id is the topology update that hosted the party on the participant: the page logs none (the
- * allocation answers the party only), so this finds it in the participant's update stream (scripts/topology-update.ts).
- * Each row also gets a `signer` block (the logged key's fingerprint against the party ID, each logged signature verified
- * over its hash) and, for a party step, the participant Scan names as the party's host (scripts/evidence.ts).
+ * Records evidence of a run against your participant (DevNet or LocalNet): reads the steps' update ids from the page's
+ * log (its `EVIDENCE {...}` lines, saved with "Download the log") or from arguments, confirms each on the ledger
+ * through the row's own wiring (and on Scan where the update is public), and writes evidence.json with one row per
+ * step. A party step's update id is looked up in the participant's update stream: the allocation answers the party
+ * only.
  *
  * It never signs or submits anything: every ledger step was approved and signed by the user's Privy wallet in the page
  * (or, for extra rows only, by a server wallet). A `server` row never fills a user-approved step.
@@ -68,7 +66,7 @@ try {
     );
   }
   console.log(`Wrote ${out}.`);
-  // A logged key or signature that does not check out fails the run; one that was never logged (older logs) does not.
+  // A logged key or signature that does not check out fails the run; one that was never logged does not.
   const signersHold = recorded.every(
     (row) =>
       row.signer.signature !== "failed" &&

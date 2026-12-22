@@ -1,7 +1,7 @@
 /**
- * The member's page: sign in with Privy, load the proposal, read its intent from Privy, verify the ticket and the
- * approval request against that intent, show what it does, sign the approval, send only the signature back. The server
- * never gets the member's session or key, and cannot pair a harmless ticket with a request for another intent.
+ * The member's page: sign in with Privy, load the proposal, verify it against its intent read from Privy, show what it
+ * does, sign the approval, send only the signature back. The server never gets the member's session or key, and cannot
+ * pair a harmless ticket with a request for another intent.
  *
  * Open `/?proposal=<id>`. Run it with the README next to this file.
  */
@@ -48,8 +48,8 @@ function Approval() {
     try {
       const token = (await getAccessToken()) ?? "";
       const loaded = await loadProposal(API, proposalId, await headers(token));
-      // Reads the intent from Privy with the member's own token, then throws when the ticket is not what that intent
-      // signs or the approval request is not that intent's. Nothing is shown then, and nothing can be signed.
+      // Throws when the ticket or the approval request is not the intent's: nothing is shown then, and nothing can be
+      // signed.
       if (ORG_WALLET_ID === "" || ORG_PARTY_ID === "") {
         throw new Error("Set VITE_ORG_WALLET_ID and VITE_ORG_PARTY_ID.");
       }
@@ -72,15 +72,13 @@ function Approval() {
 
   async function approve() {
     if (!proposal || !user) return;
-    // One attempt per verified request: whatever happens next, it is not signed again without loading it again.
+    // One attempt per verified request: signing again needs loading and verifying again.
     const verified = proposal;
     setProposal(null);
     try {
-      // Signs only the request verifyProposal accepted (the intent read from Privy, over the verified hash), with the
-      // member's own key. The helper checks it against `verified` again, and throws once the request no longer
-      // matches it or Privy's 5-minute window (`signBeforeMs`) has passed. The server takes the member from the
-      // verified session, never the body, and the SDK checks Privy counted exactly that member, so only
-      // { signature, timestamp } is sent.
+      // Signs only the request verifyProposal accepted, with the member's own key; the helper checks it against
+      // `verified` again. Only { signature, timestamp } is sent: the server takes the member from the verified session,
+      // never the body, and the SDK checks Privy counted exactly that member.
       const { signature, timestamp } =
         await signCantonPrivyOrganizationApproval({
           request: verified.approvalRequest,

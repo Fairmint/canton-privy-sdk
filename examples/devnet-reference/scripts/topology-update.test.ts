@@ -1,9 +1,6 @@
 /**
- * The party-allocation update lookup (`findPartyTopologyUpdate`) against a fake `CantonLedgerApi` answering in the
- * Ledger JSON API's shapes (`openapi.yaml`: `JsGetUpdatesResponse` items holding `TopologyTransaction`,
- * `OffsetCheckpoint` and `Transaction` updates): the request it sends, paging, not found and the page bound.
- *
- *   npm test
+ * `findPartyTopologyUpdate` against a fake `CantonLedgerApi` answering in the Ledger JSON API's shapes (`openapi.yaml`:
+ * `JsGetUpdatesResponse`).
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

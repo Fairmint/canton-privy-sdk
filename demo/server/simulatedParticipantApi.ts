@@ -1,10 +1,8 @@
 /**
  * The simulated participant's Ledger JSON API, at a fixed URL, for clients that talk HTTP to a participant (DA
- * wallet-sdk's `LedgerProvider` on the wallet-sdk path's app server). It serves only what those reads need, over the
- * same `SimulationLedger` the CIP-0103 backend uses: the version, the authenticated user, the connected synchronizer,
- * the ledger end and the unpaged active contracts. Like Canton 3.5 and later, a POST to the paged ACS is 405. There is
- * no command submission here: every write goes through the user's CIP-0103 provider. Plain Fetch API; browser-safe,
- * and imports neither SDK.
+ * wallet-sdk's `LedgerProvider`). It serves only what those reads need, over the same `SimulationLedger` the CIP-0103
+ * backend uses. Like Canton 3.5 and later, a POST to the paged ACS is 405. There is no command submission here: every
+ * write goes through the user's CIP-0103 provider. Browser-safe, and imports neither SDK.
  */
 import { SIM_SYNCHRONIZER_ID } from "./simulatedRegistry.js";
 import type { SimulationLedger } from "./simulationService.js";

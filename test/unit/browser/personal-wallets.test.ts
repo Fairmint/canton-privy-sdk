@@ -1,7 +1,6 @@
 /**
- * `personalPrivyUser` and `userWallet({ excludedWalletAddresses })`. Privy lists an organization's
- * key-quorum wallet among a member's linked accounts like the member's own wallet; the app's backend names those, and
- * the browser never takes one for the user's.
+ * Privy lists an organization's key-quorum wallet among a member's linked accounts like the member's own; the app's
+ * backend names those, and the browser never takes one for the user's.
  */
 import { describe, expect, it, vi } from "vitest";
 

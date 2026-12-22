@@ -1,7 +1,4 @@
-/**
- * What a member's browser runs before the member approves at Privy: `verifyCantonPrivyOrganizationTicket` checks the
- * ticket the app's server sent (untrusted) against the intent read from Privy, and returns what the approval signs.
- */
+/** What a member's browser runs before the member approves at Privy. */
 import {
   verifyCantonPrivyOrganizationTicket,
   type CantonPrivyOrganizationTicketCheck,

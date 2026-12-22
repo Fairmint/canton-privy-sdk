@@ -1,9 +1,8 @@
 /**
- * A hand-written challenge store: it issues a challenge (a random, single-use nonce that expires in 5 minutes) and
- * takes it back exactly once. The wallet-sdk path uses it, because wallet-sdk has no ownership proof
- * (`integrations/wallet-sdk/server.ts`), and so does the node-sdk path's static-build stand-in
- * (`integrations/node-sdk/pageVerifier.ts`). The node-sdk path's server does not: node-sdk ships its own challenger
- * (`createWalletOwnershipChallenger`). Browser-safe, and imports neither SDK.
+ * A single-use challenge store: it issues a challenge (a random nonce that expires in 5 minutes) and takes it back
+ * exactly once. For the wallet-sdk path, because wallet-sdk has no ownership proof, and for the node-sdk path's
+ * static-build stand-in (`integrations/node-sdk/pageVerifier.ts`): node-sdk's own challenger is Node-only.
+ * Browser-safe, and imports neither SDK.
  */
 
 /**

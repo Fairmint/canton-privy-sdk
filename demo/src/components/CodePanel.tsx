@@ -154,7 +154,6 @@ const SNIPPETS: { value: Snippet; label: string }[] = [
   { value: "token", label: "Token wallet" },
 ];
 
-/** The integrator code behind the wallet tab, for a real app: one snippet at a time. */
 export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
   const [snippet, setSnippet] = useState<Snippet>("browser");
   const [fileIndex, setFileIndex] = useState(0);
@@ -227,7 +226,6 @@ function Context({ children }: { readonly children: ReactNode }) {
   );
 }
 
-/** A copyable code block, with its file name when it has one. */
 function CodeBlock({
   code,
   file,

@@ -26,7 +26,6 @@ import {
 
 const ROOT = new URL("../", import.meta.url);
 
-/** The conformance `createCantonPrivyServer` (the built package) over `fixtures`, with the clock `now`. */
 export async function createConformanceRpc({ fixtures, now }) {
   const { createCantonPrivyServer } = await import(
     new URL("dist/server.js", ROOT).href
@@ -49,7 +48,7 @@ export async function createConformanceRpc({ fixtures, now }) {
     policy: {
       writes: () => true,
       account: (_caller, account) => account,
-      // Conformance only: every command is allowed, so the fixture transactions reach the hash and time checks.
+      // Every command is allowed, so the fixture transactions reach the hash and time checks.
       commands: { check: () => ({ allow: true }) },
     },
   });
@@ -107,7 +106,6 @@ export async function startConformanceServer({ port = 0 } = {}) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.includes("--check")) {
-    // Starts the server on a free port, runs the conformance runner against it, and exits with the runner's status.
     const { url, close } = await startConformanceServer();
     const runner = spawn(
       process.execPath,

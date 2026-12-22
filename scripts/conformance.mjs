@@ -5,13 +5,11 @@
  *
  *   npm run build && node scripts/conformance.mjs <url>
  *
- * The server under test runs with the conformance configuration (`docs/vectors/conformance.json`: audience, network,
- * secret, 4-second lifetime, its clock starting at the epoch) over the canned ledger of
- * `docs/vectors/ledger-fixtures/conformance.json`, and must be started less than 5 minutes before the run. Each check
- * reports its basis: `real` when the server must compute the answer (configuration, envelope validation, binding-token
- * issue and verify, expiry, replay claims, signature checks), `fixture` when the ledger answer or the Canton hash comes
- * from the vectors. A stub that replays canned responses fails: tokens are MAC-checked here, tampered tokens must be
- * refused, a random account must be refused, and every operation's times must follow the server's clock.
+ * The server under test runs with the conformance configuration (`docs/vectors/conformance.json`) over the canned
+ * ledger of `docs/vectors/ledger-fixtures/conformance.json`, its clock starting at the epoch, and must be started less
+ * than 5 minutes before the run. Each check reports its basis: `real` when the server must compute the answer,
+ * `fixture` when the ledger answer or the Canton hash comes from the vectors. A stub that replays canned responses must
+ * fail.
  */
 import {
   createHash,
@@ -39,8 +37,8 @@ const table = await readJson("docs/vectors/prepared-transactions.json");
 const { CantonProviderError } = await import(
   new URL("dist/index.js", ROOT).href
 );
-// userWallet builds the wallet the way an app does. The provider is built with the lower-level constructor so the
-// runner can record every transport call and follow the server's clock.
+// The provider is built with the lower-level constructor so the runner can record every transport call and follow the
+// server's clock.
 const {
   createCantonPrivyFetchTransport,
   createCantonPrivyProvider,
@@ -287,8 +285,6 @@ function checkIssued(prepared, { commandId, key }) {
   );
 }
 
-// ---- Configuration ------------------------------------------------------------------------------------------
-
 let serverConfig;
 await check(
   "config.get",
@@ -355,8 +351,6 @@ await check(
     );
   },
 );
-
-// ---- Envelope validation ------------------------------------------------------------------------------------
 
 const envelopeCases = [
   [
@@ -459,8 +453,6 @@ for (const [id, title, body, options, expected] of envelopeCases) {
     });
   });
 }
-
-// ---- The browser provider over the server -------------------------------------------------------------------
 
 const calls = [];
 const transport = createCantonPrivyFetchTransport({
@@ -603,8 +595,6 @@ await check(
   },
 );
 
-// ---- Binding-token tamper cases -----------------------------------------------------------------------------
-
 let target;
 await check(
   "token.tamper",
@@ -706,8 +696,6 @@ await check(
   },
 );
 
-// ---- Expiry and clock skew ----------------------------------------------------------------------------------
-
 await check(
   "expiry.execute",
   "real",
@@ -746,8 +734,6 @@ for (const [commandId, direction] of [
     },
   );
 }
-
-// ---- Payload substitution and the transaction's subject -----------------------------------------------------
 
 await check(
   "hash.substitution",
@@ -806,8 +792,6 @@ await check(
     });
   },
 );
-
-// ---- Ledger outcomes and reads ------------------------------------------------------------------------------
 
 await check(
   "ledger.rejected",
@@ -892,8 +876,6 @@ await check(
     }
   },
 );
-
-// ---- Report -------------------------------------------------------------------------------------------------
 
 const width = Math.max(...results.map((item) => item.id.length));
 for (const item of results) {

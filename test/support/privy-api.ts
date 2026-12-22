@@ -1,9 +1,7 @@
 /**
  * Privy's HTTP API in memory, for a real `PrivyClient` from `@privy-io/node` whose `fetch` is this fake: the requests,
- * the authorization signatures and Privy's own error handling are the real ones. Built from the shapes Privy answered
- * live on DevNet (30 November 2026), never from its typings alone: an intent's `authorization_details` is one entry
- * `{ threshold, members, display_name }`, each user member `{ type: "user", user_id, signed_at }` with `user_id`
- * WITHOUT `did:privy:` and `signed_at` a number once signed, `null` before.
+ * the authorization signatures and Privy's own error handling are the real ones. Its answers follow what Privy's live
+ * API returns, never its typings alone.
  */
 import { createPublicKey, verify } from "node:crypto";
 
@@ -19,7 +17,7 @@ import {
 import { fromHex, toHex, type TestKey } from "./index.js";
 import { PRIVY_TOKENS } from "./privy-tokens.js";
 
-/** Privy answers public keys as PEM, the base64 wrapped every 64 characters (seen live), not as the SDK sent them. */
+/** Privy answers public keys as PEM base64, wrapped every 64 characters, not as the SDK sent them. */
 function privyWrapped(publicKey: string): string {
   const lines = publicKey.match(/.{1,64}/gu) ?? [publicKey];
   return [
@@ -108,10 +106,7 @@ export function createFakePrivyApi(key: TestKey) {
   } = { signWith: key, pageSize: 100 };
   let ids = 0;
 
-  /**
-   * Privy honoured 72 hours and refused 7 days on DevNet, so its cap lies above 72 hours; the fake refuses anything
-   * more than a minute past 72 hours from now.
-   */
+  /** Privy accepts 72 hours and refuses 7 days; the fake refuses anything more than a minute past 72 hours from now. */
   const expiryBeyondCap = (expiry: string | null) =>
     expiry !== null && Number(expiry) > Date.now() + 72 * 60 * 60_000 + 60_000;
   const memberKeys = (quorum: KeyQuorum) => [
@@ -145,7 +140,7 @@ export function createFakePrivyApi(key: TestKey) {
     const quorum = wallet ? quorums.get(wallet.owner_id ?? "") : undefined;
     return wallet && quorum ? { wallet, quorum } : undefined;
   };
-  /** A quorum's members now, as an intent opened now keeps them. */
+  /** A quorum's members now: an intent keeps the ones it was opened with. */
   const membersOf = (quorum: KeyQuorum | undefined): FakeIntent["members"] =>
     quorum === undefined
       ? undefined
@@ -169,8 +164,8 @@ export function createFakePrivyApi(key: TestKey) {
       intent.status = "expired";
     }
     const quorum = approverOf(intent);
-    // Privy keeps an intent's members as they were when it was opened: a member removed since is still listed, unsigned
-    // (seen live on DevNet, 30 November 2026).
+    // Privy keeps an intent's members as they were when it was opened: a member removed since is still listed,
+    // unsigned.
     const members = intent.members ?? {
       threshold: quorum?.authorization_threshold ?? 1,
       userIds: quorum?.user_ids ?? [],
@@ -190,7 +185,7 @@ export function createFakePrivyApi(key: TestKey) {
       intent_id: intent.id,
       intent_type: intent.kind ?? "RAW_SIGN",
       resource_id: intent.resourceId ?? intent.walletId,
-      // A rule intent names its policy in a `policy` object (seen live on DevNet, 10 December 2026).
+      // A rule intent names its policy in a `policy` object.
       ...(intent.kind === "RULE"
         ? { policy: { ...policies.get(intent.walletId), id: intent.walletId } }
         : {}),
@@ -204,10 +199,9 @@ export function createFakePrivyApi(key: TestKey) {
         url: intent.url,
         body: intent.body,
       },
-      // As Privy answered on DevNet (30 November 2026, every executed and pending intent read): one entry for the owner
-      // quorum, { threshold, members, display_name }, with no threshold_met and no key_quorum_id; each user member
-      // { type, user_id, signed_at }, its user_id WITHOUT did:privy: (the quorum's user_ids carry it) and signed_at a
-      // number once signed, null before. Key members (never seen live) keep the same signed_at.
+      // Privy's live shape: one entry for the owner quorum, with no threshold_met and no key_quorum_id. A user member's
+      // user_id comes WITHOUT did:privy: (the quorum's user_ids carry it), and signed_at is a number once signed, null
+      // before. Key members (never seen live) are assumed to have the same signed_at.
       authorization_details: [
         {
           threshold,
@@ -231,7 +225,7 @@ export function createFakePrivyApi(key: TestKey) {
           display_name: quorum?.display_name ?? null,
         },
       ],
-      // Privy's policy refused the signature: the intent failed, its action answered 400 (seen live on DevNet).
+      // Privy's policy refused the signature: the intent failed, its action answered 400.
       ...(intent.status === "failed" && intent.failedStatusCode !== undefined
         ? {
             action_result: {
@@ -271,8 +265,8 @@ export function createFakePrivyApi(key: TestKey) {
   };
 
   /**
-   * A user-owned `canton` embedded wallet for `account` (Privy never refuses a second here: the SDK must not ask), and
-   * its linked account in the shape `@privy-io/node` types (`LinkedAccountCurveSigningEmbeddedWallet`).
+   * A user-owned `canton` embedded wallet for `account`, and its linked account. Privy never refuses a second one here:
+   * the SDK must not ask.
    */
   const pregenerate = (
     account: FakeAccount,
@@ -415,7 +409,7 @@ export function createFakePrivyApi(key: TestKey) {
       ) {
         return json(404, { error: "Not found" });
       }
-      // As on DevNet: an archive without a JSON body is 415 (@privy-io/node 0.42 sends none unless given one).
+      // An archive without a JSON body is 415 (@privy-io/node 0.42 sends none unless given one).
       if (
         request.method === "POST" &&
         (!headers.get("content-type")?.startsWith("application/json") ||
@@ -434,8 +428,7 @@ export function createFakePrivyApi(key: TestKey) {
         { public_key?: unknown; user_id?: unknown } | undefined;
       const ownerId = body?.owner_id;
       const signers = body?.additional_signers ?? [];
-      // A user's wallet (`owner: { user_id }`), as Privy's TEE wallets are made for a user (DevNet refuses
-      // `users().create` and `users().pregenerateWallets` with wallets).
+      // A user's wallet (`owner: { user_id }`), the only way Privy makes a user's TEE wallet.
       if (owner !== undefined && owner.user_id !== undefined) {
         const account =
           typeof owner.user_id === "string"
@@ -508,7 +501,7 @@ export function createFakePrivyApi(key: TestKey) {
       return json(200, wallet);
     }
     if (request.method === "POST" && request.path === "/v1/key_quorums") {
-      // As on DevNet: an empty user_ids array is 400; a key-only quorum omits it.
+      // An empty user_ids array is 400; a key-only quorum omits it.
       const userIds = body?.user_ids ?? [];
       const publicKeys = body?.public_keys ?? [];
       const threshold = body?.authorization_threshold;
@@ -525,7 +518,7 @@ export function createFakePrivyApi(key: TestKey) {
       ) {
         return json(400, { error: "Invalid key quorum request" });
       }
-      // As Privy does (observed against Privy's API): a create identical to an earlier one answers the earlier quorum.
+      // Privy answers a create identical to an earlier one with the earlier quorum.
       const sameMembers = (a: readonly string[], b: readonly string[]) =>
         a.length === b.length && a.every((entry) => b.includes(entry));
       const earlier = [...quorums.values()].find(
@@ -592,7 +585,7 @@ export function createFakePrivyApi(key: TestKey) {
         policyBody?.chain_type !== "canton" ||
         typeof policyBody.owner_id !== "string" ||
         !quorums.has(policyBody.owner_id) ||
-        // Privy's limits: a policy name of at most 100 characters, a rule name of at most 50 (54 was refused live).
+        // Privy's limits: a policy name of at most 100 characters, a rule name of at most 50.
         typeof policyBody.name !== "string" ||
         policyBody.name.length > 100 ||
         !Array.isArray(rules) ||
@@ -658,7 +651,7 @@ export function createFakePrivyApi(key: TestKey) {
       if (emails.length !== 1 || typeof emails[0] !== "string") {
         return json(400, { error: "Invalid user request" });
       }
-      // As on DevNet: wallets on user creation are refused (Privy's TEE migration guide); pregenerate them instead.
+      // Wallets on user creation are refused (Privy's TEE migration guide).
       if (body?.wallets !== undefined) {
         return json(400, {
           error: "Invalid parameter(s) passed: wallets.",
@@ -700,7 +693,7 @@ export function createFakePrivyApi(key: TestKey) {
         return json(200, account);
       }
       if (request.method === "POST" && userMatch[2] === "/wallets") {
-        // As on DevNet: a canton pregeneration is refused (Privy's TEE wallet migration guide).
+        // A canton pregeneration is refused (Privy's TEE wallet migration guide).
         return json(400, {
           error: "Invalid parameter(s) passed: wallets.",
           code: "invalid_data",
@@ -927,7 +920,7 @@ export function createFakePrivyApi(key: TestKey) {
         method: request.method as "PATCH" | "POST" | "DELETE",
         walletId: resourceId,
         // Privy names the rule as a rule update's or delete's `resource_id`, and nothing (`""`) as a rule create's,
-        // never its policy (seen live on DevNet, 10 December 2026, `live-privy-checks.ts change-intents`).
+        // never its policy.
         ...(rawRuleId
           ? { resourceId: decodeURIComponent(rawRuleId) }
           : rules
@@ -957,7 +950,7 @@ export function createFakePrivyApi(key: TestKey) {
           (intent) =>
             (resourceId === null ||
               (intent.resourceId ?? intent.walletId) === resourceId ||
-              // Listing a policy's intents includes its rules' (seen live on DevNet, 10 December 2026).
+              // Listing a policy's intents includes its rules'.
               (intent.kind === "RULE" && intent.walletId === resourceId)) &&
             (status === null || intent.status === status) &&
             (intentType === null || (intent.kind ?? "RAW_SIGN") === intentType),
@@ -981,7 +974,7 @@ export function createFakePrivyApi(key: TestKey) {
         return json(200, intentView(intent));
       }
       if (request.method === "POST" && intentMatch[2] === "/reject") {
-        // As on DevNet: a reject without a JSON body is 415 (@privy-io/node 0.42 sends none unless given one).
+        // A reject without a JSON body is 415 (@privy-io/node 0.42 sends none unless given one).
         if (
           !headers.get("content-type")?.startsWith("application/json") ||
           body === undefined
@@ -1022,7 +1015,7 @@ export function createFakePrivyApi(key: TestKey) {
         });
         const signers = signersOf(approver, payload, body.signature);
         if (signers.size !== 1) {
-          // As on DevNet: a known user who is not (or no longer) a member of the current quorum is refused with 400.
+          // A known user who is not (or no longer) a member of the current quorum is refused with 400.
           const outsider = [...users.values()].some((user) =>
             verifies(user.publicKey, payload, body.signature as string),
           );
@@ -1128,7 +1121,6 @@ export function createFakePrivyApi(key: TestKey) {
       const pair = await generateP256KeyPair();
       const user: FakeUser = {
         userId: `did:privy:${name}`,
-        // A real access token (ES256, issuer privy.io, audience the app): verifiable with PRIVY_TOKENS.verificationKey.
         jwt: PRIVY_TOKENS.accessToken(`did:privy:${name}`),
         publicKey: pair.publicKey,
         privateKey: pair.privateKey,
@@ -1175,7 +1167,7 @@ export interface FakeIntent {
   signatureHex?: string;
   /** The action's HTTP status of a failed intent (400: Privy's policy refused the signature). */
   failedStatusCode?: number;
-  /** The approving quorum's members when the intent was opened, which Privy keeps listing (live fact). */
+  /** The approving quorum's members when the intent was opened, which Privy keeps listing. */
   members?:
     | {
         readonly threshold: number;

@@ -1,8 +1,6 @@
 /**
- * The session's structural seams: a session is a `CantonPrivySessionLike` (what a wallet connector such as
- * `createCantonPrivyProviderAdapter` takes), web storage and React Native's `AsyncStorage` are `CantonPrivyStorageLike`,
- * a write latch shaped like a wallet library's is a `CantonPrivyWriteLatch`, and Privy's hooks and linked wallet
- * (verbatim local copies of `@privy-io/react-auth/extended-chains`' shapes) fit the hook state and the user wallet.
+ * The session's structural seams, checked against local copies of the shapes they must accept: Privy's hooks and linked
+ * wallet, a wallet library's write latch, web storage and React Native's `AsyncStorage`.
  */
 import { describe, expect, it } from "vitest";
 
@@ -17,7 +15,7 @@ import {
   type CantonPrivyStorageLike,
 } from "../../src/browser.js";
 
-// --- Privy copies (@privy-io/react-auth 3.52.1 dist/dts/extended-chains.d.ts, types-*.d.ts; @privy-io/api-types) ---
+// Copied from @privy-io/react-auth 3.52.1 (dist/dts/extended-chains.d.ts, types-*.d.ts) and @privy-io/api-types.
 
 /** api-types 0.25.0, which react-auth 3.52.1 pins: `canton` is not listed yet. */
 type CurveSigningChainType025 =
@@ -63,8 +61,6 @@ interface PrivyWalletWithMetadata {
   imported: boolean;
   delegated: boolean;
 }
-
-// --- A wallet library's write latch and React Native's AsyncStorage, as shapes ---
 
 interface WriteLatchHolder {
   readonly id: number;

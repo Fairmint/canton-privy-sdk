@@ -1,11 +1,9 @@
 /**
  * CIP-0103 conformance: the provider driven the way DA's own clients drive a wallet, end to end through the backend and
  * the built-in ledger port to a participant in memory. The calls are the ones `@canton-network/core-acs-reader`'s
- * `AcsService`/`ACSReader` and `@canton-network/dapp-sdk`'s `DappClient` make (dapp-sdk 1.10's `DappClient` sends
- * `prepareExecuteAndWait` itself, here through `createCantonPrivyProviderAdapter`), plus a generic client that waits on
- * `prepareExecute` and `txChanged`, issued through the provider typed as DA's `Provider<RpcTypes>` (type-only imports:
- * no DA code runs). dapp-sdk's remote controller, which reads `userUrl` from `prepareExecute`'s answer, is out of scope:
- * this wallet answers `null` and approves in the page. A CIP-0103 provider usable by dapp-sdk, wallet-sdk, node-sdk or any CIP-0103 client.
+ * `AcsService`/`ACSReader` and `@canton-network/dapp-sdk`'s `DappClient` make, plus a generic client that waits on
+ * `prepareExecute` and `txChanged`. DA's types are imported, but no DA code runs. dapp-sdk's remote controller, which
+ * reads `userUrl` from `prepareExecute`'s answer, is out of scope: this wallet answers `null` and approves in the page.
  */
 import type {
   LedgerApiParams,
@@ -148,7 +146,6 @@ async function setup() {
   return { key, ledger, da, provider };
 }
 
-/** The participant's last read of `resource`. */
 function lastRead(calls: readonly ParticipantCall[], resource: string) {
   return calls.filter((call) => call.resource === resource).at(-1);
 }
@@ -455,7 +452,6 @@ describe("CIP-0103 conformance: DA's DappClient-style calls", () => {
     ).resolves.toMatchObject({
       tx: { status: "executed", payload: { updateId: "update-1" } },
     });
-    // Two at once: the second waits its turn instead of being refused.
     const [first, second] = await Promise.all([
       prepareExecuteAndWait({
         commands: [

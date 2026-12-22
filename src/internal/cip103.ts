@@ -1,7 +1,4 @@
-/**
- * Pure helpers the browser and server entries share. Not a package entry point: import them through `./browser` or
- * `./server`. Browser-safe: nothing here may import server code.
- */
+/** Helpers the browser and server entries share. Browser-safe: nothing here may import server code. */
 import {
   MAX_COMMANDS_PER_SUBMISSION,
   type Cip103Command,
@@ -52,9 +49,8 @@ export function hasOnlyKeys(
 }
 
 /**
- * A Canton command ID: a Daml-LF `LedgerString` (canton-protocol's `isLedgerString`: 1-255 ASCII letters, digits and
- * `._:-#/ `) with no leading or trailing space (the issuer trims the request ID it binds, so a padded ID would not
- * match the operation it prepared).
+ * A Canton command ID: a Daml-LF `LedgerString` with no leading or trailing space (the issuer trims the request ID it
+ * binds, so a padded ID would not match the operation it prepared).
  */
 export function isCip103CommandId(value: unknown): value is string {
   return (
@@ -80,11 +76,9 @@ export function boundedText(value: unknown): string | null {
 }
 
 /**
- * One command with exactly one known key and an object value, at most {@link MAX_COMMAND_DEPTH} levels deep and
- * {@link MAX_COMMAND_JSON_LENGTH} characters of JSON, or null.
- *
- * The result is a frozen deep copy of plain JSON (anything else is refused), so the caller cannot change what was
- * approved, prepared and signed after it was parsed.
+ * One command with exactly one known key and an object value, within {@link MAX_COMMAND_DEPTH} and
+ * {@link MAX_COMMAND_JSON_LENGTH}, or null. The result is a frozen deep copy of plain JSON, so the caller cannot change
+ * what was approved, prepared and signed after it was parsed.
  */
 export function parseCip103Command(value: unknown): Cip103Command | null {
   if (!isRecord(value)) return null;
@@ -103,10 +97,7 @@ export function parseCip103Command(value: unknown): Cip103Command | null {
   return Object.freeze({ [kind]: body }) as Cip103Command;
 }
 
-/**
- * 1 to {@link MAX_COMMANDS_PER_SUBMISSION} commands, each as {@link parseCip103Command} reads it (a frozen copy), in
- * order, or null.
- */
+/** 1 to {@link MAX_COMMANDS_PER_SUBMISSION} commands in order, each read by {@link parseCip103Command}, or null. */
 export function parseCip103Commands(
   value: unknown,
 ): readonly [Cip103Command, ...Cip103Command[]] | null {
@@ -130,9 +121,8 @@ export function parseCip103Commands(
 }
 
 /**
- * A frozen deep copy of `value` if it is plain JSON nesting at most `depth` levels of objects and arrays; throws
- * otherwise (functions, `undefined`, symbols, bigints, non-finite numbers, sparse arrays, objects that are not plain,
- * or too deep). It stops at the limit, so it never recurses deeper.
+ * A frozen deep copy of `value` if it is plain JSON nesting at most `depth` levels; throws otherwise (functions,
+ * `undefined`, symbols, bigints, non-finite numbers, sparse arrays, non-plain objects, or too deep).
  */
 function snapshotJson(value: unknown, depth: number): unknown {
   if (
@@ -174,7 +164,6 @@ function snapshotJson(value: unknown, depth: number): unknown {
   return Object.freeze(copy);
 }
 
-/** The command's kind and body (it holds exactly one key once parsed), and the parsed, frozen command itself. */
 export function cip103CommandParts(command: Cip103Command): {
   readonly kind: Cip103CommandKind;
   readonly body: Readonly<Record<string, unknown>>;
@@ -188,9 +177,8 @@ export function cip103CommandParts(command: Cip103Command): {
 }
 
 /**
- * The optional fields a token-standard registry adds to each disclosed contract of a choice context
- * (`debugPackageName`, `debugPayload`, `debugCreatedAt`). DA's wallet-sdk passes them through as it gets them. They are
- * the registry's unverified hints: accepted, never checked, and dropped, so they reach neither the ledger nor an approval.
+ * The registry's unverified hints a token-standard choice context adds to each disclosed contract. Accepted (DA's
+ * wallet-sdk passes them through), never checked, and dropped, so they reach neither the ledger nor an approval.
  */
 const TOKEN_STANDARD_DEBUG_KEYS = [
   "debugPackageName",
@@ -199,11 +187,10 @@ const TOKEN_STANDARD_DEBUG_KEYS = [
 ] as const;
 
 /**
- * A list of disclosed contracts (`contractId` and `createdEventBlob` required; no other keys but the token-standard
- * registry's `debug*` fields, which are dropped), or null. The contract id
- * is required although the Ledger JSON API makes it optional: it authenticates the blob and is what the approval shows,
- * so two submissions that disclose different blobs never read the same. At most 100 contracts, each blob
- * at most 1 MiB and all blobs together at most 2 MiB.
+ * A list of disclosed contracts, or null. No other keys but the registry's `debug*` fields, which are dropped. The
+ * contract id is required although the Ledger JSON API makes it optional: it authenticates the blob and is what the
+ * approval shows, so two submissions that disclose different blobs never read the same. At most 100 contracts, each
+ * blob at most 1 MiB and all blobs together at most 2 MiB.
  */
 export function parseCip103DisclosedContracts(
   value: unknown,
@@ -323,8 +310,8 @@ export function validatePreparedOperation(
 }
 
 /**
- * A reply's `data` without `transport`: that field marks the client transport's own failure (a timeout, a lost
- * connection), so a backend or proxy cannot send it and be read as the client's network failure.
+ * A reply's `data` without `transport`: that field marks the client transport's own failure, so a backend or proxy must
+ * not be able to send it.
  */
 function wireData(
   data: Readonly<Record<string, unknown>>,

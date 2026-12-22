@@ -1,10 +1,6 @@
 /**
- * The participant's ledger and party ports for the suites, built over an in-memory Ledger JSON API
- * ({@link TestLedgerApi}): the suites describe what the participant answers, never which client library talks to it.
- *
- * Frozen at Phase 0: these names and signatures never change; only their implementations do. They build the server's
- * built-in ports over a structural fake {@link CantonLedgerApi} transport that hands each request to the
- * {@link TestLedgerApi}.
+ * The server's built-in ledger and party ports over an in-memory Ledger JSON API ({@link TestLedgerApi}): the suites
+ * describe what the participant answers, never which client library talks to it.
  */
 import type {
   CantonLedgerApi,
@@ -48,7 +44,6 @@ export function testLedgerApiError(
   });
 }
 
-/** What {@link createTestLedgerPort} takes. */
 export interface TestLedgerPortOptions {
   readonly ledgerApi: TestLedgerApi;
   /** The participant user prepare and execute run as. */
@@ -57,7 +52,6 @@ export interface TestLedgerPortOptions {
   readonly synchronizerParty?: string;
 }
 
-/** What {@link createTestPartyPort} takes. */
 export interface TestPartyPortOptions {
   readonly ledgerApi: TestLedgerApi;
   /** The identity provider parties are allocated and looked up under. */
@@ -75,7 +69,6 @@ export interface TestPartyPortOptions {
   readonly now?: () => number;
 }
 
-/** The server's ledger port over the in-memory participant. */
 export function createTestLedgerPort(
   options: TestLedgerPortOptions,
 ): Required<CantonLedgerPort> {
@@ -96,7 +89,6 @@ export function createTestLedgerPort(
   };
 }
 
-/** The server's party port over the in-memory participant. */
 export function createTestPartyPort(
   options: TestPartyPortOptions,
 ): CantonPartyPort {
@@ -108,9 +100,8 @@ export function createTestPartyPort(
 }
 
 /**
- * A structural {@link CantonLedgerApi} over the in-memory participant: the resource with its `{name}` placeholders
- * filled from `path` and its query string (an array repeats its key) is the request's `path`; what the participant
- * throws is what the transport throws.
+ * A structural {@link CantonLedgerApi} over the in-memory participant: the request's `path` is the resource with its
+ * `{name}` placeholders filled and its query string (an array repeats its key).
  */
 function fakeLedgerApi(ledgerApi: TestLedgerApi): CantonLedgerApi {
   return {

@@ -1,11 +1,4 @@
-/**
- * The reference policy's tap rule against the submission the page and the LocalNet smoke send: wallet-sdk's
- * `AmuletRules_DevNet_Tap` (its template renamed to the package-name reference) with the disclosed contracts Scan
- * answers in package-ID form, after the command builder kept the tap's own (`isTapDisclosure`). And the non-CC example's
- * Note commands, as the page and the smoke build them.
- *
- *   npm test
- */
+/** The reference policy's rules against the submissions the page and the LocalNet smoke send. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 

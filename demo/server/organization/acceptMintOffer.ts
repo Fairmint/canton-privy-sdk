@@ -1,9 +1,7 @@
 /**
- * An organization accepting a CNTN mint offer: the app builds the accept command (any Ledger API client's builder
- * would do; here the command a token wallet sends, with the simulated registry's empty choice context) and proposes it
- * as its token action, which prepares it and opens its Privy intent. The members then approve it like any proposal.
- * The server's command policy and the wallet's policy (`app.actions`) check it is exactly a declared action for the
- * organization's own party.
+ * An organization accepting a CNTN mint offer: the app builds the accept command (any Ledger API client's builder would
+ * do; here with the simulated registry's empty choice context) and proposes it as its token action. The members then
+ * approve it like any proposal.
  */
 import type { Cip103Command } from "@fairmint/canton-privy-sdk";
 import type { CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
@@ -51,9 +49,8 @@ export async function proposeAcceptMintOffer(input: {
   const { app, proposer, offer } = input;
   const summary = { title: "Accept mint offer", contractId: offer.contractId };
   const locks = [`contract:${offer.contractId}`];
-  // The app says what it means (the action) and passes the one command its builder made: the SDK refuses a command
-  // that is not exactly that action for the organization's party, or an action the organization did not declare,
-  // before Privy is asked. The server prepares it, the wallet's policy checks it, and the Privy intent is opened.
+  // The SDK refuses, before Privy is asked, a command that is not exactly this action for the organization's party, or
+  // an action the organization did not declare.
   const ticket = await app.organization(input.org, proposer).propose({
     kind: "transaction",
     action: { type: "mintOffer.accept", contractId: offer.contractId },

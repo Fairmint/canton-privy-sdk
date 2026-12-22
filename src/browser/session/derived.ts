@@ -54,9 +54,8 @@ export function selectedWallet<TWallet extends PrivyCantonBrowserWallet>(
 }
 
 /**
- * Privy's list is not definitive (still loading, or momentarily empty) and the selected wallet was listed before:
- * the selection, and so its party and provider, holds until a list that really leaves the wallet out. Logout and
- * another user clear the selection, so it never holds over to the next user.
+ * Privy's list is not definitive (still loading, or momentarily empty) and the selected wallet was listed before: the
+ * selection holds until a list that really leaves the wallet out. Logout and another user clear the selection.
  */
 export function holdingSelection<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
@@ -74,7 +73,7 @@ export function holdingSelection<TWallet extends PrivyCantonBrowserWallet>(
   );
 }
 
-/** The current login as a wallet owner: its `id`, or its own sentinel while it has none. */
+/** The current login as a wallet owner: its `id`, or a sentinel while it has none. */
 export function currentOwner<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
 ): WalletOwner {
@@ -82,11 +81,11 @@ export function currentOwner<TWallet extends PrivyCantonBrowserWallet>(
 }
 
 /**
- * Whether this embedded wallet belongs to another login: recorded for an owner other than the current login (another
- * `id`, or an earlier id-less login), and not linked by the current user's `linkedAccounts`. A wallet with no record
- * (so every wallet of the page's first login) is never excluded; a returning user with the same `id` matches its own
- * records. The rule is id-based: while Privy's first states after a logout still carry the old user object, or carry
- * no `id`, it cannot tell the users apart, and a wallet recorded for the wrong user then stays excluded for the other until `linkedAccounts` links it. Privy itself still refuses a real second wallet.
+ * Whether this embedded wallet belongs to another login: recorded for an owner other than the current login, and not
+ * linked by the current user's `linkedAccounts`. An unrecorded wallet is never excluded.
+ *
+ * While Privy's first states after a logout still carry the old user object, or no `id`, the users cannot be told
+ * apart: a wallet recorded for the wrong user then stays excluded for the other until `linkedAccounts` links it.
  */
 export function excludedWallet<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
@@ -98,9 +97,8 @@ export function excludedWallet<TWallet extends PrivyCantonBrowserWallet>(
 }
 
 /**
- * Records an embedded wallet for the current login when it is this login's own (not excluded: unrecorded, already
- * this login's, or linked by its `linkedAccounts`). An existing owner is replaced only when `linkedAccounts` links the
- * address, which is authoritative.
+ * Records an embedded wallet for the current login unless it is excluded. An existing owner is replaced only when
+ * `linkedAccounts`, which is authoritative, links the address.
  */
 export function recordOwnWallet<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
@@ -119,10 +117,9 @@ export function recordOwnWallet<TWallet extends PrivyCantonBrowserWallet>(
 }
 
 /**
- * The hook state with its list resolved: `wallets` defaults to the user's linked `canton` embedded wallets (the same
- * array while its wallets are the same objects, so an unchanged list never republishes), `walletsReady` to `ready`.
- * `excludedWalletAddresses` are dropped from the list (the default one and the app's) and from `user`'s linked
- * accounts, so every rule that reads either (selection, the owner records, the create guards) sees only the user's own.
+ * The hook state with its list resolved: `wallets` defaults to the user's linked `canton` embedded wallets,
+ * `walletsReady` to `ready`. `excludedWalletAddresses` are dropped from the list and from `user`'s linked accounts, so
+ * selection, owner records and create guards see only the user's own wallets.
  */
 export function resolveHookState<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
@@ -134,8 +131,7 @@ export function resolveHookState<TWallet extends PrivyCantonBrowserWallet>(
   if (wallets !== undefined && excluded.size > 0) {
     const kept = wallets.filter((wallet) => !excluded.has(wallet.address));
     if (kept.length !== wallets.length) {
-      // The same array while its wallets are the same objects, as for the default list: an identical update with an
-      // excluded wallet in the app's list never republishes.
+      // The same array while its wallets are the same objects, so an unchanged list never republishes.
       wallets = sameWallets(session.filteredWallets, kept)
         ? session.filteredWallets
         : Object.freeze(kept);
@@ -177,7 +173,7 @@ function sameWallets<TWallet>(
   );
 }
 
-/** `user` without its excluded linked wallets: the same object while the user and the excluded list are unchanged. */
+/** `user` without its excluded linked wallets: the same object while its inputs are unchanged. */
 function personalUser<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   user: PrivyUserLike | null,
@@ -203,8 +199,8 @@ export function keyOf<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   wallet: TWallet | null,
 ): WalletKey | null {
-  // Eligibility is checked on every call, before the memo: the memo is keyed by address and key only, so a wallet
-  // whose chain type or client changed must not get its earlier key back.
+  // Checked before the memo, which is keyed by address and key only: a wallet whose chain type or client changed must
+  // not get its earlier key back.
   if (!wallet || !isCantonEmbeddedWallet(wallet)) return null;
   const address = wallet.address;
   const publicKey: unknown = wallet.publicKey;
@@ -306,13 +302,9 @@ export function walletStep<TWallet extends PrivyCantonBrowserWallet>(
 }
 
 /**
- * Why no create is offered or run, from the current state only: Privy's list is not ready yet (it may still list the
- * user's embedded wallet), Privy lists an embedded wallet (whatever is selected), `linkedAccounts` links one, an
- * embedded (or this login's created) wallet is selected or held (a momentary empty list keeps it), this login
- * created one (until logout or another user), or a create is still running in Privy. Privy itself refuses a second
- * embedded wallet (`createWallet()` without `createAdditional`), so nothing is remembered across renders for this. A
- * selected external wallet never blocks a create by itself: with no embedded wallet listed, the embedded wallet is
- * created beside it, and an external wallet held over an empty list leaves the user a way on.
+ * Why no create is offered or run: Privy's list is not ready, it lists an embedded wallet, `linkedAccounts` links one,
+ * an embedded (or this login's created) wallet is selected or held, this login created one, or a create is still
+ * running in Privy. A selected external wallet does not block a create: the embedded wallet is created beside it.
  */
 export function createHeld<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
@@ -328,10 +320,9 @@ export function createHeld<TWallet extends PrivyCantonBrowserWallet>(
 }
 
 /**
- * Whether Privy's current list has an embedded wallet: the user already has one, so a create would make a second
- * key, even when `linkedAccounts` is absent or stale. Another login's wallets (`excludedWallet`) do not count:
- * a list still lagging after a logout or switch never blocks the new user's create for good (Privy itself refuses a
- * real second wallet, answered `wallet-exists`).
+ * Whether Privy's current list has an embedded wallet, even when `linkedAccounts` is absent or stale. Another login's
+ * wallets (`excludedWallet`) do not count, so a list lagging after a logout never blocks the new user's create; Privy
+ * itself refuses a real second wallet (`wallet-exists`).
  */
 export function embeddedListed<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
