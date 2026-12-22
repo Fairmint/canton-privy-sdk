@@ -16,6 +16,7 @@ import {
 import {
   CantonProviderError,
   CIP103_ERROR_CODES,
+  isCip103ErrorCode,
   toCantonPrivyError,
 } from "../core/rpc-errors.js";
 import { isRecord } from "../internal/cip103.js";
@@ -449,9 +450,8 @@ function checkConfig(
       outcome: "not-submitted",
       safeContext: { status },
       ...(category !== undefined ? { category } : {}),
-      ...(typeof rpcCode === "number" && Number.isInteger(rpcCode)
-        ? { rpcCode }
-        : {}),
+      // Another service's JSON error (a gateway's `code: 404`) is not a backend code.
+      ...(isCip103ErrorCode(rpcCode) ? { rpcCode } : {}),
     });
   }
   const invalid = (message: string) =>

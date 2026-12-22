@@ -278,8 +278,10 @@ const PRIVY_BACKEND_CODES: readonly CantonPrivyErrorCode[] = [
  * Whether a wrapped backend failure may be retried: a signing failure says so itself (`data.retryable`, true only
  * when exactly true); a transport failure only when nothing was submitted (a read, or a call never sent), since a sent
  * write's outcome is unknown; anything else is retryable when its category is a rate limit, a timeout or an outage.
+ * -32002 never is, whatever its `data` says: the ledger may have executed the operation.
  */
 function rpcRetryable(error: CantonProviderError): boolean {
+  if (error.code === CODES.resourceUnavailable) return false;
   if (transportFailure(error.code, error.data) !== undefined) {
     return error.outcome === "not-submitted";
   }

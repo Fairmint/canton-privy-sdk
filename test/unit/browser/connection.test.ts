@@ -190,7 +190,10 @@ describe("connectCantonPrivy: config", () => {
     });
     for (const status of [404, 405]) {
       const missing = await refused(
-        new Response("<html>Not found</html>", { status }),
+        // A gateway's own JSON error is not the backend's code.
+        status === 404
+          ? Response.json({ error: { code: 404 } }, { status })
+          : new Response("<html>Not found</html>", { status }),
       );
       expect(missing).toMatchObject({
         code: "BACKEND_REFUSED",
