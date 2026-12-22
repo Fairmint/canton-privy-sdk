@@ -190,7 +190,7 @@ export async function transactionMismatch<TAuth>(
 }
 
 /**
- * What execute asks the command policy again: every command (1 to 8, in order), the disclosed contracts and the
+ * What execute asks the command policy again: every command (1 to 32, in order), the disclosed contracts and the
  * caller's synchronizer and package preference, as its prepare kept them in the binding token's state. A state without
  * readable commands (a token issued before execute asked again) is refused (4100, `submitted: false`): nothing is
  * executed unchecked; prepare it again.

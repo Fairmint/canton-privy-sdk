@@ -110,7 +110,7 @@ export type CantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     /** How long the members have to approve: the prepared operation's lifetime and the intent's expiry. */
     readonly ttlMs: number;
-    /** 1 to 8 Ledger API commands, in order, acting as the organization's party. */
+    /** 1 to 32 Ledger API commands, in order, acting as the organization's party. */
     readonly commands: readonly Cip103Command[];
     /** Defaults to a random ID. */
     readonly commandId?: string;

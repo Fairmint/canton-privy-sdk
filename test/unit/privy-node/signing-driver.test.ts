@@ -14,6 +14,7 @@ import {
   type PrivyDriverTransaction,
   type PrivySigningDriverPolicy,
 } from "../../../src/privy-node.js";
+import { MAX_COMMANDS_PER_SUBMISSION } from "../../../src/index.js";
 import { driverWalletExternalId } from "../../../src/privy-node/signing-driver.js";
 import {
   buildPreparedTransaction,
@@ -339,13 +340,16 @@ describe("privySigningDriverMethods", () => {
     expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(1);
   });
 
-  it("refuses a fetch root among creates and nine roots as UNSUPPORTED_TRANSACTION, before the policy or Privy", async () => {
+  it("refuses a fetch root among creates and one root too many as UNSUPPORTED_TRANSACTION, before the policy or Privy", async () => {
     const s = await setup();
     const key = await s.alice.createKey({ name: "main" });
     if ("error" in key) throw new Error(key.error);
     for (const roots of [
       ["create", "fetch"],
-      Array.from({ length: 9 }, () => "create" as const),
+      Array.from(
+        { length: MAX_COMMANDS_PER_SUBMISSION + 1 },
+        () => "create" as const,
+      ),
     ] as const) {
       const tx = await buildRootsTransaction(s.key.partyId, roots);
       await expect(

@@ -8,7 +8,7 @@
  * Call it only on a transaction whose hash was recomputed and matched (`checkPreparedTransaction`): the hashing library
  * refuses any field its scheme does not cover, so everything read here is what the party signs.
  *
- * - The commands are the transaction's root nodes, in order (1 to 8; a fetch or rollback root is refused): an exercise
+ * - The commands are the transaction's root nodes, in order (1 to 32; a fetch or rollback root is refused): an exercise
  *   (consuming or not) as an `ExerciseCommand`, a create as a `CreateCommand`, with the node's own arguments in the
  *   Ledger JSON API's encoding (numerics exactly as the transaction writes them, `100.0000000000`). A template is named
  *   `#<package name>:<module>:<entity>` (the node carries its package name). An interface exercise is named by the

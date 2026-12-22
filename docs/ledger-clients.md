@@ -157,7 +157,7 @@ still classified correctly.
 Whichever client carries it, the server builds every prepare and execute itself:
 
 - `actAs: [party]` and `readAs: []`. The browser cannot widen either.
-- The application's `commands` in order (1 to `MAX_COMMANDS_PER_SUBMISSION`, 8), the disclosed contracts, the
+- The application's `commands` in order (1 to `MAX_COMMANDS_PER_SUBMISSION`, 32), the disclosed contracts, the
   synchronizer, the command ID and the backend's `hashingSchemeVersion` (V3 by default).
 - Under `HASHING_SCHEME_VERSION_V3` or `HASHING_SCHEME_VERSION_V4`, the operation's expiry as `maxRecordTime`, which the
   prepared transaction must carry. V2's hash cannot cover it, so none is sent. V4 needs a synchronizer on protocol
@@ -178,7 +178,7 @@ Your app builds an organization wallet's transaction with any client, then propo
 organization's party.
 
 - A token action (`action`, a `CantonTokenActionRequest`) is exactly one command, bound to that action.
-- A raw submission (no `action`) carries 1 to 8 commands of the app's own templates.
+- A raw submission (no `action`) carries 1 to 32 commands of the app's own templates.
 - The command policy judges every command at prepare and again at execute, as it does any write.
 
 How to build the command:

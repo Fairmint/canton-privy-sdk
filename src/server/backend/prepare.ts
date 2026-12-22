@@ -444,7 +444,7 @@ export async function prepare<TAuth>(
         hashingSchemeVersion,
         commandId,
         // What execute asks the command policy about again, so the policy in force then decides too: every command,
-        // in order (1 to 8), the caller's disclosed contracts, synchronizer and package preference.
+        // in order (1 to 32), the caller's disclosed contracts, synchronizer and package preference.
         commands: commands as unknown as CantonPrivyJsonValue,
         disclosedContracts:
           disclosedContracts as unknown as CantonPrivyJsonValue,

@@ -41,7 +41,7 @@ export type Cip103Command =
     };
 
 /** The most commands one submission carries (a prepare, an organization operation, a signing intent). */
-export const MAX_COMMANDS_PER_SUBMISSION = 8;
+export const MAX_COMMANDS_PER_SUBMISSION = 32;
 
 /**
  * How many approval requests (`prepareExecute`, `prepareExecuteAndWait`, `signMessage`) may wait in line behind the
@@ -151,7 +151,7 @@ export interface Cip103Wallet {
 export interface Cip103PrepareExecuteParams {
   /** The submission's command ID. Defaults to a new random one. */
   readonly commandId?: string;
-  /** 1 to 8 Ledger API commands, prepared and executed as one transaction. */
+  /** 1 to 32 Ledger API commands, prepared and executed as one transaction. */
   readonly commands: readonly Cip103Command[];
   /** When given, only the wallet's own party. */
   readonly actAs?: readonly string[];

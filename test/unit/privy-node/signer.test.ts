@@ -6,7 +6,10 @@ import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
 import { describe, expect, it, vi } from "vitest";
 
-import { CantonPrivyError } from "../../../src/index.js";
+import {
+  CantonPrivyError,
+  MAX_COMMANDS_PER_SUBMISSION,
+} from "../../../src/index.js";
 import {
   createPrivyCantonSigner,
   type CantonPrivySigner,
@@ -314,13 +317,16 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
     expect(s.rawSigns()).toHaveLength(1);
   });
 
-  it("refuses a fetch root among creates and nine roots as UNSUPPORTED_TRANSACTION, before the policy or Privy", async () => {
+  it("refuses a fetch root among creates and one root too many as UNSUPPORTED_TRANSACTION, before the policy or Privy", async () => {
     const s = await setup();
     const policy = allowPolicy();
     const signer = await keySigner(s, policy);
     for (const roots of [
       ["create", "fetch"],
-      Array.from({ length: 9 }, () => "create" as const),
+      Array.from(
+        { length: MAX_COMMANDS_PER_SUBMISSION + 1 },
+        () => "create" as const,
+      ),
     ] as const) {
       const tx = await buildRootsTransaction(s.key.partyId, roots);
       await expectCode(

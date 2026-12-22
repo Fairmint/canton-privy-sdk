@@ -20,6 +20,7 @@ import {
   deriveCantonPrivyStableId,
   type Cip103Account,
   type Cip103Command,
+  MAX_COMMANDS_PER_SUBMISSION,
 } from "../../../../src/index.js";
 import {
   createInMemoryCantonPrivyReplayStore,
@@ -3375,8 +3376,8 @@ describe("server.organization(spec)", () => {
     return { asked, commands };
   }
 
-  it("proposes, approves and executes a raw submission of 2 and of 8 commands, asking the command policy about all of them at prepare and execute", async () => {
-    for (const count of [2, 8]) {
+  it("proposes, approves and executes a raw submission of 2 and of 32 commands, asking the command policy about all of them at prepare and execute", async () => {
+    for (const count of [2, MAX_COMMANDS_PER_SUBMISSION]) {
       const { asked, commands } = recordingCommands();
       const env = await setup({ appKeyMember: false, commands });
       const contractIds = Array.from(
@@ -3414,13 +3415,16 @@ describe("server.organization(spec)", () => {
     }
   });
 
-  it("refuses a raw submission of nine commands, or with a CNTN token command among others, before anything is asked", async () => {
+  it("refuses a raw submission of 33 commands, or with a CNTN token command among others, before anything is asked", async () => {
     const env = await setup();
     await expect(
       orgFor(env, ALICE).propose({
         kind: "transaction",
         submission: {
-          commands: Array.from({ length: 9 }, () => appCommand()) as never,
+          commands: Array.from(
+            { length: MAX_COMMANDS_PER_SUBMISSION + 1 },
+            () => appCommand(),
+          ) as never,
         },
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
