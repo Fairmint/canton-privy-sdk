@@ -210,8 +210,23 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
   readonly audience: string;
   /** `canton:<name>`, for example `canton:devnet`: the browser provider's `networkId`, which `GET` answers. */
   readonly networkId: string;
-  /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
+  /**
+   * At least 32 random bytes of secret key material, the same on every instance: it signs every prepared operation's
+   * binding token.
+   */
   readonly secret: string | Uint8Array;
+  /**
+   * Secrets that `secret` replaced: operations prepared under them can still be approved, executed and closed. They only
+   * verify; `secret` alone signs. Defaults to none; at most 3, each at least 32 bytes and different from `secret` and
+   * from each other.
+   *
+   * To rotate without refusing operations in flight: deploy the new secret here on every instance, then make it `secret`
+   * and list the old one here, then remove the old one once the longest lifetime in use has passed (`ttlMs`, or
+   * `organization.maxTtlMs` and `organization.maxPartyTtlMs`: up to 24 and 72 hours). Anyone holding a listed secret can
+   * forge a binding token, so never list a leaked one: drop it at once. Operations prepared under it are then refused,
+   * and one resent after it ran is refused too, so look its outcome up before preparing it again.
+   */
+  readonly previousSecrets?: readonly (string | Uint8Array)[];
   /**
    * Authenticates an HTTP request (for example the Privy access token in its `authorization` header) and returns the
    * caller, or null to refuse it (401). The body is already read when it is called: read headers only. What it throws

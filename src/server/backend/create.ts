@@ -85,6 +85,11 @@ export async function createCantonPrivyServer<TCaller>(
 ): Promise<CantonPrivyServer<TCaller>> {
   const invalidOption = (message: string): CantonPrivyError =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (!isRecord(options)) {
+    throw invalidOption(
+      "createCantonPrivyServer takes an options object: audience, networkId, secret, policy and ledgerApi (or ledger).",
+    );
+  }
   const replayStore =
     options.replayStore ?? createInMemoryCantonPrivyReplayStore();
   if (
@@ -248,10 +253,17 @@ export async function createCantonPrivyServer<TCaller>(
   ) {
     throw invalidOption("maxPageSize must be an integer from 200 to 100000.");
   }
+  // One set for all three issuers: `secret` signs, `previousSecrets` only verify.
+  const secrets = {
+    secret: options.secret,
+    ...(options.previousSecrets !== undefined
+      ? { previousSecrets: options.previousSecrets }
+      : {}),
+  };
   const issuer: CantonPrivyOperationIssuer =
     await createCantonPrivyOperationIssuer({
       audience: options.audience,
-      secret: options.secret,
+      ...secrets,
       replayStore,
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       // An organization operation may ask for up to organization.maxTtlMs; any other lives exactly `ttlMs`.
@@ -273,7 +285,7 @@ export async function createCantonPrivyServer<TCaller>(
   const topologyIssuer: CantonPrivyOperationIssuer =
     await createCantonPrivyOperationIssuer({
       audience: options.audience,
-      secret: options.secret,
+      ...secrets,
       replayStore: { claim: async () => true },
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
@@ -285,7 +297,7 @@ export async function createCantonPrivyServer<TCaller>(
   const organizationPartyIssuer: CantonPrivyOperationIssuer =
     await createCantonPrivyOperationIssuer({
       audience: options.audience,
-      secret: options.secret,
+      ...secrets,
       replayStore,
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       // A party proposal may ask for up to organization.maxPartyTtlMs (and never less than the backend's `ttlMs`).

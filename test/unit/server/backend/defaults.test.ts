@@ -2,11 +2,14 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  type CantonPrivyPreparedOperation,
   type Cip103Account,
   type Cip103Command,
 } from "../../../../src/index.js";
 import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import {
+  createCantonPrivyServer,
+  createInMemoryCantonPrivyReplayStore,
   tokenStandardPolicy,
   type CantonPrivyCommandDecision,
   type CantonPrivyPolicy,
@@ -112,6 +115,74 @@ describe("backend handle", () => {
     expect(backend.handle).toBeInstanceOf(AsyncFunction);
     expect(backend.handle.name).toBe("handle");
     expect(backend.handle.length).toBe(3);
+  });
+});
+
+describe("binding secrets", () => {
+  it("names the options object and the secret when they are missing", async () => {
+    for (const options of [undefined, null, "secret"]) {
+      await expect(
+        createCantonPrivyServer(options as never),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(
+          /^createCantonPrivyServer takes an options object/u,
+        ) as unknown,
+      });
+    }
+    await expect(
+      backendWith({
+        secret: undefined as unknown as string,
+        synchronizerId: "s1",
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message:
+        "secret is required: at least 32 random bytes (a string or Uint8Array), the same on every instance.",
+    });
+  });
+
+  it("executes an operation prepared before the secret was rotated, and none after previousSecrets drops it", async () => {
+    const key = await createEd25519Key();
+    const replayStore = createInMemoryCantonPrivyReplayStore();
+    const common = { synchronizerId: "s1", replayStore };
+    const before = await backendWith(common);
+    const response = await prepareFor(before.backend, key);
+    const operation = (
+      response.body as { result: CantonPrivyPreparedOperation }
+    ).result;
+    const submission = {
+      operationId: operation.operationId,
+      requestId: operation.requestId,
+      bindingToken: operation.bindingToken,
+      publicKeyDer: key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(operation.payloadHex)),
+      ),
+    };
+    const secret = "the-next-binding-secret-of-32-bytes!";
+    const dropped = await backendWith({ ...common, secret });
+    await expect(
+      dropped.backend.handle(
+        envelope("execute", accountOf(key), submission),
+        "session",
+      ),
+    ).resolves.toMatchObject({
+      body: { error: { code: 4100, data: { submitted: false } } },
+    });
+    const rotated = await backendWith({
+      ...common,
+      secret,
+      previousSecrets: [SECRET],
+    });
+    await expect(
+      rotated.backend.handle(
+        envelope("execute", accountOf(key), submission),
+        "session",
+      ),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(rotated.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    expect(dropped.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 });
 
