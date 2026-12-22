@@ -65,11 +65,19 @@ All Privy packages are optional peer dependencies. Install only the ones your en
 | `@privy-io/node`       | `>=0.42.0 <0.44.0` | 0.42.0, 0.43.0             | `/privy-node`     | The range starts at 0.42.0, the version CI and the live checks run. The code needs 0.41.0, which added the `canton` chain type (it typechecks and passes the unit tests on 0.41.0; 0.40.0 does not typecheck). 0.42's `intents.reject` posts no body and Privy answers 415, so the adapter sends `{}`; the compatibility job keeps that test. |
 | `@privy-io/react-auth` | `>=3.51.4 <4`      | 3.52.1, 3.53.0, and 3.51.4 | `/react`          | 3.51.4 is the first version whose `signRawHash` runs Privy's MFA step, so the first that can report the user cancelling it.                                                                                                                                                                                                                   |
 | `@privy-io/expo`       | `>=0.80.0 <0.82.0` | 0.80.0, 0.81.1             | `/expo`           | Same extended-chains hooks as react-auth: `useCreateWallet`, `useSignRawHash`.                                                                                                                                                                                                                                                                |
-| `react`                | `>=18.0.0 <20`     | 19.3.1, and 18.3.1         | `/react`, `/expo` | The hooks need `useSyncExternalStore` (React 18). The compatibility workflow's `react-18` job typechecks and runs the React, Expo and browser session tests on React 18 (the hooks are not rendered in a test, on either version). `/expo` needs React 19 in practice: current `react-native` requires it.                                    |
+| `react`                | `>=18.0.0 <20`     | 19.3.1, and 18.3.1         | `/react`, `/expo` | The hooks need `useSyncExternalStore` (React 18). The compatibility workflow's `react-18` job typechecks and runs the React, Expo and browser session tests on React 18. `/expo` needs React 19 in practice: current `react-native` requires it.                                                                                              |
 
 Wallets must be Privy `canton` embedded wallets; the SDK refuses any other chain type or wallet client. It does not use
 the legacy `@privy-io/server-auth` package. Privy's limits (intent expiry at most 72 hours, policy rule name at most 50
 characters) are in [wire-spec.md](wire-spec.md#verified-against-privy) and [privy-setup.md](privy-setup.md).
+
+**When npm refuses the install (`ERESOLVE`):**
+
+- **`@privy-io/node` and `@privy-io/react-auth` in one `package.json`, with npm 11.** They ask for different versions of
+  `@solana/kit`. Add the `overrides` entry from the [README](../README.md#install). Two separate packages, a server and a
+  page, do not need it.
+- **A Privy release newer than the peer range.** Install the newest version inside the range until it is widened.
+- Do not use `--legacy-peer-deps`: it also hides real conflicts.
 
 ## Ledger clients
 
@@ -79,14 +87,14 @@ The server reaches the participant through a transport the app supplies. See [le
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | Built-in `createLedgerApiFetch`                    | Any runtime with `fetch`                                                                                            |
 | DA `@canton-network/wallet-sdk` (`LedgerProvider`) | 1.7.0                                                                                                               |
-| `@fairmint/canton-node-sdk`                        | 0.0.308, through a small adapter over its `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`) |
+| `@fairmint/canton-node-sdk`                        | 0.0.316, through a small adapter over its `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`) |
 
 ## Runtime
 
 | Item          | Supported                   | Notes                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Node          | 22.12 and later             | `engines.node` is `>=22.12.0`. CI runs Node 22.14; the publish job runs Node 24.                                                                                                                                                                                                                                                                                                      |
-| Module format | ESM only                    | Every `exports` entry has an `import` condition only. There is no CommonJS build.                                                                                                                                                                                                                                                                                                     |
+| Module format | ESM only                    | One build, no CommonJS one. CommonJS code can `require()` every entry on Node 22.12 or later, through Node's own support for requiring ES modules (22.12 prints an `ExperimentalWarning`). A tool that replaces Node's module loader may still need its ESM configuration.                                                                                                            |
 | Browsers      | WebCrypto SHA-256           | The browser entry recomputes hashes with `crypto.subtle.digest`. It verifies Ed25519 signatures with WebCrypto where the browser has Ed25519, and with `@noble/curves` (inside canton-protocol) where it has not.                                                                                                                                                                     |
 | React Native  | Through `/expo`             | Call `installCantonPrivyExpoCrypto()` once at startup. It fills a missing `crypto.subtle.digest` (SHA-256 only), which prepared-transaction hashing needs, and never replaces an existing implementation. Ed25519 verification needs no polyfill: canton-protocol falls back to `@noble/curves`. Also install `TextEncoder`/`TextDecoder` and `react-native-get-random-values` first. |
 | TypeScript    | Built with TypeScript 7.0.2 | `npm run check:attw` checks the packed declarations under the ESM-only profile. Older compilers are not tested.                                                                                                                                                                                                                                                                       |
@@ -95,7 +103,7 @@ The server reaches the participant through a transport the app supplies. See [le
 
 | Package                     | Version | Why                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@fairmint/canton-protocol` | 0.8.0   | Canton's formats, hashes and cryptography, the Daml-LF value checks (contract IDs, command IDs, amounts), the token-standard reader and CNTN builders (`./token-standard`) and the prepared-transaction decoder the SDK reads transactions back with. Brings `@noble/curves` (Ed25519 verification where WebCrypto has none) and DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`. |
+| `@fairmint/canton-protocol` | 0.8.1   | Canton's formats, hashes and cryptography, the Daml-LF value checks (contract IDs, command IDs, amounts), the token-standard reader and CNTN builders (`./token-standard`) and the prepared-transaction decoder the SDK reads transactions back with. Brings `@noble/curves` (Ed25519 verification where WebCrypto has none) and DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`. |
 | `@noble/hashes`             | 2.4.0   | Synchronous SHA-256 for stable IDs.                                                                                                                                                                                                                                                                                                                                                                              |
 | `zod`                       | 4.6.7   | Wire schema validation.                                                                                                                                                                                                                                                                                                                                                                                          |
 
@@ -105,17 +113,17 @@ imports no `@canton-network` package itself.
 ### Bundle size
 
 Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown
-1.4.0, gzip level 9, canton-protocol 0.8.0, measured with the CIP-56 V2 rules, `allocationPack` and their
+1.5.1, gzip level 9, canton-protocol 0.8.1, measured with the CIP-56 V2 rules, `allocationPack` and their
 descriptions):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
-| `.` (root)    | 42.5 kB  | none                                    |
-| `/browser`    | 132.4 kB | about 46 kB                             |
-| `/server`     | 180.6 kB | about 53 kB                             |
-| `/privy-node` | 125.4 kB | about 52 kB                             |
-| `/react`      | 76.1 kB  | none                                    |
-| `/expo`       | 76.4 kB  | none                                    |
+| `.` (root)    | 42.1 kB  | none                                    |
+| `/browser`    | 133.8 kB | about 46 kB                             |
+| `/server`     | 182.4 kB | about 53 kB                             |
+| `/privy-node` | 125.6 kB | about 52 kB                             |
+| `/react`      | 77.6 kB  | none                                    |
+| `/expo`       | 77.9 kB  | none                                    |
 
 The prepared-transaction stack (core-tx-hashing and core-ledger-proto) loads on three entries:
 

@@ -222,8 +222,8 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
     [headers],
   );
 
-  // The app's own approval dialog: the only consent (Privy shows no UI for a canton raw-hash signature). The Note rule's
-  // describer gives Note_Edit the app's own prompt ("Edit note"); every other command shows the SDK's description.
+  // The app's own approval dialog: the only consent (Privy shows no UI for a canton raw-hash signature). The Note rules'
+  // describers give the Note commands the app's own prompts; every other command shows the SDK's description.
   const queue = useMemo(
     () => createCantonPrivyConfirmQueue({ describers: NOTE_RULES }),
     [],

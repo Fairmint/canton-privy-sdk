@@ -1,10 +1,10 @@
 /**
- * The node-sdk wiring: canton-node-sdk 0.0.301's `LedgerJsonApiClient` as the server's `ledgerApi`. This adapter lives in
+ * The node-sdk wiring: canton-node-sdk 0.0.316's `LedgerJsonApiClient` as the server's `ledgerApi`. This adapter lives in
  * the example, never in the SDK (which has no node-sdk dependency of any kind).
  *
- * TODO: switch to `client.request` once canton-node-sdk publishes `LedgerJsonApiClient.request({ method: "ledgerApi",
- * params }, { signal, semantics })` (open branch, not in 0.0.301): server.ts then passes `ledgerApi: client` and
- * `nodeSdkLedgerApi` goes away. scripts/check-wirings.mjs keeps the adapter at 20 lines or fewer until then.
+ * TODO: 0.0.316 has `LedgerJsonApiClient.request({ method: "ledgerApi", params }, { signal, semantics })`, which has this
+ * shape already. Once the LocalNet smoke passes with it, server.ts passes `ledgerApi: client` and `nodeSdkLedgerApi`
+ * goes away. scripts/check-wirings.mjs keeps the adapter at 20 lines or fewer until then.
  */
 import {
   CantonRuntime,
