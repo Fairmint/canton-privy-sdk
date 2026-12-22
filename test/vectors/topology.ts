@@ -1,5 +1,5 @@
 /**
- * Topology vectors from a real participant. Test data only (not published: `files` is `dist` and `LICENSE`).
+ * Topology vectors from a real participant. Test data only (not published: `files` in package.json leaves `test` out).
  *
  * Source: https://github.com/canton-network/wallet/tree/91627a6901d6360426b8169f3a7e0d2b3f994c4a/core/tx-visualizer/src
  * (`__tests__/fixtures/generate-topology-3.7.2.json` and the three-transaction vector in `Tx.test.ts`). Apache-2.0,

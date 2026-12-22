@@ -54,7 +54,9 @@
   "files": [
     "src",
     "dist",
-    "LICENSE"
+    "CHANGELOG.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "api:check": "npm run build && node scripts/api-snapshot.mjs check",

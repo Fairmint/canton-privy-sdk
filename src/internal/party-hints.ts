@@ -7,7 +7,7 @@
  * the party ID): never a name, email or other personal data. Internal: the root re-exports it under its own names.
  *
  * Ported from @fairmint/canton-node-sdk 0.0.297 src/external-parties/hints.ts (MIT), with the same answers; its
- * copyright and permission notice ship in this package's LICENSE ("Third-party notice").
+ * copyright and permission notice ship in this package's THIRD_PARTY_NOTICES.md.
  */
 
 /** The hint {@link suggestPartyHint} uses when given no base name. */
