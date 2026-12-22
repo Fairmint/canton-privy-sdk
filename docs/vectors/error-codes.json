@@ -9,7 +9,7 @@
         "code": -32602
       },
       "retryable": "no",
-      "meaning": "A request, an option, a prepared operation or a binding token is malformed or out of range. Also a Privy HTTP 415 (category `schema`: a request shape Privy does not accept) and a Privy HTTP 400 on intent creation (for example an expiry beyond 72 hours). Never transient."
+      "meaning": "A request, an option, a prepared operation or a binding token is malformed or out of range. Also a Privy HTTP 415 (category `schema`: a request shape Privy does not accept) and a Privy HTTP 400 on intent creation (for example an expiry beyond 72 hours), and a command nobody describes whose JSON is too large to show in the approval (over 16,384 characters). Never transient."
     },
     {
       "code": "SIGNING_REQUEST_EXPIRED",
@@ -137,14 +137,14 @@
       "outcome": "not-submitted",
       "category": "unavailable",
       "retryable": "per throw site (`retryable` says)",
-      "meaning": "The authorization key a server or organization wallet signs with is missing or cannot be read. Nothing reaches Privy."
+      "meaning": "The authorization key a server, organization or delegated wallet signs with is missing, cannot be read, or (a KMS key) does not sign for its `publicKeyDer`. Retryable when a KMS `sign()` threw. Nothing reaches Privy."
     },
     {
       "code": "WALLET_OWNERSHIP_MISMATCH",
       "outcome": "not-submitted",
       "category": "identity",
       "retryable": "no",
-      "meaning": "The Privy wallet is owned by someone other than the expected owner or key quorum."
+      "meaning": "The Privy wallet's owner, signers or additional signers are not the declared ones, or its key was exported. Also an organization whose approved signers, owner or additional-signers change the app has not adopted yet."
     },
     {
       "code": "WALLET_POLICY_MISMATCH",
@@ -327,7 +327,7 @@
         "code": -32003
       },
       "retryable": "no",
-      "meaning": "The ledger refused the operation; nothing executed. `cantonErrorId` names Canton's error when known."
+      "meaning": "The ledger refused the operation; nothing executed. `cantonErrorId` names Canton's error when known. A contract another transaction took first (`LOCAL_VERDICT_LOCKED_CONTRACTS`, `LOCAL_VERDICT_INACTIVE_CONTRACTS`) and a time bound that passed are here too: prepare again."
     },
     {
       "code": "RATE_LIMITED",
@@ -350,8 +350,8 @@
       "rpc": {
         "code": -32603
       },
-      "retryable": "no",
-      "meaning": "Any other backend refusal; `rpcCode` and `category` say which. The outcome is `unknown` unless `data.submitted` is false."
+      "retryable": "yes when `category` is `rate-limited`, `timeout` or `unavailable`; no otherwise",
+      "meaning": "Any other backend refusal; `rpcCode` and `category` say which (`unavailable`: the backend could not ask Privy). The outcome is `unknown` unless `data.submitted` is false. Also a config `GET` the server refused: `safeContext.status` holds the HTTP status, and nothing was submitted."
     },
     {
       "code": "APPROVAL_ATTRIBUTION_MISMATCH",

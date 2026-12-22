@@ -8,9 +8,27 @@ at Privy. Read this page to run one. For the dashboard side (key quorums, polici
 `server.organization(spec)` binds an organization to your server. Every method throws only `CantonPrivyError`.
 Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown.
 
-Privy lists an organization's wallet among each member's linked `canton` wallets. Keep it out of the member's
-personal flows with `excludedWalletAddresses` and `classifyPrivyCantonWallet` (see the warning under
-[Browser quick start](../README.md#browser-quick-start)).
+## Limits
+
+- Token actions are CIP-56 V1 transfers and transfer answers, the CNTN actions and Canton Coin lock releases. An
+  organization cannot send or answer a V2 transfer, or take part in an allocation (delivery versus payment), even when
+  your personal wallets may ([raw transactions](#raw-transactions)).
+- The SDK creates parties hosted by one participant only.
+- Privy caps a proposal's window at 72 hours, and Canton caps a transaction's at 24.
+
+## Keep the wallet out of personal flows
+
+Privy lists an organization's wallet among each member's linked `canton` wallets, next to their own. With a threshold
+of 1, a member's browser could sign with it alone, past your actor hook. Exclude it on both sides:
+
+- **Browser.** Your backend answers the addresses of the organization wallets the user is a member of, from your own
+  records. Pass them to the hook as `excludedWalletAddresses: addresses ?? null`. `null` means "not known yet": the
+  hook selects, restores, creates and signs with nothing until the list arrives. If the list cannot be loaded, keep
+  `null` and show your own error. Never fall back to `undefined` or `[]`: both mean there is nothing to exclude.
+- **Server.** Pass `personalWalletsOnly: true` to `verifyPrivyRequest`, or classify the wallet with
+  `classifyPrivyCantonWallet` in `policy.account`.
+
+The [integration guide](integration-guide.md) has the wiring for both.
 
 ## Lifecycle
 
@@ -29,12 +47,18 @@ personal flows with `excludedWalletAddresses` and `classifyPrivyCantonWallet` (s
    ([wallet and policy changes](#wallet-and-policy-changes)). The current members approve.
 7. **Messages.** `propose({ kind: "message", message })` to sign text as the party ([messages](#messages)).
 
-The server needs three things. `examples/organization-approvals/server.ts` wires all of them.
+The server needs these. [`examples/organization-approvals/server.ts`](../examples/organization-approvals/server.ts)
+wires all of them.
 
 - The `organization` option, with `keyQuorum`: your record of the current signers.
 - `policy.organization.actor`: who may propose, approve, reject, close, execute or resume, for every kind of proposal.
   It denies by default ([policies the app decides](#policies-the-app-decides)).
-- A durable `replayStore` shared by every instance.
+- `policy.commands` and the wallet's `policy`: which commands may be prepared, and what the wallet signs. Build both
+  with [`cantonPrivyOrganizationTokenActions`](#token-actions-over-client-built-submissions).
+- A durable `replayStore` shared by every instance ([replay stores](replay-stores.md)).
+
+`privyServerWallets` requires an `authorizationKey` even when every member approves with their own Privy login. Such a
+quorum never uses it to sign: generate any P-256 key and do not make it a member.
 
 <!-- docs-typecheck: prelude
 import type { CantonPrivyServer, CantonPrivyOrganizationWalletSpec } from "@fairmint/canton-privy-sdk/server";
@@ -88,6 +112,7 @@ declare const ticket: CantonPrivyOrganizationTicket, intent: CantonPrivyOrganiza
 declare const intentRequest: CantonPrivyOrganizationIntentRequest, appId: string;
 declare const request: PrivyAuthorizationRequest;
 declare const user: { readonly id: string };
+declare const describers: readonly import("@fairmint/canton-privy-sdk").CantonChoiceDescriber[];
 declare const generateAuthorizationSignature: ReturnType<typeof useAuthorizationSignature>["generateAuthorizationSignature"]; -->
 
 ```ts
@@ -102,6 +127,7 @@ const verified = await verifyCantonPrivyOrganizationTicket({
   intent,
   walletId,
   partyId,
+  describers, // optional: your own words for your own commands
 });
 // show verified.description; the member chooses to approve
 const approval = await signCantonPrivyOrganizationApproval({
@@ -115,6 +141,13 @@ const approval = await signCantonPrivyOrganizationApproval({
 // POST approval ({ userId, signature, timestamp }) to the server, which calls org.approve(ticket, approval)
 ```
 
+- `describers` is the list your personal wallets' dialog uses
+  ([describing app choices](token-standard.md#describing-app-choices)). Without it, a member reads a command the SDK
+  does not know as raw JSON, and a command whose JSON is over 16,384 characters fails the check. Describers see the
+  commands read from the hashed transaction, never the ticket's copy, and the SDK still writes the template, choice,
+  contract, party and expiry lines. That transaction names templates by package name (`#name:Module:Entity`). It names
+  your own interfaces by package ID, so describe an interface choice with a
+  `{ packageId, module, entity }` template ID. Other ticket kinds ignore the list.
 - Privy refuses a signature more than 5 minutes from its clock. Sign and relay before `request.signBeforeMs`.
 - The ticket check of a transaction ticket needs WebCrypto's `crypto.subtle.digest` (a secure context). It loads
   canton-protocol's `/transaction` entry and the protobuf messages, about 46 kB gzipped on `/browser`
@@ -150,10 +183,11 @@ the SDK verifies the token locally (the adapter's `verifyUserJwt`; `utils().auth
 - Privy's answer must still show that the member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`).
 
 **Signature.** The signature comes from a short-lived session key Privy holds for the member and never exposes, so
-nothing can tell whose it is before Privy counts it. After Privy counts it, the SDK compares the intent read just
-before with Privy's answer. The users whose `signed_at` appeared must be exactly `userId` (with or without
-`did:privy:`). Otherwise the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH` (category `not-allowed`). Its `safeContext` holds the intent, the
-operation, the intent's status, and whether it was `rejected` and `closed`. It never holds a credential or a user ID.
+nothing can tell whose it is before Privy counts it. After Privy counts it, the SDK compares the intent read just before
+with Privy's answer. The users whose `signed_at` appeared must be exactly `userId` (with or without `did:privy:`).
+Otherwise the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH` (category `not-allowed`). Its `safeContext` holds
+the intent, the operation, the intent's status, and whether it was `rejected` and `closed`. It never holds a credential
+or a user ID.
 
 <details>
 <summary>Signature approvals in detail</summary>
@@ -238,6 +272,10 @@ proposed again. Route one organization's approvals to a single instance, or queu
 
 ## Token actions over client-built submissions
 
+`cantonPrivyOrganizationTokenActions({ transfer: true, ... })` declares what the organization may do once and builds the
+three places that must agree: the wallet's `policy` (`walletPolicy`), the server's `policy.commands` (`commandPolicy`)
+and the spec's `actions`.
+
 The app says what it means (a `CantonTokenActionRequest`, no template ID) and passes the one command its own builder
 made. The SDK reads the command with `parseCantonTokenCommand` and refuses it before anything reaches Privy:
 
@@ -254,7 +292,8 @@ order, as `commands`.
 A raw `{ kind: "transaction", submission }` (no `action`) is for the app's own templates.
 
 - It has 1 to 8 commands in one transaction: all execute or none. Nine or more is `INVALID_SIGNING_REQUEST`.
-- Only the server's command policy judges it, for every command, at prepare and again at execute.
+- The server's command policy judges every command, at prepare and again at execute. The wallet's `policy` judges them
+  before the intent is opened.
 - A CNTN command among them is refused. Propose it as its action, on its own (an action proposal is always exactly one
   command).
 - So is any command that names a token template, interface or choice the reader knows, in a form it does not read (its
@@ -263,6 +302,81 @@ A raw `{ kind: "transaction", submission }` (no `action`) is for the app's own t
   Utility Registry templates and Splice's `LockedAmulet`.
 - An allocation the reader reads is `POLICY_DENIED` (it is no organization action), and so is any action the
   organization did not declare. A V2 transfer or transfer-instruction answer is never bound to an action, which is V1.
+
+`cantonPrivyOrganizationTokenActions` declares token actions only, so both of its policies deny your own templates.
+Wrap them:
+
+<!-- docs-typecheck: prelude type Session = { readonly userId: string }; -->
+
+```ts
+import type { Cip103Command } from "@fairmint/canton-privy-sdk";
+import {
+  allowChoices,
+  cantonPrivyOrganizationTokenActions,
+  tokenStandardPolicy,
+  type CantonPrivyCommandPolicy,
+  type CantonRule,
+  type PrivyServerWalletPolicy,
+} from "@fairmint/canton-privy-sdk/server";
+
+const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({ transfer: true });
+
+// The app's own commands the organization may sign, each with its argument check.
+const APP_RULES: readonly CantonRule[] = [
+  {
+    templateId: "#acme:Acme.Bond:Bond",
+    choice: "Bond_Redeem",
+    allows: ({ account, argument }) =>
+      (argument as { holder?: unknown }).holder === account.partyId,
+  },
+];
+const appPolicy = allowChoices(APP_RULES);
+const appTemplates = new Set<unknown>(APP_RULES.map((rule) => rule.templateId));
+
+/** Whether every command is one of the app's own templates. A submission that mixes in a token command is not. */
+function onlyAppCommands(commands: readonly Cip103Command[]): boolean {
+  return commands.every((command) => {
+    const [body, ...more] = Object.values(command);
+    return more.length === 0 && appTemplates.has(body?.["templateId"]);
+  });
+}
+
+const tokenPolicy = ORG_ACTIONS.commandPolicy<Session>({
+  personal: tokenStandardPolicy(), // the app's personal accounts, when it has any
+});
+
+/** `policy.commands`: the rules above judge the organization's app commands, the helper judges the rest. */
+export const commands: CantonPrivyCommandPolicy<Session> = {
+  check: (input) =>
+    input.account.organization === true && onlyAppCommands(input.commands)
+      ? appPolicy.check(input)
+      : tokenPolicy.check(input),
+};
+
+/** The organization wallet's `policy`: the helper's, plus the app's templates for the organization's own party. */
+export function walletPolicy(
+  input: Parameters<typeof ORG_ACTIONS.walletPolicy>[0],
+): PrivyServerWalletPolicy {
+  const tokens = ORG_ACTIONS.walletPolicy(input);
+  return {
+    ...tokens,
+    authorize: async (intent, options) =>
+      intent.kind === "transaction" &&
+      input.partyId !== null &&
+      intent.partyId === input.partyId &&
+      (intent.packageIdSelectionPreference ?? []).length === 0 &&
+      onlyAppCommands(intent.commands)
+        ? { allow: true, decisionId: crypto.randomUUID() }
+        : tokens.authorize(intent, options),
+  };
+}
+```
+
+Use both together. The wallet policy checks only the party and the templates. The command policy checks each choice and
+its argument, at prepare and again at execute: without it, the wallet would sign any choice on your templates.
+The backend judges every `server.organization(...)` proposal as an organization operation. When you also mount `handle`,
+have `policy.account` mark the organization's party, so it refuses that party's plain writes
+([an organization backend over HTTP](#an-organization-backend-over-http)).
 
 ### Building the command
 
@@ -363,6 +477,10 @@ A proposal executes when the call that sees its intent signed runs it: `status`,
 may approve anywhere (Privy's dashboard, another device). Wire both a webhook route and a sweep, or a proposal only
 completes when someone opens the page.
 
+An executed signers, owner or additional-signers change must also be **adopted**: store what the executed status
+returns, and build the organization from it from then on. Until you do, Privy and your declaration differ, and `propose`
+and `listIntents` refuse the wallet with `WALLET_OWNERSHIP_MISMATCH`.
+
 ### A webhook route
 
 Subscribe to Privy's `intent.authorized`, `intent.executed`, `intent.failed` and `intent.rejected` events, and verify
@@ -370,10 +488,13 @@ every delivery before reading it:
 
 <!-- docs-typecheck: prelude
 import type { PrivyClient } from "@privy-io/node";
-import type { CantonPrivyOrganization, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivyOrganization, CantonPrivyOrganizationResumedStatus, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
 declare const privy: PrivyClient;
 declare const org: CantonPrivyOrganization;
-declare const db: { proposals: { ticketByIntent(intentId: string): Promise<CantonPrivyOrganizationTicket | null> } }; -->
+declare const db: {
+  proposals: { ticketByIntent(intentId: string): Promise<CantonPrivyOrganizationTicket | null> };
+  record(ticket: CantonPrivyOrganizationTicket, status: CantonPrivyOrganizationResumedStatus): Promise<void>;
+}; -->
 
 ```ts
 import { verifyPrivyWebhook } from "@fairmint/canton-privy-sdk/privy-node";
@@ -387,10 +508,11 @@ export async function POST(request: Request) {
     headers: request.headers,
   }); // WEBHOOK_INVALID (no payload or header in the error) for a forged or stale delivery
   if (event.type.startsWith("intent.") && "intentId" in event) {
-    await org.resumeByIntent({
+    const resumed = await org.resumeByIntent({
       intentId: event.intentId,
       loadTicket: (intentId) => db.proposals.ticketByIntent(intentId), // null when it is not yours
     });
+    if (resumed.found) await db.record(resumed.ticket, resumed.status); // see the sweep
   }
   if (
     event.type === "wallet.private_key_export" ||
@@ -406,30 +528,70 @@ export async function POST(request: Request) {
 it executes, and reports Privy's policy refusal (`intent.failed` with 400) as `failed` / `PRIVY_POLICY_DENIED`.
 
 It is idempotent: concurrent deliveries, `status` and `approve` execute a proposal once (the backend's replay claim),
-and the others answer `{ state: "claimed" }`. Store the first terminal answer you get.
+and the others answer `{ state: "claimed" }`. Only the call that executes a transaction gets its `updateId`. A later
+`status` or `approve` of it throws `LEDGER_OUTCOME_UNKNOWN`. So store every final answer, from every one of these calls,
+and serve a finished proposal from your database.
 
 ### A sweep (cron)
 
-Privy sends no webhook when an intent expires, and deliveries can be lost. Run a sweep every few minutes:
+Privy sends no webhook when an intent expires, and deliveries can be lost. Run a sweep every few minutes. It adopts
+executed changes first, because `listIntents` cannot run before that, and one proposal that throws never stops the ones
+behind it:
 
 <!-- docs-typecheck: prelude
-import type { CantonPrivyOrganization, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
-declare const org: CantonPrivyOrganization;
+import type { CantonPrivyOrganization, CantonPrivyOrganizationResumedStatus, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+declare const db: {
+  openTickets(kinds: readonly ("signers" | "change")[]): Promise<readonly CantonPrivyOrganizationTicket[]>;
+  record(ticket: CantonPrivyOrganizationTicket, status: CantonPrivyOrganizationResumedStatus): Promise<void>;
+};
+declare function organization(): Promise<CantonPrivyOrganization>;
 declare function loadTicket(intentId: string): Promise<CantonPrivyOrganizationTicket | null>; -->
 
 ```ts
+import { toSafeCantonPrivyError } from "@fairmint/canton-privy-sdk";
+
+// organization() calls server.organization(spec) with the signers your database holds at that moment.
+for (const ticket of await db.openTickets(["signers", "change"])) {
+  try {
+    await db.record(ticket, await (await organization()).status(ticket));
+  } catch (error) {
+    console.error(ticket.intentId, toSafeCantonPrivyError(error).code);
+  }
+}
+const org = await organization(); // built from what db.record stored
 let cursor: string | undefined;
 do {
   const page = await org.listIntents({
     includeSuperseded: true,
     ...(cursor ? { cursor } : {}),
   });
-  for (const intent of page.intents) {
-    await org.resumeByIntent({ intentId: intent.intentId, loadTicket });
+  for (const { intentId } of page.intents) {
+    try {
+      const resumed = await org.resumeByIntent({ intentId, loadTicket }); // open tickets only
+      if (resumed.found) await db.record(resumed.ticket, resumed.status);
+    } catch (error) {
+      console.error(intentId, toSafeCantonPrivyError(error).code);
+    }
   }
   cursor = page.next;
 } while (cursor);
 ```
+
+`db.record` (yours) does nothing for `pending` and `claimed`. For any other state it stores the status and closes the
+ticket. When a change is `executed`, it also stores, in the same database transaction:
+
+- for a signers or owner change, the status's `keyQuorum`;
+- for an additional-signers change, each signer's `keyQuorumId` as `additionalSignerIds`.
+
+Three cases to expect:
+
+- A transaction that keeps answering `claimed` was executed or closed by a call that stopped before it stored the
+  answer. Look its command ID (`ticket.prepared.requestId`) up on the participant before you propose it again
+  ([handling outcomes](integration-guide.md#handling-outcomes)).
+- When two changes executed before either was adopted, one ticket may answer `WALLET_OWNERSHIP_MISMATCH` until the
+  other is adopted. Keep it open: the next run adopts it.
+- A ticket whose action you removed from `actions` answers `POLICY_DENIED` on every run until you call
+  `org.reject(ticket)`.
 
 The sweep closes:
 
@@ -439,7 +601,18 @@ The sweep closes:
   closes it in the replay store and then rejects it at Privy as cleanup.
 
 `listIntents` omits those superseded intents by default. It never lists them for `pendingMemberId`, which is counted
-against the current signers (a member's to-do list).
+against the current signers (a member's to-do list). It also leaves out intents the SDK cannot have made, such as a raw
+sign of `bytes` or a key quorum delete opened by another tool with your app secret.
+
+### Duplicate proposals
+
+Privy has no idempotency key for intents, and its client sends a failed POST again, up to twice. When Privy's answer to
+a `propose` is lost, a twin intent without a ticket can stay pending. It never executes through the SDK, but members
+could spend their approvals on it.
+
+- Show members only intents whose ID you stored.
+- Reject an unknown one with Privy's client: `privy.intents().reject(intentId, { body: {} })`.
+- To avoid twins, give `privyServerWallets` a `PrivyClient` created with `maxRetries: 0`.
 
 ## Signers changes
 
@@ -451,7 +624,9 @@ whole end state: `{ userIds, publicKeysDer?, threshold }`. Once it executes, and
   (`STATE_CONFLICT`), the sweep closes it, and the SDK rejects its Privy intent as cleanup (Privy keeps it pending until
   it expires). `supersededIntentIds` lists them: propose them again.
 
-`recoverSigners()` finds signers changes the app holds no ticket for (an intent created but never stored).
+`recoverSigners()` finds signers changes the app holds no ticket for: an intent created but never stored, or a change
+that executed and was never recorded. It then returns that one executed ticket: pass it to `status` and adopt the
+answer.
 
 ## Wallet and policy changes
 

@@ -45,8 +45,8 @@ describeCantonPrivySigningIntent(intent, { describers: NOTE_RULES });
 ## Build
 
 The DAR is not committed. CI builds it on every pull request and push (job "Example DAR", artifact
-`canton-privy-note-dar`), and each release attaches it to the GitHub release as `canton-privy-note-0.1.0.dar`. To build it yourself, install
-`dpm` (Daml Package Manager) with SDK 3.4.11:
+`canton-privy-note-dar`), and each release attaches it to the GitHub release as `canton-privy-note-0.1.0.dar`. To build
+it yourself, install `dpm` (Daml Package Manager) with SDK 3.4.11:
 
 ```bash
 curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
