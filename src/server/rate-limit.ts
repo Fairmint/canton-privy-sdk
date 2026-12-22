@@ -5,6 +5,9 @@ import { CantonPrivyError } from "../core/errors.js";
  * A request budget. `consume` records one request for `key` and `kind` and answers true while the key has made fewer
  * than `limit` requests of that kind in the last `windowMs`, false once it is over. The server fails closed: a limiter
  * that throws refuses the request.
+ *
+ * `key` is opaque, at most 264 characters: the caller's subject, or for `execute` and `allocateParty` the subject after
+ * `execute` and a U+001F separator, so the two are counted apart. Use it whole: do not trim, split or normalize it.
  */
 export interface CantonPrivyRateLimiter {
   consume(input: {

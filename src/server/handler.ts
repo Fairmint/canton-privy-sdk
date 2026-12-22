@@ -48,6 +48,16 @@ const WRITE_OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "prepareParty",
   "allocateParty",
 ]);
+/**
+ * The writes that finish what an earlier write prepared and the user already signed. They have a budget of their own, so
+ * a caller who spent theirs preparing can still submit what they approved.
+ */
+const FINISHING_OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
+  "execute",
+  "allocateParty",
+]);
+/** Before the subject in a finishing write's limiter key. {@link SUBJECT_PATTERN} refuses U+001F, so no subject collides. */
+const FINISHING_KEY_PREFIX = "execute\u001F";
 const SUBJECT_PATTERN = /^[^\u0000-\u001F\u007F]{1,256}$/u;
 const WINDOW_MS = 60_000;
 const DEFAULT_READS_PER_MINUTE = 120;
@@ -402,10 +412,13 @@ export function createServerRpc<TCaller>(
 
       // Charged before the writes gate, so a refused write still spends the caller's write budget.
       const write = isWrite(op);
+      const subject = context.subject as string;
       let withinBudget: unknown;
       try {
         withinBudget = await limiter.consume({
-          key: context.subject as string,
+          key: FINISHING_OPS.has(op)
+            ? `${FINISHING_KEY_PREFIX}${subject}`
+            : subject,
           kind: write ? "write" : "read",
           limit: write ? writesPerMinute : readsPerMinute,
           windowMs: WINDOW_MS,

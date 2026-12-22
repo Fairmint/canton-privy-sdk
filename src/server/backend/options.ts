@@ -267,7 +267,11 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
   readonly limits?: {
     /** Reads (`ledgerApi`, `listParties`, and `findParty` without `onAllocated`) per caller per minute. Defaults to 120. */
     readonly readsPerMinute?: number;
-    /** Writes per caller per minute. Defaults to 10. */
+    /**
+     * Writes per caller per minute. Defaults to 10. Counted twice, apart: once for the operations that prepare
+     * (`prepare`, `prepareParty`, and `findParty` with `onAllocated`), and once for those that submit what the user
+     * signed (`execute`, `allocateParty`). A transaction is one of each, so the default allows 10 transactions a minute.
+     */
     readonly writesPerMinute?: number;
     /** The largest body accepted. Defaults to 4 MiB; at most 16 MiB. */
     readonly maxBodyBytes?: number;

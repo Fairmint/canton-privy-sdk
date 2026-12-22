@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CantonPrivyError,
   PROTOCOL_VERSION,
+  type CantonPrivyPreparedOperation,
   type CantonPrivyRpcRequest,
   type Cip103Account,
   type Cip103Command,
@@ -797,6 +798,85 @@ describe("createCantonPrivyServer rate limits", () => {
     expect(() =>
       createInMemoryCantonPrivyRateLimiter({ maxTrackedKeys: 0 }),
     ).toThrowError(/maxTrackedKeys/u);
+  });
+});
+
+describe("createCantonPrivyServer budgets of signed operations", () => {
+  it("keeps execute and allocateParty out of the budget that preparing spends", async () => {
+    const { server, key, ledger } = await setup({
+      writes: () => true,
+      limits: { writesPerMinute: 2 },
+    });
+    const first = (await bodyOf(
+      await server.handle(post(prepareBody(key, "cmd-1"))),
+    )) as { result: CantonPrivyPreparedOperation };
+    expect((await server.handle(post(prepareBody(key, "cmd-2")))).status).toBe(
+      200,
+    );
+    expect((await server.handle(post(prepareBody(key, "cmd-3")))).status).toBe(
+      429,
+    );
+    const operation = first.result;
+    const executeBody = envelope("execute", accountOf(key), {
+      operationId: operation.operationId,
+      requestId: operation.requestId,
+      bindingToken: operation.bindingToken,
+      publicKeyDer: key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(operation.payloadHex)),
+      ),
+    });
+    // Signed before the budget ran out: it still reaches the ledger.
+    expect((await server.handle(post(executeBody))).status).toBe(200);
+    expect(ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    // Submitting is limited too, on its own: this second one is a replay, the third is over.
+    expect(await bodyOf(await server.handle(post(executeBody)))).toMatchObject({
+      error: { code: -32002 },
+    });
+    expect((await server.handle(post(executeBody))).status).toBe(429);
+  });
+
+  it("gives the limiter one key per caller and budget, which no subject can name", async () => {
+    const consume = vi.fn<CantonPrivyRateLimiter["consume"]>(() => false);
+    const longest = "s".repeat(256);
+    const { server, key } = await setup({
+      limits: { limiter: { consume } },
+      party: { onAllocated: async () => undefined },
+    });
+    for (const op of [
+      "prepare",
+      "prepareParty",
+      "findParty",
+      "execute",
+      "allocateParty",
+      "ledgerApi",
+    ]) {
+      const response = await server.handle(
+        post(envelope(op, accountOf(key), {}), { token: longest }),
+      );
+      expect(response.status).toBe(429);
+    }
+    expect(
+      consume.mock.calls.map(([input]) => [input.kind, input.key]),
+    ).toEqual([
+      ["write", longest],
+      ["write", longest],
+      ["write", longest],
+      ["write", `execute\u001F${longest}`],
+      ["write", `execute\u001F${longest}`],
+      ["read", longest],
+    ]);
+    expect(`execute\u001F${longest}`).toHaveLength(264);
+    // A subject that spells another caller's key is no subject.
+    const forged = await setup({
+      limits: { limiter: { consume } },
+      subjectOf: () => "execute\u001Fuser-1",
+    });
+    consume.mockClear();
+    expect(
+      (await forged.server.handle(post(prepareBody(forged.key)))).status,
+    ).toBe(401);
+    expect(consume).not.toHaveBeenCalled();
   });
 });
 
