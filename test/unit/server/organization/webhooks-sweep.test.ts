@@ -25,6 +25,7 @@ import type {
   CantonPrivyOrganizationTransactionTicket,
   PrivyKeyQuorumOwner,
 } from "../../../../src/server.js";
+import { TEST_PARTICIPANT_UID } from "../../../support/index.js";
 import { API_URL, APP_ID, APP_SECRET } from "../../../support/privy-api.js";
 import {
   ALICE,
@@ -174,6 +175,48 @@ function errorText(error: unknown): string {
 }
 
 describe("an intent executed outside the app", () => {
+  it("says that a party it submitted waits for its other hosts, then claimed, then recovered", async () => {
+    const env = await setup({
+      appKeyMember: false,
+      partyHosting: {
+        participants: [
+          { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+          {
+            participantUid: `second::1220${"cd".repeat(32)}`,
+            permission: "CONFIRMATION",
+          },
+        ],
+        confirmationThreshold: 2,
+      },
+    });
+    const org = env.server.organization({
+      wallet: env.spec,
+      auth: { userId: ALICE },
+    }) as CantonPrivyOrganization<Auth>;
+    const ticket = await org.propose({
+      kind: "party",
+      partyHint: "acme",
+      ttlMs: HOUR,
+    });
+    await approveOutside(env, ticket.intentId, [ALICE, BOB]);
+    const resume = () =>
+      org.resumeByIntent({
+        intentId: ticket.intentId,
+        loadTicket: async () => ticket,
+      });
+    await expect(resume()).rejects.toMatchObject({
+      safeContext: { partyPending: true },
+    });
+    await expect(resume()).resolves.toMatchObject({
+      status: { state: "claimed" },
+    });
+    env.partyLedger.parties.add(`acme::${env.key.fingerprint}`);
+    await expect(resume()).resolves.toMatchObject({
+      status: { state: "executed" },
+    });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
   it("completes from a verified webhook delivery, once: a repeated delivery answers claimed", async () => {
     const env = await setup();
     const org = organization(env);

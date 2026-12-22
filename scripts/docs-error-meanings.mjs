@@ -202,7 +202,7 @@ export const ERROR_MEANINGS = {
     rpc: { code: -32002 },
     retryable: "no: never resubmit automatically; look the outcome up",
     meaning:
-      "The ledger may have executed the operation (a lost answer, a replayed or expired token, a duplicate).",
+      "The ledger may have executed the operation (a lost answer, a replayed or expired token, a duplicate). With `safeContext.partyPending` `true`, a new party is signed and waits for its other hosts: connect again with the same `partyHint` once they have accepted it.",
   },
   SUBMISSION_MISMATCH: {
     retryable: "no",

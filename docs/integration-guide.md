@@ -1100,19 +1100,34 @@ const partyHosting: CantonPartyHosting = {
 
 **The other hosts accept the party themselves.** Signing is the user's part. Each other operator then accepts the same
 party on their own participant, with their own Canton tooling or `@fairmint/canton-node-sdk`. This SDK never contacts
-another participant, and does not tell the operators: send them the party ID yourself.
+another participant, and does not tell the operators: send them the party ID yourself. Your server learns it here:
 
-**Until they have, connecting fails with a pending error.** It is code `-32002`, and its `safeContext.partyPending` is
-`true`:
+```ts
+import type { PrivyVerifiedCaller } from "@fairmint/canton-privy-sdk/privy-node";
+import type { CantonPrivyPolicy } from "@fairmint/canton-privy-sdk/server";
+
+declare function tellOperators(partyId: string): Promise<void>; // yours
+
+// policy: { writes, account, commands, party }
+const party: CantonPrivyPolicy<PrivyVerifiedCaller>["party"] = {
+  allocate: async ({ partyId, allocate }) => {
+    const { outcome } = await allocate();
+    if (outcome === "pending") await tellOperators(partyId);
+  },
+};
+```
+
+**Until they have, connecting fails with a pending error.** Its `code` is `LEDGER_OUTCOME_UNKNOWN` (`rpcCode` -32002), and
+its `safeContext.partyPending` is `true`:
 
 > The party is signed and waiting for its other hosts to accept. Connect again once they have.
 
-Nothing was lost. `policy.party.onAllocated` does not run yet, so do not store the party or treat the user as connected.
-Connect again with the same `partyHint`: the part before `::` in the error's `safeContext.partyId`. Once the last host has
+Nothing was lost. `policy.party.onAllocated` does not run yet, so do not treat the user as connected. A row you
+reserved in `policy.party.allocate` stays. Connect again with the same `partyHint`: the part before `::` in the error's `safeContext.partyId`. Once the last host has
 accepted, that finds the party, `onAllocated` runs with outcome `recovered`, and nothing is signed again. A user who
 connects earlier is asked to sign the same party again. What Canton answers to that second signature has not been tested
-on a live network. Without the hint, a party that was given its own name may not be listed yet, and connecting creates a
-second one under the default name.
+on a live network. Without the hint, and without the party in `partyPolicy.storedPartyId`, connecting creates a second
+party under the default name.
 
 - **Transactions go through one participant.** Your server's participant prepares and executes all of them. The other
   hosts confirm or observe. They are not a fallback when yours is down.
@@ -1123,8 +1138,9 @@ second one under the default name.
 - **Your own `CantonPartyPort`** receives `hosting` in `generateTopology` and `allocate`. Answer `pending` from
   `allocate` until the party exists on your participant.
 - **Organizations** pin the same list in the member's browser: pass `partyHosting` to
-  `verifyCantonPrivyOrganizationTicket` instead of `participantUid`. The approval that meets the threshold gets the
-  pending error. Until the other hosts accept, `status()` throws `-32002` without `partyPending`. After that it returns
+  `verifyCantonPrivyOrganizationTicket` instead of `participantUid`. The call that submits the party gets the
+  pending error: the approval that meets the threshold, `status()` or `resumeByIntent()`. Until the other hosts accept, `status()` throws `-32002` without `partyPending`, and
+  `resumeByIntent()` answers `claimed`. After that it returns
   the party as `recovered`.
 
 ### Deadlines

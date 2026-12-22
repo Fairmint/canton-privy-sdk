@@ -1227,6 +1227,7 @@ export function createOrganizationFacade<TCaller>(
         } catch (error) {
           if (
             (kind === "transaction" || kind === "party") &&
+            !partyPending(error) &&
             (await claimedElsewhere(error, () =>
               facade.status(ticket, options),
             ))
@@ -1326,6 +1327,16 @@ async function claimedElsewhere(
   } catch (again) {
     return claimed(again);
   }
+}
+
+/** This call submitted the party, which now waits for its other hosts: the caller must hear that, not `claimed`. */
+function partyPending(error: unknown): boolean {
+  const original = error instanceof CantonPrivyError ? error.cause : error;
+  return (
+    original instanceof CantonProviderError &&
+    (original.data as { partyPending?: unknown } | undefined)?.partyPending ===
+      true
+  );
 }
 
 /** The declared actions: organization actions, at least one, each once; default {@link ORGANIZATION_TOKEN_ACTIONS}. */

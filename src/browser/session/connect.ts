@@ -476,7 +476,14 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
       if (current.partyId !== null && hosted?.partyId === current.partyId) {
         return DONE;
       }
-      return hosted ? controller.choose(hint) : controller.create(hint);
+      if (hosted === undefined) return controller.create(hint);
+      const chosen = await controller.choose(hint);
+      // Only the app says this party exists, and the participant lacks it: its other hosts may not have accepted it yet.
+      return chosen.status === "refused" &&
+        chosen.reason === "missing-party" &&
+        !hosted.listed
+        ? controller.create(hint)
+        : chosen;
     };
     expectDone(await runWhenFree(session, controller, useHint, caller));
   } else if (snapshot().partyId === null) {
@@ -493,6 +500,14 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
       const hostedParty = () =>
         snapshot().parties?.find((row) => row.hostedHere && !row.missing);
       let hosted = hostedParty();
+      // The app's stored party is not on the participant, for example because its other hosts have not accepted it yet:
+      // created again under its own hint, which gives the same party, never a second one.
+      const stored = snapshot().parties?.find(
+        (row) => row.stored && row.missing,
+      );
+      if (hosted === undefined && stored !== undefined) {
+        return controller.create(stored.partyHint);
+      }
       if (hosted === undefined && !snapshot().partiesComplete) {
         // The key may have a party the list left out, and a second one is permanent: scanned once more, then refused
         // (as `onboard` does without a hint). Only a hint the caller passes creates a party over an incomplete list.

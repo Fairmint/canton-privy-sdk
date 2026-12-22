@@ -331,7 +331,8 @@ order, as `commands`.
   serve the offer's V2 view, a V2 answer is refused before anything is proposed. A V2 offer that expires before its
   `executeBefore` (`expiresAt`) ends the window at that earlier time.
 - An empty memo counts as no memo.
-- To allow V1 only, use a rule: `transfer: ({ command }) => command.standard === "v1"`.
+- To allow V1 only, declare the actions yourself and give the rule `({ command }) => command.standard === "v1"` to each of
+  `transfer`, `transfer.accept`, `transfer.reject` and `transfer.withdraw`.
 
 ### Raw transactions
 
@@ -695,8 +696,12 @@ ticket. When a change is `executed`, it also stores, in the same database transa
 - for a signers or owner change, the status's `keyQuorum`;
 - for an additional-signers change, each signer's `keyQuorumId` as `additionalSignerIds`.
 
-Three cases to expect:
+Four cases to expect:
 
+- A party hosted on [several participants](integration-guide.md#parties-on-several-participants) rejects with
+  `safeContext.partyPending` `true` in the run that submits it, then answers `claimed` until the other hosts accept.
+  Keep its ticket and call `status()` yourself if they may take more than 72 hours after the intent expires:
+  `listIntents` no longer returns it then.
 - A transaction that keeps answering `claimed` was executed or closed by another call, which may still be running or may
   have stopped before it stored the answer. Read the row you recorded when you proposed it
   ([how](integration-guide.md#when-the-outcome-is-unknown)). Propose it again only when that row is gone: "not found"
