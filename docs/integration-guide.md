@@ -34,7 +34,7 @@ The server talks to one participant: your own validator's, a hosting provider's,
 
 - **The Ledger JSON API URL**, for `createLedgerApiFetch`'s `url`.
 - **A participant user**, for `userId`. It prepares and executes, so it needs `CanActAs` for every party it acts for.
-  Creating a party through the SDK grants it that right for the new party. To create parties, it also needs
+  Creating a party through the SDK grants it that right for the new party. To find and create parties, it also needs
   `ParticipantAdmin` or identity-provider admin. If an identity-provider admin is refused
   `GET /v2/parties/participant-id`, it needs `ParticipantAdmin`.
 - **An access token for that user**, for `token`: usually OIDC client credentials, as below.
@@ -164,7 +164,8 @@ async function ledgerToken(): Promise<string> {
   ([ledger-clients.md](ledger-clients.md)).
 - `audience` is any stable string for this app and environment. Do not change it later: operations in flight are then
   refused.
-- `authenticate` answers the caller every policy hook receives: `{ subject, identity }`. `subject` is the Privy user ID.
+- `authenticate` answers the caller every policy hook receives: `{ subject, identity }`. `subject` is the Privy user ID
+  without its `did:privy:` prefix, so compare it with IDs stored the same way.
 - `policy.writes` decides who may write at all. Anything but `true` refuses.
 - `policy.account` proves the caller owns the key they claim: it must be a `canton` wallet linked to their verified
   Privy identity. Never take a party ID from a request without this check.
@@ -309,21 +310,21 @@ declare function fetchRequest(req: IncomingMessage, res: ServerResponse): Reques
 ```ts
 import { createServer } from "node:http";
 
-createServer((req, res) => {
-  if (req.url?.split("?")[0] !== "/api/canton") {
-    res.writeHead(404).end();
-    return;
+createServer(async (req, res) => {
+  try {
+    if (req.url?.split("?")[0] !== "/api/canton") {
+      res.writeHead(404).end();
+      return;
+    }
+    const response = await handleCanton(fetchRequest(req, res));
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(await response.text());
+  } catch (error) {
+    // Catches fetchRequest too: it throws for a method such as TRACE, which would otherwise stop the process.
+    console.error(error);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
   }
-  handleCanton(fetchRequest(req, res))
-    .then(async (response) => {
-      res.writeHead(response.status, Object.fromEntries(response.headers));
-      res.end(await response.text());
-    })
-    .catch((error: unknown) => {
-      console.error(error);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
-    });
 }).listen(8787);
 ```
 
@@ -366,6 +367,7 @@ export async function handleCantonFromPage(
 }
 ```
 
+- In the page, `url` is then the route's full URL, such as `https://api.example.com/api/canton`.
 - Your framework's CORS plugin works too, with the same values.
 - The allowed headers must include every header your `getHeaders` sends. These are the default ones.
 - CORS is not access control: `authenticate` and `policy` still decide every call.
@@ -736,14 +738,17 @@ export async function handleCantonRecorded(
 }
 ```
 
-`attempts` is a table in your database with one row per `(partyId, commandId)`. When the row exists (the user declined
-and tried again), `record` keeps the lower `beginExclusive` and the later `expiresAt`:
+`attempts` is a table in your database with one row per `(partyId, commandId)`, and `update_id` null until the lookup
+finds the payment. When the row exists (the user declined and tried again), `record` keeps the lower `beginExclusive` and
+the later `expiresAt`. When the payment already executed, the statement writes no row: `record` must then throw, so that
+the user cannot sign it again.
 
 ```sql
 INSERT INTO attempts (party_id, command_id, begin_exclusive, expires_at) VALUES ($1, $2, $3, $4)
 ON CONFLICT (party_id, command_id) DO UPDATE SET
   begin_exclusive = LEAST(attempts.begin_exclusive, EXCLUDED.begin_exclusive),
-  expires_at = GREATEST(attempts.expires_at, EXCLUDED.expires_at);
+  expires_at = GREATEST(attempts.expires_at, EXCLUDED.expires_at)
+WHERE attempts.update_id IS NULL;
 ```
 
 Read `begin_exclusive` back as a number: some database drivers answer a `bigint` as a string.
@@ -826,15 +831,18 @@ export async function findOutcome(
 }
 ```
 
-**Act on it.** Run it for every payment that has a record and no result: when the page asks, and from a job every minute
-or so.
+**Act on it.** Run it for every row without an `update_id`: when the page asks, and from a job every minute or so.
 
-| `findOutcome`           | What to do                                                                                     |
-| ----------------------- | ---------------------------------------------------------------------------------------------- |
-| `executed`              | Done. Store the `updateId`.                                                                    |
-| `not-executed`          | The payment may be sent again: same `commandId`, same input contracts.                         |
-| `unknown`, or it throws | Send nothing. Ask again. It settles within `ttlMs` plus 5 minutes. Alert when it takes longer. |
+| `findOutcome`           | What to do                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `executed`              | Set `update_id`. Check what the transaction did (below) before you deliver anything for it.                                                |
+| `not-executed`          | Delete the row, if its `expires_at` is still the one you looked up. The payment may be sent again: same `commandId`, same input contracts. |
+| `unknown`, or it throws | Send nothing. Ask again. It settles within `ttlMs` plus 5 minutes. Alert when it takes longer.                                             |
 
+- The page chooses both the `commandId` and the commands. `executed` therefore proves that a transaction ran, not that you
+  were paid: a user can run another one under the payment's `commandId`. Check the amount and the receiver in the
+  ledger's own data: read the transaction by its `updateId`, or what your own party received. Never trust the page for
+  either.
 - "Not found" means nothing before the expiry: the first transaction may still arrive. It is final only after
   `expiresAt` plus the clock margin, because the transaction carries its expiry (`maxRecordTime`) and the ledger refuses it
   later. That holds under hashing schemes V3 (the default) and V4. V2 signs no expiry: there, treat `not-executed` as
@@ -849,7 +857,6 @@ or so.
 - Read from the participant that executed: offsets are its own. If it was down or disconnected from the synchronizer,
   wait until it has caught up. If it pruned past `beginExclusive`, the read fails: settle that payment by hand.
 - Do not add `stream_idle_timeout_ms`. It can cut an answer short, which looks like "not found".
-- Mark a payment as paid from this lookup, or your own read of the ledger, never because the page said so.
 
 A page without its own backend job can run the same reads through `provider.request({ method: "ledgerApi", params })`. The
 provider does not serve `/v2/commands/completions`.
@@ -1080,7 +1087,7 @@ search by key. The defaults read 10,000 parties in at most 10 seconds. Past eith
 
 ### Deadlines
 
-Nothing in the SDK limits how long a call takes unless you set it:
+Set these yourself. Only the user's approval has a default:
 
 - **Page to server:** `timeoutMs` on `useCantonPrivy` or `connectCantonPrivy`.
 - **Server to participant:** [a `fetch` with a deadline](ledger-clients.md#deadlines).
@@ -1117,8 +1124,8 @@ outcome up before you prepare it again.
 
 ### Change the hashing scheme
 
-An operation prepared under one `hashingSchemeVersion` is refused under another, with `backendCode`
-`HASHING_SCHEME_CHANGED`. The user prepares again. Before you change it:
+The server refuses to execute an operation prepared under another `hashingSchemeVersion`; the error's message says so.
+Handle it by its `outcome`, as any other. Before you change it:
 
 - Check that the synchronizer's protocol version supports the new scheme
   ([supported-versions.md](supported-versions.md#protocol-version)).
