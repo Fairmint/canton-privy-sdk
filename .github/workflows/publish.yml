@@ -183,7 +183,7 @@ jobs:
           RELEASE_TAGS: ${{ needs.build.outputs.release_tags }}
         run: |
           set -o pipefail
-          DIGEST=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'v[0-9]*' | sed 's|^.*refs/tags/||' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          DIGEST=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'refs/tags/v[0-9]*' | sed 's|^.*refs/tags/||' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
           if [[ "$DIGEST" != "$RELEASE_TAGS" ]]; then
             echo "::error::The release tags changed since this run's build. Re-run all jobs, not only this one."
             exit 1

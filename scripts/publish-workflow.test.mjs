@@ -1,11 +1,12 @@
 /**
- * The publish step of `.github/workflows/publish.yml`, run against a stub `npm` and `sleep`: the workflow itself runs
- * only on `main`, where a mistake would show up as a failed or wrong release.
+ * Steps of `.github/workflows/publish.yml`: the publish step against a stub `npm` and `sleep`, the tag steps against a
+ * local repository. The workflow itself runs only on `main`, where a mistake would show up as a failed or wrong release.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -115,4 +116,103 @@ test("does not retry another error", (t) => {
   assert.equal(refused.calls.length, 1);
   assert.match(refused.output, /E404/u);
   assert.equal(publish(t, [E409, "npm error code E500"]).status, 1);
+});
+
+/** A checkout of one commit with `tags`, and the bare repository it was pushed to, served as `$GITHUB_SERVER_URL`. */
+function repository(t, tags) {
+  const dir = mkdtempSync(join(tmpdir(), "canton-privy-sdk-tags-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const checkout = join(dir, "checkout");
+  mkdirSync(checkout);
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: join(dir, "gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  writeFileSync(
+    env.GIT_CONFIG_GLOBAL,
+    "[user]\nname = test\nemail = test@example.com\n",
+  );
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: checkout,
+      encoding: "utf8",
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  const tag = (name) => {
+    git("tag", "-a", name, "-m", name);
+    git("push", "--quiet", "origin", `refs/tags/${name}`);
+  };
+  git("init", "--quiet");
+  git("init", "--quiet", "--bare", join(dir, "example.git"));
+  git("remote", "add", "origin", join(dir, "example.git"));
+  const commit = () => {
+    git("commit", "--quiet", "--allow-empty", "-m", "change");
+    return git("rev-parse", "HEAD");
+  };
+  commit();
+  tags.forEach(tag);
+  const run = (name, cwd, stepEnv) => {
+    const output = join(dir, "output");
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-e", "-c", stepScript(name)], {
+      cwd,
+      encoding: "utf8",
+      env: { ...env, GITHUB_OUTPUT: output, ...stepEnv },
+    });
+    return {
+      status: result.status,
+      output: result.stdout + result.stderr,
+      set: readFileSync(output, "utf8").trim(),
+    };
+  };
+  /** The build's digest step, in the checkout. */
+  const digest = () =>
+    run("Record the release tags the version was computed from", checkout, {})
+      .set.split("=")
+      .at(-1);
+  /** The publish job's check, outside any checkout, as there. */
+  const unchanged = (releaseTags) =>
+    run("Check that no release came out since the build", dir, {
+      RELEASE_TAGS: releaseTags,
+      GITHUB_SERVER_URL: `file://${dir}`,
+      GITHUB_REPOSITORY: "example",
+    });
+  const createTag = (name, sha) =>
+    run("Create and push git tag", checkout, { TAG: name, GITHUB_SHA: sha });
+  return { commit, createTag, digest, git, tag, unchanged };
+}
+
+test("the publish job sees the build's release tags, and stops after a newer release", (t) => {
+  // Sorted differently by version and by byte; the last one is not a release tag.
+  const { digest, tag, unchanged } = repository(t, [
+    "v0.4.9",
+    "v0.4.10",
+    "v0.5.0-rc.0",
+    "docs/v1",
+  ]);
+  const built = digest();
+  const same = unchanged(built);
+  assert.equal(same.status, 0, same.output);
+  tag("v0.4.11");
+  const stale = unchanged(built);
+  assert.equal(stale.status, 1);
+  assert.match(stale.output, /Re-run all jobs/u);
+});
+
+test("the tag step may run again for its commit, and never moves a tag", (t) => {
+  const { commit, createTag, git } = repository(t, []);
+  const released = git("rev-parse", "HEAD");
+  assert.equal(createTag("v0.4.15", released).status, 0);
+  git("tag", "-d", "v0.4.15"); // a new runner's checkout has no tags
+  const again = createTag("v0.4.15", released);
+  assert.equal(again.status, 0, again.output);
+  assert.match(again.output, /already points to this commit/u);
+  const other = createTag("v0.4.15", commit());
+  assert.notEqual(other.status, 0);
+  assert.match(
+    git("ls-remote", "origin", "refs/tags/v0.4.15^{}"),
+    new RegExp(`^${released}`, "u"),
+  );
 });
