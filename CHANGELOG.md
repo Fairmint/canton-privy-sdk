@@ -1,6 +1,52 @@
 # Changelog
 
+Newest first. Before 1.0, a patch or minor release can break an integration: pin an exact version, and read every section
+between your version and the one you upgrade to ([versioning](docs/versioning.md#before-10)). `Internal` entries are about
+developing the SDK; an integrator can skip them.
+
 ## Unreleased
+
+### Added: CommonJS code can `require()` the package
+
+- **Every entry has a `default` export condition** (was `import`), so `require("@fairmint/canton-privy-sdk/server")` works
+  from a CommonJS server (a default NestJS or Express TypeScript build) through Node's own support for requiring ES
+  modules, on Node 22.12 or later. It failed at startup with `ERR_PACKAGE_PATH_NOT_EXPORTED`. The package is still ESM
+  only, with one build. A tool that replaces Node's module loader may still need its own ESM configuration.
+
+### Changed: files in the package
+
+- The package now holds `CHANGELOG.md`, and `THIRD_PARTY_NOTICES.md` with the notice that followed the MIT text in
+  `LICENSE`. `LICENSE` is the MIT text only. The license has not changed.
+
+### Documented: versions before 1.0
+
+- `docs/versioning.md`, Before 1.0: pin an exact version. From now on a change an upgrader must act on raises the minor
+  version, not the patch.
+- This changelog gives the changes published as 0.4.1 to 0.4.14 their own headings. They were all under `Unreleased`.
+
+### Internal
+
+- `package.json` no longer sets `publishConfig`, so a publish keeps the access level the package has on npm.
+- The publish workflow builds and tests in a job that cannot publish or write, then publishes and tags in two jobs that run
+  no dependency code. It retries npm's `E409` conflict, and refuses to publish from a commit that does not contain the
+  latest release.
+- CI jobs get a read-only token, and checkout does not leave it on disk.
+- The weekly Privy compatibility run fails, after its tests pass, when a latest Privy release is outside the peer range.
+- An issue form, a pull request template, and how a contributor from a fork gets green checks (`CONTRIBUTING.md`).
+
+## 0.4.14 - 2026-12-16
+
+### Examples
+
+- `examples/devnet-reference`: evidence an outside reviewer can check. Each page `EVIDENCE` line now carries the
+  wallet's raw Ed25519 `publicKey` and the step's `signatures` (the bytes signed and Privy's signature). The recorder
+  adds a `signer` block to each row (the key's fingerprint against the party ID's namespace, each signature verified
+  with `node:crypto`) and, for a party step, `scanHosting` from Scan's public participant-id lookup. A logged key or
+  signature that does not check out fails the run; logs from before this change still parse (`absent`). The checks
+  live in `scripts/evidence.ts`, with unit tests. The README's Evidence section says how to check a run without
+  access to the participant.
+
+## 0.4.13 - 2026-12-15
 
 ### Fixed: execute ignores a replacement list, and keeps a coverage read's cause
 
@@ -8,6 +54,8 @@
   invalid one no longer refuses a signed submission with `-32603`. `prepare` still checks it.
 - An organization's `execute` refused because the default policy's preapproval coverage read failed now passes that
   failure to `onError` as the refusal's cause, as `prepare` and a personal `execute` already did.
+
+## 0.4.12 - 2026-12-15
 
 ### Changed: the command policy decides again at `execute`
 
@@ -26,7 +74,7 @@
   refusal is `-32002` (outcome unknown) with the same `category`, `backendCode` and `reason`, since another instance
   or an earlier process may have executed it. The provider keeps the policy's `backendCode` and `reason` on this refusal, as
   it does at `prepare`. At
-  `execute` a `replaceDisclosedContracts` is ignored, not checked: the transaction was prepared already, and
+  `execute` a `replaceDisclosedContracts` is checked but not used: the transaction was prepared already, and
   `tokenStandardPolicy`'s `disclosedContracts` hook is not called there (only the commands are decided again).
   This narrows the window between a rule changing and signed operations stopping from the prepared lifetime to the
   policy's own reads plus the submission. It does not reach a transaction already on the ledger.
@@ -47,13 +95,51 @@
   the rollout plus one prepared lifetime, and rely on the new check only once older instances are drained; route by
   version or pause write traffic for the rollout where either matters.
 
-### CI: the test member's Canton wallet
+## 0.4.11 - 2026-12-15
+
+### Internal
+
+- Settings of the automated pull request review. No change to the package.
+
+## 0.4.10 - 2026-12-15
+
+### Internal
+
+- The playground uses Fairmint's colors. No change to the package.
+
+## 0.4.9 - 2026-12-15
+
+### Changed: the Wallet Gateway driver has no transaction limit
+
+- **`privySigningDriverMethods`' `getTransactions` returns every transaction** it is asked for, not at most 100: every
+  named `txId`, and for `publicKeys` every page of Privy's raw-sign intents of each matching key (it read only the first
+  page). The Gateway's interface has no cursor, so the driver pages through Privy itself. A listing whose cursor repeats
+  answers `PRIVY_INVALID_RESPONSE`. `subscribeTransactions` likewise watches every `txId` it is given.
+
+## 0.4.8 - 2026-12-15
+
+### Documented: shorter pages
+
+- README, `docs/` and the example READMEs are restructured for easier reading. No change to the package's code.
+
+## 0.4.7 - 2026-12-14
+
+### Documented: latest-release-only fixes, MainNet traffic
+
+- `docs/versioning.md`: older versions get no fixes and no backports; to get a fix, upgrade to the latest release.
+  Fairmint's maintenance covers the latest release only.
+- `docs/mainnet-checklist.md`: confirmation responses cost no traffic (since Splice 0.5.11); Canton's optional per-party
+  traffic accounts can refuse a submission; the traffic values are read from Scan.
+
+### Internal
 
 - Manual workflow **Pregenerate test Canton wallet** (`.github/workflows/pregenerate-test-canton-wallet.yml`,
   `npm run live:pregenerate-wallet`) gives the `live-checks` test member their own Privy `canton` embedded wallet, so
   `live-privy-user` can log that account in. It never runs on a push or a pull request. It resolves `PRIVY_TEST_EMAIL`
   (or an optional `email` / `user_id` input), does not create a user, and returns an existing personal `canton` wallet
   instead of making a second. Organization `canton` wallets linked to the member are ignored (`CONTRIBUTING.md`).
+
+## 0.4.6 - 2026-12-14
 
 ### Changed: hashing scheme V3 is the server's default
 
@@ -79,11 +165,6 @@
   field is now refused too. **Upgrading:** pass the `request_details` you already read from Privy for
   `verifyCantonPrivyOrganizationTicket`, and your app ID. The organization-approvals example shows both.
 
-### Changed: development needs npm 11 or later
-
-- **Working on the SDK needs npm 11 or later**: `devEngines` refuses npm 10 with `EBADDEVENGINES` instead of its
-  resolver crash, and CI pins npm 11.21.3. Consumers are unaffected: `devEngines` applies only to the SDK's own checkout.
-
 ### Documented: choices the app makes
 
 - **Organization wallets on the user route.** README and `docs/mainnet-checklist.md`: with `verifyPrivyRequest`'s
@@ -92,12 +173,27 @@
 - **Token packages.** `docs/mainnet-checklist.md`: transfer and allocation commands run the token factory contract's own
   code, so vet on your participant only the token packages you trust.
 
-### Documented: latest-release-only fixes, MainNet traffic
+### Internal
 
-- `docs/versioning.md`: older versions get no fixes and no backports; to get a fix, upgrade to the latest release.
-  Fairmint's maintenance covers the latest release only.
-- `docs/mainnet-checklist.md`: confirmation responses cost no traffic (since Splice 0.5.11); Canton's optional per-party
-  traffic accounts can refuse a submission; the traffic values are read from Scan.
+- **Working on the SDK needs npm 11 or later**: `devEngines` refuses npm 10 with `EBADDEVENGINES` instead of its
+  resolver crash, and CI pins npm 11.21.3. Consumers are unaffected: `devEngines` applies only to the SDK's own checkout.
+
+## 0.4.5 - 2026-12-11
+
+### Changed: `@fairmint/canton-protocol` 0.8.1
+
+- `@fairmint/canton-protocol` is 0.8.1 (was 0.8.0). No change to the API.
+- `examples/devnet-reference` uses `@fairmint/canton-node-sdk` 0.0.316 and `@fairmint/canton-protocol` 0.8.1.
+
+## 0.4.4 - 2026-12-10
+
+### Internal
+
+- `scripts/live-privy-browser-checks.mjs`: A second account outside the quorum must be refused the pending intent (404 or
+  403): the dev app's documented Playground test account, from `test/live/config.json` (not a secret), so the CI job
+  checks it with no extra secret. The check page creates no embedded wallet on login. No change to the package.
+
+## 0.4.3 - 2026-12-10
 
 ### Documented: checked live on Privy, 10 December 2026
 
@@ -119,6 +215,47 @@
   as naming another resource. A listed intent of another policy is still refused. A custom adapter's rule change
   record may name its policy or, for an update or delete, its rule as `resourceId` (`docs/organizations.md`).
 
+### Changed: the Wallet Gateway driver has no key limit
+
+- **`privySigningDriverMethods` reads every page of the gateway key's wallets** when it lists a user's keys
+  (`getKeys`, `getTransactions` by public key), with no page cap: past 10 pages of 100 it no longer refuses with
+  `PRIVY_UNAVAILABLE`. A listing whose cursor repeats throws `PRIVY_INVALID_RESPONSE`.
+- **A key named by public key is looked up by its address** (`signTransaction`, `signMessage`):
+  Privy's listing is filtered to the key's fingerprint, and the address, owner, external ID and public key are still
+  checked here.
+
+### Changed: wider Privy peer ranges
+
+- **`@privy-io/node` is `>=0.42.0 <0.44.0`** (was `<0.43.0`) and **`@privy-io/expo` is `>=0.80.0 <0.82.0`** (was
+  `<0.81.0`): the Privy compatibility job passed the suite and the typecheck on `@privy-io/node` 0.43.0,
+  `@privy-io/react-auth` 3.53.0 and `@privy-io/expo` 0.81.1. `@privy-io/react-auth` stays `>=3.51.4 <4`.
+
+### Docs and integrations
+
+- `docs/mainnet-checklist.md`: the traffic and fee wording follows Canton's synchronizer traffic docs. `prepare` is not
+  traffic (only what reaches the sequencers is: `execute`'s confirmation request and responses, party allocation); the
+  free base rate, extra traffic bought with CC at a USD price per MB, the validator app's top-ups, and pausing your own
+  writes before the balance runs out. The unsupported onboarding-fee claim is gone.
+- `docs/versioning.md`: fixes land on the latest release only; getting one may mean upgrading, across a major version
+  too. No backports to older minors or majors.
+- `docs/wallet-gateway.md`: the driver's content policy (it signs every transaction it can check) is the chosen
+  default and an accepted risk, no longer an open decision.
+
+### Internal
+
+- `scripts/live-privy-browser-checks.mjs` (`npm run live:privy-browser`, manual CI job `live-privy-browser`): the
+  organization member's browser half in Chromium with Privy's React SDK, on the dev app. The member reads its intent
+  from Privy with its own token (`readPrivyIntent`), and signs the server's approval request with
+  `useAuthorizationSignature` through `signCantonPrivyOrganizationApproval`; Privy must execute the intent. `playwright`
+  1.63.0 is a dev dependency.
+- `scripts/live-privy-checks.ts` also runs as the manual CI job `live-privy-owner` (every check but `window-*`, on the
+  SDK's Privy dev app; each run creates objects there that Privy cannot delete). It now exits 1 when a regression check
+  (live facts 3 to 7) no longer holds and prints that finding as `FAILED`; the open questions are still only reported.
+- The compatibility workflow's new `react-18` job typechecks and runs the React, Expo and browser session tests on
+  React 18, which the `react` peer range already allowed.
+
+## 0.4.2 - 2026-12-10
+
 ### Changed: the browser transport's failures are `TRANSPORT_FAILED`
 
 - **A call that timed out or could not reach the backend is `TRANSPORT_FAILED`** (was `BACKEND_REFUSED`, category
@@ -134,50 +271,8 @@
 - `docs/vectors/derivations/stable-ids.json`: the derivation vectors, recomputed by `npm run docs:vectors`. The ticket v1
   vectors stay in `test/vectors/tickets/`, which `wire-spec.md` links.
 
-### Changed: the Wallet Gateway driver has no key limit
-
-- **`privySigningDriverMethods` reads every page of the gateway key's wallets** when it lists a user's keys
-  (`getKeys`, `getTransactions` by public key), with no page cap: past 10 pages of 100 it no longer refuses with
-  `PRIVY_UNAVAILABLE`. A listing whose cursor repeats throws `PRIVY_INVALID_RESPONSE`.
-- **A key named by public key is looked up by its address** (`signTransaction`, `signMessage`):
-  Privy's listing is filtered to the key's fingerprint, and the address, owner, external ID and public key are still
-  checked here.
-
-### Changed: the Wallet Gateway driver has no transaction limit
-
-- **`privySigningDriverMethods`' `getTransactions` returns every transaction** it is asked for, not at most 100: every
-  named `txId`, and for `publicKeys` every page of Privy's raw-sign intents of each matching key (it read only the first
-  page). The Gateway's interface has no cursor, so the driver pages through Privy itself. A listing whose cursor repeats
-  answers `PRIVY_INVALID_RESPONSE`. `subscribeTransactions` likewise watches every `txId` it is given.
-
-### Changed: wider Privy peer ranges
-
-- **`@privy-io/node` is `>=0.42.0 <0.44.0`** (was `<0.43.0`) and **`@privy-io/expo` is `>=0.80.0 <0.82.0`** (was
-  `<0.81.0`): the Privy compatibility job passed the suite and the typecheck on `@privy-io/node` 0.43.0,
-  `@privy-io/react-auth` 3.53.0 and `@privy-io/expo` 0.81.1. `@privy-io/react-auth` stays `>=3.51.4 <4`.
-- The compatibility workflow's new `react-18` job typechecks and runs the React, Expo and browser session tests on
-  React 18, which the `react` peer range already allowed.
-
 ### Docs and integrations
 
-- `docs/mainnet-checklist.md`: the traffic and fee wording follows Canton's synchronizer traffic docs. `prepare` is not
-  traffic (only what reaches the sequencers is: `execute`'s confirmation request and responses, party allocation); the
-  free base rate, extra traffic bought with CC at a USD price per MB, the validator app's top-ups, and pausing your own
-  writes before the balance runs out. The unsupported onboarding-fee claim is gone.
-- `scripts/live-privy-browser-checks.mjs` (`npm run live:privy-browser`, manual CI job `live-privy-browser`): the
-  organization member's browser half in Chromium with Privy's React SDK, on the dev app. The member reads its intent
-  from Privy with its own token (`readPrivyIntent`), and signs the server's approval request with
-  `useAuthorizationSignature` through `signCantonPrivyOrganizationApproval`; Privy must execute the intent. A second
-  account outside the quorum must be refused the pending intent (404 or 403): the dev app's documented Playground test account,
-  from `test/live/config.json` (not a secret), so the CI job checks it with no extra secret. The check page creates no
-  embedded wallet on login. `playwright` 1.63.0 is a dev dependency.
-- `scripts/live-privy-checks.ts` also runs as the manual CI job `live-privy-owner` (every check but `window-*`, on the
-  SDK's Privy dev app; each run creates objects there that Privy cannot delete). It now exits 1 when a regression check
-  (live facts 3 to 7) no longer holds and prints that finding as `FAILED`; the open questions are still only reported.
-- `docs/versioning.md`: fixes land on the latest release only; getting one may mean upgrading, across a major version
-  too. No backports to older minors or majors.
-- `docs/wallet-gateway.md`: the driver's content policy (it signs every transaction it can check) is the chosen
-  default and an accepted risk, no longer an open decision.
 - `docs/wallet-gateway.md`: the Privy signing driver for Canton's Wallet Gateway, its setup and limits.
   `integrations/wallet-gateway-privy-driver/` holds the driver package prepared for `canton-network/wallet`, its
   wiring patch and the upstream PR steps (`npm run check:gateway-driver`; a non-blocking CI job). It is not in a
@@ -194,13 +289,12 @@
   created and edited, and one owned by another party refused), and its CI job builds and uploads the DAR; both ran
   green on LocalNet on both wirings.
 - `examples/dapp-sdk-browser`: the sample command creates that `Note`.
-- `examples/devnet-reference`: evidence an outside reviewer can check. Each page `EVIDENCE` line now carries the
-  wallet's raw Ed25519 `publicKey` and the step's `signatures` (the bytes signed and Privy's signature). The recorder
-  adds a `signer` block to each row (the key's fingerprint against the party ID's namespace, each signature verified
-  with `node:crypto`) and, for a party step, `scanHosting` from Scan's public participant-id lookup. A logged key or
-  signature that does not check out fails the run; logs from before this change still parse (`absent`). The checks
-  live in `scripts/evidence.ts`, with unit tests. The README's Evidence section says how to check a run without
-  access to the participant.
+
+## 0.4.1 - 2026-12-09
+
+### Examples
+
+- `examples/devnet-reference`: `NETWORK_ID` selects any Canton network. No change to the package.
 
 ## 0.4.0
 

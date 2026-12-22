@@ -27,34 +27,36 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     },
     "./browser": {
       "types": "./dist/browser.d.ts",
-      "import": "./dist/browser.js"
+      "default": "./dist/browser.js"
     },
     "./server": {
       "types": "./dist/server.d.ts",
-      "import": "./dist/server.js"
+      "default": "./dist/server.js"
     },
     "./privy-node": {
       "types": "./dist/privy-node.d.ts",
-      "import": "./dist/privy-node.js"
+      "default": "./dist/privy-node.js"
     },
     "./react": {
       "types": "./dist/react.d.ts",
-      "import": "./dist/react.js"
+      "default": "./dist/react.js"
     },
     "./expo": {
       "types": "./dist/expo.d.ts",
-      "import": "./dist/expo.js"
+      "default": "./dist/expo.js"
     },
     "./package.json": "./package.json"
   },
   "files": [
     "src",
     "dist",
-    "LICENSE"
+    "CHANGELOG.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "api:check": "npm run build && node scripts/api-snapshot.mjs check",
@@ -80,9 +82,9 @@
     "prepare-release": "node scripts/prepare-release.mjs",
     "prepack": "npm run clean && npm run build",
     "smoke:package": "node scripts/smoke-package.mjs",
-    "test": "vitest run && node --test scripts/prepare-release.test.mjs scripts/write-version.test.mjs scripts/compat-latest.test.mjs scripts/check-entry-boundaries.test.mjs scripts/docs-typecheck.test.mjs",
+    "test": "vitest run && node --test scripts/prepare-release.test.mjs scripts/write-version.test.mjs scripts/compat-latest.test.mjs scripts/check-entry-boundaries.test.mjs scripts/docs-typecheck.test.mjs scripts/publish-workflow.test.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
-    "verify": "npm run format && npm run typecheck && npx vitest run --exclude 'test/live/**' && node --test scripts/prepare-release.test.mjs scripts/write-version.test.mjs scripts/compat-latest.test.mjs scripts/check-entry-boundaries.test.mjs scripts/docs-typecheck.test.mjs && npm run check:version && npm run api:check && npm run check:boundaries && npm run pack:check && npm run smoke:package && npm run docs:vectors:check && npm run docs:typecheck && npm run conformance:ts && npm run check:attw && npm run check:publint && npm run check:docs-dts && npm --prefix demo install --package-lock=false --silent && npm --prefix demo test && npm --prefix demo run build && npm run examples:typecheck && node examples/devnet-reference/scripts/check-wirings.mjs",
+    "verify": "npm run format && npm run typecheck && npx vitest run --exclude 'test/live/**' && node --test scripts/prepare-release.test.mjs scripts/write-version.test.mjs scripts/compat-latest.test.mjs scripts/check-entry-boundaries.test.mjs scripts/docs-typecheck.test.mjs scripts/publish-workflow.test.mjs && npm run check:version && npm run api:check && npm run check:boundaries && npm run pack:check && npm run smoke:package && npm run docs:vectors:check && npm run docs:typecheck && npm run conformance:ts && npm run check:attw && npm run check:publint && npm run check:docs-dts && npm --prefix demo install --package-lock=false --silent && npm --prefix demo test && npm --prefix demo run build && npm run examples:typecheck && node examples/devnet-reference/scripts/check-wirings.mjs",
     "validate": "npm run format && npm run typecheck && npm run test",
     "check:attw": "npm run build && attw --pack . --profile esm-only",
     "check:publint": "npm run build && publint --strict",
@@ -150,9 +152,6 @@
       "version": ">=11",
       "onFail": "error"
     }
-  },
-  "publishConfig": {
-    "access": "restricted"
   },
   "overrides": {
     "@privy-io/node": {

@@ -1,6 +1,6 @@
 /**
  * Prepared transactions captured from a real participant (Canton 3.5.10, protocol version 35; V4 below: 3.6.4), with the hash the
- * participant returned for each. Test data only (not published: `files` is `dist` and `LICENSE`).
+ * participant returned for each. Test data only (not published: `files` in package.json leaves `test` out).
  *
  * Source: https://github.com/canton-network/wallet/tree/5b76a9e77565465bd637419924e3145fb4b83bbc/core/tx-hashing/vectors
  * (`v2/v2-exercise-consuming.json`, `v3/v3-exercise-consuming.json`, `v2/v2-create-and-exercise.json`). Apache-2.0, Copyright Digital Asset (Switzerland)

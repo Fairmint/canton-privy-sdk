@@ -29,6 +29,17 @@ export function prepareRelease() {
     // Only a push to main takes the next patch; a manual run releases package.json's version or nothing.
     autoPatch: process.env.RELEASE_AUTO_PATCH === "true",
   });
+  const latest = latestVersion(taggedVersions);
+  if (
+    latest !== null &&
+    (plan.shouldPublish || plan.shouldTag) &&
+    !isAncestorOfHead(`v${latest}`)
+  ) {
+    // Re-running an old run after a newer release would publish the older code as the newest version.
+    throw new Error(
+      `HEAD does not contain v${latest}: a newer release is out, so nothing is published from this commit.`,
+    );
+  }
   if (plan.version !== version) {
     packageJson.version = plan.version;
     writeFileSync(packageUrl, `${JSON.stringify(packageJson, null, 2)}\n`);
@@ -73,11 +84,7 @@ export function planRelease(currentVersion, taggedVersions, options = {}) {
   const confirmedPublishedVersion = options.confirmedPublishedVersion?.trim();
   // Confirming a published version (a manual recovery) may name the patch an automatic release computed.
   const autoPatch = options.autoPatch || Boolean(confirmedPublishedVersion);
-  const latest = [...tagged].reduce(
-    (selected, version) =>
-      !selected || compareSemver(version, selected) > 0 ? version : selected,
-    null,
-  );
+  const latest = latestVersion([...tagged]);
   if (
     latest !== null &&
     compareSemver(currentVersion, latest) <= 0 &&
@@ -104,6 +111,15 @@ export function planRelease(currentVersion, taggedVersions, options = {}) {
       !tagged.has(version) && confirmedPublishedVersion !== version,
     shouldTag: !tagged.has(version),
   };
+}
+
+/** The highest of `versions`, or null when there is none. */
+function latestVersion(versions) {
+  return versions.reduce(
+    (selected, version) =>
+      !selected || compareSemver(version, selected) > 0 ? version : selected,
+    null,
+  );
 }
 
 /**
@@ -164,6 +180,14 @@ function assertCurrentReleaseTag(version) {
       cause,
     });
   }
+  assertReleaseTagIntegrity(
+    version,
+    taggedPackageVersion,
+    isAncestorOfHead(tag),
+  );
+}
+
+function isAncestorOfHead(tag) {
   const ancestor = spawnSync(
     "git",
     ["merge-base", "--is-ancestor", `${tag}^{commit}`, "HEAD"],
@@ -178,11 +202,7 @@ function assertCurrentReleaseTag(version) {
       `Could not determine whether release tag ${tag} is an ancestor of HEAD.`,
     );
   }
-  assertReleaseTagIntegrity(
-    version,
-    taggedPackageVersion,
-    ancestor.status === 0,
-  );
+  return ancestor.status === 0;
 }
 
 export function compareSemver(left, right) {
