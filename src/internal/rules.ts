@@ -302,16 +302,12 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
   }),
 } satisfies Record<CantonDefaultTokenAction, CantonRule>);
 
-/** Whether `actors` is exactly the caller: the only party a submission signed by the caller alone can act as. */
-function onlyCaller(
+/** Whether `actors` is exactly `partyId`: the only party a submission that party signs alone can act as. */
+export function onlyActor(
   actors: readonly string[] | undefined,
-  input: CantonRuleInput,
+  partyId: string,
 ): boolean {
-  return (
-    actors !== undefined &&
-    actors.length === 1 &&
-    actors[0] === input.account.partyId
-  );
+  return actors !== undefined && actors.length === 1 && actors[0] === partyId;
 }
 
 /** A V2 transfer instruction's answer (accept, reject, withdraw): the caller is its only actor. */
@@ -325,7 +321,10 @@ function v2Answer(
     disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) => {
       const answer = parsed(input, action);
-      return answer?.standard === "v2" && onlyCaller(answer.actors, input);
+      return (
+        answer?.standard === "v2" &&
+        onlyActor(answer.actors, input.account.partyId)
+      );
     },
   });
 }
@@ -352,7 +351,7 @@ const TOKEN_STANDARD_V2_ACTIONS: Readonly<
         transfer.standard === "v2" &&
         transfer.senderAccount?.owner === input.account.partyId &&
         transfer.sender === input.account.partyId &&
-        onlyCaller(transfer.actors, input) &&
+        onlyActor(transfer.actors, input.account.partyId) &&
         saneTimes(transfer.requestedAt, transfer.executeBefore, input.now, true)
       );
     },
@@ -413,8 +412,8 @@ function saneSettlementV1(
 
 /**
  * The CIP-56 allocation rules (`allocationPack`, opt-in): allocating the caller's own holdings to a settlement, V1 and
- * V2; withdrawing an allocation, V1 and V2; and a V1 allocation's execution by its executor. An allocation locks the
- * sender's holdings until the executor settles it, it is withdrawn, or its deadline (when it has one) passes.
+ * V2; withdrawing an allocation, V1 and V2; and a V1 allocation's execution. An allocation locks the sender's holdings
+ * until the executor settles it, it is withdrawn, or its deadline (when it has one) passes.
  */
 const ALLOCATION_ACTIONS: Readonly<
   Record<AllocationAction, readonly CantonRule[]>
@@ -452,7 +451,7 @@ const ALLOCATION_ACTIONS: Readonly<
           allocation.allocation;
         return (
           authorizer.owner === input.account.partyId &&
-          onlyCaller(allocation.actors, input) &&
+          onlyActor(allocation.actors, input.account.partyId) &&
           transferLegSides.length <= MAX_TOKEN_LIST_LENGTH &&
           (settlementDeadline === null
             ? freshRequestedAt(allocation.requestedAt, input.now)
@@ -482,12 +481,14 @@ const ALLOCATION_ACTIONS: Readonly<
       allows: (input: CantonRuleInput) => {
         const withdraw = parsed(input, "allocation.withdraw");
         return (
-          withdraw?.standard === "v2" && onlyCaller(withdraw.actors, input)
+          withdraw?.standard === "v2" &&
+          onlyActor(withdraw.actors, input.account.partyId)
         );
       },
     }),
   ]),
-  // V1 only (V2 settles through a settlement factory): the argument's shape; the ledger's controller is the executor.
+  // V1 only (V2 settles through a settlement factory): the argument's shape. The ledger's controllers are the executor,
+  // the sender and the receiver together, so a caller who signs alone must be all three.
   "allocation.execute": Object.freeze([
     Object.freeze({
       templateId: ALLOCATION_INTERFACE,
@@ -594,7 +595,7 @@ export const amuletPack: CantonRulePack = rulePack("amulet", ["lock.release"]);
 /**
  * CIP-56 allocations, opt-in (never in a default, as an allocation locks the sender's holdings for a
  * settlement): `allocation.allocate` (V1 and V2: the caller's own holdings, deadlines not past),
- * `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1, by the executor). Allocation cancels, allocation
+ * `allocation.withdraw` (V1 and V2) and `allocation.execute` (V1). Allocation cancels, allocation
  * instruction withdrawals and allocation requests' answers stay refused.
  */
 export const allocationPack: CantonRulePack = rulePack("allocation", [

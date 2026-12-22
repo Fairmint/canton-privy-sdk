@@ -51,8 +51,8 @@ and transfer-instruction answers.
 - A V2 command acts through its `actors`, so the rule requires `actors` to be exactly the caller. A V2 transfer whose
   sender account names another provider that must act too is refused.
 - V2 names no `expectedAdmin`.
-- Organizations are V1 only: an organization cannot send a V2 transfer or answer a V2 transfer instruction
-  ([limits](organizations.md#limits)).
+- Organizations take V1 and V2 too, with the same check on `actors`
+  ([token actions](organizations.md#token-actions-over-client-built-submissions)).
 - The built-in descriptions show V2 accounts and actors, and allocations.
 
 **Disclosed: Registry** means the rule expects the choice-context templates of Canton Coin's registry and of the DA
@@ -85,7 +85,8 @@ one. `allowChoices(tokenStandardPack.rules)` allows V1 and V2 transfers.
 
 - **Backend default.** `tokenStandardPolicy()`, used when `policy.commands` is left out, is `DEFAULT_TOKEN_ACTIONS`:
   `tokenStandardPack` + `cntnRegistryPack` + `amuletPack`, in that order (a test asserts it).
-- **Organization default.** `ORGANIZATION_TOKEN_ACTIONS` is the same list. Allocations are never organization actions.
+- **Organization default.** `ORGANIZATION_TOKEN_ACTIONS` is the same list. An organization takes an allocation only when
+  the app [declares it](organizations.md#allocations).
 - **Choosing actions.** `tokenStandardPolicy({ actions, packs })` takes `actions` alone or `packs` alone as the whole
   list (`packs: [tokenStandardPack]` means transfers only). Both together are their union. Neither is
   `DEFAULT_TOKEN_ACTIONS`.
@@ -130,12 +131,12 @@ tokenStandardPolicy({
 });
 ```
 
-| Action                     | Interface (choice)                                           | The rule also checks                                                                                                                                                      | Disclosed |
-| -------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `allocation.allocate` (V1) | CIP-56 `AllocationFactory` (`AllocationFactory_Allocate`)    | The transfer leg's sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh; `allocateBefore` and `settleBefore` ahead, within a year         | Registry  |
-| `allocation.allocate` (V2) | CIP-56 V2 `AllocationFactory` (`AllocationFactory_Allocate`) | The authorizer account's owner is the caller, and the caller is the only actor; `requestedAt` fresh; the `settlementDeadline`, when there is one, ahead and within a year | Registry  |
-| `allocation.withdraw`      | CIP-56 `Allocation` (`Allocation_Withdraw`), V1 and V2       | The argument's shape (the ledger's controller is the sender); V2: the caller is the only actor                                                                            | Registry  |
-| `allocation.execute`       | CIP-56 `Allocation` (`Allocation_ExecuteTransfer`), V1       | The argument's shape (the ledger's controller is the executor). V2 settles through a settlement factory, which no rule allows                                             | Registry  |
+| Action                     | Interface (choice)                                           | The rule also checks                                                                                                                                                                                        | Disclosed |
+| -------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| `allocation.allocate` (V1) | CIP-56 `AllocationFactory` (`AllocationFactory_Allocate`)    | The transfer leg's sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh; `allocateBefore` and `settleBefore` ahead, within a year                                           | Registry  |
+| `allocation.allocate` (V2) | CIP-56 V2 `AllocationFactory` (`AllocationFactory_Allocate`) | The authorizer account's owner is the caller, and the caller is the only actor; `requestedAt` fresh; the `settlementDeadline`, when there is one, ahead and within a year                                   | Registry  |
+| `allocation.withdraw`      | CIP-56 `Allocation` (`Allocation_Withdraw`), V1 and V2       | The argument's shape (the ledger's controller is the sender); V2: the caller is the only actor                                                                                                              | Registry  |
+| `allocation.execute`       | CIP-56 `Allocation` (`Allocation_ExecuteTransfer`), V1       | The argument's shape (the ledger's controllers are the executor, the sender and the receiver, so a caller who signs alone must be all three). V2 settles through a settlement factory, which no rule allows | Registry  |
 
 Allocation cancels, allocation-instruction withdrawals and allocation requests' accept, reject and withdraw are no
 token action and stay refused, with or without the pack.
@@ -143,6 +144,8 @@ token action and stay refused, with or without the pack.
 - The rules are no stricter than the standard. They check what it requires and what guards the signer: deadlines not
   already past and within a year, `requestedAt` fresh. They do not check its SHOULDs (V1's `settleBefore` after
   `allocateBefore`, the settlement's display-only `requestedAt` in the past).
+- A V2 allocation that only receives, with no input holdings, is refused for now: the token reader does not accept an
+  empty list.
 - A V2 allocation's leg sides are bounded only by the token reader (100, canton-protocol's `MAX_TOKEN_LIST_LENGTH`).
 - The backend ends an allocation's prepared operation by its deadline (`allocateBefore` for V1, `settlementDeadline`
   for V2 when it has one) and before its `requestedAt` turns 24 hours old, as for a transfer.
@@ -522,64 +525,14 @@ it("refuses a contract no rule expects disclosed", async () => {
 
 ## Fetching a registry's choice context
 
-Registry actions need the registry's choice context and disclosed contracts. The app fetches them from the registry's
-token-standard API (Splice's `transfer-instruction` v1 OpenAPI). For a transfer instruction's accept, reject or
-withdraw:
+Registry actions need the registry's choice context and disclosed contracts. Fetching them is the same for any signer,
+so this SDK has no registry client. Use a library that builds the command from the registry's answer, and pass the
+result on as it is:
 
-```ts
-// Canton Coin: Scan's token-standard base URL. CNTN: `${daApi}/api/token-standard/v0/registrars/${registrar}`.
-async function instructionChoice(
-  registry: string,
-  cid: string,
-  action: "accept" | "reject" | "withdraw",
-) {
-  const url = `${registry}/registry/transfer-instruction/v1/${encodeURIComponent(cid)}/choice-contexts/${action}`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ excludeDebugFields: true }),
-  });
-  if (!response.ok) throw new Error(`Registry answered ${response.status}.`);
-  const { choiceContextData, disclosedContracts } = (await response.json()) as {
-    choiceContextData: { values?: Record<string, unknown> };
-    disclosedContracts: {
-      templateId: string;
-      contractId: string;
-      createdEventBlob: string;
-      synchronizerId: string;
-    }[];
-  };
-  const choice = `TransferInstruction_${action[0].toUpperCase()}${action.slice(1)}`;
-  const command = {
-    ExerciseCommand: {
-      templateId:
-        "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
-      contractId: cid,
-      choice,
-      choiceArgument: {
-        extraArgs: {
-          context: { values: choiceContextData.values ?? {} },
-          meta: { values: {} },
-        },
-      },
-    },
-  };
-  // Keep only the fields the backend accepts (registries add debug fields).
-  const disclosed = disclosedContracts.map(
-    ({ templateId, contractId, createdEventBlob, synchronizerId }) => ({
-      templateId,
-      contractId,
-      createdEventBlob,
-      synchronizerId,
-    }),
-  );
-  return { command, disclosedContracts: disclosed };
-}
-```
-
-A transfer is the same against `POST .../registry/transfer-instruction/v1/transfer-factory` with
-`{ choiceArguments: { expectedAdmin, transfer, extraArgs }, excludeDebugFields: true }`, which answers `factoryId` and
-`choiceContext: { choiceContextData, disclosedContracts }`.
+- **`@fairmint/canton-node-sdk`**: `wallet.prepare(...)` answers `{ commands, disclosedContracts }` for transfers,
+  offers and the CNTN actions ([example](organizations.md#building-the-command)).
+- **DA's `@canton-network/wallet-sdk`**: its token-standard helpers, such as `sdk.token.transfer.create(...)`, answer
+  `[command, disclosedContracts]`.
 
 The DA Utility Registry's own actions use DA's endpoints, for example
 `POST /api/utilities/v0/registry/mint/v0/offer/{cid}/choice-contexts/accept` and

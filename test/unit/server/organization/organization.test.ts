@@ -3330,7 +3330,7 @@ describe("server.organization(spec)", () => {
     );
     for (const actions of [
       [],
-      ["allocation.allocate"],
+      ["allocation.cancel"],
       ["transfer", "transfer"],
     ]) {
       expect(() =>
