@@ -58,9 +58,9 @@ and transfer-instruction answers.
 **Disclosed: Registry** means the rule expects the choice-context templates of Canton Coin's registry and of the DA
 Utility Registry (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`, `./server`). **None** means a
 submission of only those actions may disclose nothing. Any other disclosed contract, or one with no `templateId`, is
-refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger ([other registries](#other-registries)). A contract in package-id form (exactly 64 lowercase hex
-characters, as canton-protocol's `parseTemplateId` reads it) matches on `Module:Entity` only. A shorter or uppercase
-id is refused.
+refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger ([other registries](#other-registries)). A contract in
+package-id form (exactly 64 lowercase hex characters, as canton-protocol's `parseTemplateId` reads it) matches on
+`Module:Entity` only. A shorter or uppercase id is refused.
 
 **Reference templates by package name.** In your own code, rules, describers and disclosure lists, write
 `#package-name:Module:Entity`, never a package id. A package id changes with every version of the package, even a
@@ -194,12 +194,12 @@ tokenStandardPolicy({
 To accept more templates, use `disclosed` (above). Use this hook to drop a contract from the caller's list or to replace
 the list with one your server fetched from the registry.
 
-`tokenStandardPolicy({ disclosedContracts })` replaces the rule-level template check with the app's own. It is called
-at `prepare` once every command is allowed, as `(contracts, commands, defaults)`. `defaults.expected` is the rules'
-templates (those of `disclosed` included) and `defaults.accepts(list)` the default check. The list it returns is what the ledger gets (`replaceDisclosedContracts`). A
-throw, anything but an array, or an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`. Returning `contracts`
-unchanged forwards the caller's list unchecked, so keep the default check (call `defaults.accepts`) unless you mean
-that:
+`tokenStandardPolicy({ disclosedContracts })` replaces the rule-level template check with the app's own. It is called at
+`prepare` once every command is allowed, as `(contracts, commands, defaults)`. `defaults.expected` is the rules'
+templates (those of `disclosed` included) and `defaults.accepts(list)` the default check. The list it returns is what
+the ledger gets (`replaceDisclosedContracts`). A throw, anything but an array, or an invalid list refuses with
+`DISCLOSED_CONTRACT_REFUSED`. Returning `contracts` unchanged forwards the caller's list unchecked, so keep the default
+check (call `defaults.accepts`) unless you mean that:
 
 <!-- docs-typecheck: prelude
 import { tokenStandardPolicy } from "@fairmint/canton-privy-sdk/server"; -->
@@ -348,15 +348,16 @@ Pass one list everywhere a person approves:
 | [An organization member's approval](organizations.md#approving-by-signature) | `verifyCantonPrivyOrganizationTicket({ ..., describers })` |
 
 A command that nobody describes and whose raw JSON is over 16,384 characters cannot be approved: the provider refuses it
-with `-32602` and `submitted: false`, never as the user's decline. A describer fixes it.
+with `-32602` and `submitted: false`, never as the user's decline. For an `ExerciseCommand` or a `CreateCommand`, a
+describer fixes it. The other two command kinds have no describer: make the argument smaller.
 
 `describe` must show amounts and parties in full: on the user path the app's dialog is the only consent (see
 [What the user sees](signing-boundary.md#what-the-user-sees)).
 
 **Which prompt wins.** A describer applies to any `ExerciseCommand` whose template and choice match exactly, or any
 `CreateCommand` whose template does (a package-name reference is not resolved to a package id, nor the reverse). That
-includes Splice, Amulet, token-standard
-and DA Utility Registry choices: the SDK reserves none, and an app may describe a token transfer in its own words.
+includes Splice, Amulet, token-standard and DA Utility Registry choices: the SDK reserves none, and an app may describe
+a token transfer in its own words.
 
 1. A matching app describer that returns a valid prompt is used.
 2. Otherwise (no match, or it throws or returns anything but a valid prompt), the SDK's own description applies: the
@@ -377,10 +378,10 @@ faithfully. The length limits keep a prompt bounded and renderable. A prompt tha
 these rules is not used, not partly: the SDK's own description applies, else the raw JSON.
 
 **What the SDK adds and guarantees.** After the app's lines it adds the `Template` line itself, for an exercise also the
-`Choice` and `Contract` lines, and every line it adds to any prompt (external calls, disclosed contracts, the synchronizer, the package preference,
-the party and the expiry). Whatever describes the command, it shows every value losslessly. Hidden characters,
-look-alike and right-to-left characters, leading or trailing spaces, runs of spaces, unusual whitespace and invisible
-line breaks are marked `\u{XXXX}` with a `Warning` line, and nothing is trimmed or cut.
+`Choice` and `Contract` lines, and every line it adds to any prompt (external calls, disclosed contracts, the
+synchronizer, the package preference, the party and the expiry). Whatever describes the command, it shows every value
+losslessly. Hidden characters, look-alike and right-to-left characters, leading or trailing spaces, runs of spaces,
+unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a `Warning` line, and nothing is trimmed or cut.
 `details` opens with an `Action` line.
 
 **The SDK's own descriptions** show:

@@ -110,9 +110,10 @@ browser names no synchronizer, the backend uses the disclosed contracts' one.
 - **Templates are checked per rule.** Each command rule lists the templates it expects among the disclosed contracts
   (`disclosed`). `allowChoices` and `tokenStandardPolicy` refuse a disclosed contract of any other template, or one with
   no `templateId`, before the ledger. To accept another registry's, name them in
-  [`tokenStandardPolicy({ disclosed })`](token-standard.md#other-registries). `prepare` answers `-32000`, `category: "not-allowed"`,
-  `data.backendCode: "DISCLOSED_CONTRACT_REFUSED"`, `data.submitted: false`. At an organization's `execute` the refusal
-  answers `4100` ("no longer allowed") with the same `backendCode` and `submitted: false`.
+  [`tokenStandardPolicy({ disclosed })`](token-standard.md#other-registries). `prepare` answers `-32000`,
+  `category: "not-allowed"`, `data.backendCode: "DISCLOSED_CONTRACT_REFUSED"`, `data.submitted: false`. At an
+  organization's `execute` the refusal answers `4100` ("no longer allowed") with the same `backendCode` and
+  `submitted: false`.
 - **The template check is not a security boundary.** It narrows what a submission carries. The `templateId` is the
   browser's claim, and a package-id template matches on `Module:Entity`, so it does not pin the package. Name
   templates by package name (`#name:Module:Entity`) in your own code. What makes disclosure safe is the participant's
@@ -261,12 +262,12 @@ answer quotes the call.
   receives them in `intent.prepared.externalCalls`.
 - **Identity is the app's.** `authenticate` and `policy.account` decide who the caller is and which keys they own.
 - **The prompt's words are the app's to choose.** An app describer may describe any exercise or create command, a token
-  transfer included, and its prompt takes precedence over the SDK's own. The SDK enforces no boundary on what an app tells its
-  users: the title, button, labels and values may be any text in any language, refused only when empty or holding a
-  hidden or control character. The SDK keeps its own output complete: every value is shown losslessly (a value too
-  large to show in full refuses the approval), and its own lines (the template, an exercise's choice and contract, external calls,
-  the submission, the party and the expiry) are added after the app's. See
-  [Describing app choices](token-standard.md#describing-app-choices).
+  transfer included, and its prompt takes precedence over the SDK's own. The SDK enforces no boundary on what an app
+  tells its users: the title, button, labels and values may be any text in any language, refused only when empty or
+  holding a hidden or control character. The SDK keeps its own output complete: every value is shown losslessly (a value
+  too large to show in full refuses the approval), and its own lines (the template, an exercise's choice and contract,
+  external calls, the submission, the party and the expiry) are added after the app's.
+  See [Describing app choices](token-standard.md#describing-app-choices).
 
 ## Negative tests
 

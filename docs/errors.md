@@ -7,7 +7,8 @@ carry the same typed `outcome` and `category`, so an app can branch the same way
 The codes, categories and outcomes are frozen for 1.0: each list only grows, a new value goes at the end, and none is
 renamed or removed. The tables below are generated from the built package (`CANTON_PRIVY_ERROR_CODES`,
 `CIP103_ERROR_CODES`) by `npm run docs:vectors`; `npm run docs:vectors:check` fails when a code has no row. The same
-data is in [`vectors/error-codes.json`](vectors/error-codes.json) and [`vectors/rpc-codes.json`](vectors/rpc-codes.json).
+data is in [`vectors/error-codes.json`](vectors/error-codes.json) and
+[`vectors/rpc-codes.json`](vectors/rpc-codes.json).
 
 ## Reading an error
 

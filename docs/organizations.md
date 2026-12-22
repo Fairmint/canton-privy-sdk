@@ -183,10 +183,11 @@ the SDK verifies the token locally (the adapter's `verifyUserJwt`; `utils().auth
 - Privy's answer must still show that the member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`).
 
 **Signature.** The signature comes from a short-lived session key Privy holds for the member and never exposes, so
-nothing can tell whose it is before Privy counts it. After Privy counts it, the SDK compares the intent read just
-before with Privy's answer. The users whose `signed_at` appeared must be exactly `userId` (with or without
-`did:privy:`). Otherwise the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH` (category `not-allowed`). Its `safeContext` holds the intent, the
-operation, the intent's status, and whether it was `rejected` and `closed`. It never holds a credential or a user ID.
+nothing can tell whose it is before Privy counts it. After Privy counts it, the SDK compares the intent read just before
+with Privy's answer. The users whose `signed_at` appeared must be exactly `userId` (with or without `did:privy:`).
+Otherwise the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH` (category `not-allowed`). Its `safeContext` holds
+the intent, the operation, the intent's status, and whether it was `rejected` and `closed`. It never holds a credential
+or a user ID.
 
 <details>
 <summary>Signature approvals in detail</summary>
@@ -373,9 +374,9 @@ export function walletPolicy(
 
 Use both together. The wallet policy checks only the party and the templates. The command policy checks each choice and
 its argument, at prepare and again at execute: without it, the wallet would sign any choice on your templates.
-`policy.account` must return `organization: true` for the organization's party
-([an organization backend over HTTP](#an-organization-backend-over-http)), or `tokenPolicy` judges your commands as a
-personal account's.
+The backend judges every `server.organization(...)` proposal as an organization operation. When you also mount `handle`,
+have `policy.account` mark the organization's party, so it refuses that party's plain writes
+([an organization backend over HTTP](#an-organization-backend-over-http)).
 
 ### Building the command
 
@@ -476,9 +477,9 @@ A proposal executes when the call that sees its intent signed runs it: `status`,
 may approve anywhere (Privy's dashboard, another device). Wire both a webhook route and a sweep, or a proposal only
 completes when someone opens the page.
 
-An executed signers, owner or additional-signers change must also be **adopted**: store what the executed status returns,
-and build the organization from it from then on. Until you do, Privy and your declaration differ, and `propose` and
-`listIntents` refuse the wallet with `WALLET_OWNERSHIP_MISMATCH`.
+An executed signers, owner or additional-signers change must also be **adopted**: store what the executed status
+returns, and build the organization from it from then on. Until you do, Privy and your declaration differ, and `propose`
+and `listIntents` refuse the wallet with `WALLET_OWNERSHIP_MISMATCH`.
 
 ### A webhook route
 
@@ -487,12 +488,12 @@ every delivery before reading it:
 
 <!-- docs-typecheck: prelude
 import type { PrivyClient } from "@privy-io/node";
-import type { CantonPrivyOrganization, CantonPrivyOrganizationStatus, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivyOrganization, CantonPrivyOrganizationResumedStatus, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
 declare const privy: PrivyClient;
 declare const org: CantonPrivyOrganization;
 declare const db: {
   proposals: { ticketByIntent(intentId: string): Promise<CantonPrivyOrganizationTicket | null> };
-  adopt(executed: Extract<CantonPrivyOrganizationStatus, { state: "executed" }>): Promise<void>;
+  record(ticket: CantonPrivyOrganizationTicket, status: CantonPrivyOrganizationResumedStatus): Promise<void>;
 }; -->
 
 ```ts
@@ -511,9 +512,7 @@ export async function POST(request: Request) {
       intentId: event.intentId,
       loadTicket: (intentId) => db.proposals.ticketByIntent(intentId), // null when it is not yours
     });
-    if (resumed.found && resumed.status.state === "executed") {
-      await db.adopt(resumed.status); // see the sweep
-    }
+    if (resumed.found) await db.record(resumed.ticket, resumed.status); // see the sweep
   }
   if (
     event.type === "wallet.private_key_export" ||
@@ -529,7 +528,9 @@ export async function POST(request: Request) {
 it executes, and reports Privy's policy refusal (`intent.failed` with 400) as `failed` / `PRIVY_POLICY_DENIED`.
 
 It is idempotent: concurrent deliveries, `status` and `approve` execute a proposal once (the backend's replay claim),
-and the others answer `{ state: "claimed" }`. Store the first terminal answer you get.
+and the others answer `{ state: "claimed" }`. Only the call that executes a transaction gets its `updateId`. A later
+`status` or `approve` of it throws `LEDGER_OUTCOME_UNKNOWN`. So store every final answer, from every one of these calls,
+and serve a finished proposal from your database.
 
 ### A sweep (cron)
 
@@ -538,10 +539,10 @@ executed changes first, because `listIntents` cannot run before that, and one pr
 behind it:
 
 <!-- docs-typecheck: prelude
-import type { CantonPrivyOrganization, CantonPrivyOrganizationStatus, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivyOrganization, CantonPrivyOrganizationResumedStatus, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
 declare const db: {
   openTickets(kinds: readonly ("signers" | "change")[]): Promise<readonly CantonPrivyOrganizationTicket[]>;
-  adopt(executed: Extract<CantonPrivyOrganizationStatus, { state: "executed" }>): Promise<void>;
+  record(ticket: CantonPrivyOrganizationTicket, status: CantonPrivyOrganizationResumedStatus): Promise<void>;
 };
 declare function organization(): Promise<CantonPrivyOrganization>;
 declare function loadTicket(intentId: string): Promise<CantonPrivyOrganizationTicket | null>; -->
@@ -552,13 +553,12 @@ import { toSafeCantonPrivyError } from "@fairmint/canton-privy-sdk";
 // organization() calls server.organization(spec) with the signers your database holds at that moment.
 for (const ticket of await db.openTickets(["signers", "change"])) {
   try {
-    const status = await (await organization()).status(ticket);
-    if (status.state === "executed") await db.adopt(status);
+    await db.record(ticket, await (await organization()).status(ticket));
   } catch (error) {
     console.error(ticket.intentId, toSafeCantonPrivyError(error).code);
   }
 }
-const org = await organization(); // built from what db.adopt stored
+const org = await organization(); // built from what db.record stored
 let cursor: string | undefined;
 do {
   const page = await org.listIntents({
@@ -567,7 +567,8 @@ do {
   });
   for (const { intentId } of page.intents) {
     try {
-      await org.resumeByIntent({ intentId, loadTicket });
+      const resumed = await org.resumeByIntent({ intentId, loadTicket }); // open tickets only
+      if (resumed.found) await db.record(resumed.ticket, resumed.status);
     } catch (error) {
       console.error(intentId, toSafeCantonPrivyError(error).code);
     }
@@ -576,10 +577,18 @@ do {
 } while (cursor);
 ```
 
-`db.adopt` closes the ticket and stores, for a signers or owner change, the status's `keyQuorum`; for an
-additional-signers change, each signer's `keyQuorumId` as `additionalSignerIds`; for anything else, nothing more.
+`db.record` (yours) does nothing for `pending` and `claimed`. For any other state it stores the status and closes the
+ticket. When a change is `executed`, it also stores, in the same database transaction:
 
-- When two such changes executed before either was adopted, one ticket may answer `WALLET_OWNERSHIP_MISMATCH` until the
+- for a signers or owner change, the status's `keyQuorum`;
+- for an additional-signers change, each signer's `keyQuorumId` as `additionalSignerIds`.
+
+Three cases to expect:
+
+- A transaction that keeps answering `claimed` was executed or closed by a call that stopped before it stored the
+  answer. Look its command ID (`ticket.prepared.requestId`) up on the participant before you propose it again
+  ([handling outcomes](integration-guide.md#handling-outcomes)).
+- When two changes executed before either was adopted, one ticket may answer `WALLET_OWNERSHIP_MISMATCH` until the
   other is adopted. Keep it open: the next run adopts it.
 - A ticket whose action you removed from `actions` answers `POLICY_DENIED` on every run until you call
   `org.reject(ticket)`.

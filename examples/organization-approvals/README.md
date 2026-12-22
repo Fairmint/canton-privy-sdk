@@ -12,15 +12,16 @@ Every store here is in memory for brevity. A real app keeps tickets and the
 
 The member routes are served under `/api/organization`. They need the member's Privy access token
 (`authorization: Bearer <token>`) and identity token (`privy-id-token`), which `verifyPrivyRequest` reads. The approver
-is always that verified member, never a user ID from the request body.
+is always that verified member, never a user ID from the request body. A proposal's own routes (`:id`) answer 403 to
+anyone else.
 
 | Route                                                  | What it does                                                                                                |
 | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | `POST /api/organization/proposals`                     | `{ action, submission }`: proposes a token action, `201 { proposalId }`                                     |
 | `POST /api/organization/proposals`                     | `{ message }`: proposes signing an ownership proof, `201 { proposalId }`                                    |
-| `GET /api/organization/proposals/:id`                  | its status (and executes it once approved)                                                                  |
-| `GET /api/organization/proposals/:id/approval-request` | the exact request the member's browser signs (members only)                                                 |
-| `GET /api/organization/proposals/:id/review`           | `{ ticket, walletId, partyId, approvalRequest }` for the page (members only)                                |
+| `GET /api/organization/proposals/:id`                  | its status (and executes it once approved), or its stored final answer                                      |
+| `GET /api/organization/proposals/:id/approval-request` | the exact request the member's browser signs                                                                |
+| `GET /api/organization/proposals/:id/review`           | `{ ticket, walletId, partyId, approvalRequest }` for the page                                               |
 | `POST /api/organization/proposals/:id/approve`         | `{ signature, timestamp }`; for a message, no body or `{ mfaToken? }` (the member's MFA token, if required) |
 | `POST /api/organization/proposals/:id/reject`          | rejects it at Privy; it never executes                                                                      |
 | `GET /api/organization/intents/mine`                   | the proposals waiting for this member                                                                       |

@@ -291,12 +291,12 @@ A read relayed to the participant, filtered to the account's party. Params `{ re
 | `post` | `/v2/updates`                     | `{ beginExclusive, endInclusive?, updateFormat: { includeTransactions?, includeReassignments? } }`         | Optional `limit` (always sent), `stream_idle_timeout_ms`. |
 
 `activeAtOffset` and `beginExclusive` are required (non-negative integers); `endInclusive` is not before
-`beginExclusive`. `query` holds only `limit` (1 to the backend's maximum page size) and `stream_idle_timeout_ms` (at most
-30,000), each an integer or its digits; the updates read always sends a `limit` (the maximum when the caller gave none).
-Every event format is rebuilt for the account's party alone: a filter for any party (`filtersForAnyParty`) becomes the
-account's, a filter for any other party is `4100`, and the deprecated `filter` field is `4100`. Unknown body fields are
-`-32602`. A participant answering `404`, `405` or `501` is `4200` (Canton 3.5 serves the paged read as `GET` only, so
-clients fall back to the unpaged read). The result is the participant's JSON, unchanged.
+`beginExclusive`. `query` holds only `limit` (1 to the backend's maximum page size) and `stream_idle_timeout_ms` (at
+most 30,000), each an integer or its digits; the updates read always sends a `limit` (the maximum when the caller gave
+none). Every event format is rebuilt for the account's party alone: a filter for any party (`filtersForAnyParty`)
+becomes the account's, a filter for any other party is `4100`, and the deprecated `filter` field is `4100`. Unknown body
+fields are `-32602`. A participant answering `404`, `405` or `501` is `4200` (Canton 3.5 serves the paged read as `GET`
+only, so clients fall back to the unpaged read). The result is the participant's JSON, unchanged.
 
 ### `findParty`
 
@@ -353,9 +353,9 @@ store: the ledger's allocation of the same party is idempotent, so a retry learn
 ### `organizationAction`
 
 In process only (the organization functions call it; over HTTP it is `404`, `-32601`). Params
-`{ action, kind?, operationId, requestId, bindingToken, ... }`, where `kind` is `party` for a party proposal. The backend
-checks the binding token: this backend's, this account's, an organization operation, and not expired unless `action` is
-`inspect`, `close` or `release`.
+`{ action, kind?, operationId, requestId, bindingToken, ... }`, where `kind` is `party` for a party proposal. The
+backend checks the binding token: this backend's, this account's, an organization operation, and not expired unless
+`action` is `inspect`, `close` or `release`.
 
 - `approve` (with `approver?`) and `reject` ask the app's organization actor policy. They claim and sign nothing.
 - `inspect` reads the operation and decides nothing.
@@ -487,24 +487,29 @@ genuine submission still executes afterwards.
 - **`operationId`** = `stableId("op", [audience, purpose, partyId, payloadHex])`. It does not depend on the request ID:
   the signature covers only the payload, so one payload is one operation (one claim) however many requests name it.
   Preparing the same payload again gives the same `operationId` with a new token. A Canton participant usually answers a
-  second prepare of one `commandId` with other bytes (a new preparation time, for one), so a new operation: then only the
-  ledger's deduplication of the command ID stands between the two.
+  second prepare of one `commandId` with other bytes (a new preparation time, for one), so a new operation: then only
+  the ledger's deduplication of the command ID stands between the two.
 - **Privy idempotency keys.** The server-side wallets derive the key they send with every Privy raw-sign request
   and wallet creation (`idempotency_key`), so a retry after a lost answer is the same request at Privy:
-  - server wallet, transaction: `stableId("privy_raw_sign", [walletId, operationId, purpose, partyId, publicKeyFingerprint, synchronizerId, policyId, payloadHex, expiresAt, ...approvers])`;
-  - server wallet, message: `stableId("privy_raw_sign_message", [walletId, policyId, payloadHex, expiresAt, ...approvers])`;
+  - server wallet, transaction:
+    `stableId("privy_raw_sign", [walletId, operationId, purpose, partyId, publicKeyFingerprint, synchronizerId, policyId, payloadHex, expiresAt, ...approvers])`;
+  - server wallet, message:
+    `stableId("privy_raw_sign_message", [walletId, policyId, payloadHex, expiresAt, ...approvers])`;
   - wallet creation: `stableId("privy_wallet", [resourceKey, externalId])`;
-  - a user's canton wallet (`pregenerateCantonPrivyUserWallet`): `stableId("privy_user_wallet", [userId, signerId, ...overridePolicyIds])`,
-    with the canonical user ID (no `did:privy:`), `""` for no signer, and the policy IDs sorted. A user whose canton
-    wallet is archived gets no new one (`WALLET_OWNERSHIP_MISMATCH`: restore it in Privy).
+  - a user's canton wallet (`pregenerateCantonPrivyUserWallet`):
+    `stableId("privy_user_wallet", [userId, signerId, ...overridePolicyIds])`, with the canonical user ID (no
+    `did:privy:`), `""` for no signer, and the policy IDs sorted. A user whose canton wallet is archived gets no new one
+    (`WALLET_OWNERSHIP_MISMATCH`: restore it in Privy).
 
   `expiresAt` is the ISO form, so a retry derives the same key. `approvers` is empty, or `"quorum"`, one `"app-key"`
   per authorization key and the sorted user IDs.
 
 - **Organization intent keys.** The organization core also derives a key for each intent it opens. These keys are
   the SDK's own (they are in [`vectors/stable-ids.json`](vectors/stable-ids.json)) and are **not** sent to Privy:
-  - organization transaction intent: `stableId("privy_raw_sign_intent", [walletId, operationId, policyId, payloadHex, expiresAt])`;
-  - organization party intent: `stableId("privy_raw_sign_party_intent", [walletId, operationId, requestId, policyId, payloadHex, expiresAt])`.
+  - organization transaction intent:
+    `stableId("privy_raw_sign_intent", [walletId, operationId, policyId, payloadHex, expiresAt])`;
+  - organization party intent:
+    `stableId("privy_raw_sign_party_intent", [walletId, operationId, requestId, policyId, payloadHex, expiresAt])`.
 
   Privy offers no idempotency key for intent creation, so opening the same draft twice opens two intents over the
   same hash. Both sign one operation, which executes at most once, but
@@ -579,10 +584,10 @@ recomputed hash.
 
 Under hashing scheme V4 (Canton 3.6, a synchronizer on protocol version 36 or later; external calls currently need a
 dev-protocol synchronizer, see [supported-versions.md](supported-versions.md#v4-and-external-calls)) an exercise can
-call an extension service of the participant; the transaction carries each call's result so validators replay it, and the V4 hash covers
-it. The commands do not show them, so the backend reads every call of every exercise node, root or not, in node order
-(`@fairmint/canton-protocol/transaction`'s `decodePreparedTransaction`) from the bytes it hashed, and returns them in
-the prepared operation, signed with it in the binding token:
+call an extension service of the participant; the transaction carries each call's result so validators replay it, and
+the V4 hash covers it. The commands do not show them, so the backend reads every call of every exercise node, root or
+not, in node order (`@fairmint/canton-protocol/transaction`'s `decodePreparedTransaction`) from the bytes it hashed, and
+returns them in the prepared operation, signed with it in the binding token:
 
 | Field         | Type   | Value                                                                     |
 | ------------- | ------ | ------------------------------------------------------------------------- |
@@ -628,6 +633,7 @@ What to do after a failure:
 | Answer                           | Meaning                                                                  | Do                                                                                                                                                                                                                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `not-submitted`                  | Nothing was submitted.                                                   | Preparing again is safe. A new prepare gives a new token and, for the same payload, the same `operationId`.                                                                                                                                                                 |
+| `-32003`                         | The ledger refused it; nothing executed.                                 | Fix the cause (`cantonErrorId` names it when known), then preparing again is safe.                                                                                                                                                                                          |
 | `-32002`                         | The outcome is unknown.                                                  | Never resubmit automatically. Look the outcome up first. If it did not execute and you try again, prepare with the **same** `commandId`: the ledger refuses a duplicate of it within the [deduplication period](#times-expiry-clock-skew-and-deduplication), and only then. |
 | `-32603` / `503`                 | The backend could not ask Privy or its rate limiter. `submitted: false`. | Send the same call again after `retryAfterMs`, or a few seconds. When the message says to prepare again, do that.                                                                                                                                                           |
 | `-32005` / `429` or `503`        | Rate limited.                                                            | Retry after `retryAfterMs`.                                                                                                                                                                                                                                                 |
@@ -635,9 +641,10 @@ What to do after a failure:
 
 Browser transport failures:
 
-- `timeoutMs` bounds one call from its start, the app's `getHeaders` included, to the answer, for `GET` and `POST` alike.
-  There is no deadline by default. A call that runs out is aborted and is `-32603` with `data.transport: "timeout"`.
-  When it ran out before it was sent, it also has `submitted: false`. When it was sent, a write's outcome is unknown.
+- `timeoutMs` bounds one call from its start, the app's `getHeaders` included, to the answer, for `GET` and `POST`
+  alike. There is no deadline by default. A call that runs out is aborted and is `-32603` with
+  `data.transport: "timeout"`. When it ran out before it was sent, it also has `submitted: false`. When it was sent, a
+  write's outcome is unknown.
 - The config `GET` (`connectCantonPrivy`) and a read `POST` of `onboard` always have `submitted: false`, since a read
   submits nothing. Concurrent callers share one config read; each caller's signal ends only its own wait, as an abort
   before dispatch.
@@ -656,10 +663,11 @@ Browser transport failures:
 
 ## Error codes on the wire
 
-Each code's HTTP status, and what the SDK's client reads from it when `data` adds nothing. A server MUST use these
-HTTP statuses, except the transport refusals in [Transport](#transport) (405, 413, 415, and 503 for an unavailable
-rate limiter or Privy). The table is generated from the built package into [`vectors/rpc-codes.json`](vectors/rpc-codes.json).
-The SDK codes, with their outcome, category, wire code and retry rule, are in [errors.md](errors.md).
+Each code's HTTP status, and what the SDK's client reads from it when `data` adds nothing. A server MUST use these HTTP
+statuses, except the transport refusals in [Transport](#transport) (405, 413, 415, and 503 for an unavailable rate
+limiter or Privy). The table is generated from the built package into
+[`vectors/rpc-codes.json`](vectors/rpc-codes.json). The SDK codes, with their outcome, category, wire code and retry
+rule, are in [errors.md](errors.md).
 
 <!-- generated:rpc-codes (npm run docs:vectors) -->
 

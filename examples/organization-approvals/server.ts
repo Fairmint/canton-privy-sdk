@@ -47,6 +47,8 @@ import {
   createInMemoryCantonPrivyReplayStore,
   createLedgerApiFetch,
   type CantonPrivyOrganizationProposeOptions,
+  type CantonPrivyOrganizationResumedStatus,
+  type CantonPrivyOrganizationStatus,
   type CantonPrivyOrganizationTicket,
   type CantonTokenActionRequest,
   type PrivyKeyQuorumOwner,
@@ -165,6 +167,21 @@ const byIntent = new Map<string, string>();
 const loadTicket = (intentId: string) =>
   tickets.get(byIntent.get(intentId) ?? "") ?? null;
 
+/**
+ * Final statuses by Privy intent ID. Only the call that executes a transaction gets its `updateId`, and asking again is
+ * LEDGER_OUTCOME_UNKNOWN, so every call's final answer is kept and a finished proposal is answered from here.
+ */
+const finished = new Map<string, CantonPrivyOrganizationStatus>();
+function record<T extends CantonPrivyOrganizationResumedStatus>(
+  ticket: CantonPrivyOrganizationTicket,
+  status: T,
+): T {
+  if (status.state !== "pending" && status.state !== "claimed") {
+    finished.set(ticket.intentId, status);
+  }
+  return status;
+}
+
 /** The route's body: the app's action (its `executeBefore` as an ISO string) and the client-built command. */
 type ProposeBody = ProposeActionBody | { readonly message: string };
 
@@ -217,17 +234,14 @@ async function route(request: Request, caller: Caller): Promise<Response> {
   }
   const ticket = head === "proposals" ? tickets.get(id ?? "") : undefined;
   if (ticket === undefined) return new Response(null, { status: 404 });
+  // A proposal (its commands, amounts, final answer or signature) is for members only: policy.account admits anyone who
+  // names the organization's party, and approvalRequest and the kept answers ask no actor hook.
+  if (!isMember(caller.userId)) return new Response(null, { status: 403 });
   if (request.method === "GET" && verb === undefined) {
-    return Response.json(await members.status(ticket));
-  }
-  // The prepared transaction (commands, amounts) is for members only: policy.account admits anyone who names the
-  // organization's party, and approvalRequest asks no actor hook.
-  if (
-    request.method === "GET" &&
-    (verb === "approval-request" || verb === "review") &&
-    !isMember(caller.userId)
-  ) {
-    return new Response(null, { status: 403 });
+    return Response.json(
+      finished.get(ticket.intentId) ??
+        record(ticket, await members.status(ticket)),
+    );
   }
   // A message is read from its ticket and approved with the member's token: there is no approval request to sign.
   if (ticket.kind === "message") {
@@ -244,11 +258,14 @@ async function route(request: Request, caller: Caller): Promise<Response> {
         readonly mfaToken?: string;
       };
       return Response.json(
-        await members.approve(ticket, {
-          userId: caller.userId,
-          jwt: caller.accessToken ?? "",
-          ...(mfaToken ? { mfaToken } : {}),
-        }),
+        record(
+          ticket,
+          await members.approve(ticket, {
+            userId: caller.userId,
+            jwt: caller.accessToken ?? "",
+            ...(mfaToken ? { mfaToken } : {}),
+          }),
+        ),
       );
     }
   }
@@ -274,17 +291,26 @@ async function route(request: Request, caller: Caller): Promise<Response> {
     // before Privy counts it: the backend holds the operation while the SDK checks, and if Privy counts anyone else
     // the SDK rejects the intent and closes the proposal (APPROVAL_ATTRIBUTION_MISMATCH), so it never executes.
     return Response.json(
-      await members.approve(ticket, {
-        userId: caller.userId,
-        signature,
-        timestamp,
-      }),
+      record(
+        ticket,
+        await members.approve(ticket, {
+          userId: caller.userId,
+          signature,
+          timestamp,
+        }),
+      ),
     );
   }
   if (request.method === "POST" && verb === "reject") {
-    return Response.json(await members.reject(ticket));
+    return Response.json(record(ticket, await members.reject(ticket)));
   }
   return new Response(null, { status: 404 });
+}
+
+/** Resumes one proposal as the app's job, and keeps its final answer. */
+async function resume(intentId: string): Promise<void> {
+  const resumed = await org(JOB).resumeByIntent({ intentId, loadTicket });
+  if (resumed.found) record(resumed.ticket, resumed.status);
 }
 
 /** Privy's deliveries: verified first, never trusted (resumeByIntent reads the intent from Privy again). */
@@ -297,7 +323,7 @@ async function webhook(request: Request): Promise<Response> {
   });
   if (event.type === "other") return new Response(null, { status: 204 });
   if ("intentId" in event) {
-    await org(JOB).resumeByIntent({ intentId: event.intentId, loadTicket });
+    await resume(event.intentId);
   } else if (
     event.type === "wallet.private_key_export" ||
     event.type === "wallet.archived"
@@ -324,7 +350,7 @@ export async function sweep(): Promise<void> {
     });
     for (const intent of page.intents) {
       try {
-        await job.resumeByIntent({ intentId: intent.intentId, loadTicket });
+        await resume(intent.intentId);
       } catch (error) {
         const { code } = toSafeCantonPrivyError(error);
         console.error(`sweep: ${intent.intentId}: ${code}`);

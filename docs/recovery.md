@@ -206,7 +206,7 @@ approved, resume its ticket to adopt it". To adopt it:
   tickets first, then try this one again.
 - If you hold no ticket, `recoverSigners()` returns one for a signers change. There is no such call for an owner or
   additional-signers change: store every ticket when you propose.
-- The [sweep recipe](organizations.md#a-sweep-cron) does all of this on every run.
+- The [sweep recipe](organizations.md#a-sweep-cron) does this for every ticket you stored, on every run.
 
 If you know of no approved change, someone else changed the wallet at Privy: treat it as a security event.
 
