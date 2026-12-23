@@ -11,6 +11,7 @@ import {
 import { SDK } from "@canton-network/wallet-sdk";
 
 import { NOTE_TEMPLATE } from "../../daml/note-policy.js";
+import { isOutcomeUnknown, OUTCOME_UNKNOWN } from "./outcome";
 
 export const GATEWAY_URL =
   import.meta.env.VITE_GATEWAY_URL ?? "http://localhost:3030/api/v0/dapp";
@@ -93,14 +94,22 @@ export async function newestNote(partyId: string): Promise<string | null> {
   return notes.sort((a, b) => b.offset - a.offset)[0]?.contractId ?? null;
 }
 
-/** The Gateway prepares, asks the user in its own window, signs with the Privy key and executes. */
+/**
+ * The Gateway prepares, asks the user in its own window, signs with the Privy key and executes. Returns the update ID,
+ * or OUTCOME_UNKNOWN when the transaction may still run.
+ */
 export async function submit(
   partyId: string,
   submission: PrepareExecuteParams,
 ): Promise<string> {
-  const { tx } = await dapp.prepareExecuteAndWait({
-    ...submission,
-    actAs: [partyId],
-  });
-  return tx.payload.updateId;
+  try {
+    const { tx } = await dapp.prepareExecuteAndWait({
+      ...submission,
+      actAs: [partyId],
+    });
+    return tx.payload.updateId;
+  } catch (error) {
+    if (isOutcomeUnknown(error)) return OUTCOME_UNKNOWN;
+    throw error;
+  }
 }

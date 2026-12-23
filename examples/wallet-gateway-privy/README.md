@@ -105,6 +105,8 @@ Keep the update IDs from the page's log: they are the proof of a DevNet run. Thi
 
 - A CC transfer to a party without a transfer preapproval is an offer. The receiver must accept it, which this page
   cannot do.
+- The page waits five minutes for each approval. After that it logs the outcome as unknown, not as failed: you can still
+  approve the transaction in the Gateway, so check **Activities** there before you send again.
 - The Gateway allows this page's origin only (`allowedOrigins` in `config/`). Port 5173 is fixed for that reason.
 - Vite's dev server proxies the registry and Scan, and removes the user's token from those requests. If you host the
   page elsewhere, do the same there.
