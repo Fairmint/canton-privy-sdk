@@ -9,7 +9,7 @@ spec and the vectors in [`vectors/`](vectors/) are enough to build one. The Type
 The protocol is `canton-privy-rpc`, version `1`. Version 1 is frozen for 1.0: fields and codes are only added, never
 renamed or removed. MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-Supported Canton, protocol, hashing-scheme and Privy versions are in [supported-versions.md](supported-versions.md).
+Supported Canton, protocol, hashing-scheme, Splice and Privy versions are in [supported-versions.md](supported-versions.md).
 Every SDK error code is in [errors.md](errors.md).
 
 ## Contents
