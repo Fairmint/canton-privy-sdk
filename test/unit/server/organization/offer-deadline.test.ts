@@ -194,12 +194,27 @@ describe.each(CASES)("a %s offer's deadline (%s refusals)", (kind, style) => {
       [offerOf(kind, { archived: true })],
       [],
       [offerOf(kind, { party: OTHER })],
-      // Too many to look through: the participant's "not found" stands.
-      crowd(kind),
     ]) {
       await expect(
         deadlineOf(participant(contracts, style).port, kind),
       ).rejects.toMatchObject({ code: "STATE_CONFLICT", retryable: false });
+    }
+  });
+
+  it("does not call an offer inactive when neither read could tell", async () => {
+    // Active or gone, the participant answers the same: not found by its ID, and too many offers to list.
+    for (const contracts of [
+      [...crowd(kind), offerOf(kind, { assigned: true })],
+      crowd(kind),
+    ]) {
+      await expect(
+        deadlineOf(participant(contracts, style).port, kind),
+      ).rejects.toMatchObject({
+        code: "TRANSPORT_FAILED",
+        outcome: "not-submitted",
+        retryable: false,
+        message: expect.stringContaining("is not known") as unknown,
+      });
     }
   });
 

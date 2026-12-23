@@ -578,7 +578,8 @@ const CONTRACT_EVENTS_NOT_FOUND = "CONTRACT_EVENTS_NOT_FOUND";
  * of the app's own). A participant that says it is overloaded or unavailable is not asked twice. Canton 3.8 deprecates
  * the by-ID endpoint: where it is gone, only the list is left, with its limit.
  *
- * An archived offer, or one that neither read finds, is `STATE_CONFLICT`. A failed read, another contract's answer or
+ * An archived offer, or one that neither read finds, is `STATE_CONFLICT`. An ID the participant does not find while the
+ * list is over its limit is a failed read: the offer may still be active. A failed read, another contract's answer or
  * an offer without a readable view refuses. Nothing was proposed in any of them.
  */
 export async function readOfferDeadline(
@@ -693,14 +694,13 @@ export async function readOfferDeadline(
       if (status !== 413 && cantonErrorId !== LIST_LIMIT_ID) {
         throw failed(cause);
       }
-      // Too many offers to look through. The participant's own "not found" then stands.
-      if (refused.cantonErrorId === CONTRACT_EVENTS_NOT_FOUND) {
-        throw notActive(refusal);
-      }
       throw new CantonPrivyError(
         "TRANSPORT_FAILED",
         "transport",
-        `The ${offer} could not be read by its ID (/v2/events/events-by-contract-id), and the party has more offers than the participant lists (http-list-max-elements-limit); nothing was proposed.`,
+        refused.cantonErrorId === CONTRACT_EVENTS_NOT_FOUND
+          ? // Not "inactive": an offer that arrived by reassignment or party replication answers this too.
+            `The participant did not find the ${offer} by its ID, and the party has more offers than the participant lists (http-list-max-elements-limit), so whether it is active is not known; nothing was proposed.`
+          : `The ${offer} could not be read by its ID (/v2/events/events-by-contract-id), and the party has more offers than the participant lists (http-list-max-elements-limit); nothing was proposed.`,
         {
           outcome: "not-submitted",
           // A lost connection or an internal error may pass; an endpoint that is not served does not start to be.
