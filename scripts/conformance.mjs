@@ -3,13 +3,14 @@
  * The canton-privy-rpc v1 conformance runner. Drives the built package's browser provider and transport
  * (`dist/browser.js`) and raw HTTP against any backend URL, and checks what `docs/wire-spec.md` requires.
  *
- *   npm run build && node scripts/conformance.mjs <url>
+ *   npm run build && node scripts/conformance.mjs <url> [--onboarding on|off]
  *
  * The server under test runs with the conformance configuration (`docs/vectors/conformance.json`) over the canned
  * ledger of `docs/vectors/ledger-fixtures/conformance.json`, its clock starting at the epoch, and must be started less
- * than 5 minutes before the run. Each check reports its basis: `real` when the server must compute the answer,
+ * than 5 minutes before the run. A server that answers `onboarding: true` uses `ledger-fixtures/parties.json` too, and
+ * must be started anew for each run (the run creates its parties). Each check reports its basis: `real` when the server must compute the answer,
  * `fixture` when the ledger answer or the Canton hash comes from the vectors. A stub that replays canned responses must
- * fail.
+ * fail. `--onboarding` fails a server whose `onboarding` is not the value given; without it, either is accepted.
  */
 import {
   createHash,
@@ -22,11 +23,20 @@ import { readFile } from "node:fs/promises";
 import { ed25519Key } from "./conformance-fixtures.mjs";
 
 const ROOT = new URL("../", import.meta.url);
-const url = process.argv[2];
-if (!url) {
-  console.error("Usage: node scripts/conformance.mjs <url>");
+const [url, flag, wanted, ...rest] = process.argv.slice(2);
+if (
+  !url ||
+  rest.length > 0 ||
+  (flag !== undefined &&
+    (flag !== "--onboarding" || !["on", "off"].includes(wanted)))
+) {
+  console.error(
+    "Usage: node scripts/conformance.mjs <url> [--onboarding on|off]",
+  );
   process.exit(2);
 }
+/** Whether the server must offer the party ops; undefined when the caller did not say. */
+const wantedOnboarding = flag === undefined ? undefined : wanted === "on";
 const readJson = async (path) =>
   JSON.parse(await readFile(new URL(path, ROOT), "utf8"));
 const config = await readJson("docs/vectors/conformance.json");
@@ -34,6 +44,7 @@ const fixtures = await readJson(
   "docs/vectors/ledger-fixtures/conformance.json",
 );
 const table = await readJson("docs/vectors/prepared-transactions.json");
+const parties = await readJson("docs/vectors/ledger-fixtures/parties.json");
 const { CantonProviderError } = await import(
   new URL("dist/index.js", ROOT).href
 );
@@ -42,11 +53,13 @@ const { CantonProviderError } = await import(
 const {
   createCantonPrivyFetchTransport,
   createCantonPrivyProvider,
+  onboardCantonPrivyParty,
   userWallet,
 } = await import(new URL("dist/browser.js", ROOT).href);
 
 const alice = ed25519Key("alice", config.keys.alice.seedHex);
 const bob = ed25519Key("bob", config.keys.bob.seedHex);
+const carol = ed25519Key("carol", config.keys.carol.seedHex);
 const AUTH = { authorization: config.authorization };
 const HTTP_STATUS = {
   4001: 500,
@@ -211,8 +224,17 @@ const serverNow = () => Date.now() + clockOffsetMs;
 const sleep = (ms) =>
   new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
-/** Checks one prepared operation the server issued, as only the binding secret's holder could have made it. */
+/** Checks one prepared transaction the server issued, as only the binding secret's holder could have made it. */
 function checkIssued(prepared, { commandId, key }) {
+  checkOperation(prepared, {
+    requestId: commandId,
+    key,
+    payloadHex: tableHash(commandId),
+    context: { commandId, hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2" },
+  });
+}
+
+function checkOperation(prepared, { requestId, key, payloadHex, context }) {
   clockOffsetMs = Date.parse(prepared.issuedAt) - Date.now();
   const parts = prepared.bindingToken.split(".");
   expect(
@@ -241,7 +263,7 @@ function checkIssued(prepared, { commandId, key }) {
     "the token's operation has other fields than the prepared operation",
   );
   expect(
-    prepared.audience === config.audience && prepared.requestId === commandId,
+    prepared.audience === config.audience && prepared.requestId === requestId,
     "audience or requestId is not the request's",
   );
   expect(
@@ -250,8 +272,8 @@ function checkIssued(prepared, { commandId, key }) {
     "partyId or fingerprint is not the account's",
   );
   expect(
-    prepared.payloadHex === tableHash(commandId),
-    "payloadHex is not the transaction's hash from the vector table (the participant's claim was trusted)",
+    prepared.payloadHex === payloadHex,
+    "payloadHex is not the hash in the vectors (the participant's claim was trusted)",
   );
   expect(
     Buffer.from(prepared.payloadBase64, "base64").toString("hex") ===
@@ -276,12 +298,8 @@ function checkIssued(prepared, { commandId, key }) {
     `the lifetime is ${String(lifetime)} ms, outside 1 s to the conformance ttlMs ${String(config.ttlMs)}`,
   );
   expect(
-    JSON.stringify(prepared.context) ===
-      JSON.stringify({
-        commandId,
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-      }),
-    "context is not { commandId, hashingSchemeVersion }",
+    JSON.stringify(prepared.context) === JSON.stringify(context),
+    `context is not ${JSON.stringify(context)}`,
   );
 }
 
@@ -289,20 +307,16 @@ let serverConfig;
 await check(
   "config.get",
   "real",
-  "GET answers { protocol, version, audience, networkId, onboarding } to an authenticated caller",
+  "GET answers at least { protocol, version, audience, networkId, onboarding } to an authenticated caller",
   async () => {
     const answer = await http(undefined, { method: "GET", headers: AUTH });
     expect(answer.status === 200, `HTTP ${String(answer.status)}`);
     serverConfig = answer.json;
+    // Other fields are allowed: a client ignores them, which is how version 1 grows.
     expect(
-      JSON.stringify(Object.keys(serverConfig ?? {}).sort()) ===
-        JSON.stringify([
-          "audience",
-          "networkId",
-          "onboarding",
-          "protocol",
-          "version",
-        ]),
+      ["audience", "networkId", "onboarding", "protocol", "version"].every(
+        (key) => Object.hasOwn(serverConfig ?? {}, key),
+      ),
       `keys ${JSON.stringify(Object.keys(serverConfig ?? {}))}`,
     );
     expect(
@@ -318,6 +332,12 @@ await check(
     expect(
       typeof serverConfig.onboarding === "boolean",
       "onboarding is not a boolean",
+    );
+    // Without this, a server started without its party ops would skip every party check and still pass.
+    expect(
+      wantedOnboarding === undefined ||
+        serverConfig.onboarding === wantedOnboarding,
+      `onboarding is ${String(serverConfig.onboarding)}, and this run expects ${String(wantedOnboarding)}`,
     );
   },
 );
@@ -874,6 +894,445 @@ await check(
         throw new Error(`${op}: ${error.message}`);
       }
     }
+  },
+);
+
+/** One of carol's parties: the account the party ops are called for. */
+const carolAs = (partyHint, key = carol) => ({
+  ...key,
+  partyId: `${partyHint}::${key.fingerprint}`,
+});
+const preparePartyBody = (partyHint, key = carol) =>
+  envelope("prepareParty", carolAs(partyHint, key), {
+    requestId: `onboard-${partyHint}`,
+    partyHint,
+  });
+const allocateBody = (partyHint, params) =>
+  envelope("allocateParty", carolAs(partyHint), params);
+/** A party check: skipped against a server without onboarding. */
+const partyCheck = (id, basis, title, run) =>
+  check(id, basis, title, () =>
+    serverConfig?.onboarding === true ? run() : "skipped",
+  );
+/** `prepareParty` for an accepted fixture topology, its operation checked. */
+async function preparedParty(partyHint) {
+  const answer = await http(preparePartyBody(partyHint));
+  const prepared = answer.json?.result;
+  expect(prepared !== undefined, JSON.stringify(answer.json));
+  checkOperation(prepared, {
+    requestId: `onboard-${partyHint}`,
+    key: carolAs(partyHint),
+    payloadHex: topologyHash(partyHint),
+    context: { partyHint },
+  });
+  expect(
+    prepared.purpose === "external-party-topology" &&
+      prepared.synchronizerId === config.synchronizerId &&
+      prepared.hosting === undefined,
+    "purpose, synchronizerId or hosting",
+  );
+  return prepared;
+}
+/** The multi-hash of a fixture topology, as DA's hashing library computed it. */
+const topologyHash = (partyHint) =>
+  Buffer.from(
+    parties.generateTopology[partyHint].answer.multiHash,
+    "base64",
+  ).toString("hex");
+function expectReceipt(answer, prepared, outcome) {
+  const receipt = answer.json?.result;
+  expect(
+    answer.status === 200 && receipt !== undefined,
+    `expected a receipt, got ${JSON.stringify(answer.json)}`,
+  );
+  expect(
+    receipt.operationId === prepared.operationId &&
+      receipt.requestId === prepared.requestId &&
+      receipt.partyId === prepared.partyId &&
+      receipt.outcome === outcome &&
+      Math.abs(Date.parse(receipt.completedAt) - serverNow()) < 30_000,
+    `expected outcome ${outcome}, got ${JSON.stringify(receipt)}`,
+  );
+}
+const findParty = async (partyHint) =>
+  (await http(envelope("findParty", carolAs(partyHint), { partyHint }))).json;
+
+await partyCheck(
+  "parties.find",
+  "fixture",
+  "findParty answers whether the exact party exists; one hosted elsewhere is -32000",
+  async () => {
+    for (const [partyHint, exists] of [
+      ["carol-new", false],
+      ["carol-existing", true],
+    ]) {
+      const { result } = await findParty(partyHint);
+      expect(
+        result?.exists === exists &&
+          result.partyId === carolAs(partyHint).partyId,
+        `${partyHint}: ${JSON.stringify(result)}`,
+      );
+    }
+    expectError(
+      await http(
+        envelope("findParty", carolAs("carol-elsewhere"), {
+          partyHint: "carol-elsewhere",
+        }),
+      ),
+      { code: -32000, outcome: "not-submitted", category: "not-allowed" },
+    );
+  },
+);
+await partyCheck(
+  "parties.list",
+  "fixture",
+  "listParties answers the key's own parties, sorted by hint, and no other key's",
+  async () => {
+    const { json } = await http(
+      envelope("listParties", carolAs("carol-new"), {
+        hints: ["carol-new", "carol-existing"],
+      }),
+    );
+    const own = parties.partyStore
+      .filter(({ party }) => party.endsWith(`::${carol.fingerprint}`))
+      .map(({ party, isLocal }) => ({
+        partyId: party,
+        partyHint: party.split("::")[0],
+        hostedHere: isLocal,
+      }))
+      .sort((a, b) => (a.partyHint < b.partyHint ? -1 : 1));
+    expect(
+      json?.result?.complete === true &&
+        JSON.stringify(
+          json.result.parties.map((entry) => [
+            entry.partyId,
+            entry.partyHint,
+            entry.hostedHere,
+          ]),
+        ) ===
+          JSON.stringify(
+            own.map((entry) => [
+              entry.partyId,
+              entry.partyHint,
+              entry.hostedHere,
+            ]),
+          ),
+      JSON.stringify(json),
+    );
+  },
+);
+await partyCheck(
+  "parties.params",
+  "real",
+  "a party hint that is not the account's, or unknown params, is -32602 on every party op",
+  async () => {
+    const account = carolAs("carol-new");
+    for (const [op, params] of [
+      ["findParty", { partyHint: "carol-v30" }],
+      ["findParty", { partyHint: "carol-new", hints: [] }],
+      ["listParties", { hints: Array(9).fill("carol-new") }],
+      ["prepareParty", { requestId: "r", partyHint: "carol-v30" }],
+      ["prepareParty", { partyHint: "carol-new" }],
+      ["allocateParty", { partyHint: "carol-new" }],
+    ]) {
+      try {
+        expectError(await http(envelope(op, account, params)), {
+          code: -32602,
+          outcome: "not-submitted",
+        });
+      } catch (error) {
+        throw new Error(`${op} ${JSON.stringify(params)}: ${error.message}`);
+      }
+    }
+  },
+);
+await partyCheck(
+  "topology.accepted",
+  "real",
+  "prepareParty issues an operation for every accepted topology (proto 30 and 31), over the recomputed multi-hash",
+  async () => {
+    for (const [partyHint, item] of Object.entries(parties.generateTopology)) {
+      if (item.expect !== "issued") continue;
+      try {
+        await preparedParty(partyHint);
+      } catch (error) {
+        throw new Error(`${partyHint}: ${error.message}`);
+      }
+    }
+  },
+);
+const topologyRefusals = [
+  [
+    "topology.substituted",
+    "a substituted topology (another or a second host, SUBMISSION, another party, a changed threshold, operation or serial)",
+    [
+      "carol-other-host",
+      "carol-extra-host",
+      "carol-submission",
+      "carol-not-active",
+      "carol-threshold",
+      "carol-other-party",
+      "carol-remove",
+      "carol-serial",
+    ],
+  ],
+  [
+    "topology.wrong-key",
+    "a topology with another key, a second key, or a key without a usage",
+    ["carol-other-key", "carol-extra-key", "carol-key-usage"],
+  ],
+  [
+    "topology.count",
+    "more than one transaction, or the three legacy ones",
+    ["carol-two-transactions", "carol-unhashed-transaction", "carol-legacy"],
+  ],
+  [
+    "topology.encoding",
+    "another mapping or version, or a non-canonical encoding",
+    [
+      "carol-other-mapping",
+      "carol-proto-version",
+      "carol-unknown-field",
+      "carol-field-order",
+      "carol-repeated-field",
+      "carol-long-varint",
+      "carol-base64",
+    ],
+  ],
+  [
+    "topology.wrong-hash",
+    "a multi-hash that is not the transaction's",
+    ["carol-wrong-hash"],
+  ],
+];
+const checkedHints = topologyRefusals.flatMap(([, , hints]) => hints);
+for (const [hint, item] of Object.entries(parties.generateTopology)) {
+  if (item.expect === "refused" && !checkedHints.includes(hint))
+    throw new Error(`No conformance check covers the fixture ${hint}.`);
+}
+for (const [id, what, hints] of topologyRefusals) {
+  await partyCheck(
+    id,
+    "real",
+    `prepareParty refuses ${what}: -32603, category integrity, not submitted`,
+    async () => {
+      for (const partyHint of hints) {
+        try {
+          expectError(await http(preparePartyBody(partyHint)), {
+            code: -32603,
+            outcome: "not-submitted",
+            category: "integrity",
+          });
+        } catch (error) {
+          throw new Error(`${partyHint}: ${error.message}`);
+        }
+      }
+    },
+  );
+}
+await partyCheck(
+  "parties.allocate-tamper",
+  "real",
+  "allocateParty refuses another key's signature, an altered token, a token whose topology is not the signed one, another account's operation and a transaction's token, before the ledger",
+  async () => {
+    const prepared = await preparedParty("carol-new");
+    const genuine = submission(prepared, carol);
+    const [, body, mac] = prepared.bindingToken.split(".");
+    const transaction = (await http(prepareBody("conformance-ok-2"))).json
+      ?.result;
+    expect(transaction !== undefined, "prepare failed");
+    // Another topology in the token's state, under a genuine MAC: only the check at allocateParty can refuse it.
+    const topologyOf = (hint) =>
+      parties.generateTopology[hint].answer.topologyTransactions[0];
+    // Reserialized, since a server's own serializer may escape the slashes of the base64.
+    const decoded = JSON.stringify(
+      JSON.parse(Buffer.from(body, "base64url").toString("utf8")),
+    );
+    expect(
+      decoded.includes(topologyOf("carol-new")),
+      "the token's state does not keep the topology transaction as the participant returned it",
+    );
+    const swapped = base64Url(
+      Buffer.from(
+        decoded.replaceAll(
+          topologyOf("carol-new"),
+          topologyOf("carol-submission"),
+        ),
+        "utf8",
+      ),
+    );
+    const swappedToken = `cpb1.${swapped}.${base64Url(
+      createHmac("sha256", Buffer.from(config.secretUtf8, "utf8"))
+        .update(`cpb1.${swapped}`, "utf8")
+        .digest(),
+    )}`;
+    for (const [name, request, code, category] of [
+      [
+        "signature-by-other-key",
+        allocateBody("carol-new", {
+          ...submission(prepared, bob),
+          publicKeyDer: carol.publicKeyDer,
+        }),
+        -32602,
+      ],
+      [
+        "signature-of-other-payload",
+        allocateBody(
+          "carol-new",
+          submission(prepared, carol, topologyHash("carol-v30")),
+        ),
+        -32602,
+      ],
+      [
+        "mac-altered",
+        allocateBody("carol-new", {
+          ...genuine,
+          bindingToken: `cpb1.${body}.${mac.startsWith("A") ? "B" : "A"}${mac.slice(1)}`,
+        }),
+        4100,
+      ],
+      [
+        "topology-swapped",
+        allocateBody("carol-new", { ...genuine, bindingToken: swappedToken }),
+        -32603,
+        "integrity",
+      ],
+      ["operation-of-another-party", allocateBody("carol-v30", genuine), 4100],
+      [
+        "transaction-token",
+        envelope("allocateParty", alice, submission(transaction)),
+        4100,
+      ],
+      [
+        "topology-token-at-execute",
+        envelope("execute", carolAs("carol-new"), genuine),
+        4100,
+      ],
+    ]) {
+      try {
+        expectError(await http(request), {
+          code,
+          outcome: "not-submitted",
+          ...(category !== undefined ? { category } : {}),
+        });
+      } catch (error) {
+        throw new Error(`${name}: ${error.message}`);
+      }
+    }
+    const { result } = await findParty("carol-new");
+    expect(result?.exists === false, "a refused allocation created the party");
+  },
+);
+await partyCheck(
+  "parties.allocate",
+  "fixture",
+  "a signed topology (proto 30 or 31) is created, the same submission again is already-existed, and findParty then finds it",
+  async () => {
+    for (const partyHint of ["carol-new", "carol-v30"]) {
+      const prepared = await preparedParty(partyHint);
+      const request = allocateBody(partyHint, submission(prepared, carol));
+      expectReceipt(await http(request), prepared, "created");
+      expectReceipt(await http(request), prepared, "already-existed");
+      const { result } = await findParty(partyHint);
+      expect(result?.exists === true, `findParty does not find ${partyHint}`);
+    }
+  },
+);
+await partyCheck(
+  "parties.already-existed",
+  "fixture",
+  "allocating a party the participant hosts is already-existed; one hosted elsewhere is -32002",
+  async () => {
+    const existing = await preparedParty("carol-existing");
+    expectReceipt(
+      await http(allocateBody("carol-existing", submission(existing, carol))),
+      existing,
+      "already-existed",
+    );
+    const elsewhere = await preparedParty("carol-elsewhere");
+    expectError(
+      await http(allocateBody("carol-elsewhere", submission(elsewhere, carol))),
+      { code: -32002, outcome: "unknown" },
+    );
+  },
+);
+await partyCheck(
+  "parties.outcome-unknown",
+  "fixture",
+  "a lost allocation answer is -32002, and the same submission again is already-existed",
+  async () => {
+    const prepared = await preparedParty("carol-lost");
+    const request = allocateBody("carol-lost", submission(prepared, carol));
+    expectError(await http(request), { code: -32002, outcome: "unknown" });
+    expectReceipt(await http(request), prepared, "already-existed");
+  },
+);
+await partyCheck(
+  "topology.random-key",
+  "real",
+  "a fresh random key preparing carol-new is refused (the topology is carol's): no canned answer",
+  async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const seedHex = privateKey
+      .export({ format: "der", type: "pkcs8" })
+      .subarray(-32)
+      .toString("hex");
+    const random = ed25519Key("random", seedHex);
+    expect(
+      publicKey.export({ format: "der", type: "spki" }).toString("base64") ===
+        random.publicKeyDer,
+      "the random key was not read back",
+    );
+    const error = expectError(
+      await http(preparePartyBody("carol-new", random)),
+      { code: -32603, outcome: "not-submitted" },
+    );
+    expect(error.data?.submitted === false, "submitted is not false");
+  },
+);
+await partyCheck(
+  "parties.onboard-flow",
+  "fixture",
+  "the package's own browser onboarding creates a party, signing exactly once, and finds it the second time",
+  async () => {
+    let signed = 0;
+    const onboard = () =>
+      onboardCantonPrivyParty({
+        wallet: userWallet({
+          user: {
+            linkedAccounts: [
+              {
+                type: "wallet",
+                address: carol.fingerprint,
+                publicKey: `00${carol.rawPublicKeyHex}`,
+                chainType: "canton",
+                walletClientType: "privy",
+              },
+            ],
+          },
+          signRawHash: async ({ hash }) => {
+            signed += 1;
+            return {
+              signature: `0x${Buffer.from(carol.sign(Buffer.from(hash.slice(2), "hex"))).toString("hex")}`,
+            };
+          },
+          confirm: async () => true,
+        }),
+        audience: config.audience,
+        transport,
+        partyHint: "carol-browser",
+        now: serverNow,
+      });
+    const created = await onboard();
+    expect(
+      created.partyId === carolAs("carol-browser").partyId && signed === 1,
+      JSON.stringify(created),
+    );
+    const again = await onboard();
+    expect(
+      again.partyId === created.partyId && signed === 1,
+      `signed ${String(signed)} times`,
+    );
   },
 );
 

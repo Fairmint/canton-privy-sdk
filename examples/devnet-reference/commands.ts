@@ -16,11 +16,6 @@ export interface BuiltCommand {
   readonly disclosedContracts: readonly Record<string, unknown>[];
 }
 
-/** A pending transfer instruction the party may accept. */
-export interface PendingTransfer {
-  readonly contractId: string;
-}
-
 export interface CommandBuilder {
   tap(partyId: string, amount: string): Promise<BuiltCommand>;
   transfer(input: {
@@ -28,7 +23,6 @@ export interface CommandBuilder {
     readonly recipient: string;
     readonly amount: string;
   }): Promise<BuiltCommand>;
-  pending(partyId: string): Promise<readonly PendingTransfer[]>;
   accept(transferInstructionCid: string): Promise<BuiltCommand>;
 }
 
@@ -136,12 +130,6 @@ export function createCommandBuilder(env: ReferenceEnv): CommandBuilder {
           registryUrl: env.registryUrl,
         }),
       );
-    },
-    async pending(partyId) {
-      const contracts = await (
-        await ready()
-      ).token.v1.transfer.pending(partyId);
-      return contracts.map((contract) => ({ contractId: contract.contractId }));
     },
     async accept(transferInstructionCid) {
       return built(

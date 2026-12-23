@@ -265,7 +265,7 @@ function actionOf(fixture: Fixture): CantonTokenActionRequest {
 
 const OFFER_DEADLINE = new Date(NOW + 48 * HOUR).toISOString();
 
-/** The participant's active offers, as the ledger port reads them for an accept's or reject's deadline. */
+/** The participant's offers, as the ledger port reads the one accepted or rejected for its deadline. */
 function offersAt(
   env: OrganizationEnv,
   deadline: string = OFFER_DEADLINE,
@@ -273,8 +273,11 @@ function offersAt(
 ) {
   env.ledger.read.mockImplementation(async (input: CantonLedgerRead) => {
     if (input.requestMethod === "get") return { offset: 5 };
+    if (input.resource !== "/v2/events/events-by-contract-id") return [];
     const filter = JSON.stringify(input.body);
-    if (options.missing === true) return [];
+    if (options.missing === true) {
+      throw { status: 404, cantonError: { code: "CONTRACT_EVENTS_NOT_FOUND" } };
+    }
     const created = (contractId: string) =>
       filter.includes("MintOffer")
         ? {
@@ -298,11 +301,12 @@ function offersAt(
               },
             ],
           };
-    return ["41", "42", "51", "52"].map((byte) => ({
-      contractEntry: {
-        JsActiveContract: { createdEvent: created(`00${byte.repeat(33)}`) },
+    return {
+      created: {
+        createdEvent: created(input.body.contractId),
+        synchronizerId: "sync::1220",
       },
-    }));
+    };
   });
 }
 
@@ -827,7 +831,7 @@ describe("CIP-56 V2 transfers and answers", () => {
     expect(Date.parse(ticket.prepared.expiresAt)).toBe(
       NOW + 2 * HOUR - OFFER_DEADLINE_MARGIN_MS,
     );
-    const asked = JSON.stringify(env.ledger.read.mock.calls[1]?.[0]);
+    const asked = JSON.stringify(env.ledger.read.mock.calls[0]?.[0]);
     expect(asked).toContain("TransferInstructionV2:TransferInstruction");
     expect(asked).not.toContain("TransferInstructionV1");
 
@@ -1344,12 +1348,15 @@ describe("an action proposal's deadlines", () => {
     expect(Date.parse(ticket.prepared.expiresAt)).toBe(
       NOW + 2 * HOUR - OFFER_DEADLINE_MARGIN_MS,
     );
-    const body = env.ledger.read.mock.calls[1]?.[0];
-    expect(body).toMatchObject({
+    // The one offer, by its ID: how many others the party has does not matter.
+    expect(env.ledger.read).toHaveBeenCalledTimes(1);
+    const read = env.ledger.read.mock.calls[0]?.[0];
+    expect(read).toMatchObject({
       requestMethod: "post",
-      resource: "/v2/state/active-contracts",
+      resource: "/v2/events/events-by-contract-id",
+      body: { contractId: fixture.action["contractId"] },
     });
-    expect(JSON.stringify(body)).toContain(env.partyId);
+    expect(JSON.stringify(read)).toContain(env.partyId);
 
     for (const [deadline, code] of [
       [new Date(NOW - 1).toISOString(), "STATE_CONFLICT"],

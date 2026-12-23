@@ -516,6 +516,26 @@ describe("SimulationLedger", () => {
     });
   });
 
+  it("reads one contract by its ID, for a party that is its stakeholder only", async () => {
+    const { runtime, a, b } = await twoParties();
+    const { contractId } = runtime.faucetMintOffer(a.partyId, 10);
+    const read = (partyId: string, id: string) =>
+      runtime.ledger.transactions.read({
+        requestMethod: "post",
+        resource: "/v2/events/events-by-contract-id",
+        body: {
+          contractId: id,
+          eventFormat: { filtersByParty: { [partyId]: { cumulative: [] } } },
+        },
+      });
+    await expect(read(a.partyId, contractId)).resolves.toMatchObject({
+      created: { createdEvent: { contractId } },
+    });
+    const unknown = { cantonError: { code: "CONTRACT_EVENTS_NOT_FOUND" } };
+    await expect(read(b.partyId, contractId)).rejects.toMatchObject(unknown);
+    await expect(read(a.partyId, "00ab")).rejects.toMatchObject(unknown);
+  });
+
   it("honours template and interface filters, with interface views only when asked", async () => {
     const { runtime, a } = await twoParties();
     runtime.faucetMintOffer(a.partyId, 10);

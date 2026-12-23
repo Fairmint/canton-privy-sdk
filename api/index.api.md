@@ -94,3 +94,945 @@
 - `DescribeCantonPrivySigningIntentOptions`
 - `PrivyCantonWalletPublicKeyDerOptions`
 - `SuggestCantonPrivyPartyHintOptions`
+
+## Exports declared in another file (9)
+
+- `BuildCntnRegistryCommandOptions`: [canton-protocol](canton-protocol.api.md)
+- `CNTN_TOKEN_ACTIONS`: [canton-protocol](canton-protocol.api.md)
+- `CantonInstrumentId`: [canton-protocol](canton-protocol.api.md)
+- `CantonRegistryChoiceContext`: [canton-protocol](canton-protocol.api.md)
+- `CantonTokenAction`: [canton-protocol](canton-protocol.api.md)
+- `CantonTokenCommand`: [canton-protocol](canton-protocol.api.md)
+- `CantonTokenCommandOf`: [canton-protocol](canton-protocol.api.md)
+- `CntnRegistrySubmission`: [canton-protocol](canton-protocol.api.md)
+- `parseCantonTokenCommand`: [canton-protocol](canton-protocol.api.md)
+
+## Declarations (78)
+
+```ts
+const CANTON_PRIVY_ERROR_CATEGORIES: readonly [
+  "invalid-input",
+  "not-allowed",
+  "user-rejected",
+  "aborted",
+  "identity",
+  "integrity",
+  "expired",
+  "conflict",
+  "invalid-command",
+  "ledger-rejected",
+  "duplicate",
+  "rate-limited",
+  "timeout",
+  "unavailable",
+  "schema",
+  "unknown",
+];
+
+const CANTON_PRIVY_ERROR_CODES: readonly [
+  "INVALID_SIGNING_REQUEST",
+  "SIGNING_REQUEST_EXPIRED",
+  "SIGNER_PARTY_MISMATCH",
+  "PRIVY_IDENTITY_REQUIRED",
+  "PRIVY_LINKED_WALLET_REQUIRED",
+  "USER_REJECTED",
+  "SIGNING_ABORTED",
+  "SIGNING_TIMEOUT",
+  "PRIVY_SIGNING_FAILED",
+  "PRIVY_SIGNATURE_INVALID",
+  "MANAGED_POLICY_DENIED",
+  "MANAGED_POLICY_INVALID",
+  "MANAGED_WALLET_REQUIRES_RECOVERY",
+  "AUTHORIZATION_KEY_UNAVAILABLE",
+  "WALLET_OWNERSHIP_MISMATCH",
+  "WALLET_POLICY_MISMATCH",
+  "WALLET_PUBLIC_KEY_MISMATCH",
+  "STATE_CONFLICT",
+  "PRIVY_UNAVAILABLE",
+  "PRIVY_INVALID_RESPONSE",
+  "TRANSPORT_FAILED",
+  "TRANSPORT_INVALID_RESPONSE",
+  "WALLET_KIND_UNSUPPORTED",
+  "PRIVY_POLICY_DENIED",
+  "PRIVY_MFA_REQUIRED",
+  "PRIVY_MFA_FAILED",
+  "PRIVY_RATE_LIMITED",
+  "NO_CANTON_WALLET",
+  "SIGNER_NOT_GRANTED",
+  "WEBHOOK_INVALID",
+  "DISCLOSED_CONTRACT_REFUSED",
+  "HASH_MISMATCH",
+  "LEDGER_OUTCOME_UNKNOWN",
+  "SUBMISSION_MISMATCH",
+  "UNSUPPORTED_TRANSACTION",
+  "POLICY_DENIED",
+  "LEDGER_REJECTED",
+  "RATE_LIMITED",
+  "BACKEND_REFUSED",
+  "APPROVAL_ATTRIBUTION_MISMATCH",
+];
+
+const CANTON_PRIVY_ERROR_OUTCOMES: readonly [
+  "not-submitted",
+  "unknown",
+  "rejected",
+];
+
+const CANTON_PRIVY_ERROR_PHASES: readonly [
+  "input",
+  "identity",
+  "browser-sign",
+  "state",
+  "authorization-key",
+  "wallet",
+  "policy",
+  "raw-sign",
+  "verify",
+  "transport",
+  "backend",
+];
+
+const CANTON_PRIVY_SDK_VERSION = "<package version>";
+
+const CIP103_ERROR_CODES: {
+  readonly userRejected: 4001;
+  readonly unauthorized: 4100;
+  readonly unsupportedMethod: 4200;
+  readonly disconnected: 4900;
+  readonly chainDisconnected: 4901;
+  readonly parseError: -32700;
+  readonly invalidRequest: -32600;
+  readonly methodNotFound: -32601;
+  readonly invalidParams: -32602;
+  readonly internalError: -32603;
+  readonly invalidInput: -32000;
+  readonly resourceNotFound: -32001;
+  readonly resourceUnavailable: -32002;
+  readonly transactionRejected: -32003;
+  readonly methodNotSupported: -32004;
+  readonly limitExceeded: -32005;
+};
+
+const CIP103_MAX_QUEUED_REQUESTS = 8;
+
+type CantonChoiceDescriber = {
+  readonly templateId:
+    | `#${string}:${string}:${string}`
+    | {
+        readonly packageId: string;
+        readonly module: string;
+        readonly entity: string;
+      };
+  describe(argument: unknown): CantonPrivyApprovalPrompt;
+} & (
+  | {
+      readonly choice: string;
+      readonly create?: never;
+    }
+  | {
+      readonly create: true;
+      readonly choice?: never;
+    }
+);
+
+interface CantonKnownContracts {
+  readonly mintOffers?: readonly {
+    readonly contractId: string;
+    readonly amount: string;
+    readonly instrumentId: CantonInstrumentId;
+    readonly reference?: string;
+  }[];
+  readonly transferOffers?: {
+    readonly incoming?: readonly CantonKnownTransferOffer[];
+    readonly outgoing?: readonly CantonKnownTransferOffer[];
+  };
+  readonly burnRequests?: readonly {
+    readonly contractId: string;
+    readonly amount: string;
+    readonly instrumentId: CantonInstrumentId;
+    readonly reference: string;
+  }[];
+  readonly transferPreapprovals?: readonly {
+    readonly contractId: string;
+    readonly instrumentAdmin: string;
+    readonly instrumentIds: readonly string[];
+  }[];
+  readonly holdings?: readonly {
+    readonly contractId: string;
+    readonly owner: string;
+    readonly amount: string;
+    readonly instrumentId: CantonInstrumentId;
+    readonly locked: boolean;
+    readonly lockExpiresAt?: string;
+  }[];
+}
+
+interface CantonKnownTransferOffer {
+  readonly contractId: string;
+  readonly sender: string;
+  readonly receiver: string;
+  readonly amount: string;
+  readonly instrumentId: CantonInstrumentId;
+  readonly memo?: string | null;
+}
+
+interface CantonPartyHosting {
+  readonly participants: readonly {
+    readonly participantUid: string;
+    readonly permission: "CONFIRMATION" | "OBSERVATION";
+  }[];
+  readonly confirmationThreshold: number;
+}
+
+interface CantonPrivyApprovalDetail {
+  readonly label: string;
+  readonly value: string;
+}
+
+interface CantonPrivyApprovalPrompt {
+  readonly title: string;
+  readonly description: string;
+  readonly buttonText: string;
+  readonly details?: readonly CantonPrivyApprovalDetail[];
+}
+
+class CantonPrivyError extends Error {
+  readonly code: CantonPrivyErrorCode;
+  readonly phase: CantonPrivyErrorPhase;
+  readonly retryable: boolean;
+  readonly safeContext: CantonPrivySafeContext;
+  readonly outcome: CantonPrivyErrorOutcome;
+  readonly category: CantonPrivyErrorCategory;
+  readonly rpcCode?: number;
+  readonly cantonErrorId?: string;
+  readonly reason?: string;
+  readonly retryAfterMs?: number;
+  readonly cause?: unknown;
+  constructor(
+    code: CantonPrivyErrorCode,
+    phase: CantonPrivyErrorPhase,
+    message: string,
+    options?: CantonPrivyErrorOptions,
+  );
+}
+
+type CantonPrivyErrorCategory = (typeof CANTON_PRIVY_ERROR_CATEGORIES)[number];
+
+type CantonPrivyErrorCode = (typeof CANTON_PRIVY_ERROR_CODES)[number];
+
+interface CantonPrivyErrorOptions {
+  readonly retryable?: boolean;
+  readonly safeContext?: CantonPrivySafeContext;
+  readonly cause?: unknown;
+  readonly outcome?: CantonPrivyErrorOutcome;
+  readonly category?: CantonPrivyErrorCategory;
+  readonly rpcCode?: number;
+  readonly cantonErrorId?: string;
+  readonly reason?: string;
+  readonly retryAfterMs?: number;
+}
+
+type CantonPrivyErrorOutcome = (typeof CANTON_PRIVY_ERROR_OUTCOMES)[number];
+
+type CantonPrivyErrorPhase = (typeof CANTON_PRIVY_ERROR_PHASES)[number];
+
+interface CantonPrivyExternalCall {
+  readonly extensionId: string;
+  readonly functionId: string;
+  readonly config: string;
+  readonly input: string;
+  readonly output: string;
+}
+
+interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt {
+  readonly details: readonly CantonPrivyApprovalDetail[];
+  readonly lines: readonly (readonly [label: string, value: string])[];
+}
+
+interface CantonPrivyKnownParty {
+  readonly partyId: string;
+  readonly partyHint: string;
+  readonly hostedHere: boolean;
+}
+
+interface CantonPrivyOperationReceipt {
+  readonly operationId: string;
+  readonly requestId: string;
+  readonly partyId: string;
+  readonly outcome: "created" | "already-existed";
+  readonly completedAt: string;
+  readonly result?: unknown;
+}
+
+interface CantonPrivyOrganizationActionOp {
+  readonly params: {
+    readonly action:
+      "approve" | "reject" | "inspect" | "close" | "hold" | "release";
+    readonly kind?: "transaction" | "party";
+    readonly approver?:
+      | {
+          readonly kind: "authorization-key";
+        }
+      | {
+          readonly kind: "user";
+          readonly userId: string;
+          readonly credential: "token" | "signature";
+        };
+    readonly reason?: "attribution-mismatch";
+    readonly attempt?: number;
+    readonly operationId: string;
+    readonly requestId: string;
+    readonly bindingToken: string;
+    readonly payloadHex?: string;
+    readonly intentStatus?:
+      | "pending"
+      | "processing"
+      | "rejected"
+      | "expired"
+      | "failed"
+      | "dismissed"
+      | "executed";
+  };
+  readonly result: {
+    readonly operationId: string;
+    readonly action:
+      "approve" | "reject" | "inspect" | "close" | "hold" | "release";
+    readonly attempt?: number;
+    readonly operation: CantonPrivyPreparedOperation;
+    readonly claimed?: true;
+  };
+}
+
+interface CantonPrivyPartyDiscovery extends CantonPrivyPartyList {
+  readonly suggestedHint: string;
+}
+
+interface CantonPrivyPartyList {
+  readonly parties: readonly CantonPrivyKnownParty[];
+  readonly complete: boolean;
+}
+
+type CantonPrivyPartyResult =
+  | {
+      readonly walletKind: CantonPrivyWalletKind;
+      readonly partyId: string;
+      readonly publicKeyDer: string;
+      readonly outcome: "created" | "already-existed";
+      readonly recovered: false;
+      readonly receipt: CantonPrivyOperationReceipt;
+    }
+  | {
+      readonly walletKind: CantonPrivyWalletKind;
+      readonly partyId: string;
+      readonly publicKeyDer: string;
+      readonly outcome: "recovered";
+      readonly recovered: true;
+    };
+
+interface CantonPrivyPreparedOperation {
+  readonly protocol: typeof RPC_PROTOCOL;
+  readonly version: typeof PROTOCOL_VERSION;
+  readonly audience: string;
+  readonly operationId: string;
+  readonly requestId: string;
+  readonly purpose: CantonSigningPurpose;
+  readonly partyId: string;
+  readonly publicKeyDer: string;
+  readonly publicKeyFingerprint: string;
+  readonly synchronizerId: string;
+  readonly payloadHex: string;
+  readonly payloadBase64: string;
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly bindingToken: string;
+  readonly context?: Readonly<Record<string, string | number | boolean | null>>;
+  readonly externalCalls?: readonly CantonPrivyExternalCall[];
+  readonly hosting?: CantonPrivyTopologyHosting;
+}
+
+interface CantonPrivyRpcOps {
+  readonly prepare: {
+    readonly params: {
+      readonly commandId: string;
+      readonly commands: readonly Cip103Command[];
+      readonly disclosedContracts?: readonly Cip103DisclosedContract[];
+      readonly synchronizerId?: string;
+      readonly packageIdSelectionPreference?: readonly string[];
+      readonly organization?: {
+        readonly ttlMs?: number;
+      };
+    };
+    readonly result: CantonPrivyPreparedOperation;
+  };
+  readonly execute: {
+    readonly params: CantonPrivySignedSubmission & {
+      readonly organization?: true;
+    };
+    readonly result: {
+      readonly commandId: string;
+      readonly updateId: string;
+      readonly completionOffset: number;
+    };
+  };
+  readonly ledgerApi: {
+    readonly params: {
+      readonly requestMethod: "get" | "post";
+      readonly resource: string;
+      readonly body?: unknown;
+      readonly query?: Readonly<Record<string, number>>;
+    };
+    readonly result: unknown;
+  };
+  readonly prepareParty: {
+    readonly params: {
+      readonly requestId: string;
+      readonly partyHint: string;
+      readonly organization?: {
+        readonly ttlMs?: number;
+      };
+    };
+    readonly result: CantonPrivyPreparedOperation;
+  };
+  readonly allocateParty: {
+    readonly params: CantonPrivySignedSubmission & {
+      readonly organization?: true;
+    };
+    readonly result: CantonPrivyOperationReceipt;
+  };
+  readonly findParty: {
+    readonly params: {
+      readonly partyHint: string;
+    };
+    readonly result: {
+      readonly partyId: string;
+      readonly exists: boolean;
+    };
+  };
+  readonly organizationAction: CantonPrivyOrganizationActionOp;
+  readonly listParties: {
+    readonly params: {
+      readonly hints?: readonly string[];
+    };
+    readonly result: CantonPrivyPartyList;
+  };
+}
+
+type CantonPrivyRpcRequest = {
+  readonly [K in keyof CantonPrivyRpcOps]: {
+    readonly protocol: typeof RPC_PROTOCOL;
+    readonly version: typeof PROTOCOL_VERSION;
+    readonly op: K;
+    readonly account: Cip103Account;
+    readonly params: CantonPrivyRpcOps[K]["params"];
+  };
+}[keyof CantonPrivyRpcOps];
+
+type CantonPrivySafeContext = Readonly<
+  Record<string, string | number | boolean>
+>;
+
+interface CantonPrivySafeError {
+  readonly code: CantonPrivyErrorCode;
+  readonly phase: CantonPrivyErrorPhase;
+  readonly retryable: boolean;
+  readonly message: string;
+  readonly safeContext: CantonPrivySafeContext;
+  readonly outcome: CantonPrivyErrorOutcome;
+  readonly category: CantonPrivyErrorCategory;
+  readonly rpcCode?: number;
+  readonly cantonErrorId?: string;
+  readonly reason?: string;
+  readonly retryAfterMs?: number;
+}
+
+interface CantonPrivySignedSubmission {
+  readonly operationId: string;
+  readonly requestId: string;
+  readonly bindingToken: string;
+  readonly publicKeyDer: string;
+  readonly signatureBase64: string;
+}
+
+type CantonPrivySigningIntent =
+  | {
+      readonly kind: "transaction";
+      readonly partyId: string;
+      readonly commandId: string;
+      readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+      readonly disclosedContracts: readonly Cip103DisclosedContract[];
+      readonly synchronizerId?: string;
+      readonly packageIdSelectionPreference?: readonly string[];
+      readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
+    }
+  | {
+      readonly kind: "message";
+      readonly partyId: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "party";
+      readonly partyId: string;
+      readonly partyHint: string;
+      readonly publicKeyDer: string;
+      readonly hosting?: CantonPrivyTopologyHosting;
+      readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
+    }
+  | {
+      readonly kind: "delegation";
+      readonly address: string;
+      readonly signerId: string;
+      readonly policyIds: readonly string[];
+    }
+  | {
+      readonly kind: "export";
+      readonly address: string;
+    };
+
+interface CantonPrivyTopologyHosting {
+  readonly participants: readonly {
+    readonly participantUid: string;
+    readonly permission: "CONFIRMATION" | "OBSERVATION" | "SUBMISSION";
+  }[];
+  readonly threshold: number;
+}
+
+interface CantonPrivyTransport {
+  readonly call: <K extends keyof CantonPrivyRpcOps>(
+    op: K,
+    account: Cip103Account,
+    params: CantonPrivyRpcOps[K]["params"],
+    options: {
+      readonly signal?: AbortSignal;
+    },
+  ) => Promise<CantonPrivyRpcOps[K]["result"]>;
+}
+
+type CantonPrivyWalletKind = "user" | "server" | "delegated";
+
+class CantonProviderError extends Error {
+  readonly code: number;
+  readonly outcome: CantonPrivyErrorOutcome;
+  readonly category: CantonPrivyErrorCategory;
+  readonly data?: Readonly<Record<string, unknown>>;
+  readonly cantonErrorId?: string;
+  readonly reason?: string;
+  readonly retryAfterMs?: number;
+  readonly cause?: unknown;
+  constructor(
+    code: number,
+    message: string,
+    data?: Readonly<Record<string, unknown>>,
+    options?: {
+      readonly cause?: unknown;
+      readonly outcome?: "unknown";
+    },
+  );
+}
+
+type CantonSigningPurpose =
+  "external-party-topology" | "interactive-submission";
+
+type CantonTokenActionRequest =
+  | {
+      readonly type: "transfer";
+      readonly receiver: string;
+      readonly amount: string;
+      readonly instrumentId: CantonInstrumentId;
+      readonly executeBefore?: Date;
+      readonly memo?: string;
+      readonly senderAccount?: {
+        readonly provider: string | null;
+        readonly id: string;
+      };
+      readonly receiverAccount?: {
+        readonly provider: string | null;
+        readonly id: string;
+      };
+    }
+  | {
+      readonly type:
+        "transfer.accept" | "transfer.reject" | "transfer.withdraw";
+      readonly contractId: string;
+    }
+  | {
+      readonly type: "mintOffer.accept";
+      readonly contractId: string;
+    }
+  | {
+      readonly type: "mintOffer.reject";
+      readonly contractId: string;
+      readonly reason?: string;
+    }
+  | {
+      readonly type: "burn.request";
+      readonly amount: string;
+      readonly instrumentId: CantonInstrumentId;
+      readonly executeBefore?: Date;
+      readonly reference?: string;
+    }
+  | {
+      readonly type: "burn.cancel";
+      readonly contractId: string;
+    }
+  | {
+      readonly type: "preapproval.create";
+      readonly instrumentAdmin: string;
+      readonly instrumentIds: readonly string[];
+    }
+  | {
+      readonly type: "preapproval.remove";
+      readonly contractId: string;
+    }
+  | {
+      readonly type: "lock.release";
+      readonly contractId: string;
+    };
+
+interface Cip103Account {
+  readonly partyId: string;
+  readonly publicKeyDer: string;
+}
+
+type Cip103Command =
+  | {
+      readonly CreateCommand: Cip103CommandBody;
+      readonly ExerciseCommand?: never;
+      readonly CreateAndExerciseCommand?: never;
+      readonly ExerciseByKeyCommand?: never;
+    }
+  | {
+      readonly CreateCommand?: never;
+      readonly ExerciseCommand: Cip103CommandBody;
+      readonly CreateAndExerciseCommand?: never;
+      readonly ExerciseByKeyCommand?: never;
+    }
+  | {
+      readonly CreateCommand?: never;
+      readonly ExerciseCommand?: never;
+      readonly CreateAndExerciseCommand: Cip103CommandBody;
+      readonly ExerciseByKeyCommand?: never;
+    }
+  | {
+      readonly CreateCommand?: never;
+      readonly ExerciseCommand?: never;
+      readonly CreateAndExerciseCommand?: never;
+      readonly ExerciseByKeyCommand: Cip103CommandBody;
+    };
+
+type Cip103CommandBody = Readonly<Record<string, unknown>>;
+
+type Cip103CommandKind =
+  | "CreateCommand"
+  | "ExerciseCommand"
+  | "CreateAndExerciseCommand"
+  | "ExerciseByKeyCommand";
+
+interface Cip103ConnectResult {
+  readonly isConnected: boolean;
+  readonly reason?: string;
+  readonly isNetworkConnected: boolean;
+  readonly networkReason?: string;
+  readonly userUrl?: string;
+}
+
+interface Cip103DisclosedContract {
+  readonly templateId?: string;
+  readonly contractId: string;
+  readonly createdEventBlob: string;
+  readonly synchronizerId?: string;
+}
+
+interface Cip103FailureError {
+  readonly code: number;
+  readonly message: string;
+  readonly data?: unknown;
+}
+
+interface Cip103LedgerApiParams {
+  readonly requestMethod: string;
+  readonly resource: string;
+  readonly body?: unknown;
+  readonly query?: Readonly<Record<string, unknown>>;
+  readonly path?: Readonly<Record<string, unknown>>;
+}
+
+type Cip103MessageSignatureEvent =
+  | {
+      readonly status: "pending";
+      readonly messageId: string;
+    }
+  | {
+      readonly status: "signed";
+      readonly messageId: string;
+      readonly signature: string;
+    }
+  | {
+      readonly status: "failed";
+      readonly messageId: string;
+      readonly error?: Cip103FailureError;
+    };
+
+interface Cip103Network {
+  readonly networkId: string;
+  readonly ledgerApi?: string;
+  readonly accessToken?: string;
+}
+
+interface Cip103PrepareExecuteParams {
+  readonly commandId?: string;
+  readonly commands: readonly Cip103Command[];
+  readonly actAs?: readonly string[];
+  readonly readAs?: readonly string[];
+  readonly disclosedContracts?: readonly (Omit<
+    Cip103DisclosedContract,
+    "contractId"
+  > & {
+    readonly contractId?: string;
+  })[];
+  readonly synchronizerId?: string;
+  readonly packageIdSelectionPreference?: readonly string[];
+}
+
+interface Cip103Provider {
+  request<M extends keyof Cip103RpcMethods>(
+    args: Cip103RequestArgs<M>,
+  ): Promise<Cip103RpcMethods[M]["result"]>;
+  request(args: {
+    readonly method: string;
+    readonly params?: unknown;
+  }): Promise<unknown>;
+  on<E extends keyof Cip103ProviderEvents>(
+    event: E,
+    listener: (event: Cip103ProviderEvents[E]) => void,
+  ): Cip103Provider;
+  on(event: string, listener: (...args: never[]) => void): Cip103Provider;
+  removeListener<E extends keyof Cip103ProviderEvents>(
+    event: E,
+    listener: (event: Cip103ProviderEvents[E]) => void,
+  ): Cip103Provider;
+  removeListener(
+    event: string,
+    listener: (...args: never[]) => void,
+  ): Cip103Provider;
+  emit<E extends keyof Cip103ProviderEvents>(
+    event: E,
+    payload: Cip103ProviderEvents[E],
+  ): boolean;
+  emit(event: string, ...args: unknown[]): boolean;
+}
+
+interface Cip103ProviderEvents {
+  readonly statusChanged: Cip103StatusEvent;
+  readonly accountsChanged: Cip103Wallet[];
+  readonly txChanged: Cip103TxChangedEvent;
+  readonly messageSignature: Cip103MessageSignatureEvent;
+}
+
+type Cip103ProviderType = "browser" | "desktop" | "mobile" | "remote";
+
+interface Cip103RequestArgs<M extends keyof Cip103RpcMethods> {
+  readonly method: M;
+  readonly params?: Cip103RpcMethods[M]["params"];
+}
+
+interface Cip103RpcMethods {
+  readonly status: {
+    readonly params: never;
+    readonly result: Cip103StatusEvent;
+  };
+  readonly connect: {
+    readonly params: never;
+    readonly result: Cip103ConnectResult;
+  };
+  readonly disconnect: {
+    readonly params: never;
+    readonly result: null;
+  };
+  readonly isConnected: {
+    readonly params: never;
+    readonly result: Cip103ConnectResult;
+  };
+  readonly getActiveNetwork: {
+    readonly params: never;
+    readonly result: Cip103Network;
+  };
+  readonly getPrimaryAccount: {
+    readonly params: never;
+    readonly result: Cip103Wallet;
+  };
+  readonly listAccounts: {
+    readonly params: never;
+    readonly result: Cip103Wallet[];
+  };
+  readonly prepareExecute: {
+    readonly params: Cip103PrepareExecuteParams;
+    readonly result: null;
+  };
+  readonly prepareExecuteAndWait: {
+    readonly params: Cip103PrepareExecuteParams;
+    readonly result: {
+      readonly tx: Cip103TxExecutedEvent;
+    };
+  };
+  readonly signMessage: {
+    readonly params: {
+      readonly message: string;
+    };
+    readonly result: {
+      readonly signature: string;
+    };
+  };
+  readonly ledgerApi: {
+    readonly params: Cip103LedgerApiParams;
+    readonly result: Readonly<Record<string, unknown>> | readonly unknown[];
+  };
+  readonly accountsChanged: {
+    readonly params: never;
+    readonly result: never;
+  };
+  readonly txChanged: {
+    readonly params: never;
+    readonly result: never;
+  };
+  readonly messageSignature: {
+    readonly params: never;
+    readonly result: never;
+  };
+}
+
+interface Cip103StatusEvent {
+  readonly provider: {
+    readonly id: string;
+    readonly version?: string;
+    readonly providerType: Cip103ProviderType;
+    readonly url?: string;
+    readonly userUrl?: string;
+  };
+  readonly connection: Cip103ConnectResult;
+  readonly network?: Cip103Network;
+  readonly session?: {
+    readonly accessToken: string;
+    readonly userId: string;
+  };
+}
+
+type Cip103TxChangedEvent =
+  | {
+      readonly status: "pending";
+      readonly commandId: string;
+    }
+  | {
+      readonly status: "signed";
+      readonly commandId: string;
+      readonly payload: {
+        readonly signature: string;
+        readonly signedBy: string;
+        readonly party: string;
+      };
+    }
+  | Cip103TxExecutedEvent
+  | {
+      readonly status: "failed";
+      readonly commandId: string;
+      readonly error?: Cip103FailureError;
+    };
+
+interface Cip103TxExecutedEvent {
+  readonly status: "executed";
+  readonly commandId: string;
+  readonly payload: {
+    readonly updateId: string;
+    readonly completionOffset: number;
+  };
+}
+
+interface Cip103Wallet {
+  readonly primary: boolean;
+  readonly partyId: string;
+  readonly status: "initialized" | "allocated" | "removed";
+  readonly hint: string;
+  readonly publicKey: string;
+  readonly namespace: string;
+  readonly networkId: string;
+  readonly signingProviderId: string;
+  readonly externalTxId?: string;
+  readonly topologyTransactions?: string;
+  readonly disabled?: boolean;
+  readonly reason?: string;
+}
+
+const DEFAULT_PREPARED_TTL_MS: number;
+
+const DEFAULT_TOKEN_ACTIONS: readonly [
+  "transfer",
+  "transfer.accept",
+  "transfer.reject",
+  "transfer.withdraw",
+  "mintOffer.accept",
+  "mintOffer.reject",
+  "burn.request",
+  "burn.cancel",
+  "preapproval.create",
+  "preapproval.remove",
+  "lock.release",
+];
+
+interface DescribeCantonPrivySigningIntentOptions {
+  readonly knownContracts?: CantonKnownContracts;
+  readonly describers?: readonly CantonChoiceDescriber[];
+}
+
+const MAX_COMMANDS_PER_SUBMISSION = 32;
+
+const PROTOCOL_VERSION = 1;
+
+interface PrivyCantonWalletPublicKeyDerOptions {
+  readonly address: string;
+  readonly publicKey?: string | null | undefined;
+}
+
+interface SuggestCantonPrivyPartyHintOptions {
+  readonly base?: string;
+  readonly taken?: Iterable<string>;
+}
+
+function buildCntnRegistryCommand(
+  options: BuildCntnRegistryCommandOptions,
+): CntnRegistrySubmission;
+
+function canonicalPrivyUserId(userId: string): string;
+
+function deriveCantonPrivyStableId(
+  prefix: string,
+  parts: readonly string[],
+): string;
+
+function describeCantonPrivySigningIntent(
+  intent: CantonPrivySigningIntent,
+  options?: DescribeCantonPrivySigningIntentOptions,
+): CantonPrivyIntentDescription;
+
+function isCantonPrivyError(value: unknown): value is CantonPrivyError;
+
+function isCantonPrivyProvider(value: unknown): value is Cip103Provider;
+
+function isCantonPrivyUserRejection(error: unknown): boolean;
+
+function isCip103ErrorCode(value: unknown): value is number;
+
+function privyCantonWalletPublicKeyDer(
+  wallet: PrivyCantonWalletPublicKeyDerOptions,
+): string;
+
+function suggestCantonPrivyPartyHint(
+  options?: SuggestCantonPrivyPartyHintOptions,
+): string;
+
+function toSafeCantonPrivyError(error: unknown): CantonPrivySafeError;
+```
+
+## Declarations used above, not exported (1)
+
+```ts
+const RPC_PROTOCOL = "canton-privy-rpc";
+```

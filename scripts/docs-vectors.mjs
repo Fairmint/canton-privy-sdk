@@ -13,6 +13,19 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  UntypedVersionedMessage,
+  v30_topology,
+  v31_topology,
+} from "@canton-network/core-ledger-proto";
+import {
+  computeSha256CantonHash,
+  computeTopologyMultiHash,
+} from "@canton-network/core-tx-hashing";
+import {
+  computeTopologyMultiHash as packageMultiHash,
+  decodePartyToParticipantTransaction,
+} from "@fairmint/canton-protocol/topology";
 import * as prettier from "prettier";
 
 import {
@@ -28,6 +41,11 @@ import {
   buildLedgerFixtures,
   describePreparedTransaction,
 } from "./conformance-fixtures.mjs";
+import {
+  PARTICIPANT_UID,
+  REFUSED_FIELDS,
+  buildPartyFixtures,
+} from "./conformance-party-fixtures.mjs";
 import { createConformanceRpc } from "./conformance-ts-server.mjs";
 import { ERROR_MEANINGS } from "./docs-error-meanings.mjs";
 
@@ -42,8 +60,13 @@ const {
 } = await dist("index.js");
 const { cantonPrivyRpcHttpStatus } = await dist("server.js");
 const { toCantonPrivyError } = await dist("core/rpc-errors.js");
+const { checkPartyTopology } = await dist("server/party-topology.js");
 const { CAPTURED_PREPARED_TRANSACTIONS } = await import(
   new URL("test/vectors/prepared-transactions.ts", ROOT).href
+);
+
+const { GENERATED_TOPOLOGY, LEGACY_THREE_TRANSACTION_TOPOLOGY } = await import(
+  new URL("test/vectors/topology.ts", ROOT).href
 );
 
 const mode = process.argv[2] ?? "write";
@@ -150,6 +173,322 @@ json("docs/vectors/prepared-transactions.json", {
   transactions: [...captured, ...transactions],
 });
 
+const partyFixtures = await buildPartyFixtures();
+json("docs/vectors/ledger-fixtures/parties.json", partyFixtures);
+for (const [hint, item] of Object.entries(partyFixtures.generateTopology)) {
+  // Each refused topology is refused for its one fault, and each other one is accepted.
+  const checked = checkPartyTopology(
+    item.answer.topologyTransactions,
+    Buffer.from(item.answer.multiHash, "base64").toString("hex"),
+    {
+      partyId: item.answer.partyId,
+      publicKeyDer: KEYS.carol.publicKeyDer,
+      hosting: {
+        participants: [
+          { participantUid: PARTICIPANT_UID, permission: "CONFIRMATION" },
+        ],
+        threshold: 1,
+      },
+    },
+  );
+  assertSame(
+    `refused field of ${hint}`,
+    checked.ok ? "none" : (checked.cause.field ?? "transactions"),
+    REFUSED_FIELDS[hint] ?? "none",
+  );
+}
+json("docs/vectors/topology.json", await topologyVectors());
+
+/** Topologies with their fields and hashes, read by DA's own protobuf and hashing code, and encodings to refuse. */
+async function topologyVectors() {
+  const source =
+    "Digital Asset wallet tx-visualizer vectors (Apache-2.0), Canton 3.7.2";
+  const hex = (base64) => Buffer.from(base64, "base64").toString("hex");
+  const transactionHash = async (base64) =>
+    Buffer.from(
+      await computeSha256CantonHash(11, Buffer.from(base64, "base64")),
+    ).toString("hex");
+  const multiHash = async (transactions) => {
+    const value = hex(await computeTopologyMultiHash(transactions));
+    assertSame("multi-hash", packageMultiHash(transactions), value);
+    return value;
+  };
+  const cases = [
+    ...Object.entries(GENERATED_TOPOLOGY).map(([version, topology]) => ({
+      id: `digital-asset-${version}`,
+      source: `${source}, a generate-topology answer; multi-hash as the participant returned it`,
+      transactions: topology.topologyTransactions,
+      expected: topology.multiHash,
+    })),
+    ...["carol-new", "carol-v30"].map((hint) => ({
+      id: hint,
+      source: "ledger-fixtures/parties.json",
+      transactions:
+        partyFixtures.generateTopology[hint].answer.topologyTransactions,
+      expected: partyFixtures.generateTopology[hint].answer.multiHash,
+    })),
+  ];
+  const decoded = [];
+  for (const { id, source: from, transactions, expected } of cases) {
+    const [transaction] = transactions;
+    const multiHashHex = await multiHash(transactions);
+    assertSame(`multi-hash of ${id}`, multiHashHex, hex(expected));
+    // Fails on an encoding the backend refuses.
+    decodePartyToParticipantTransaction(transaction);
+    decoded.push({
+      id,
+      source: from,
+      transactionBase64: transaction,
+      fields: topologyFields(transaction),
+      transactionHashHex: await transactionHash(transaction),
+      multiHashHex,
+    });
+  }
+  const legacy = LEGACY_THREE_TRANSACTION_TOPOLOGY.topologyTransactions;
+  assertSame(
+    "multi-hash of the legacy topology",
+    await multiHash(legacy),
+    hex(LEGACY_THREE_TRANSACTION_TOPOLOGY.multiHash),
+  );
+  return {
+    description:
+      "Topology transactions of a new external party (docs/wire-spec.md, 'Party topology checks'). decoded: the fields of one transaction, enums as numbers, its hash (purpose 11) and the multi-hash of it alone (purpose 55). multiHashes: the multi-hash of several, in any order and with a repeat; prepareParty refuses these lists. refusedEncodings: a protobuf library may read some of them, and a backend refuses them all; each is the transaction of carol-new with the one change named. Fields and hashes are computed with Digital Asset's protobuf and hashing code.",
+    decoded,
+    multiHashes: [
+      {
+        id: "digital-asset-legacy",
+        source: `Digital Asset wallet tx-visualizer vectors (Apache-2.0); the three transactions of an earlier Canton; multi-hash as the participant returned it`,
+        transactionsBase64: legacy,
+        multiHashHex: await multiHash(legacy),
+      },
+      {
+        id: "digital-asset-legacy-reordered-and-repeated",
+        source: "The same three, reversed, the first one twice",
+        transactionsBase64: [...legacy].reverse().concat(legacy[0]),
+        multiHashHex: await multiHash([...legacy].reverse().concat(legacy[0])),
+      },
+    ],
+    refusedEncodings: refusedEncodings(),
+  };
+}
+
+/** A transaction's fields as DA's generated protobuf code reads them. */
+function topologyFields(base64) {
+  const wrapper = UntypedVersionedMessage.fromBinary(
+    Buffer.from(base64, "base64"),
+  );
+  const { TopologyTransaction } =
+    wrapper.version === 31 ? v31_topology : v30_topology;
+  const transaction = TopologyTransaction.fromBinary(wrapper.wrapper.data);
+  const mapping = transaction.mapping.mapping.partyToParticipant;
+  return {
+    version: wrapper.version,
+    operation: transaction.operation,
+    serial: transaction.serial,
+    party: mapping.party,
+    threshold: mapping.threshold,
+    participants: mapping.participants.map((host) => ({
+      participantUid: host.participantUid,
+      permission: host.permission,
+      ...(wrapper.version === 31 ? { state: host.state } : {}),
+    })),
+    partySigningKeys: {
+      keys: mapping.partySigningKeys.keys.map((key) => ({
+        format: key.format,
+        publicKeyBase64: Buffer.from(key.publicKey).toString("base64"),
+        usage: [...key.usage],
+        keySpec: key.keySpec,
+      })),
+      threshold: mapping.partySigningKeys.threshold,
+    },
+  };
+}
+
+function varint(value) {
+  const bytes = [];
+  for (let rest = value; ; rest = Math.floor(rest / 128)) {
+    bytes.push(rest < 128 ? rest : (rest % 128) + 128);
+    if (rest < 128) return Buffer.from(bytes);
+  }
+}
+/** One protobuf field: a number as a varint, a string or bytes with its length. */
+function field(number, value) {
+  if (typeof value === "number") {
+    return Buffer.concat([varint(number * 8), varint(value)]);
+  }
+  const content = Buffer.from(value);
+  return Buffer.concat([
+    varint(number * 8 + 2),
+    varint(content.length),
+    content,
+  ]);
+}
+
+/** The transaction of `carol-new`, by hand, with each non-canonical encoding a backend must refuse. */
+function refusedEncodings() {
+  const party = `carol-new::${KEYS.carol.fingerprint}`;
+  const parts = {
+    version: 31,
+    party: field(1, party),
+    hostUid: field(1, PARTICIPANT_UID),
+    hostExtra: Buffer.alloc(0),
+    usage: field(5, [1, 5, 4]),
+    keyExtra: Buffer.alloc(0),
+    operation: field(1, 1),
+    serial: field(2, 1),
+    mapping: 9,
+    end: Buffer.alloc(0),
+  };
+  const encode = (changes) => {
+    const p = { ...parts, ...changes };
+    const v31 = p.version !== 30;
+    const host = Buffer.concat([
+      p.hostUid,
+      field(2, 2),
+      v31 ? field(3, 4) : Buffer.alloc(0),
+      p.hostExtra,
+    ]);
+    const key = Buffer.concat([
+      field(2, 4),
+      field(3, Buffer.from(KEYS.carol.publicKeyDer, "base64")),
+      p.keyExtra,
+      p.usage,
+      field(6, 1),
+    ]);
+    const keys = Buffer.concat([field(1, key), field(2, 1)]);
+    const mapping = Buffer.concat([
+      p.party,
+      field(2, 1),
+      field(3, host),
+      field(v31 ? 4 : 6, keys),
+    ]);
+    const transaction = Buffer.concat([
+      p.operation,
+      p.serial,
+      field(3, field(p.mapping, mapping)),
+      p.end,
+    ]);
+    return Buffer.concat([field(1, transaction), field(2, p.version)]).toString(
+      "base64",
+    );
+  };
+  const genuine =
+    partyFixtures.generateTopology["carol-new"].answer.topologyTransactions[0];
+  assertSame("the hand-made encoding of carol-new", encode({}), genuine);
+  const refused = [
+    ["version-32", "Version 32.", encode({ version: 32 })],
+    [
+      "unknown-field",
+      "Field 15 in the TopologyTransaction.",
+      encode({ end: field(15, 1) }),
+    ],
+    [
+      "deprecated-key-scheme",
+      "The deprecated scheme (4) in the SigningPublicKey.",
+      encode({ keyExtra: field(4, 1) }),
+    ],
+    [
+      "version-30-onboarding-host",
+      "Version 30, with onboarding (3) in the HostingParticipant.",
+      encode({ version: 30, hostExtra: field(3, "") }),
+    ],
+    [
+      "other-mapping",
+      "The mapping's field is 1, not 9.",
+      encode({ mapping: 1 }),
+    ],
+    [
+      "wire-type",
+      "The tag of serial (2) with wire type 5, not 0.",
+      encode({ serial: Buffer.from([0x15, 0x01]) }),
+    ],
+    [
+      "field-order",
+      "serial (2) before operation (1).",
+      encode({ operation: parts.serial, serial: parts.operation }),
+    ],
+    [
+      "repeated-field",
+      "operation (1) twice.",
+      encode({
+        operation: Buffer.concat([parts.operation, parts.operation]),
+      }),
+    ],
+    [
+      "encoded-default",
+      "serial (2) written as 0.",
+      encode({ serial: field(2, 0) }),
+    ],
+    [
+      "encoded-empty-string",
+      "participant_uid (1) written empty.",
+      encode({ hostUid: field(1, "") }),
+    ],
+    [
+      "long-varint-value",
+      "operation as 81 00.",
+      encode({ operation: Buffer.from([0x08, 0x81, 0x00]) }),
+    ],
+    [
+      "long-varint-tag",
+      "The tag of operation as 88 00.",
+      encode({ operation: Buffer.from([0x88, 0x00, 0x01]) }),
+    ],
+    [
+      "varint-out-of-range",
+      "serial 2,147,483,648.",
+      encode({ serial: field(2, 2 ** 31) }),
+    ],
+    [
+      "packed-usage-long-varint",
+      "The first usage as 81 00.",
+      encode({ usage: field(5, [0x81, 0x00, 5, 4]) }),
+    ],
+    [
+      "not-ascii",
+      "A byte order mark (ef bb bf) before the party.",
+      encode({ party: field(1, `\uFEFF${party}`) }),
+    ],
+    [
+      "truncated",
+      "The last byte is missing.",
+      Buffer.from(genuine, "base64").subarray(0, -1).toString("base64"),
+    ],
+    [
+      "trailing-byte",
+      "A byte 00 after the wrapper.",
+      Buffer.concat([Buffer.from(genuine, "base64"), Buffer.alloc(1)]).toString(
+        "base64",
+      ),
+    ],
+    [
+      "base64-without-padding",
+      "The base64 text without its padding.",
+      genuine.replace(/=+$/u, ""),
+    ],
+    [
+      "base64-unused-bits",
+      "The base64 text ends in 9=, not 8=: the same bytes, with an unused bit set.",
+      genuine.replace(/8=$/u, "9="),
+    ],
+    [
+      "base64-line-break",
+      "A line break after the base64 text.",
+      `${genuine}\n`,
+    ],
+  ];
+  return refused.map(([name, note, transactionBase64]) => {
+    let error;
+    try {
+      decodePartyToParticipantTransaction(transactionBase64);
+    } catch (caught) {
+      error = caught;
+    }
+    if (error === undefined) throw new Error(`${name} is not refused.`);
+    return { name, note, transactionBase64 };
+  });
+}
+
 let clock = EPOCH_MS + 1_000;
 const rpc = await createConformanceRpc({ fixtures, now: () => clock });
 const URL_PATH = "https://app.example/api/canton";
@@ -159,12 +498,13 @@ const JSON_TYPE = { "content-type": "application/json" };
 async function exchange(
   name,
   { method = "POST", headers = { ...AUTH, ...JSON_TYPE }, body, note } = {},
+  server = rpc,
 ) {
   const raw =
     body === undefined || typeof body === "string"
       ? body
       : JSON.stringify(body);
-  const response = await rpc.handle(
+  const response = await server.handle(
     new Request(URL_PATH, {
       method,
       headers,
@@ -205,6 +545,7 @@ const command = (note) => ({
 });
 const prepareBody = (commandId, key = KEYS.alice) =>
   envelope("prepare", key, { commandId, commands: [command(commandId)] });
+/** A submission of `prepared`: signed by `key`, over its payload unless `payloadHex` says otherwise. */
 const signedSubmission = (
   prepared,
   key = KEYS.alice,
@@ -513,10 +854,123 @@ json("docs/vectors/binding-token.json", {
 });
 json("docs/vectors/envelopes.json", {
   description:
-    "Real requests to the built TypeScript server (fixture ledger, clock at the epoch plus one second per step) and its exact answers. Party ops are not offered by this server (onboarding: false); their params and results are in docs/wire-spec.md.",
+    "Real requests to the built TypeScript server (fixture ledger, clock at the epoch plus one second per step) and its exact answers. Party ops are not offered by this server (onboarding: false); party-envelopes.json has them.",
   url: URL_PATH,
   exchanges: envelopes,
 });
+json("docs/vectors/party-envelopes.json", {
+  description:
+    "Real requests to the built TypeScript server with onboarding on, and its exact answers: the participant is ledger-fixtures/parties.json, and the clock starts at the epoch and moves one second per step. participantRequests: the Ledger JSON API calls the server made for the step (it asks for the participant's UID once and keeps it, and keeps its party list for 30 seconds). Every signature is a real one by the throwaway test key carol, unless a note says otherwise.",
+  url: URL_PATH,
+  exchanges: await partyExchanges(),
+});
+
+async function partyExchanges() {
+  const exchanges = [];
+  let requests = [];
+  let at = EPOCH_MS + 1_000;
+  const server = await createConformanceRpc({
+    fixtures,
+    now: () => at,
+    partyFixtures,
+    onPartyRequest: (request) => requests.push(request),
+  });
+  const partyStep = async (name, options) => {
+    requests = [];
+    const { note, ...result } = await exchange(name, options, server);
+    exchanges.push({
+      name,
+      ...(note !== undefined ? { note } : {}),
+      request: result.request,
+      participantRequests: requests,
+      response: result.response,
+    });
+    at += 1_000;
+    return result.response.body.result;
+  };
+  const body = (op, hint, params) =>
+    envelope(
+      op,
+      { ...KEYS.carol, partyId: `${hint}::${KEYS.carol.fingerprint}` },
+      params,
+    );
+  const find = (hint) => ({
+    body: body("findParty", hint, { partyHint: hint }),
+  });
+  const prepare = (hint) => ({
+    body: body("prepareParty", hint, {
+      requestId: `onboard-${hint}`,
+      partyHint: hint,
+    }),
+  });
+  const allocate = (hint, submission) => ({
+    body: body("allocateParty", hint, submission),
+  });
+
+  await partyStep("config", { method: "GET", headers: AUTH });
+  await partyStep("findParty-not-found", find("carol-new"));
+  await partyStep("findParty-found", find("carol-existing"));
+  await partyStep("findParty-hosted-elsewhere", find("carol-elsewhere"));
+  await partyStep("listParties", {
+    body: body("listParties", "carol-new", { hints: ["carol-new"] }),
+    note: "carol-new does not exist yet, so its exact lookup adds nothing. mallory's party is in the participant's list, not in the answer.",
+  });
+  const prepared = await partyStep("prepareParty", prepare("carol-new"));
+  await partyStep("allocateParty-signature-by-other-key", {
+    ...allocate("carol-new", {
+      ...signedSubmission(prepared, KEYS.mallory),
+      publicKeyDer: KEYS.carol.publicKeyDer,
+    }),
+    note: "Signed by mallory's key, submitted under carol's account and key.",
+  });
+  await partyStep(
+    "allocateParty-created",
+    allocate("carol-new", signedSubmission(prepared, KEYS.carol)),
+  );
+  await partyStep("allocateParty-already-existed", {
+    ...allocate("carol-new", signedSubmission(prepared, KEYS.carol)),
+    note: "The same signed submission again: an allocation is not claimed. The participant answers INVALID_ARGUMENT, and the lookup shows the party.",
+  });
+  await partyStep("findParty-after-allocate", find("carol-new"));
+  const lost = await partyStep("prepareParty-lost", prepare("carol-lost"));
+  await partyStep("allocateParty-outcome-unknown", {
+    ...allocate("carol-lost", signedSubmission(lost, KEYS.carol)),
+    note: "The participant created the party, but its answer was lost.",
+  });
+  await partyStep("allocateParty-after-outcome-unknown", {
+    ...allocate("carol-lost", signedSubmission(lost, KEYS.carol)),
+    note: "The same signed submission again learns the outcome.",
+  });
+  const elsewhere = await partyStep(
+    "prepareParty-hosted-elsewhere",
+    prepare("carol-elsewhere"),
+  );
+  await partyStep("allocateParty-hosted-elsewhere", {
+    ...allocate("carol-elsewhere", signedSubmission(elsewhere, KEYS.carol)),
+    note: "INVALID_ARGUMENT, but the party is not hosted here: not already-existed.",
+  });
+  for (const [hint, item] of Object.entries(partyFixtures.generateTopology)) {
+    if (item.expect !== "refused") continue;
+    const { purpose } = item;
+    await partyStep(`prepareParty-refused-${hint}`, {
+      ...prepare(hint),
+      note: purpose,
+    });
+    assertSame(
+      `category of ${hint}`,
+      exchanges.at(-1).response.body.error?.data,
+      { submitted: false, category: "integrity" },
+    );
+  }
+  await partyStep("prepareParty-hint-mismatch", {
+    body: body("prepareParty", "carol-new", {
+      requestId: "onboard-carol-new",
+      partyHint: "carol-v30",
+    }),
+    note: "partyHint is not the hint of the account's party.",
+  });
+  return exchanges;
+}
 
 const stableIdCases = [
   {

@@ -1,0 +1,361 @@
+{
+  "description": "A participant's answers for party onboarding (a conformance server that answers onboarding: true). Every party but the last of partyStore belongs to the throwaway test key carol. participantId: GET /v2/parties/participant-id. partyStore: the parties that exist when the server starts, for GET /v2/parties and GET /v2/parties/{party} (404 with code PARTY_NOT_FOUND for any other). generateTopology: the answer to POST /v2/parties/external/generate-topology by partyHint, and whether prepareParty must issue an operation for it (expect). POST /v2/parties/external/allocate answers 400 with code INVALID_ARGUMENT when the party is in the store; else it adds it with isLocal true and answers { partyId }, or, where allocate is answer-lost, adds it and drops the connection. The fake participant checks no signature.",
+  "participantId": "conformance-participant::12206b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+  "partyStore": [
+    {
+      "party": "carol-existing::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+      "isLocal": true
+    },
+    {
+      "party": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+      "isLocal": false
+    },
+    {
+      "party": "mallory::1220f1eb50536b284966234fcedb1b6ff727b3d8d0fa32a2690e72aa319954fd3045",
+      "isLocal": true
+    }
+  ],
+  "generateTopology": {
+    "carol-new": {
+      "purpose": "A new party. Its signed allocation sent again is already-existed.",
+      "expect": "issued",
+      "answer": {
+        "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiDTCg9YPOFzP9FRXh11d4TunwOK412x8pPhCIYWKJ+dng=="
+      }
+    },
+    "carol-browser": {
+      "purpose": "A new party, for the package's own browser onboarding.",
+      "expect": "issued",
+      "answer": {
+        "partyId": "carol-browser::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoMCCAEQARr8AUr5AQpTY2Fyb2wtYnJvd3Nlcjo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+        ],
+        "multiHash": "EiCZFtqUCiasdR4BqRx0ucqKFwFiE49w6nd6poTfDmpRXg=="
+      }
+    },
+    "carol-v30": {
+      "purpose": "A new party, its topology in proto version 30.",
+      "expect": "issued",
+      "answer": {
+        "partyId": "carol-v30::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "Cv0BCAEQARr2AUrzAQpPY2Fyb2wtdjMwOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmEKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACMjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAe"
+        ],
+        "multiHash": "EiD+BjUu4kn9hvbVxQ40zoMx5XmeyW+K4AN5RngNPNOvBg=="
+      }
+    },
+    "carol-lost": {
+      "purpose": "The participant creates the party, but its answer is lost: the outcome is unknown. Sent again, already-existed.",
+      "expect": "issued",
+      "allocate": "answer-lost",
+      "answer": {
+        "partyId": "carol-lost::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoACCAEQARr5AUr2AQpQY2Fyb2wtbG9zdDo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+        ],
+        "multiHash": "EiAavD5Hfyru9ixviPq0rO02Agqb/0SgwNgYbe7ody0Y5Q=="
+      }
+    },
+    "carol-existing": {
+      "purpose": "The party already exists on this participant.",
+      "expect": "issued",
+      "answer": {
+        "partyId": "carol-existing::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoQCCAEQARr9AUr6AQpUY2Fyb2wtZXhpc3Rpbmc6OjEyMjAzOWQ3ODcyYjdlZDg2ZTc5MzNlMTZmZjA3Mzk0OGNiNTE4MDRiOGE5YWE0YzA5ZWNkNzFlNmY2NGFlOGViMjVkEAEaYwpdY29uZm9ybWFuY2UtcGFydGljaXBhbnQ6OjEyMjA2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiEAIYBCI7CjcQBBosMCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnwqAwEFBDABEAEQHw=="
+        ],
+        "multiHash": "EiDkNxpUpda1PIWTUePW4UIn0s0DyBw76x3TkQ3ReyDFWg=="
+      }
+    },
+    "carol-elsewhere": {
+      "purpose": "The party already exists, hosted on another participant only.",
+      "expect": "issued",
+      "answer": {
+        "partyId": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoUCCAEQARr+AUr7AQpVY2Fyb2wtZWxzZXdoZXJlOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiC2Z0g7YE9n50gcYnbv8Zf58w2v6uAQ2qn5ehDM/7l8tg=="
+      }
+    },
+    "carol-other-host": {
+      "purpose": "Substituted topology: hosted on another participant.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-other-host::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoACCAEQARr5AUr2AQpWY2Fyb2wtb3RoZXItaG9zdDo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpdCldvdGhlci1wYXJ0aWNpcGFudDo6MTIyMDdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2MQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+        ],
+        "multiHash": "EiCfyi5Xtlx6R3/rHiQFd7ONUy6BLTsH8Ykxj1Hy+pxuJg=="
+      }
+    },
+    "carol-extra-host": {
+      "purpose": "Substituted topology: a second host was added.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-extra-host::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CuUCCAEQARreAkrbAgpWY2Fyb2wtZXh0cmEtaG9zdDo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEGl0KV290aGVyLXBhcnRpY2lwYW50OjoxMjIwN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YzdjN2M3YxACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiDXSVKJud5BNLvpIHYqOjH8qFYHBMJ3eHvhSSrS5y6UxQ=="
+      }
+    },
+    "carol-submission": {
+      "purpose": "Substituted topology: the participant gave itself SUBMISSION, so it could act without the party's key.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-submission::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoYCCAEQARr/AUr8AQpWY2Fyb2wtc3VibWlzc2lvbjo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQARgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+        ],
+        "multiHash": "EiDG6Ewr8xfhK5NpYwTms7089S9WkSMOIlEr5NC76wtzuw=="
+      }
+    },
+    "carol-not-active": {
+      "purpose": "The host is ONBOARDING, not ACTIVE.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-not-active::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoYCCAEQARr/AUr8AQpWY2Fyb2wtbm90LWFjdGl2ZTo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgDIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+        ],
+        "multiHash": "EiDEWnYshA9t/+b5cr1Zg8NpTLb/OazKm+orBnHRqsK8qw=="
+      }
+    },
+    "carol-threshold": {
+      "purpose": "Two confirmations are needed, with one host.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-threshold::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoUCCAEQARr+AUr7AQpVY2Fyb2wtdGhyZXNob2xkOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBACGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiAuYA5jHKDw+VcjlhuLNFLwhlFt4+ojkKMi+2cCMCyWvQ=="
+      }
+    },
+    "carol-other-party": {
+      "purpose": "The mapping is another party's.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-other-party::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "Cv0BCAEQARr2AUrzAQpNbWFsbG9yeTo6MTIyMGYxZWI1MDUzNmIyODQ5NjYyMzRmY2VkYjFiNmZmNzI3YjNkOGQwZmEzMmEyNjkwZTcyYWEzMTk5NTRmZDMwNDUQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+        ],
+        "multiHash": "EiBPn4nMw1UpxVFLbC5MbEAXA2fc/En4CPNnJJEzkzj4sw=="
+      }
+    },
+    "carol-other-key": {
+      "purpose": "Wrong key: the party would sign with mallory's key.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-other-key::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoUCCAEQARr+AUr7AQpVY2Fyb2wtb3RoZXIta2V5OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAO1JKMYo0cLG6ukDOJBZlWEpWSc6XGP5NjbBRhSshzfRKgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiCxOCm8ja/0k/S85u/kfoUFkx/zu+A3+t0wvjvsnY/Ufg=="
+      }
+    },
+    "carol-extra-key": {
+      "purpose": "Wrong key: mallory's key was added to carol's.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-extra-key::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "Cr4CCAEQARq3Akq0AgpVY2Fyb2wtZXh0cmEta2V5OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQidAo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwAQo3EAQaLDAqMAUGAytlcAMhAO1JKMYo0cLG6ukDOJBZlWEpWSc6XGP5NjbBRhSshzfRKgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiDpi2pRkaOIpq8cA5G1BT6BKoHuqLddW5uaPDEBXZQXVA=="
+      }
+    },
+    "carol-key-usage": {
+      "purpose": "The key lacks the NAMESPACE usage.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-key-usage::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoQCCAEQARr9AUr6AQpVY2Fyb2wta2V5LXVzYWdlOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOgo2EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgIEBTABEAEQHw=="
+        ],
+        "multiHash": "EiDc8agpt3tWLUKRW1zmH65U7tN81lpklej+7re+oqwmGA=="
+      }
+    },
+    "carol-remove": {
+      "purpose": "The operation is REMOVE.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-remove::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoICCAIQARr7AUr4AQpSY2Fyb2wtcmVtb3ZlOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiBLvfCXWItOyB9z9fZU2luctErhG8k9jP9Of8myaWYHXQ=="
+      }
+    },
+    "carol-serial": {
+      "purpose": "The serial is 2: a change of an existing mapping.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-serial::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoICCAEQAhr7AUr4AQpSY2Fyb2wtc2VyaWFsOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiD/jMgHsomP6HVaILswqDwUjhDSBEYCKXEQuT4pdf9wuQ=="
+      }
+    },
+    "carol-two-transactions": {
+      "purpose": "More than one transaction: carol's own, and a namespace delegation to mallory's key.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-two-transactions::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CowCCAEQARqFAkqCAgpcY2Fyb2wtdHdvLXRyYW5zYWN0aW9uczo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf",
+          "CogBCAEQARqBAQp/CkQxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBI3EAQaLDAqMAUGAytlcAMhAO1JKMYo0cLG6ukDOJBZlWEpWSc6XGP5NjbBRhSshzfRKgMBBQQwARAe"
+        ],
+        "multiHash": "EiAo3jvuiLiMsBuAbRVRjRIQgMVe2PmwLwOJNyrtyXr1zw=="
+      }
+    },
+    "carol-unhashed-transaction": {
+      "purpose": "Two transactions, carol's own twice in different versions, with the multi-hash of the first alone.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-unhashed-transaction::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CpACCAEQARqJAkqGAgpgY2Fyb2wtdW5oYXNoZWQtdHJhbnNhY3Rpb246OjEyMjAzOWQ3ODcyYjdlZDg2ZTc5MzNlMTZmZjA3Mzk0OGNiNTE4MDRiOGE5YWE0YzA5ZWNkNzFlNmY2NGFlOGViMjVkEAEaYwpdY29uZm9ybWFuY2UtcGFydGljaXBhbnQ6OjEyMjA2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiEAIYBCI7CjcQBBosMCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnwqAwEFBDABEAEQHw==",
+          "Co4CCAEQARqHAkqEAgpgY2Fyb2wtdW5oYXNoZWQtdHJhbnNhY3Rpb246OjEyMjAzOWQ3ODcyYjdlZDg2ZTc5MzNlMTZmZjA3Mzk0OGNiNTE4MDRiOGE5YWE0YzA5ZWNkNzFlNmY2NGFlOGViMjVkEAEaYQpdY29uZm9ybWFuY2UtcGFydGljaXBhbnQ6OjEyMjA2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiEAIyOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB4="
+        ],
+        "multiHash": "EiDLaeBxq0SxQJ4bQILaVCeaDIpg1BCIERjzbhKPqrI+3Q=="
+      }
+    },
+    "carol-legacy": {
+      "purpose": "The three transactions Canton 3.3 and earlier generate, all of them carol's.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-legacy::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CosBCAEQARqEAQqBAQpEMTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQSNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEYARAe",
+          "CpoBCAEQARqTAYIBjwEKUmNhcm9sLWxlZ2FjeTo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQYASI3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARAe",
+          "CsMBCAEQARq8AUq5AQpSY2Fyb2wtbGVnYWN5OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmEKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACEB4="
+        ],
+        "multiHash": "EiAS/gV2/VoQYr4M7TDDLht98HTpuGih4lotVp0IJqZcgg=="
+      }
+    },
+    "carol-other-mapping": {
+      "purpose": "One transaction, but a namespace delegation, not a PartyToParticipant.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-other-mapping::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CosBCAEQARqEAQqBAQpEMTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQSNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEYARAe"
+        ],
+        "multiHash": "EiDYq6zceimj4Aiue5wgeicNP9WZiej07Wvq7YUE3OFLwQ=="
+      }
+    },
+    "carol-wrong-hash": {
+      "purpose": "The multi-hash is that of another topology.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-wrong-hash::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoYCCAEQARr/AUr8AQpWY2Fyb2wtd3JvbmctaGFzaDo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+        ],
+        "multiHash": "EiDTCg9YPOFzP9FRXh11d4TunwOK412x8pPhCIYWKJ+dng=="
+      }
+    },
+    "carol-proto-version": {
+      "purpose": "The wrapper names proto version 32.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-proto-version::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CokCCAEQARqCAkr/AQpZY2Fyb2wtcHJvdG8tdmVyc2lvbjo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAg"
+        ],
+        "multiHash": "EiA+3MA/qzFpYzLTnmpdzfJ9Dmi0Y6/pCKgf5wsINVaFdg=="
+      }
+    },
+    "carol-unknown-field": {
+      "purpose": "Encoding: the transaction has a field 15 the format does not have.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-unknown-field::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CosCCAEQARqCAkr/AQpZY2Fyb2wtdW5rbm93bi1maWVsZDo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQAXgBEB8="
+        ],
+        "multiHash": "EiAzG5+g3CxYZR1+RDxDm+2TkVu1ComUF5Q+3FaqGnS2Tg=="
+      }
+    },
+    "carol-field-order": {
+      "purpose": "Encoding: serial (field 2) is written before operation (field 1).",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-field-order::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CocCEAEIARqAAkr9AQpXY2Fyb2wtZmllbGQtb3JkZXI6OjEyMjAzOWQ3ODcyYjdlZDg2ZTc5MzNlMTZmZjA3Mzk0OGNiNTE4MDRiOGE5YWE0YzA5ZWNkNzFlNmY2NGFlOGViMjVkEAEaYwpdY29uZm9ybWFuY2UtcGFydGljaXBhbnQ6OjEyMjA2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiEAIYBCI7CjcQBBosMCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnwqAwEFBDABEAEQHw=="
+        ],
+        "multiHash": "EiD+iOKVCMrq8oW/GDlYk0OmDtdLYWSBblKVzQr4mGCAQw=="
+      }
+    },
+    "carol-repeated-field": {
+      "purpose": "Encoding: operation (field 1) is written twice.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-repeated-field::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CowCCAIIARABGoMCSoACClpjYXJvbC1yZXBlYXRlZC1maWVsZDo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+        ],
+        "multiHash": "EiAX9pg8N0/MBK5T8hkTG5vw1UbELyqhd4RDxDz2IrRmag=="
+      }
+    },
+    "carol-long-varint": {
+      "purpose": "Encoding: operation is the two-byte varint 81 00 instead of 01.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-long-varint::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CogCCIEAEAEagAJK/QEKV2Nhcm9sLWxvbmctdmFyaW50OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+        ],
+        "multiHash": "EiALDD6iizOclnA0t1okJ+n8LNPuorUTzyY3ZxUClOfw3Q=="
+      }
+    },
+    "carol-base64": {
+      "purpose": "Encoding: the base64 text has no padding.",
+      "expect": "refused",
+      "answer": {
+        "partyId": "carol-base64::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "topologyTransactions": [
+          "CoICCAEQARr7AUr4AQpSY2Fyb2wtYmFzZTY0OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8"
+        ],
+        "multiHash": "EiCGh1XbYSgbbOCqgqC0aw/HIhfyL5cZfV+Xf4Irhi91ZQ=="
+      }
+    }
+  }
+}

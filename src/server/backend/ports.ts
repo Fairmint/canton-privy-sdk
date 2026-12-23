@@ -102,11 +102,16 @@ export interface CantonLedgerPort {
   }>;
   /**
    * Only ever receives one of the backend's reads ({@link CantonLedgerRead}): ledger end, the paged and unpaged active
-   * contracts and the updates, each filtered to the caller's party, with their bounded `query`. A transport may retry
-   * any of them. On failure throw a `CantonLedgerPortError` with its `status` (429 becomes
+   * contracts, the updates and one contract's events, each filtered to one party, with their bounded `query`. A
+   * transport may retry any of them. On failure throw a `CantonLedgerPortError` with its `status` (429 becomes
    * -32005; 404, 405 and 501 become 4200, so the provider's caller falls back to the unpaged read) or `{ code }` with a
    * CIP-0103 code. The unpaged `/v2/state/active-contracts` read always names `activeAtOffset` and is bounded by the
    * participant's `http-list-max-elements-limit`; do not raise that limit for the participant user this relays to.
+   *
+   * `/v2/events/events-by-contract-id` reads the one offer an organization accepts or rejects. Pass Canton's error on:
+   * `CONTRACT_EVENTS_NOT_FOUND` says the participant has no such create event for the party. When a port refuses the
+   * read, the SDK looks for the offer in the unpaged list instead, which fails once the party has more offers than the
+   * participant lists.
    * `options.signal` is the caller's request: once it aborts, the answer is no longer read.
    */
   read(

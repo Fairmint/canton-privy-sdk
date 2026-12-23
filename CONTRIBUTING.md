@@ -62,7 +62,7 @@ It leaves out the Python conformance stub, the per-example installs, the replay 
 | ------------------------------ | ------------------------------------------------------------------------------------------------ |
 | `npm run validate`             | Prettier, typecheck of `src` and `test`, and the unit and integration tests                      |
 | `npm run check:boundaries`     | Each entry point imports only what it may (the browser entry never imports server code)          |
-| `npm run api:check`            | The public API still matches the snapshot in `api/`                                              |
+| `npm run api:check`            | Every exported name and its declaration still match the snapshot in `api/`                       |
 | `npm run pack:check`           | What `npm pack` would publish                                                                    |
 | `npm run smoke:package`        | Installs the packed tarball in a scratch project and checks every entry's exports                |
 | `npm run check:attw`           | Type resolution of the packed package (Are the types wrong?)                                     |
@@ -95,9 +95,12 @@ pull request against `main`.
 
 ## Rules
 
-- **The public API is `exports` in `package.json`.** If you add, rename or remove an export on purpose, run
-  `npm run api:update` and commit the changed files in `api/`. `smoke:package` fails when the packed package and
-  `api/` disagree.
+- **The public API is `exports` in `package.json`.** If you change an export, its signature, a type or an option on
+  purpose, run `npm run api:update` and commit the changed files in `api/`. Read that diff before you ask for a review: a
+  removed name or member, a new required option or a narrower union is a breaking change
+  ([what counts](docs/versioning.md#what-each-version-number-means)). A comment never changes `api/`. A new version of
+  `@fairmint/canton-protocol` can, in `api/canton-protocol.api.md`. Types from Privy and other packages are listed by
+  name only, so a change inside them does not show.
 - **No backward compatibility.** Rename or remove a thing outright. Do not leave an alias, a deprecated name or a
   shim.
 - **Document what you export.** Give an exported type, option or method one true sentence in TSDoc, with its default and

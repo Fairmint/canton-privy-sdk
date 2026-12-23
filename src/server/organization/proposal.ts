@@ -13,6 +13,7 @@ import {
   type Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
+import { CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
 import type {
   CantonInstrumentId,
   CantonTokenActionRequest,
@@ -32,6 +33,10 @@ import {
   parseCantonTokenCommand,
   targetsCantonToken,
 } from "@fairmint/canton-protocol/token-standard";
+import {
+  LIST_LIMIT_ID,
+  classifyLedgerFailure,
+} from "../../internal/ledger-errors.js";
 import type { CantonLedgerPort } from "../backend/ports.js";
 import {
   DEFAULT_BURN_WINDOW_MS,
@@ -559,11 +564,23 @@ export function readTokenActionRequest(
   return request;
 }
 
+/** The participant has no create event of that ID for the party: unknown, filtered out, or archived and pruned. */
+const CONTRACT_EVENTS_NOT_FOUND = "CONTRACT_EVENTS_NOT_FOUND";
+
 /**
- * An offer's deadline, read through the ledger port at the ledger end: a mint offer's `executeBefore` from its
- * `MintOffer` contract, a transfer offer's from its `TransferInstruction` interface view (V1 or V2, as `standard`
- * says), or a V2 offer's `expiresAt` when that is earlier. An offer the ledger does not answer for the party is
- * `STATE_CONFLICT`; a failed read, or an offer without a readable view, refuses (nothing was proposed).
+ * An offer's deadline, read through the ledger port: a mint offer's `executeBefore` from its `MintOffer` contract, a
+ * transfer offer's from its `TransferInstruction` interface view (V1 or V2, as `standard` says), or a V2 offer's
+ * `expiresAt` when that is earlier.
+ *
+ * It reads the one contract by its ID, so the number of offers the party has does not matter. It looks in the party's
+ * unpaged list instead when the participant has no create event of that ID (a contract that reached it by reassignment
+ * or party replication is active without one) and when the read failed any other way (not served, or unknown to a port
+ * of the app's own). A participant that says it is overloaded or unavailable is not asked twice. Canton 3.8 deprecates
+ * the by-ID endpoint: where it is gone, only the list is left, with its limit.
+ *
+ * An archived offer, or one that neither read finds, is `STATE_CONFLICT`. An ID the participant does not find while the
+ * list is over its limit is a failed read: the offer may still be active. A failed read, another contract's answer or
+ * an offer without a readable view refuses. Nothing was proposed in any of them.
  */
 export async function readOfferDeadline(
   ledger: Pick<CantonLedgerPort, "read">,
@@ -576,31 +593,127 @@ export async function readOfferDeadline(
     standard === "v2"
       ? TRANSFER_INSTRUCTION_V2_INTERFACE
       : TRANSFER_INSTRUCTION_INTERFACE;
-  const unreadable = (cause?: unknown) =>
+  const mint = offer === "mint offer";
+  const unreadable = () =>
     new CantonPrivyError(
       "TRANSPORT_INVALID_RESPONSE",
       "transport",
       `The ${offer}'s deadline could not be read from the ledger; nothing was proposed.`,
-      {
-        outcome: "not-submitted",
-        ...(cause !== undefined ? { cause } : {}),
-      },
+      { outcome: "not-submitted" },
     );
-  const read = async (
+  const failed = (cause: unknown) =>
+    new CantonPrivyError(
+      "TRANSPORT_FAILED",
+      "transport",
+      `The ledger could not be read for the ${offer}; nothing was proposed.`,
+      { outcome: "not-submitted", retryable: true, cause },
+    );
+  const notActive = (cause?: unknown) =>
+    new CantonPrivyError(
+      "STATE_CONFLICT",
+      "state",
+      `That ${offer} is not active for the organization's party.`,
+      cause !== undefined ? { cause } : {},
+    );
+  const deadlineOf = (created: Readonly<Record<string, unknown>>): string => {
+    const deadline = mint
+      ? mintOfferDeadline(created)
+      : transferOfferDeadline(created, instructionInterface);
+    if (deadline === undefined) throw unreadable();
+    return deadline;
+  };
+  const eventFormat = {
+    verbose: false,
+    filtersByParty: {
+      [partyId]: {
+        cumulative: [
+          {
+            identifierFilter: mint
+              ? {
+                  TemplateFilter: {
+                    value: {
+                      templateId: DA_MINT_OFFER_TEMPLATE,
+                      includeCreatedEventBlob: false,
+                    },
+                  },
+                }
+              : {
+                  InterfaceFilter: {
+                    value: {
+                      interfaceId: instructionInterface,
+                      includeInterfaceView: true,
+                      includeCreatedEventBlob: false,
+                    },
+                  },
+                },
+          },
+        ],
+      },
+    },
+  };
+
+  let byId: { readonly answer: unknown } | { readonly refusal: unknown };
+  try {
+    byId = {
+      answer: await ledger.read({
+        requestMethod: "post",
+        resource: "/v2/events/events-by-contract-id",
+        body: { contractId, eventFormat },
+      }),
+    };
+  } catch (refusal) {
+    const { category } = classifyLedgerFailure(refusal);
+    if (
+      category === "rate-limited" ||
+      category === "timeout" ||
+      category === "unavailable"
+    ) {
+      throw failed(refusal);
+    }
+    byId = { refusal };
+  }
+  if ("answer" in byId) {
+    const archived = eventOf(byId.answer, "archived", "archivedEvent");
+    if (archived?.["contractId"] === contractId) throw notActive();
+    const created = eventOf(byId.answer, "created", "createdEvent");
+    if (archived !== undefined || created?.["contractId"] !== contractId) {
+      throw unreadable();
+    }
+    return deadlineOf(created);
+  }
+
+  const { refusal } = byId;
+  const refused = classifyLedgerFailure(refusal);
+  const readList = async (
     input: Parameters<CantonLedgerPort["read"]>[0],
   ): Promise<unknown> => {
     try {
       return await ledger.read(input);
     } catch (cause) {
+      const { status, cantonErrorId } = classifyLedgerFailure(cause);
+      if (status !== 413 && cantonErrorId !== LIST_LIMIT_ID) {
+        throw failed(cause);
+      }
       throw new CantonPrivyError(
         "TRANSPORT_FAILED",
         "transport",
-        `The ledger could not be read for the ${offer}; nothing was proposed.`,
-        { outcome: "not-submitted", retryable: true, cause },
+        refused.cantonErrorId === CONTRACT_EVENTS_NOT_FOUND
+          ? // Not "inactive": an offer that arrived by reassignment or party replication answers this too.
+            `The participant did not find the ${offer} by its ID, and the party has more offers than the participant lists (http-list-max-elements-limit), so whether it is active is not known; nothing was proposed.`
+          : `The ${offer} could not be read by its ID (/v2/events/events-by-contract-id), and the party has more offers than the participant lists (http-list-max-elements-limit); nothing was proposed.`,
+        {
+          outcome: "not-submitted",
+          // A lost connection or an internal error may pass; an endpoint that is not served does not start to be.
+          retryable:
+            refused.category === "unknown" &&
+            refused.status !== 501 &&
+            !(isRecord(refusal) && refusal["code"] === CODES.unsupportedMethod),
+          cause: refusal,
+        },
       );
     }
   };
-  const end = await read({
+  const end = await readList({
     requestMethod: "get",
     resource: "/v2/state/ledger-end",
   });
@@ -612,59 +725,33 @@ export async function readOfferDeadline(
   ) {
     throw unreadable();
   }
-  const mint = offer === "mint offer";
-  const filter = mint
-    ? {
-        identifierFilter: {
-          TemplateFilter: {
-            value: {
-              templateId: DA_MINT_OFFER_TEMPLATE,
-              includeCreatedEventBlob: false,
-            },
-          },
-        },
-      }
-    : {
-        identifierFilter: {
-          InterfaceFilter: {
-            value: {
-              interfaceId: instructionInterface,
-              includeInterfaceView: true,
-              includeCreatedEventBlob: false,
-            },
-          },
-        },
-      };
-  const entries = await read({
+  const entries = await readList({
     requestMethod: "post",
     resource: "/v2/state/active-contracts",
-    body: {
-      activeAtOffset: offset,
-      eventFormat: {
-        verbose: false,
-        filtersByParty: { [partyId]: { cumulative: [filter] } },
-      },
-    },
+    body: { activeAtOffset: offset, eventFormat },
   });
   if (!Array.isArray(entries)) throw unreadable();
   for (const entry of entries as readonly unknown[]) {
     const contractEntry = isRecord(entry) ? entry["contractEntry"] : undefined;
-    const active = isRecord(contractEntry)
-      ? contractEntry["JsActiveContract"]
-      : undefined;
-    const created = isRecord(active) ? active["createdEvent"] : undefined;
-    if (!isRecord(created) || created["contractId"] !== contractId) continue;
-    const deadline = mint
-      ? mintOfferDeadline(created)
-      : transferOfferDeadline(created, instructionInterface);
-    if (deadline === undefined) throw unreadable();
-    return deadline;
+    const created = eventOf(contractEntry, "JsActiveContract", "createdEvent");
+    if (created?.["contractId"] === contractId) return deadlineOf(created);
   }
-  throw new CantonPrivyError(
-    "STATE_CONFLICT",
-    "state",
-    `That ${offer} is not active for the organization's party.`,
-  );
+  throw notActive(refusal);
+}
+
+/**
+ * The event under `answer[side][event]`: undefined when the side is absent, and an empty one (which names no contract)
+ * when it is there but unreadable.
+ */
+function eventOf(
+  answer: unknown,
+  side: string,
+  event: string,
+): Readonly<Record<string, unknown>> | undefined {
+  const value = isRecord(answer) ? (answer[side] ?? undefined) : undefined;
+  if (value === undefined) return undefined;
+  const found = isRecord(value) ? value[event] : undefined;
+  return isRecord(found) ? found : {};
 }
 
 function mintOfferDeadline(

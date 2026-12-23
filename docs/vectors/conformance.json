@@ -28,6 +28,13 @@
       "publicKeyDer": "MCowBQYDK2VwAyEA7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
       "fingerprint": "1220f1eb50536b284966234fcedb1b6ff727b3d8d0fa32a2690e72aa319954fd3045",
       "partyId": "mallory::1220f1eb50536b284966234fcedb1b6ff727b3d8d0fa32a2690e72aa319954fd3045"
+    },
+    "carol": {
+      "seedHex": "0404040404040404040404040404040404040404040404040404040404040404",
+      "rawPublicKeyHex": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+      "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+      "fingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+      "partyId": "carol::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
     }
   }
 }

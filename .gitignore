@@ -11,3 +11,4 @@ examples/daml/.daml/
 examples/wallet-gateway-privy/.gateway/
 examples/wallet-gateway-privy/config.json
 examples/wallet-gateway-privy/*.sqlite*
+__pycache__/

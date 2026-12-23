@@ -204,27 +204,19 @@ describe("organization tickets (golden vectors)", () => {
 
   it("writes tickets in exactly the vectors' format", async () => {
     const env = await setup({ appKeyMember: false });
-    env.ledger.read.mockImplementation(async (input) =>
-      input.requestMethod === "get"
-        ? { offset: 5 }
-        : [
-            {
-              contractEntry: {
-                JsActiveContract: {
-                  createdEvent: {
-                    contractId:
-                      "00d100000000000000000000000000000000000000000000000000000000000000",
-                    createArgument: {
-                      mint: {
-                        executeBefore: new Date(NOW + 48 * HOUR).toISOString(),
-                      },
-                    },
-                  },
-                },
-              },
+    env.ledger.read.mockResolvedValue({
+      created: {
+        createdEvent: {
+          contractId:
+            "00d100000000000000000000000000000000000000000000000000000000000000",
+          createArgument: {
+            mint: {
+              executeBefore: new Date(NOW + 48 * HOUR).toISOString(),
             },
-          ],
-    );
+          },
+        },
+      },
+    });
     const org = env.server.organization({
       wallet: env.spec,
       partyId: env.partyId,

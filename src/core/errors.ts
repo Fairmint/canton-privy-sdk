@@ -4,7 +4,7 @@
  * Every SDK function but a provider's `request` throws only `CantonPrivyError`; `provider.request` rejects with
  * `CantonProviderError` (CIP-0103's numeric codes). Both carry the same typed `outcome` and `category`.
  *
- * The code, phase and category lists are append-only: a new value goes at the end, one line each.
+ * The code, phase, category and outcome lists are append-only: a new value goes at the end, one line each.
  */
 
 /** Where an SDK operation failed. */
@@ -26,7 +26,7 @@ export const CANTON_PRIVY_ERROR_PHASES = [
 export type CantonPrivyErrorPhase = (typeof CANTON_PRIVY_ERROR_PHASES)[number];
 
 /**
- * Every `CantonPrivyError` code. Some are reserved for features that land later; a reserved code is never renamed.
+ * Every `CantonPrivyError` code. A code is never renamed or removed.
  *
  * - `MANAGED_POLICY_DENIED`: the app's policy for a server wallet refused to sign (never the user).
  * - `HASH_MISMATCH`: a prepared transaction's or topology's hash or content is not what was requested (category

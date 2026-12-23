@@ -15,3 +15,51 @@
 - `UseCantonPrivyOptions`
 - `UseCantonPrivyResult`
 - `UseConfirmQueueResult`
+
+## Declarations (8)
+
+```ts
+type CantonPrivyApprovalRequest = CantonPrivyConfirmRequest;
+
+interface CantonPrivyHookOnboardOptions {
+  readonly partyHint?: string;
+}
+
+type CantonPrivySnapshot = CantonPrivySessionSnapshot;
+
+interface UseCantonPrivyOptions {
+  readonly url: string;
+  readonly confirm?: CantonPrivyAppConfirm;
+  readonly describers?: readonly CantonChoiceDescriber[];
+  readonly knownContracts?: () => CantonKnownContracts | null | undefined;
+  readonly hintBase?: string;
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+  readonly maxPreparedTtlMs?: number;
+  readonly timeoutMs?: number;
+  readonly storageKey?: string;
+  readonly storage?: CantonPrivyStorageLike | null;
+  readonly getHeaders?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
+  readonly fetch?: typeof fetch;
+  readonly excludedWalletAddresses?: readonly string[] | null;
+}
+
+interface UseCantonPrivyResult {
+  readonly snapshot: CantonPrivySnapshot;
+  connect(): Promise<void>;
+  onboard(options?: CantonPrivyHookOnboardOptions): Promise<void>;
+  readonly provider: Cip103Provider | null;
+  readonly error: CantonPrivyError | null;
+}
+
+interface UseConfirmQueueResult {
+  readonly current: CantonPrivyApprovalRequest | null;
+  approve(id: number): void;
+  reject(id: number): void;
+}
+
+function useCantonPrivy(options: UseCantonPrivyOptions): UseCantonPrivyResult;
+
+function useConfirmQueue(): UseConfirmQueueResult;
+```

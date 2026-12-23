@@ -459,3 +459,27 @@ describe("classifyLedgerFailure", () => {
     }
   });
 });
+
+describe("a list over the participant's limit", () => {
+  it("is a refusal, not an outage: the same read would fail again", async () => {
+    // As the JSON Ledger API answers it: contention (category 2), which is otherwise retryable.
+    const failure = await fetchFailure(
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: "JSON_API_MAXIMUM_LIST_ELEMENTS_NUMBER_REACHED",
+            cause: "The number of matching elements is over the limit.",
+            errorCategory: CANTON_ERROR_CATEGORY.contentionOnSharedResources,
+            grpcCodeValue: 10,
+          }),
+          { status: 413, headers: { "content-type": "application/json" } },
+        ),
+      "read",
+    );
+    expect(classifyLedgerFailure(failure)).toEqual({
+      category: "ledger-rejected",
+      cantonErrorId: "JSON_API_MAXIMUM_LIST_ELEMENTS_NUMBER_REACHED",
+      status: 413,
+    });
+  });
+});

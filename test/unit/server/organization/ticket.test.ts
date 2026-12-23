@@ -702,29 +702,21 @@ describe("transaction tickets", () => {
       appKeyMember: false,
       commands: tokenStandardPolicy({ now: () => NOW }),
     });
-    env.ledger.read.mockImplementation(async (input) =>
-      input.requestMethod === "get"
-        ? { offset: 5 }
-        : [
+    env.ledger.read.mockResolvedValue({
+      created: {
+        createdEvent: {
+          contractId: OFFER_CID,
+          interfaceViews: [
             {
-              contractEntry: {
-                JsActiveContract: {
-                  createdEvent: {
-                    contractId: OFFER_CID,
-                    interfaceViews: [
-                      {
-                        interfaceId: `${"cd".repeat(32)}:Splice.Api.Token.TransferInstructionV2:TransferInstruction`,
-                        viewValue: {
-                          transfer: { executeBefore: "2026-11-26T12:00:00Z" },
-                        },
-                      },
-                    ],
-                  },
-                },
+              interfaceId: `${"cd".repeat(32)}:Splice.Api.Token.TransferInstructionV2:TransferInstruction`,
+              viewValue: {
+                transfer: { executeBefore: "2026-11-26T12:00:00Z" },
               },
             },
           ],
-    );
+        },
+      },
+    });
     const propose = async (
       action: CantonTokenActionRequest,
       interfaceId: string,

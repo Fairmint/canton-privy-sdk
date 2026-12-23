@@ -170,7 +170,7 @@ export { handle as GET, handle as POST };
 - **A ledger token that renews itself:** [`ledgerToken`](docs/integration-guide.md#the-app-backend) in the guide.
 - **Several instances** (serverless included): also pass a shared [`replayStore`](docs/replay-stores.md) and rate
   limiter.
-- **Every option and its default:** [docs/configuration.md](docs/configuration.md).
+- **Options and their defaults:** [docs/configuration.md](docs/configuration.md).
 - **Another ledger client** changes only the `ledgerApi` line: [docs/ledger-clients.md](docs/ledger-clients.md).
 - **Without `commands`**, the default policy allows the token-standard transfers, the DA Utility Registry (CNTN)
   actions and `lock.release` ([token standard](docs/token-standard.md)).

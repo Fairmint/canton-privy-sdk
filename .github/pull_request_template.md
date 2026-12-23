@@ -7,5 +7,5 @@
 - [ ] `npm run verify` passes ([CONTRIBUTING.md](https://github.com/Fairmint/canton-privy-sdk/blob/main/CONTRIBUTING.md#checks))
 - [ ] Tests cover the change
 - [ ] `CHANGELOG.md` has a line under `Unreleased`, or nothing changes for a user
-- [ ] `npm run api:update` was run, if an export was added, renamed or removed
+- [ ] `npm run api:update` was run, if an export, a type or an option changed, and its diff was read for breaking changes
 - [ ] `version` in `package.json` is the next minor, if an upgrader must act on the change
