@@ -768,9 +768,9 @@ multiHash       = cantonHash(55, int32be(n) || int32be(34) || hash_1 || ... || i
 `hash_1` to `hash_n` are the transaction hashes, each once, sorted by their lowercase hex. An accepted topology has
 `n = 1`. The user signs the 34 bytes of `multiHash`. Canton documents `cantonHash` and the
 [hash purposes](https://docs.canton.network/appdev/deep-dives/external-signing-topology), and
-[what the multi-hash is for](https://docs.canton.network/appdev/deep-dives/external-signing-onboarding), but not the
-formula of `multiHash`. The `digital-asset-` entries of [`vectors/topology.json`](vectors/topology.json) check it against
-answers Digital Asset published.
+[what the multi-hash is for](https://docs.canton.network/appdev/deep-dives/external-signing-onboarding). Those two pages
+do not give the formula of `multiHash`. The `digital-asset-` entries of [`vectors/topology.json`](vectors/topology.json)
+check it against answers Digital Asset published.
 
 ### Ledger API calls for a party
 
