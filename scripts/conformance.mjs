@@ -1077,7 +1077,7 @@ const topologyRefusals = [
   ],
   [
     "topology.encoding",
-    "another mapping or version, and every non-canonical encoding",
+    "another mapping or version, or a non-canonical encoding",
     [
       "carol-other-mapping",
       "carol-proto-version",
@@ -1122,7 +1122,7 @@ for (const [id, what, hints] of topologyRefusals) {
 await partyCheck(
   "parties.allocate-tamper",
   "real",
-  "allocateParty refuses another key's signature, an altered token, another account's operation and a transaction's token, before the ledger",
+  "allocateParty refuses another key's signature, an altered token, a token whose topology is not the signed one, another account's operation and a transaction's token, before the ledger",
   async () => {
     const prepared = await preparedParty("carol-new");
     const genuine = submission(prepared, carol);
@@ -1130,7 +1130,29 @@ await partyCheck(
     const transaction = (await http(prepareBody("conformance-ok-2"))).json
       ?.result;
     expect(transaction !== undefined, "prepare failed");
-    for (const [name, request, code] of [
+    // Another topology in the token's state, under a genuine MAC: only the check at allocateParty can refuse it.
+    const topologyOf = (hint) =>
+      parties.generateTopology[hint].answer.topologyTransactions[0];
+    const decoded = Buffer.from(body, "base64url").toString("utf8");
+    expect(
+      decoded.includes(topologyOf("carol-new")),
+      "the token's state does not keep the topology transaction as the participant returned it",
+    );
+    const swapped = base64Url(
+      Buffer.from(
+        decoded.replaceAll(
+          topologyOf("carol-new"),
+          topologyOf("carol-submission"),
+        ),
+        "utf8",
+      ),
+    );
+    const swappedToken = `cpb1.${swapped}.${base64Url(
+      createHmac("sha256", Buffer.from(config.secretUtf8, "utf8"))
+        .update(`cpb1.${swapped}`, "utf8")
+        .digest(),
+    )}`;
+    for (const [name, request, code, category] of [
       [
         "signature-by-other-key",
         allocateBody("carol-new", {
@@ -1155,6 +1177,12 @@ await partyCheck(
         }),
         4100,
       ],
+      [
+        "topology-swapped",
+        allocateBody("carol-new", { ...genuine, bindingToken: swappedToken }),
+        -32603,
+        "integrity",
+      ],
       ["operation-of-another-party", allocateBody("carol-v30", genuine), 4100],
       [
         "transaction-token",
@@ -1168,7 +1196,11 @@ await partyCheck(
       ],
     ]) {
       try {
-        expectError(await http(request), { code, outcome: "not-submitted" });
+        expectError(await http(request), {
+          code,
+          outcome: "not-submitted",
+          ...(category !== undefined ? { category } : {}),
+        });
       } catch (error) {
         throw new Error(`${name}: ${error.message}`);
       }
