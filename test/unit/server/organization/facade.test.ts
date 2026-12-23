@@ -4,6 +4,7 @@
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { verifyCantonPrivyOrganizationTicket } from "../../../../src/browser.js";
 import { deriveCantonPrivyStableId } from "../../../../src/index.js";
 import type {
   CantonPrivyOrganizationSignersActorInput,
@@ -34,6 +35,7 @@ import {
   type Auth,
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
+import { TEST_PARTICIPANT_UID } from "../../../support/topology.js";
 
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
@@ -124,6 +126,17 @@ function shape(value: unknown, path = ""): string[] {
   return [`${path}:${typeof value}`];
 }
 
+/** The `state` in a ticket's binding token, as the member's browser and the server read it. */
+function tokenState(ticket: CantonPrivyOrganizationTicket): unknown {
+  if (ticket.kind !== "transaction" && ticket.kind !== "party") return null;
+  const body = ticket.prepared.bindingToken.split(".")[1] as string;
+  return (
+    JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as {
+      readonly state: unknown;
+    }
+  ).state;
+}
+
 describe("organization tickets (golden vectors)", () => {
   it("has a vector of every kind, and each kind's field order is frozen", () => {
     expect(ticketVectors().map(([name]) => name)).toEqual([
@@ -185,6 +198,38 @@ describe("organization tickets (golden vectors)", () => {
           Object.hasOwn(decoded, field),
         ),
       );
+    },
+  );
+
+  it.each(["transaction-raw.json", "transaction-action.json", "party.json"])(
+    "%s passes the member's own check of a ticket",
+    async (name) => {
+      const vector = ticketVectors().find(([file]) => file === name)?.[1];
+      if (!vector) throw new Error(`no vector ${name}`);
+      const { context, ticket } = vector;
+      if (ticket.kind !== "transaction" && ticket.kind !== "party") {
+        throw new Error("not a ticket with a prepared operation");
+      }
+      await expect(
+        verifyCantonPrivyOrganizationTicket({
+          ticket,
+          intent: {
+            intentId: ticket.intentId,
+            walletId: context.walletId,
+            hashHex: ticket.prepared.payloadHex,
+          } as never,
+          walletId: context.walletId,
+          partyId: context.partyId,
+          ...(ticket.kind === "party"
+            ? { participantUid: TEST_PARTICIPANT_UID }
+            : {}),
+          now: () => NOW + 1000,
+        }),
+      ).resolves.toMatchObject({
+        kind: ticket.kind,
+        intentId: ticket.intentId,
+        partyId: context.partyId,
+      });
     },
   );
 
@@ -359,6 +404,11 @@ describe("organization tickets (golden vectors)", () => {
     fresh["change-owner-recovered.json"] = recovered;
     for (const [name, vector] of ticketVectors()) {
       expect(shape(fresh[name]), name).toEqual(shape(vector.ticket));
+      // Pages and servers refuse a `state` key they do not know, so its keys are frozen like the ticket's.
+      expect(
+        shape(tokenState(fresh[name] as CantonPrivyOrganizationTicket)),
+        name,
+      ).toEqual(shape(tokenState(vector.ticket)));
     }
   });
 });

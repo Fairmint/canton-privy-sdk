@@ -57,8 +57,12 @@ new field is sent only where the other side accepts it:
   backend refuses it (`-32600`, `-32601` or `-32602`, or `4100` for a field of `account`) and submits nothing.
 - **Answers to a `POST`:** a backend adds a field to a prepared operation, a receipt or a party list only when its
   operator turned on an option for it, as for [`hosting`](#party-hosting). Deploy the pages that know the field before
-  you turn the option on. An older page refuses a prepared operation with an unknown field before it asks the user to
+  you turn the option on, on every server instance too, and turn it off before you roll back: an instance that does not
+  know the field answers `4100` with `submitted: false`, even for an operation another instance executed. An older page
+  refuses a prepared operation with an unknown field before it asks the user to
   sign. It also refuses such a receipt, but by then the party may exist.
+- **Organization tickets, and the `state` of a binding token:** pages and servers refuse a field they do not know. A new
+  one follows the rule above, option included.
 - **A new value of an existing field** follows the same rules. An older page refuses, for example, a receipt with an
   `outcome` it does not know. New error codes and categories need no option: a client reads the ones it does not know as
   the [error rules](#responses-and-errors) say.
@@ -497,9 +501,10 @@ mac          = base64url( HMAC-SHA256( secret, ASCII( "cpb1" "." body ) ) )
 - The MAC input is the first two parts **exactly as sent**, joined by `.`. JSON key order and spacing do not matter
   to a verifier, which MACs the received text.
 - `operation` is the prepared operation without `bindingToken`: exactly the other fields of the table above.
-- `state` is the backend's own data to finish the operation (the TypeScript server keeps
-  `{ preparedTransaction, hashingSchemeVersion, commandId }` for a transaction and
-  `{ topologyTransactions, partyHint }` for a party, plus organization fields). It is signed but **not encrypted**:
+- `state` is the backend's own data to finish the operation. The TypeScript server keeps `preparedTransaction`,
+  `hashingSchemeVersion`, `commandId`, `commands`, `disclosedContracts`, and `requestedSynchronizerId` and
+  `packageIdSelectionPreference` when the caller gave them, for a transaction, and
+  `{ topologyTransactions, partyHint }` for a party, plus organization fields. It is signed but **not encrypted**:
   the browser can read it, so it never holds a secret.
 
 **What any server must emit:** a token in this format whose `operation` equals the prepared operation it returns,
