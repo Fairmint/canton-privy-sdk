@@ -6,6 +6,15 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
+### Since 0.6.0
+
+- **Creating parties from another language:** the [wire specification](docs/wire-spec.md#party-topology-checks) now
+  says how to decode, check and hash a party's topology, with vectors, conformance checks and a Python example.
+- Docs: [the prompts](docs/signing-boundary.md#accepting-a-transfer) for accepting a transfer and creating a party. Always
+  pass `knownContracts`: without them an accept shows only the offer's contract ID.
+- Docs: the tested Splice version, who pays for hosting and traffic on MainNet, and how a DevNet reviewer reads a party's
+  allocation.
+
 ### Upgrading from 0.5.x
 
 Act on each line that names something your app does. Everything else in this section works without a change.
