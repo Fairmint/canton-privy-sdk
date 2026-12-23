@@ -97,7 +97,7 @@ pull request against `main`.
 
 - **The public API is `exports` in `package.json`.** If you change an export, its signature, a type or an option on
   purpose, run `npm run api:update` and commit the changed files in `api/`. Read that diff before you ask for a review: a
-  removed line, a new required member or a narrower union is a breaking change
+  removed name or member, a new required option or a narrower union is a breaking change
   ([what counts](docs/versioning.md#what-each-version-number-means)). A comment never changes `api/`. A new version of
   `@fairmint/canton-protocol` can, in `api/canton-protocol.api.md`. Types from Privy and other packages are listed by
   name only, so a change inside them does not show.

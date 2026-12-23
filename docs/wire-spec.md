@@ -7,7 +7,8 @@ spec and the vectors in [`vectors/`](vectors/) are enough to build one. The Type
 [`examples/conformance-python/`](../examples/conformance-python/) are two implementations.
 
 The protocol is `canton-privy-rpc`, version `1`. Version 1 is frozen for 1.0: fields and codes are only added, never
-renamed or removed, and a field only [as described below](#how-version-1-grows). MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
+renamed or removed, and a field only [as described below](#how-version-1-grows). MUST, MUST NOT, SHOULD and MAY are used
+as in RFC 2119.
 
 Supported Canton, protocol, hashing-scheme and Privy versions are in [supported-versions.md](supported-versions.md).
 Every SDK error code is in [errors.md](errors.md).
@@ -47,8 +48,8 @@ Every SDK error code is in [errors.md](errors.md).
 
 ## How version 1 grows
 
-Both sides refuse fields they do not know, and a released page or app cannot be changed. So a new field is sent only
-where the other side accepts it:
+Outside the configuration, both sides refuse most fields they do not know, and a released app cannot be changed. So a
+new field is sent only where the other side accepts it:
 
 - **Configuration (`GET`):** a backend may add fields. A client MUST ignore the ones it does not know.
 - **Requests:** a client sends a new field or operation only when the backend's configuration announces it. An older

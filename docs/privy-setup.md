@@ -339,7 +339,7 @@ const { removeSigners } = useSigners();
 const revoke = () => revokeCantonPrivyServerSigner({ wallet, removeSigners });
 ```
 
-- It removes every additional signer of the wallet, not only yours: Privy has no way to remove one.
+- It removes every additional signer of the wallet, not only yours: Privy's `removeSigners` takes only the wallet.
 - It does not ask `confirm`, because it only takes authority away. Show your own prompt if you want one.
 - The server's next sign with that wallet is refused with `SIGNER_NOT_GRANTED`, until the user adds the signer again.
 
