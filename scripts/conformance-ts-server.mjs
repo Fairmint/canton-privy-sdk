@@ -135,7 +135,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const { url, close } = await startConformanceServer({ onboarding });
       const runner = spawn(
         process.execPath,
-        [fileURLToPath(new URL("conformance.mjs", import.meta.url)), url],
+        [
+          fileURLToPath(new URL("conformance.mjs", import.meta.url)),
+          url,
+          "--onboarding",
+          onboarding ? "on" : "off",
+        ],
         { stdio: "inherit" },
       );
       const code = await new Promise((resolve) => runner.on("exit", resolve));

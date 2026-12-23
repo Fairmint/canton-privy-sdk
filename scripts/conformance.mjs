@@ -3,14 +3,14 @@
  * The canton-privy-rpc v1 conformance runner. Drives the built package's browser provider and transport
  * (`dist/browser.js`) and raw HTTP against any backend URL, and checks what `docs/wire-spec.md` requires.
  *
- *   npm run build && node scripts/conformance.mjs <url>
+ *   npm run build && node scripts/conformance.mjs <url> [--onboarding on|off]
  *
  * The server under test runs with the conformance configuration (`docs/vectors/conformance.json`) over the canned
  * ledger of `docs/vectors/ledger-fixtures/conformance.json`, its clock starting at the epoch, and must be started less
  * than 5 minutes before the run. A server that answers `onboarding: true` uses `ledger-fixtures/parties.json` too, and
  * must be started anew for each run (the run creates its parties). Each check reports its basis: `real` when the server must compute the answer,
  * `fixture` when the ledger answer or the Canton hash comes from the vectors. A stub that replays canned responses must
- * fail.
+ * fail. `--onboarding` fails a server whose `onboarding` is not the value given; without it, either is accepted.
  */
 import {
   createHash,
@@ -23,11 +23,20 @@ import { readFile } from "node:fs/promises";
 import { ed25519Key } from "./conformance-fixtures.mjs";
 
 const ROOT = new URL("../", import.meta.url);
-const url = process.argv[2];
-if (!url) {
-  console.error("Usage: node scripts/conformance.mjs <url>");
+const [url, flag, wanted, ...rest] = process.argv.slice(2);
+if (
+  !url ||
+  rest.length > 0 ||
+  (flag !== undefined &&
+    (flag !== "--onboarding" || !["on", "off"].includes(wanted)))
+) {
+  console.error(
+    "Usage: node scripts/conformance.mjs <url> [--onboarding on|off]",
+  );
   process.exit(2);
 }
+/** Whether the server must offer the party ops; undefined when the caller did not say. */
+const wantedOnboarding = flag === undefined ? undefined : wanted === "on";
 const readJson = async (path) =>
   JSON.parse(await readFile(new URL(path, ROOT), "utf8"));
 const config = await readJson("docs/vectors/conformance.json");
@@ -323,6 +332,12 @@ await check(
     expect(
       typeof serverConfig.onboarding === "boolean",
       "onboarding is not a boolean",
+    );
+    // Without this, a server started without its party ops would skip every party check and still pass.
+    expect(
+      wantedOnboarding === undefined ||
+        serverConfig.onboarding === wantedOnboarding,
+      `onboarding is ${String(serverConfig.onboarding)}, and this run expects ${String(wantedOnboarding)}`,
     );
   },
 );
@@ -1129,7 +1144,10 @@ await partyCheck(
     // Another topology in the token's state, under a genuine MAC: only the check at allocateParty can refuse it.
     const topologyOf = (hint) =>
       parties.generateTopology[hint].answer.topologyTransactions[0];
-    const decoded = Buffer.from(body, "base64url").toString("utf8");
+    // Reserialized, since a server's own serializer may escape the slashes of the base64.
+    const decoded = JSON.stringify(
+      JSON.parse(Buffer.from(body, "base64url").toString("utf8")),
+    );
     expect(
       decoded.includes(topologyOf("carol-new")),
       "the token's state does not keep the topology transaction as the participant returned it",

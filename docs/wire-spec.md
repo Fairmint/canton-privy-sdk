@@ -976,7 +976,8 @@ prepared transaction's hash comes from the vectors). The server under test:
   transactions' `preparationTime` stays inside the 5-minute skew window for 5 minutes;
 - with `onboarding: true`, answers the participant's party calls from `vectors/ledger-fixtures/parties.json`, whose
   description says how, and keeps the parties allocated in the run. Start it anew for each run. With
-  `onboarding: false` the runner skips the party checks and checks that the party ops are refused.
+  `onboarding: false` the runner skips the party checks and checks that the party ops are refused. Pass
+  `--onboarding on` or `--onboarding off` to fail a server that answers the other value.
 
 `npm run conformance:ts` runs it against the TypeScript server, with onboarding off and on.
 [`examples/conformance-python/`](../examples/conformance-python/) is a Python standard-library server written from this

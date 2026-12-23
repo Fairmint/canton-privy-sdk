@@ -44,10 +44,10 @@ the runner within 5 minutes of starting it. Start it again before each run.
 ```bash
 python3 examples/conformance-python/server.py --port 8788 &
 npm run build
-node scripts/conformance.mjs http://127.0.0.1:8788/rpc
+node scripts/conformance.mjs http://127.0.0.1:8788/rpc --onboarding off
 
 python3 examples/conformance-python/server.py --port 8789 --onboarding &
-node scripts/conformance.mjs http://127.0.0.1:8789/rpc
+node scripts/conformance.mjs http://127.0.0.1:8789/rpc --onboarding on
 ```
 
 `test_topology.py` checks the topology decoder and the multi-hash alone, against
