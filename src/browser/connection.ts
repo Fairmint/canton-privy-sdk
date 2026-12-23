@@ -110,7 +110,7 @@ export interface CantonPrivyOnboardOptions {
 
 /** The options of {@link CantonPrivyConnection.connect}. */
 export interface CantonPrivyConnectOptions {
-  /** The party to sign as: what `onboard` answered, or a row of `listParties`. */
+  /** The party to sign as: what `onboard` answered, or the `partyId` of one of `listParties`' `parties`. */
   readonly partyId: string;
   /** An extra `signMessage` policy; every message the built-in checks accept is allowed by default. */
   readonly allowMessage?: (message: string) => boolean;

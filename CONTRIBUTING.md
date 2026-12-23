@@ -72,7 +72,7 @@ It leaves out the Python conformance stub, the per-example installs, the replay 
 | `npm run docs:vectors:check`   | `docs/vectors` and the generated tables of `docs/errors.md` and `docs/wire-spec.md` are current  |
 | `npm run conformance:ts`       | The server passes the wire protocol's conformance runner                                         |
 | `npm run examples:typecheck`   | The React example and the organization example's browser code compile                            |
-| `npm run check:api-version`    | A change of `api/` since the latest release sets a minor or major version                        |
+| `npm run check:api-version`    | A change of `api/` since the latest release comes with a new version, which you review           |
 | `npm run check:version`        | `src/core/version.ts` matches `package.json`                                                     |
 | `npm run check:gateway-driver` | The Wallet Gateway driver in `integrations/` typechecks and passes its tests (CI, not required)  |
 

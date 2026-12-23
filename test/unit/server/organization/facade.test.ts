@@ -404,7 +404,7 @@ describe("organization tickets (golden vectors)", () => {
     fresh["change-owner-recovered.json"] = recovered;
     for (const [name, vector] of ticketVectors()) {
       expect(shape(fresh[name]), name).toEqual(shape(vector.ticket));
-      // Pages and servers refuse a `state` key they do not know, so its keys are frozen like the ticket's.
+      // A member's page refuses a `state` key it does not know, so its keys are frozen like the ticket's.
       expect(
         shape(tokenState(fresh[name] as CantonPrivyOrganizationTicket)),
         name,

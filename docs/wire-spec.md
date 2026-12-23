@@ -61,8 +61,10 @@ new field is sent only where the other side accepts it:
   know the field answers `4100` with `submitted: false`, even for an operation another instance executed. An older page
   refuses a prepared operation with an unknown field before it asks the user to
   sign. It also refuses such a receipt, but by then the party may exist.
-- **Organization tickets, and the `state` of a binding token:** pages and servers refuse a field they do not know. A new
-  one follows the rule above, option included.
+- **Organization tickets:** pages and servers refuse a field they do not know. A new one follows the rule above, option
+  included.
+- **The `state` of a binding token** is the backend's own data. But a page that checks an organization ticket refuses a
+  field of its token's `state` that it does not know, so a new one there follows the rule above.
 - **A new value of an existing field** follows the same rules. An older page refuses, for example, a receipt with an
   `outcome` it does not know. New error codes and categories need no option: a client reads the ones it does not know as
   the [error rules](#responses-and-errors) say.

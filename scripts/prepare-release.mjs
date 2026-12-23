@@ -41,7 +41,8 @@ export function prepareRelease() {
     );
   }
   if (plan.version !== version) {
-    assertApiVersion(version, latest);
+    // A manual run that only repairs the latest release releases nothing.
+    if (plan.shouldPublish || plan.shouldTag) assertApiVersion(version, latest);
     packageJson.version = plan.version;
     writeFileSync(packageUrl, `${JSON.stringify(packageJson, null, 2)}\n`);
     writeFileSync(versionFile, versionSource(plan.version));
@@ -78,7 +79,8 @@ function assertApiVersion(version, latest) {
   }
   const diff = spawnSync(
     "git",
-    ["diff", "--name-only", `v${latest}^{commit}`, "HEAD", "--", "api"],
+    // From the merge base: a branch behind the release did not make the release's own changes.
+    ["diff", "--name-only", `v${latest}^{commit}...HEAD`, "--", "api"],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
   if (diff.error) throw diff.error;

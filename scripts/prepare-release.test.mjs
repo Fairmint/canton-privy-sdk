@@ -266,8 +266,6 @@ test("a public API change is never the automatic patch", (t) => {
     );
   }
   assert.equal(version(), "0.2.0");
-  // A manual run publishes nothing, so it still repairs the latest release.
-  assert.equal(prepare({ RELEASE_AUTO_PATCH: "false" }).status, 0);
 
   setVersion("0.3.0");
   commit("Set the version");
@@ -282,4 +280,32 @@ test("a public API change is never the automatic patch", (t) => {
   assert.equal(check().status, 0);
   assert.equal(prepare().status, 0);
   assert.equal(version(), "0.3.1");
+});
+
+test("a public API change does not stop a repair, or a branch without it", (t) => {
+  const { git, prepare, root, shas, version } = releaseRepository(t, ["fix"]);
+  // An automatic patch: package.json still says 0.2.0.
+  git("tag", "-a", "v0.2.1", "-m", "Release v0.2.1");
+  mkdirSync(join(root, "api"));
+  writeFileSync(join(root, "api", "server.api.md"), "one\n");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "Change the API");
+  assert.equal(prepare().status, 1);
+  // The published patch had no API change, so this commit is not the one to tag.
+  const confirmed = prepare({
+    RELEASE_AUTO_PATCH: "false",
+    CONFIRM_PUBLISHED_VERSION: "0.2.2",
+  });
+  assert.equal(confirmed.status, 1);
+  assert.match(confirmed.stderr, /changed since v0\.2\.1/u);
+  const repair = prepare({ RELEASE_AUTO_PATCH: "false" });
+  assert.equal(repair.status, 0, repair.stderr);
+  assert.equal(version(), "0.2.1");
+
+  // A branch from before a release that changed the API.
+  git("checkout", "--quiet", "--force", "HEAD");
+  git("tag", "-a", "v0.3.0", "-m", "Release v0.3.0");
+  git("checkout", "--quiet", shas[0]);
+  const behind = prepare({}, "--check-api-version");
+  assert.equal(behind.status, 0, behind.stderr);
 });

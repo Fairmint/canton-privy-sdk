@@ -289,7 +289,7 @@ export interface CantonPrivyServerCommonOptions<TCaller> {
   readonly subjectOf?: (caller: TCaller) => string;
   /** Every decision about a caller: who may write, which account it is, and what it may create and submit. */
   readonly policy: CantonPrivyPolicy<TCaller>;
-  /** Privy's server-wallet API, for `serverWallet` and `organization` (`privyServerWallets(...)` or an adapter). */
+  /** Privy's server-wallet API, for `serverWallet` and `organization`: what `privyServerWallets(...)` returns. */
   readonly privy?: CantonPrivyServerWalletAdapter;
   /**
    * Organization (key-quorum) wallets: needs `policy.organization.actor` and a shared `replayStore`. Without it, a

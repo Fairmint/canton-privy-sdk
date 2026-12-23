@@ -94,7 +94,7 @@ export type PrivyIntentStatus =
 /**
  * One quorum Privy asks to approve an intent (`authorization_details`): its threshold, how many of its members approved
  * so far, and which. The core counts `signedUserIds` and `signedAuthorizationPublicKeysDer` against the wallet's
- * current key quorum before it executes a signed intent, so an adapter must report them (empty when nobody signed).
+ * current key quorum before it executes a signed intent, so both lists are always present, empty when nobody signed.
  */
 export interface PrivyIntentApproval {
   /** How many members must approve. */
@@ -114,7 +114,7 @@ export interface PrivyIntentApproval {
    * Every user member Privy lists for this entry, signed or not (as Privy names them). Privy keeps an intent's members
    * as they were when it was opened (a member removed since is still listed), so these and
    * {@link memberAuthorizationPublicKeysDer} tell an intent opened under an organization's old signers apart. Absent
-   * when the adapter cannot tell (a nested quorum, an adapter that does not report them): such an intent is treated
+   * when Privy's answer does not tell (a nested quorum): such an intent is treated
    * as opened under other signers.
    */
   readonly memberUserIds?: readonly string[];
