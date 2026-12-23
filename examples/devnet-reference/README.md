@@ -239,8 +239,9 @@ with outcome `created`.
 
 ### Check a run as an outside reviewer
 
-`evidence.json` and the page logs are enough for these checks; none needs access to the participant. Steps 1 and 4 need
-a Scan on the same network that you can reach (a Super Validator's Scan may admit only allowlisted IPs).
+`evidence.json` and the page logs are enough for steps 1 to 4. Steps 1 and 4 need a Scan on the same network that you can
+reach (a Super Validator's Scan may admit only allowlisted IPs). Step 5 needs admin access to a participant of your own
+on the same synchronizer. No step needs access to the participant that hosts the party.
 
 1. **CC steps on Scan.** For each `cc-receive`, `cc-send` and `cc-send-accept` row, fetch `<scan>/v2/updates/<updateId>`
    from that Scan. The answer's `update_id` is the row's, and its events show the Amulet move and its parties.
@@ -252,14 +253,24 @@ a Scan on the same network that you can reach (a Super Validator's Scan may admi
    row's `publicKey` (`signer.signature`). For a transaction step the bytes are the prepared transaction's hash; for a
    party step, the topology transactions' multi-hash.
 4. **The party is hosted.** For a party step with `scanHosting: hosted-by:<participant>`, Scan named the hosting
-   participant; repeat the lookup above with the row's `synchronizerId`. A `not-listed` row needs the participant
-   export below.
+   participant; repeat the lookup above with the row's `synchronizerId`. For a `not-listed` row, use step 5.
+5. **The party allocation.** Every participant on a synchronizer
+   [must know its topology state](https://docs.canton.network/overview/reference/topology), so the signed
+   `PartyToParticipant` mapping is not private to the hosting participant. Two ways to read it from your own:
+   - the Canton admin console:
+     [`topology.party_to_participant_mappings.list`](https://docs.canton.network/global-synchronizer/reference/canton-console-commands#topology-party_to_participant_mappings-list)
+     with the `synchronizerId` and `filterParty` set to the party ID;
+   - the gRPC Admin API: `TopologyManagerReadService/ListPartyToParticipant` with `filter_party`.
+
+   Check that the mapping's signing key is the row's `publicKey`, that `signedBy` holds the key's fingerprint (the part
+   of `partyId` after `::`), and, when `scanHosting` names a participant, that the mapping names the same one. The
+   mapping is the party's only topology transaction: the SDK accepts no namespace delegation. It does not hold the
+   row's `updateId`, which comes from the hosting participant's own update stream.
+
+   This step follows Canton's documentation. It was not run on DevNet or LocalNet.
 
 What still needs an export from the participant (its operator runs it and shares the output):
 
-- The party allocation itself: the signed `PartyToParticipant` mapping (the party's only topology transaction,
-  signed by its key; the SDK accepts no namespace delegation), read from the participant's topology store. The
-  row's `updateId` is the hosting update the participant's update stream reports for it, not the signed mapping.
 - Non-CC steps (`non-cc-create`, `non-cc-choice`: the `Note_Edit`). A Note is private to its party, so Scan does not
   show it; the update is read on the participant as the party (`/v2/updates/update-by-id`).
 - That a logged `hash` is that update's prepared transaction hash. The signatures prove the key signed those bytes;
