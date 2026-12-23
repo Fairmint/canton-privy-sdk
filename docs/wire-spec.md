@@ -361,6 +361,8 @@ organization's proposal. The backend:
 3. Sends the transactions and the signature to the participant
    ([the call](#ledger-api-calls-for-a-party)). From here on a failure is `-32002` "The party allocation outcome is
    unknown.", never `submitted: false`.
+4. Records the party, when the backend records parties. If that fails, the party exists, so the answer is `-32603` with
+   `submitted: true` and `partyId`; `findParty` then records it.
 
 Result, the **receipt**:
 
@@ -747,8 +749,8 @@ bytes, so the backend refuses every encoding but the canonical one:
 - fields out of order. Numbers only go up; only a repeated message (`participants`, `keys`) may follow itself;
 - a field that holds its default: a varint of 0, or an empty string or bytes. The encoder leaves those out, and a field
   left out reads as its default. A message may be empty;
-- a varint, tags and lengths included, that is longer than it must be (its last byte is 0), over 5 bytes, or above
-  2,147,483,647;
+- a varint, tags and lengths included, that is longer than it must be (it has several bytes and the last is 0), over 5
+  bytes, or above 2,147,483,647. The single byte 0 is the length of an empty message;
 - a length past the end of its message, or bytes left over;
 - a string with a byte outside printable ASCII (hex 20 to 7e);
 - a wrapper without data, a transaction without a mapping, or a mapping that is empty.
@@ -764,9 +766,11 @@ multiHash       = cantonHash(55, int32be(n) || int32be(34) || hash_1 || ... || i
 ```
 
 `hash_1` to `hash_n` are the transaction hashes, each once, sorted by their lowercase hex. An accepted topology has
-`n = 1`. The user signs the 34 bytes of `multiHash`. Canton documents the
-[hash purposes](https://docs.canton.network/appdev/deep-dives/external-signing-topology) and the
-[multi-hash](https://docs.canton.network/appdev/deep-dives/external-signing-onboarding).
+`n = 1`. The user signs the 34 bytes of `multiHash`. Canton documents `cantonHash` and the
+[hash purposes](https://docs.canton.network/appdev/deep-dives/external-signing-topology), and
+[what the multi-hash is for](https://docs.canton.network/appdev/deep-dives/external-signing-onboarding), but not the
+formula of `multiHash`. The `digital-asset-` entries of [`vectors/topology.json`](vectors/topology.json) check it against
+answers Digital Asset published.
 
 ### Ledger API calls for a party
 
@@ -798,7 +802,8 @@ does not change, so a server may keep it.
 itself, because Canton reads 0 as every confirming host.
 
 The answer is `{ partyId, publicKeyFingerprint, topologyTransactions, multiHash }`, with the transactions and the
-multi-hash in base64. An answer for another party or key is `-32603`. Generating writes nothing to the ledger.
+multi-hash in base64. An answer for another party or key, or one with no transaction or no readable multi-hash, is
+`-32603` with `submitted: false`; its `category` need not be `integrity`. Generating writes nothing to the ledger.
 
 **Allocate:** `POST /v2/parties/external/allocate`.
 
