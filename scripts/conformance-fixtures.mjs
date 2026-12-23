@@ -70,6 +70,8 @@ export const KEYS = {
   alice: ed25519Key("alice", "01".repeat(32)),
   bob: ed25519Key("bob", "02".repeat(32)),
   mallory: ed25519Key("mallory", "03".repeat(32)),
+  /** The key of every party the onboarding cases create. A throwaway test key, like the others. */
+  carol: ed25519Key("carol", "04".repeat(32)),
 };
 
 /**

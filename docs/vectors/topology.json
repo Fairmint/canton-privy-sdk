@@ -1,0 +1,256 @@
+{
+  "description": "Topology transactions of a new external party (docs/wire-spec.md, 'Party topology checks'). decoded: the fields of one transaction, enums as numbers, its hash (purpose 11) and the multi-hash of it alone (purpose 55). multiHashes: the multi-hash of several, in any order and with a repeat; prepareParty refuses these lists. refusedEncodings: a protobuf library may read some of them, and a backend refuses them all; each is the transaction of carol-new with the one change named. Fields and hashes are computed with Digital Asset's protobuf and hashing code.",
+  "decoded": [
+    {
+      "id": "digital-asset-v31",
+      "source": "Digital Asset wallet tx-visualizer vectors (Apache-2.0), Canton 3.7.2, a generate-topology answer; multi-hash as the participant returned it",
+      "transactionBase64": "CvABCAEQARrpAUrmAQpLYWxpY2U6OjEyMjA1YTUwZWI5YjlkNjRiYjMwYWM0MTI1YWZhMWFlZWE3YmNhZTUxNzkyYWMyZDE3NGE2MTMyY2VlYzkyOTBkMDYyEAEaWApScGFydGljaXBhbnQxOjoxMjIwZDQ0ZmMxYzNiYTBiNWJkZjdiOTU2ZWU3MWJjOTRlYmUyZDIzMjU4ZGMyNjhmZGYwODI0ZmJhZWZmMmM2MTQyNBACGAQiOwo3EAQaLDAqMAUGAytlcAMhAAObn3lI0ggq22FbOBYqSUQYSUCBWCi/vqhNrfJRHHIKKgMBBQQwARABEB8=",
+      "fields": {
+        "version": 31,
+        "operation": 1,
+        "serial": 1,
+        "party": "alice::12205a50eb9b9d64bb30ac4125afa1aeea7bcae51792ac2d174a6132ceec9290d062",
+        "threshold": 1,
+        "participants": [
+          {
+            "participantUid": "participant1::1220d44fc1c3ba0b5bdf7b956ee71bc94ebe2d23258dc268fdf0824fbaeff2c61424",
+            "permission": 2,
+            "state": 4
+          }
+        ],
+        "partySigningKeys": {
+          "keys": [
+            {
+              "format": 4,
+              "publicKeyBase64": "MCowBQYDK2VwAyEAA5ufeUjSCCrbYVs4FipJRBhJQIFYKL++qE2t8lEccgo=",
+              "usage": [1, 5, 4],
+              "keySpec": 1
+            }
+          ],
+          "threshold": 1
+        }
+      },
+      "transactionHashHex": "122099a573fc0f419a529628212778e4f01d4472b3720242339ed2228826f38b8a1b",
+      "multiHashHex": "12206e85f17e00e1329755cad6788de030af391d6597e931f0caece7ea0dcd55d229"
+    },
+    {
+      "id": "digital-asset-v30",
+      "source": "Digital Asset wallet tx-visualizer vectors (Apache-2.0), Canton 3.7.2, a generate-topology answer; multi-hash as the participant returned it",
+      "transactionBase64": "Cu4BCAEQARrnAUrkAQpLYWxpY2U6OjEyMjA1YTUwZWI5YjlkNjRiYjMwYWM0MTI1YWZhMWFlZWE3YmNhZTUxNzkyYWMyZDE3NGE2MTMyY2VlYzkyOTBkMDYyEAEaVgpScGFydGljaXBhbnQxOjoxMjIwZDQ0ZmMxYzNiYTBiNWJkZjdiOTU2ZWU3MWJjOTRlYmUyZDIzMjU4ZGMyNjhmZGYwODI0ZmJhZWZmMmM2MTQyNBACMjsKNxAEGiwwKjAFBgMrZXADIQADm595SNIIKtthWzgWKklEGElAgVgov76oTa3yURxyCioDAQUEMAEQARAe",
+      "fields": {
+        "version": 30,
+        "operation": 1,
+        "serial": 1,
+        "party": "alice::12205a50eb9b9d64bb30ac4125afa1aeea7bcae51792ac2d174a6132ceec9290d062",
+        "threshold": 1,
+        "participants": [
+          {
+            "participantUid": "participant1::1220d44fc1c3ba0b5bdf7b956ee71bc94ebe2d23258dc268fdf0824fbaeff2c61424",
+            "permission": 2
+          }
+        ],
+        "partySigningKeys": {
+          "keys": [
+            {
+              "format": 4,
+              "publicKeyBase64": "MCowBQYDK2VwAyEAA5ufeUjSCCrbYVs4FipJRBhJQIFYKL++qE2t8lEccgo=",
+              "usage": [1, 5, 4],
+              "keySpec": 1
+            }
+          ],
+          "threshold": 1
+        }
+      },
+      "transactionHashHex": "122056e2b1c907f3f44908901eac79ec54b664fb6939124646add2be4425ecb416a9",
+      "multiHashHex": "1220af6f19fe9ef3cec6dc7b234303823bd88dfd20060386b4f85399b2b31edf54d6"
+    },
+    {
+      "id": "carol-new",
+      "source": "ledger-fixtures/parties.json",
+      "transactionBase64": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8=",
+      "fields": {
+        "version": 31,
+        "operation": 1,
+        "serial": 1,
+        "party": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "threshold": 1,
+        "participants": [
+          {
+            "participantUid": "conformance-participant::12206b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+            "permission": 2,
+            "state": 4
+          }
+        ],
+        "partySigningKeys": {
+          "keys": [
+            {
+              "format": 4,
+              "publicKeyBase64": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "usage": [1, 5, 4],
+              "keySpec": 1
+            }
+          ],
+          "threshold": 1
+        }
+      },
+      "transactionHashHex": "1220786c48c3313047e1b7f17f3cc405e11b4fb3609c821546732cdd9dfb46f26286",
+      "multiHashHex": "1220d30a0f583ce1733fd1515e1d757784ee9f038ae35db1f293e1088616289f9d9e"
+    },
+    {
+      "id": "carol-v30",
+      "source": "ledger-fixtures/parties.json",
+      "transactionBase64": "Cv0BCAEQARr2AUrzAQpPY2Fyb2wtdjMwOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmEKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACMjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAe",
+      "fields": {
+        "version": 30,
+        "operation": 1,
+        "serial": 1,
+        "party": "carol-v30::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+        "threshold": 1,
+        "participants": [
+          {
+            "participantUid": "conformance-participant::12206b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+            "permission": 2
+          }
+        ],
+        "partySigningKeys": {
+          "keys": [
+            {
+              "format": 4,
+              "publicKeyBase64": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "usage": [1, 5, 4],
+              "keySpec": 1
+            }
+          ],
+          "threshold": 1
+        }
+      },
+      "transactionHashHex": "12206aedcb842ce1a924a26d8d00b34e4363be11df65abf5823a1aa9420213268fd4",
+      "multiHashHex": "1220fe06352ee249fd86f6d5c50e34ce8331e5799ec96f8ae0037946780d3cd3af06"
+    }
+  ],
+  "multiHashes": [
+    {
+      "id": "digital-asset-legacy",
+      "source": "Digital Asset wallet tx-visualizer vectors (Apache-2.0); the three transactions of an earlier Canton; multi-hash as the participant returned it",
+      "transactionsBase64": [
+        "CosBCAEQARqEAQqBAQpEMTIyMDEyMzA4N2U2YmY2NmQyMjVkMDQ3ZTZhZjhiMDk0NGJjNTBjYzQ3MGNiNDZhZmQ5NTE1YTU1OGJmNTU2MDU0NDESNxAEGiwwKjAFBgMrZXADIQD6i6Mh8nmGPt1X6XoI8ZfRh2D3eozd7HgsY/abhbRNeyoDAQUEMAEiABAe",
+        "CpMBCAEQARqMAYIBiAEKS2FsaWNlOjoxMjIwNWE1MGViOWI5ZDY0YmIzMGFjNDEyNWFmYTFhZWVhN2JjYWU1MTc5MmFjMmQxNzRhNjEzMmNlZWM5MjkwZDA2MhgBIjcQBBosMCowBQYDK2VwAyEAA5ufeUjSCCrbYVs4FipJRBhJQIFYKL++qE2t8lEccgoqAwEFBDABEB4=",
+        "CrABCAEQARqpAUqmAQpLYWxpY2U6OjEyMjA1YTUwZWI5YjlkNjRiYjMwYWM0MTI1YWZhMWFlZWE3YmNhZTUxNzkyYWMyZDE3NGE2MTMyY2VlYzkyOTBkMDYyEAEaVQpRcGFydGljaXBhbnQ6OjEyMjAyZTk1ZDJmNjFlZmU3YjIzMmI2ZDE2M2ZlMDA2MTg4YWYzYjZiMDU4ODViZDU5ZDQ3ZTUyZTE3NjUwMWI1NmNkEAIQHg=="
+      ],
+      "multiHashHex": "12205e7e329e09d5f90849d9fe6d5d1683a081cd4751c6bbe3b51850391b2a37220c"
+    },
+    {
+      "id": "digital-asset-legacy-reordered-and-repeated",
+      "source": "The same three, reversed, the first one twice",
+      "transactionsBase64": [
+        "CrABCAEQARqpAUqmAQpLYWxpY2U6OjEyMjA1YTUwZWI5YjlkNjRiYjMwYWM0MTI1YWZhMWFlZWE3YmNhZTUxNzkyYWMyZDE3NGE2MTMyY2VlYzkyOTBkMDYyEAEaVQpRcGFydGljaXBhbnQ6OjEyMjAyZTk1ZDJmNjFlZmU3YjIzMmI2ZDE2M2ZlMDA2MTg4YWYzYjZiMDU4ODViZDU5ZDQ3ZTUyZTE3NjUwMWI1NmNkEAIQHg==",
+        "CpMBCAEQARqMAYIBiAEKS2FsaWNlOjoxMjIwNWE1MGViOWI5ZDY0YmIzMGFjNDEyNWFmYTFhZWVhN2JjYWU1MTc5MmFjMmQxNzRhNjEzMmNlZWM5MjkwZDA2MhgBIjcQBBosMCowBQYDK2VwAyEAA5ufeUjSCCrbYVs4FipJRBhJQIFYKL++qE2t8lEccgoqAwEFBDABEB4=",
+        "CosBCAEQARqEAQqBAQpEMTIyMDEyMzA4N2U2YmY2NmQyMjVkMDQ3ZTZhZjhiMDk0NGJjNTBjYzQ3MGNiNDZhZmQ5NTE1YTU1OGJmNTU2MDU0NDESNxAEGiwwKjAFBgMrZXADIQD6i6Mh8nmGPt1X6XoI8ZfRh2D3eozd7HgsY/abhbRNeyoDAQUEMAEiABAe",
+        "CosBCAEQARqEAQqBAQpEMTIyMDEyMzA4N2U2YmY2NmQyMjVkMDQ3ZTZhZjhiMDk0NGJjNTBjYzQ3MGNiNDZhZmQ5NTE1YTU1OGJmNTU2MDU0NDESNxAEGiwwKjAFBgMrZXADIQD6i6Mh8nmGPt1X6XoI8ZfRh2D3eozd7HgsY/abhbRNeyoDAQUEMAEiABAe"
+      ],
+      "multiHashHex": "12205e7e329e09d5f90849d9fe6d5d1683a081cd4751c6bbe3b51850391b2a37220c"
+    }
+  ],
+  "refusedEncodings": [
+    {
+      "name": "version-32",
+      "note": "Version 32.",
+      "transactionBase64": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABECA="
+    },
+    {
+      "name": "unknown-field",
+      "note": "Field 15 in the TopologyTransaction.",
+      "transactionBase64": "CoECCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABeAEQHw=="
+    },
+    {
+      "name": "deprecated-key-scheme",
+      "note": "The deprecated scheme (4) in the SigningPublicKey.",
+      "transactionBase64": "CoECCAEQARr6AUr3AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiPQo5EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58IAEqAwEFBDABEAEQHw=="
+    },
+    {
+      "name": "version-30-onboarding-host",
+      "note": "Version 30, with onboarding (3) in the HostingParticipant.",
+      "transactionBase64": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGgAyOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB4="
+    },
+    {
+      "name": "other-mapping",
+      "note": "The mapping's field is 1, not 9.",
+      "transactionBase64": "Cv8BCAEQARr4AQr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+    },
+    {
+      "name": "wire-type",
+      "note": "The tag of serial (2) with wire type 5, not 0.",
+      "transactionBase64": "Cv8BCAEVARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+    },
+    {
+      "name": "field-order",
+      "note": "serial (2) before operation (1).",
+      "transactionBase64": "Cv8BEAEIARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+    },
+    {
+      "name": "repeated-field",
+      "note": "operation (1) twice.",
+      "transactionBase64": "CoECCAEIARABGvgBSvUBCk9jYXJvbC1uZXc6OjEyMjAzOWQ3ODcyYjdlZDg2ZTc5MzNlMTZmZjA3Mzk0OGNiNTE4MDRiOGE5YWE0YzA5ZWNkNzFlNmY2NGFlOGViMjVkEAEaYwpdY29uZm9ybWFuY2UtcGFydGljaXBhbnQ6OjEyMjA2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiEAIYBCI7CjcQBBosMCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnwqAwEFBDABEAEQHw=="
+    },
+    {
+      "name": "encoded-default",
+      "note": "serial (2) written as 0.",
+      "transactionBase64": "Cv8BCAEQABr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+    },
+    {
+      "name": "encoded-empty-string",
+      "note": "participant_uid (1) written empty.",
+      "transactionBase64": "CqIBCAEQARqbAUqYAQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGgYKABACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+    },
+    {
+      "name": "long-varint-value",
+      "note": "operation as 81 00.",
+      "transactionBase64": "CoACCIEAEAEa+AFK9QEKT2Nhcm9sLW5ldzo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+    },
+    {
+      "name": "long-varint-tag",
+      "note": "The tag of operation as 88 00.",
+      "transactionBase64": "CoACiAABEAEa+AFK9QEKT2Nhcm9sLW5ldzo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+    },
+    {
+      "name": "varint-out-of-range",
+      "note": "serial 2,147,483,648.",
+      "transactionBase64": "CoMCCAEQgICAgAga+AFK9QEKT2Nhcm9sLW5ldzo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+    },
+    {
+      "name": "packed-usage-long-varint",
+      "note": "The first usage as 81 00.",
+      "transactionBase64": "CoACCAEQARr5AUr2AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiPAo4EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgSBAAUEMAEQARAf"
+    },
+    {
+      "name": "not-ascii",
+      "note": "A byte order mark (ef bb bf) before the party.",
+      "transactionBase64": "CoICCAEQARr7AUr4AQpS77u/Y2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+    },
+    {
+      "name": "truncated",
+      "note": "The last byte is missing.",
+      "transactionBase64": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEA=="
+    },
+    {
+      "name": "trailing-byte",
+      "note": "A byte 00 after the wrapper.",
+      "transactionBase64": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8A"
+    },
+    {
+      "name": "base64-without-padding",
+      "note": "The base64 text without its padding.",
+      "transactionBase64": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8"
+    },
+    {
+      "name": "base64-unused-bits",
+      "note": "The base64 text ends in 9=, not 8=: the same bytes, with an unused bit set.",
+      "transactionBase64": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB9="
+    },
+    {
+      "name": "base64-line-break",
+      "note": "A line break after the base64 text.",
+      "transactionBase64": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8=\n"
+    }
+  ]
+}
