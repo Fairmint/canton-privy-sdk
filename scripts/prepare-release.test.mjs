@@ -192,8 +192,8 @@ function releaseRepository(t, commits) {
     git("commit", "--quiet", "--allow-empty", "-m", name);
     return git("rev-parse", "HEAD");
   });
-  const prepare = (env = {}) =>
-    spawnSync(process.execPath, ["scripts/prepare-release.mjs"], {
+  const prepare = (env = {}, ...args) =>
+    spawnSync(process.execPath, ["scripts/prepare-release.mjs", ...args], {
       cwd: root,
       encoding: "utf8",
       env: {
@@ -206,7 +206,7 @@ function releaseRepository(t, commits) {
     });
   const version = () =>
     JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
-  return { git, prepare, shas, version };
+  return { git, prepare, root, shas, version };
 }
 
 test("refuses to publish from a commit that does not contain the latest release", (t) => {
@@ -239,4 +239,47 @@ test("publishes from a commit that contains the latest release, or is it", (t) =
   git("checkout", "--quiet", "--force", shas[0]);
   assert.equal(prepare().status, 0);
   assert.equal(version(), "0.2.2");
+});
+
+test("a public API change is never the automatic patch", (t) => {
+  const { git, prepare, root, version } = releaseRepository(t, []);
+  const commit = (message) => {
+    git("add", ".");
+    git("commit", "--quiet", "-m", message);
+  };
+  const setVersion = (next) => {
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ name: "example", version: next, type: "module" }),
+    );
+    writeFileSync(join(root, "src", "core", "version.ts"), versionSource(next));
+  };
+  const check = () => prepare({}, "--check-api-version");
+  mkdirSync(join(root, "api"));
+  writeFileSync(join(root, "api", "server.api.md"), "one\n");
+  commit("Change the API");
+  for (const refused of [check(), prepare()]) {
+    assert.equal(refused.status, 1);
+    assert.match(
+      refused.stderr,
+      /changed since v0\.2\.0 \(api\/server\.api\.md\)/u,
+    );
+  }
+  assert.equal(version(), "0.2.0");
+  // A manual run publishes nothing, so it still repairs the latest release.
+  assert.equal(prepare({ RELEASE_AUTO_PATCH: "false" }).status, 0);
+
+  setVersion("0.3.0");
+  commit("Set the version");
+  assert.equal(check().status, 0);
+  const minor = prepare();
+  assert.equal(minor.status, 0, minor.stderr);
+  assert.match(minor.stdout, /Prepared example@0\.3\.0/u);
+  git("tag", "-a", "v0.3.0", "-m", "Release v0.3.0");
+
+  // Nothing in api/ since the release: the automatic patch goes out.
+  git("commit", "--quiet", "--allow-empty", "-m", "Fix");
+  assert.equal(check().status, 0);
+  assert.equal(prepare().status, 0);
+  assert.equal(version(), "0.3.1");
 });

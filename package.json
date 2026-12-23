@@ -89,6 +89,7 @@
     "check:attw": "npm run build && attw --pack . --profile esm-only",
     "check:publint": "npm run build && publint --strict",
     "check:docs-dts": "npm --prefix tools/docs-lint install --package-lock=false --silent && tools/docs-lint/node_modules/.bin/typedoc --options typedoc.json",
+    "check:api-version": "node scripts/prepare-release.mjs --check-api-version",
     "check:version": "node scripts/write-version.mjs --check",
     "check:gateway-driver": "npm --prefix integrations/wallet-gateway-privy-driver install --package-lock=false --silent && tsc -p integrations/wallet-gateway-privy-driver/tsconfig.json && vitest run --config integrations/wallet-gateway-privy-driver/vitest.config.ts",
     "prebuild": "node scripts/write-version.mjs"

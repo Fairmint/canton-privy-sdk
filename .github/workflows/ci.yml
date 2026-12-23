@@ -27,6 +27,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
+          # Every tag and the history: the API version check compares with the latest release.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js
@@ -48,6 +50,9 @@ jobs:
 
       - name: Check public API snapshot
         run: npm run api:check
+
+      - name: Check that a public API change sets the version
+        run: npm run check:api-version
 
       - name: Check browser/server boundaries
         run: npm run check:boundaries

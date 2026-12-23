@@ -41,6 +41,7 @@ export function prepareRelease() {
     );
   }
   if (plan.version !== version) {
+    assertApiVersion(version, latest);
     packageJson.version = plan.version;
     writeFileSync(packageUrl, `${JSON.stringify(packageJson, null, 2)}\n`);
     writeFileSync(versionFile, versionSource(plan.version));
@@ -60,6 +61,48 @@ export function prepareRelease() {
   writeGitHubOutput("should_publish", String(plan.shouldPublish));
   writeGitHubOutput("should_tag", String(plan.shouldTag));
   return plan;
+}
+
+/**
+ * Refuses to let a change of the public API (`api/`) go out as the automatic patch after a stable release: a person sets
+ * the minor or major version. Which of the two, and a break that `api/` does not show (a changed default), stay a
+ * reviewer's call.
+ */
+function assertApiVersion(version, latest) {
+  if (
+    latest === null ||
+    parseSemver(latest).prerelease !== null ||
+    compareSemver(version, latest) > 0
+  ) {
+    return;
+  }
+  const diff = spawnSync(
+    "git",
+    ["diff", "--name-only", `v${latest}^{commit}`, "HEAD", "--", "api"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  if (diff.error) throw diff.error;
+  if (diff.status !== 0) {
+    throw new Error(`Could not compare api/ with v${latest}: ${diff.stderr}`);
+  }
+  const changed = diff.stdout.trim().split("\n").filter(Boolean);
+  if (changed.length > 0) {
+    throw new Error(
+      `The public API changed since v${latest} (${changed.join(", ")}), so this is not a patch. Set the next minor or major version in package.json (docs/versioning.md) and run \`npm run build\`.`,
+    );
+  }
+}
+
+/** The pull request's check of the same rule, before a merge to main would fail to publish. Writes nothing. */
+function checkApiVersion() {
+  const { version } = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  const latest = latestVersion(getTaggedVersions());
+  assertApiVersion(version, latest);
+  console.log(
+    `The version ${version} fits the public API changes since ${latest === null ? "the start" : `v${latest}`}.`,
+  );
 }
 
 export function assertReleaseTagIntegrity(
@@ -264,5 +307,6 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  prepareRelease();
+  if (process.argv[2] === "--check-api-version") checkApiVersion();
+  else prepareRelease();
 }
