@@ -10,6 +10,8 @@ developing the SDK; an integrator can skip them.
 
 - Internal: `api/` holds the declaration of every exported name, not only the name, so `npm run api:check` fails when a
   signature, an option or a union changes.
+- The wire spec says [how version 1 grows](docs/wire-spec.md#how-version-1-grows): clients ignore configuration fields
+  they do not know, and the conformance check accepts them.
 
 ### Upgrading from 0.5.x
 

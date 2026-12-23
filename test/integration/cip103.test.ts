@@ -1420,6 +1420,32 @@ describe("CIP-0103 provider", () => {
     }
   });
 
+  it("refuses a prepared operation with a field it does not know before asking the user", async () => {
+    const confirm = vi.fn(APPROVE);
+    const { provider, privy, ledger } = await setup({
+      confirm,
+      client: (inner) => ({
+        async call(op, account, params, callOptions) {
+          const result = await inner.call(op, account, params, callOptions);
+          return (
+            op === "prepare"
+              ? { ...(result as Record<string, unknown>), later: "field" }
+              : result
+          ) as never;
+        },
+      }),
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-later" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { submitted: false },
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(privy.signRawHash).not.toHaveBeenCalled();
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
   it("reports any failure before submission with a not-submitted code", async () => {
     const { provider, privy } = await setup({ signingTimeoutMs: 20 });
     privy.signRawHash.mockImplementationOnce(

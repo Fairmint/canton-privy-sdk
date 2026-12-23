@@ -7,7 +7,7 @@ spec and the vectors in [`vectors/`](vectors/) are enough to build one. The Type
 [`examples/conformance-python/`](../examples/conformance-python/) are two implementations.
 
 The protocol is `canton-privy-rpc`, version `1`. Version 1 is frozen for 1.0: fields and codes are only added, never
-renamed or removed. MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
+renamed or removed, and a field only [as described below](#how-version-1-grows). MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
 Supported Canton, protocol, hashing-scheme and Privy versions are in [supported-versions.md](supported-versions.md).
 Every SDK error code is in [errors.md](errors.md).
@@ -15,6 +15,7 @@ Every SDK error code is in [errors.md](errors.md).
 ## Contents
 
 - [Roles](#roles)
+- [How version 1 grows](#how-version-1-grows)
 - [Transport](#transport)
 - [Configuration (GET)](#configuration-get)
 - [Request envelope](#request-envelope)
@@ -43,6 +44,21 @@ Every SDK error code is in [errors.md](errors.md).
   the operation once and asks the participant to execute.
 - The **participant** is trusted for a transaction's ledger effects, never for its hash. See
   [Prepared-transaction checks](#prepared-transaction-checks).
+
+## How version 1 grows
+
+Both sides refuse fields they do not know, and a released page or app cannot be changed. So a new field is sent only
+where the other side accepts it:
+
+- **Configuration (`GET`):** a backend may add fields. A client MUST ignore the ones it does not know.
+- **Requests:** a client sends a new field or operation only when the backend's configuration announces it. An older
+  backend refuses it (`-32600`, `-32601` or `-32602`, nothing submitted).
+- **Answers to a `POST`:** a backend adds a field to a prepared operation, a receipt or a party list only when its
+  operator turned on an option for it, as for [`hosting`](#party-hosting). Deploy the pages that know the field before
+  you turn the option on. An older page refuses a prepared operation with an unknown field before it asks the user to
+  sign. It also refuses such a receipt, but by then the party may exist.
+
+An older 1.x page therefore keeps working with a newer 1.x backend whose options did not change.
 
 ## Transport
 
@@ -82,7 +98,8 @@ A `POST` is checked in this order. The first failure answers.
 
 ## Configuration (GET)
 
-`GET` with the caller's credentials answers `200` with exactly these five fields:
+`GET` with the caller's credentials answers `200` with at least these five fields. A client ignores any other field
+([why](#how-version-1-grows)).
 
 ```json
 {

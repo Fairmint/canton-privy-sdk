@@ -112,6 +112,21 @@ describe("connectCantonPrivy: config", () => {
     expect(canton.url).toBe(URL);
   });
 
+  it("ignores a config field it does not know, so a newer server can announce one", async () => {
+    const known = {
+      protocol: "canton-privy-rpc",
+      version: 1,
+      audience: "a",
+      networkId: "canton:devnet",
+      onboarding: true,
+    };
+    const canton = connectCantonPrivy({
+      url: URL,
+      fetch: async () => Response.json({ ...known, features: ["later"] }),
+    });
+    await expect(canton.config()).resolves.toEqual(known);
+  });
+
   it("refuses an unreachable, refusing or foreign route, and reads again after a failure", async () => {
     const answers: (() => Response | Promise<Response>)[] = [
       () => Promise.reject(new TypeError("offline")),

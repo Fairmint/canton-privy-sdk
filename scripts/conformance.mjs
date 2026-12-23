@@ -289,20 +289,16 @@ let serverConfig;
 await check(
   "config.get",
   "real",
-  "GET answers { protocol, version, audience, networkId, onboarding } to an authenticated caller",
+  "GET answers at least { protocol, version, audience, networkId, onboarding } to an authenticated caller",
   async () => {
     const answer = await http(undefined, { method: "GET", headers: AUTH });
     expect(answer.status === 200, `HTTP ${String(answer.status)}`);
     serverConfig = answer.json;
+    // Other fields are allowed: a client ignores them, which is how version 1 grows.
     expect(
-      JSON.stringify(Object.keys(serverConfig ?? {}).sort()) ===
-        JSON.stringify([
-          "audience",
-          "networkId",
-          "onboarding",
-          "protocol",
-          "version",
-        ]),
+      ["audience", "networkId", "onboarding", "protocol", "version"].every(
+        (key) => Object.hasOwn(serverConfig ?? {}, key),
+      ),
       `keys ${JSON.stringify(Object.keys(serverConfig ?? {}))}`,
     );
     expect(
