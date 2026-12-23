@@ -1,8 +1,8 @@
 diff --git a/README.md b/README.md
-index 4a6f137..1e104d5 100644
+index 0e59fcb..d13f7bc 100644
 --- a/README.md
 +++ b/README.md
-@@ -80,6 +80,7 @@ Shared libraries used by the Wallet Gateway, SDKs, and signing providers:
+@@ -81,6 +81,7 @@ Shared libraries used by the Wallet Gateway, SDKs, and signing providers:
  | `core-signing-blockdaemon`    | [`core/signing-blockdaemon`](core/signing-blockdaemon)       | Blockdaemon signing driver integration                                  |
  | `core-signing-securosys`      | [`core/signing-securosys`](core/signing-securosys)           | Securosys TSB signing driver integration                                |
  | `core-signing-dsrv`           | [`core/signing-dsrv`](core/signing-dsrv)                     | DSRV signing API driver integration                                     |
@@ -22,11 +22,102 @@ index 25eed2a..a24bc4d 100644
  }
  
  export const SIGN_MESSAGE_CAPABLE_SIGNING_PROVIDERS: readonly SigningProvider[] =
+diff --git a/core/wallet-services/src/transaction-service.test.ts b/core/wallet-services/src/transaction-service.test.ts
+index 55a8d64..ff12e09 100644
+--- a/core/wallet-services/src/transaction-service.test.ts
++++ b/core/wallet-services/src/transaction-service.test.ts
+@@ -784,6 +784,66 @@ describe('TransactionService', () => {
+             })
+         })
+ 
++        describe('privy', () => {
++            const privyWallet = walletWithProvider(SigningProvider.PRIVY)
++
++            it('returns the signature and persists the driver transaction id', async () => {
++                const signTransaction = vi.fn().mockResolvedValue({
++                    status: 'signed',
++                    txId: 'privy-tx-1',
++                    signature: 'privy-signature',
++                })
++                const driver = createDriver({
++                    signTransaction,
++                    requiredClaims: ['sub'],
++                })
++                const store = createStore()
++                const service = createService(
++                    store,
++                    { [SigningProvider.PRIVY]: driver },
++                    notifier
++                )
++
++                const result = await service.sign(
++                    authContext,
++                    privyWallet,
++                    signParams
++                )
++
++                expect(driver.controller).toHaveBeenCalledWith({
++                    sub: authContext.userId,
++                })
++                // The driver recomputes the hash from `tx` before it signs
++                expect(signTransaction).toHaveBeenCalledWith({
++                    tx: pendingTransaction.preparedTransaction,
++                    txHash: pendingTransaction.preparedTransactionHash,
++                    keyIdentifier: { publicKey: wallet.publicKey },
++                    internalTxId: expect.stringMatching(/^[0-9a-f]{16}$/),
++                })
++                expect(store.setTransactionSigned).toHaveBeenCalledWith(
++                    pendingTransaction.id,
++                    expect.any(Date),
++                    'privy-tx-1',
++                    { expectedStatus: 'pending' }
++                )
++                expect(result).toEqual({
++                    status: 'signed',
++                    signature: 'privy-signature',
++                    signedBy: wallet.namespace,
++                    partyId: wallet.partyId,
++                    externalTxId: 'privy-tx-1',
++                })
++            })
++
++            it('throws when the Privy signing driver is not available', async () => {
++                const service = createService(createStore(), {}, notifier)
++
++                await expect(
++                    service.sign(authContext, privyWallet, signParams)
++                ).rejects.toThrow('No driver found for privy')
++            })
++        })
++
+         describe('bitgo', () => {
+             it('returns the driver signature when signing completes', async () => {
+                 const signTransaction = vi.fn().mockResolvedValue({
+@@ -1309,6 +1369,11 @@ describe('TransactionService', () => {
+                 provider: SigningProvider.DSRV,
+                 auth: authContext,
+             },
++            {
++                name: 'privy',
++                provider: SigningProvider.PRIVY,
++                auth: authContext,
++            },
+         ])(
+             'rejects signing an already executed transaction for $name',
+             async ({ provider, auth }) => {
+@@ -1422,6 +1487,7 @@ describe('TransactionService', () => {
+                 SigningProvider.DFNS,
+                 SigningProvider.SECUROSYS,
+                 SigningProvider.DSRV,
++                SigningProvider.PRIVY,
+             ])(
+                 'executes with the provided signature for %s',
+                 async (signingProviderId) => {
 diff --git a/core/wallet-services/src/transaction-service.ts b/core/wallet-services/src/transaction-service.ts
-index 9732e02..b6600d9 100644
+index a502921..4fe6d52 100644
 --- a/core/wallet-services/src/transaction-service.ts
 +++ b/core/wallet-services/src/transaction-service.ts
-@@ -125,7 +125,8 @@ export class TransactionService {
+@@ -129,7 +129,8 @@ export class TransactionService {
              case SigningProvider.SECUROSYS:
              case SigningProvider.FIREBLOCKS:
              case SigningProvider.BLOCKDAEMON:
@@ -37,10 +128,10 @@ index 9732e02..b6600d9 100644
                      driver,
                      signingProvider,
 diff --git a/core/wallet-ui-components/src/docs-pages.ts b/core/wallet-ui-components/src/docs-pages.ts
-index 797b87a..ea0f441 100644
+index 0146af9..ddbca70 100644
 --- a/core/wallet-ui-components/src/docs-pages.ts
 +++ b/core/wallet-ui-components/src/docs-pages.ts
-@@ -30,6 +30,7 @@ export const DOCS_PAGES = {
+@@ -31,6 +31,7 @@ export const DOCS_PAGES = {
          'securosys',
          'bitgo',
          'dsrv',
@@ -48,6 +139,61 @@ index 797b87a..ea0f441 100644
      ],
      'docs/wallet-gateway/use/approve-and-sign.mdx': ['sign-a-message'],
      'docs/wallet-gateway/use/party-management.mdx': [
+diff --git a/docs/wallet-gateway/configuration/schema.md b/docs/wallet-gateway/configuration/schema.md
+index 598de1f..1a9032c 100644
+--- a/docs/wallet-gateway/configuration/schema.md
++++ b/docs/wallet-gateway/configuration/schema.md
+@@ -531,6 +531,50 @@ npx @canton-network/wallet-gateway-remote@latest --config-schema
+                         }
+                     },
+                     "required": ["baseUrl"]
++                },
++                "privy": {
++                    "description": "Include this object to opt in Privy. Requires appId, participantId and privyPolicyIds. The app secret and the authorization private key are read from the environment variables named by appSecretEnv and authorizationKeyEnv. Not available in legacy discovery mode.",
++                    "type": "object",
++                    "properties": {
++                        "appId": {
++                            "type": "string",
++                            "minLength": 1,
++                            "description": "Privy app ID."
++                        },
++                        "participantId": {
++                            "type": "string",
++                            "minLength": 1,
++                            "description": "The participant that hosts the parties of Privy keys (name::1220...). The driver signs a party topology only for this participant."
++                        },
++                        "privyPolicyIds": {
++                            "minItems": 1,
++                            "type": "array",
++                            "items": {
++                                "type": "string",
++                                "minLength": 1
++                            },
++                            "description": "Privy policy IDs that every key the driver creates gets, and every key it signs with must carry."
++                        },
++                        "appSecretEnv": {
++                            "default": "PRIVY_APP_SECRET",
++                            "description": "Name of the environment variable that holds the Privy app secret. The secret value stays in the environment and is never stored in the config file.",
++                            "type": "string"
++                        },
++                        "authorizationKeyEnv": {
++                            "default": "PRIVY_AUTHORIZATION_KEY",
++                            "description": "Name of the environment variable that holds the Privy authorization private key (base64 PKCS#8 P-256) that owns the keys. The secret value stays in the environment and is never stored in the config file.",
++                            "type": "string"
++                        },
++                        "hashingSchemeVersion": {
++                            "description": "The only hashing scheme the driver signs transactions under. Set it to hashingScheme.version. Defaults to HASHING_SCHEME_VERSION_V3.",
++                            "type": "string",
++                            "enum": [
++                                "HASHING_SCHEME_VERSION_V2",
++                                "HASHING_SCHEME_VERSION_V3"
++                            ]
++                        }
++                    },
++                    "required": ["appId", "participantId", "privyPolicyIds"]
+                 }
+             },
+             "description": "Explicit signing provider configuration. When omitted, the Wallet Gateway uses legacy discovery: every provider is available if its required environment variables are set. When present, only listed providers are registered; non-secret settings come from this object, and secrets are read from environment variables named by the *Env fields."
 diff --git a/docs/wallet-gateway/operate/signing-providers.mdx b/docs/wallet-gateway/operate/signing-providers.mdx
 index 4a76302..af9dbb9 100644
 --- a/docs/wallet-gateway/operate/signing-providers.mdx
@@ -92,10 +238,10 @@ index 4a76302..af9dbb9 100644
 +authorization key), leaves the provider unregistered, with a startup warning. The provider is not
 +available in the legacy discovery mode.
 diff --git a/docs/wallet-gateway/operate/troubleshooting.mdx b/docs/wallet-gateway/operate/troubleshooting.mdx
-index 302329e..7df2db5 100644
+index a932dc3..1c7c175 100644
 --- a/docs/wallet-gateway/operate/troubleshooting.mdx
 +++ b/docs/wallet-gateway/operate/troubleshooting.mdx
-@@ -140,6 +140,12 @@ permissions:
+@@ -146,6 +146,12 @@ permissions:
    signing API did not accept the bearer token: check the env var named by
    `signingProviders.dsrv.bearerTokenEnv` and restart after changing it. A wallet or transaction
    that stays pending is waiting on the signing API, for example for an approval.
@@ -109,27 +255,36 @@ index 302329e..7df2db5 100644
  See [Signing providers](signing-providers.mdx) for each
  provider's setup.
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index bf192a8..504e62e 100644
+index c417a96..818697d 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
-@@ -40,6 +40,7 @@ catalog:
+@@ -42,6 +42,7 @@ catalog:
      '@dfns/sdk-keysigner': ^0.8.38
      '@emotion/react': ^11.14.0
      '@emotion/styled': ^11.14.1
-+    '@fairmint/canton-privy-sdk': ^0.4.1
++    '@fairmint/canton-privy-sdk': ^0.6.0
      '@fireblocks/ts-sdk': ^37.1.0
-     '@fontsource/inter': ^5.3.1
-     '@inquirer/prompts': ^8.8.2
-@@ -63,6 +64,7 @@ catalog:
-     '@open-rpc/mock-server': ^1.7.8
-     '@open-wc/testing-helpers': ^3.0.1
-     '@playwright/test': ^1.65.2
-+    '@privy-io/node': ^0.42.0
+     '@fontsource/inter': ^5.3.2
+     '@inquirer/prompts': ^9.0.0
+@@ -72,6 +73,7 @@ catalog:
+     '@optique/run': ~1.3.7
+     '@optique/testing': ~1.3.7
+     '@playwright/test': ^1.66.0
++    '@privy-io/node': ^0.43.0
      '@protobuf-ts/plugin': ^2.11.1
      '@protobuf-ts/protoc': ^2.11.1
      '@protobuf-ts/runtime': ^2.11.1
+@@ -196,4 +198,8 @@ overrides:
+     # Keep these development-only consumers on a glob release with the security fixes.
+     '@joshwooding/vite-plugin-react-docgen-typescript>glob': ^14.0.0
+     'archiver-utils>glob': ^14.0.0
++    # The published packages list `src`, which they do not ship, first under the
++    # `@canton-network/source` condition that the `dev` script sets.
++    '@fairmint/canton-protocol>@canton-network/core-ledger-proto': workspace:*
++    '@fairmint/canton-protocol>@canton-network/core-tx-hashing': workspace:*
+     uuid@<11.1.1: ^11.1.1
 diff --git a/tsconfig.json b/tsconfig.json
-index 54018f1..325dc0f 100644
+index c6a13bf..73cd47a 100644
 --- a/tsconfig.json
 +++ b/tsconfig.json
 @@ -44,6 +44,9 @@
@@ -175,17 +330,17 @@ index 8386815..5f39944 100644
  
  To create a Postgres database you need to:
 diff --git a/wallet-gateway/remote/package.json b/wallet-gateway/remote/package.json
-index c20b3a4..3c7059d 100644
+index e5ef04e..95d8043 100644
 --- a/wallet-gateway/remote/package.json
 +++ b/wallet-gateway/remote/package.json
-@@ -56,6 +56,7 @@
+@@ -55,6 +55,7 @@
          "@canton-network/core-signing-internal": "workspace:",
          "@canton-network/core-signing-lib": "workspace:",
          "@canton-network/core-signing-participant": "workspace:",
 +        "@canton-network/core-signing-privy": "workspace:",
+         "@canton-network/core-signing-scheme": "workspace:",
          "@canton-network/core-signing-securosys": "workspace:",
          "@canton-network/core-signing-store-sql": "workspace:",
-         "@canton-network/core-tx-visualizer": "workspace:",
 diff --git a/wallet-gateway/remote/src/config/Config.test.ts b/wallet-gateway/remote/src/config/Config.test.ts
 index 87d4e3e..9476fc6 100644
 --- a/wallet-gateway/remote/src/config/Config.test.ts
@@ -282,6 +437,91 @@ index bb74604..4657034 100644
      },
      signingStore: {
          connection: {
+diff --git a/wallet-gateway/remote/src/ledger/wallet-allocation/wallet-allocation-service.test.ts b/wallet-gateway/remote/src/ledger/wallet-allocation/wallet-allocation-service.test.ts
+index 3caa63c..8e867db 100644
+--- a/wallet-gateway/remote/src/ledger/wallet-allocation/wallet-allocation-service.test.ts
++++ b/wallet-gateway/remote/src/ledger/wallet-allocation/wallet-allocation-service.test.ts
+@@ -2126,4 +2126,80 @@ describe('WalletAllocationService', () => {
+             })
+         })
+     })
++
++    describe('Privy', () => {
++        it('throws when Privy signing driver not available', async () => {
++            const serviceWithoutPrivy = createService({})
++
++            await expect(
++                serviceWithoutPrivy.createWallet(
++                    authContext,
++                    'alice',
++                    false,
++                    SigningProvider.PRIVY
++                )
++            ).rejects.toThrow(
++                `Signing driver for ${SigningProvider.PRIVY} not available`
++            )
++        })
++
++        it('createWallet returns allocated when signTransaction returns signed', async () => {
++            const privyDriver = createDfnsDriver({
++                signingProvider: SigningProvider.PRIVY,
++                createKeyResult: { id: 'key-1', publicKey: 'privy-pk' },
++                signTransactionResult: { status: 'signed', txId: 'tx-1' },
++                getTransactionResult: {
++                    txId: 'tx-1',
++                    status: 'signed',
++                    signature: 'sig-base64',
++                },
++            })
++            const serviceWithPrivy = createService({
++                [SigningProvider.PRIVY]: privyDriver,
++            })
++            mockPartyAllocator.allocatePartyWithExistingWallet.mockResolvedValue(
++                'alice::namespace'
++            )
++
++            const result = await serviceWithPrivy.createWallet(
++                authContext,
++                'alice',
++                false,
++                SigningProvider.PRIVY
++            )
++
++            expect(result.status).toBe('allocated')
++            expect(result.partyId).toBe('alice::namespace')
++            expect(result.signingProviderId).toBe(SigningProvider.PRIVY)
++            expect(privyDriver.controller).toHaveBeenCalledWith({
++                sub: authContext.userId,
++            })
++            expect(
++                mockPartyAllocator.allocatePartyWithExistingWallet
++            ).toHaveBeenCalled()
++            expect(mockStore.addWallet).toHaveBeenCalled()
++        })
++
++        it('createWallet throws when the driver refuses to create the key', async () => {
++            const serviceWithPrivy = createService({
++                [SigningProvider.PRIVY]: createDfnsDriver({
++                    signingProvider: SigningProvider.PRIVY,
++                    createKeyResult: {
++                        error: 'WALLET_POLICY_MISMATCH',
++                        error_description: 'Privy key error',
++                    },
++                }),
++            })
++
++            await expect(
++                serviceWithPrivy.createWallet(
++                    authContext,
++                    'alice',
++                    false,
++                    SigningProvider.PRIVY
++                )
++            ).rejects.toThrow('Privy key error')
++            expect(mockStore.addWallet).not.toHaveBeenCalled()
++        })
++    })
+ })
 diff --git a/wallet-gateway/remote/src/signing-providers-registration.test.ts b/wallet-gateway/remote/src/signing-providers-registration.test.ts
 index a5eb329..01d02d0 100644
 --- a/wallet-gateway/remote/src/signing-providers-registration.test.ts
@@ -682,7 +922,7 @@ index 233a670..dbae164 100644
          explicitSettings(signingProviders),
          secrets,
 diff --git a/wallet-gateway/remote/tsconfig.json b/wallet-gateway/remote/tsconfig.json
-index 1286a11..b000d2a 100644
+index 8148b59..cbd023b 100644
 --- a/wallet-gateway/remote/tsconfig.json
 +++ b/wallet-gateway/remote/tsconfig.json
 @@ -39,6 +39,9 @@

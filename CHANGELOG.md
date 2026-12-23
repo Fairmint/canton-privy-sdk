@@ -6,6 +6,13 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
+### Since 0.6.0
+
+- The Wallet Gateway driver's wiring patch applies to canton-network/wallet `6eb1dc11` and uses this SDK's 0.6 line. It
+  now has the Gateway's config schema docs, and tests in the Gateway's transaction and wallet allocation suites.
+- `docs/wallet-gateway.md`: a transaction that was signed but not executed before a Gateway restart cannot be signed
+  again. The dApp submits the command again.
+
 ### Upgrading from 0.5.x
 
 Act on each line that names something your app does. Everything else in this section works without a change.
