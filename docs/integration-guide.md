@@ -46,7 +46,7 @@ provider.request(prepareExecute) ->  prepare: policy, then Ledger API    ->   /v
 app's dialog shows it; user approves
 Privy signRawHash(hash)
 signature verified in the browser
-                                 ->  execute: token, signature, replay   ->   /v2/interactive-submission/execute
+                                 ->  execute: token, signature, replay   ->   /v2/interactive-submission/executeAndWait
                                  <-  update ID
 ```
 
@@ -753,8 +753,9 @@ How it decides:
   first could execute when the ledger no longer sees a duplicate. The ledger looks for duplicates of one participant
   user, so every server that sends a payment must have the same `userId`.
 
-These rules follow Canton's documentation and source. The checkpoint read was not tried on a live participant: before
-you rely on it, check on yours that the row of a declined payment goes away soon after its `expiresAt`.
+These rules follow Canton's documentation and source. An opt-in CI job runs them against a LocalNet participant (step 7
+of [`localnet-smoke.ts`](../examples/devnet-reference/scripts/localnet-smoke.ts)), not on DevNet or MainNet. Before you
+rely on them, check on your participant that the row of a declined payment goes away soon after its `expiresAt`.
 
 What it cannot do for you:
 
