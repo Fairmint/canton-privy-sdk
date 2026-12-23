@@ -1053,8 +1053,11 @@ export function createFakePrivyApi(key: TestKey) {
           } else if (intent.kind !== undefined && intent.kind !== "RAW_SIGN") {
             applyChange(intent);
           } else {
+            // As Privy: `processing` until the signature is there, never `executed` without it.
+            intent.status = "processing";
             const hash = (intent.body.params as { hash: string }).hash;
             intent.signatureHex = `0x${await state.signWith.signHex(hash.slice(2))}`;
+            intent.status = "executed";
           }
         }
         return json(200, intentView(intent));
