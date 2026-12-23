@@ -24,7 +24,7 @@ The driver is a signing provider named `privy`, built on this SDK's `privySignin
   So `alice` and `did:privy:alice` are two users with separate keys.
 - **Parties.** They are external parties (`PartyMode.EXTERNAL`). The Gateway builds the party's topology from the key,
   the driver signs it, and the Gateway allocates the party on its participant (upstream
-  `wallet-gateway/remote/src/ledger/wallet-allocation/signing-providers/external-wallet-allocator.ts` at `c93edb32`).
+  `wallet-gateway/remote/src/ledger/wallet-allocation/signing-providers/external-wallet-allocator.ts` at `6eb1dc11`).
 - **Signing.** The user approves each transaction in the Gateway. The driver then signs only what it can check. It
   recomputes the hash from the transaction under one hashing scheme (`hashingSchemeVersion`, V3 unless configured) or
   from the topology transactions. It binds a transaction to the key's own party and a topology to the configured
@@ -102,9 +102,11 @@ const { policyId } = await createPrivyCantonPolicy({
   create parties with it.
 - **Single replica, memory only.** Signed transactions are kept in the Gateway process: up to 1,000 per user, for the
   1,000 most recently active users. After a restart, on another replica, or once a user's history is evicted, the
-  Gateway cannot read a transaction signed before, and the user signs again. Run a single Gateway replica.
+  Gateway can no longer execute a transaction that was signed but not executed, and it refuses to sign it a second time.
+  The dApp submits the command again, and the user approves the new transaction. A transaction not signed yet, or already
+  executed, is not affected. Run a single Gateway replica.
 - **No messages.** `signMessage` is refused, and `privy` is not in the Gateway's message-signing providers.
-- **One hashing scheme.** As of upstream `c93edb32`, the Gateway's `hashingScheme.version` is V2 or V3, default V3
+- **One hashing scheme.** As of upstream `6eb1dc11`, the Gateway's `hashingScheme.version` is V2 or V3, default V3
   (`wallet-gateway/remote/src/config/Config.ts`, `src/init.ts`). The driver signs under its `hashingSchemeVersion`
   alone, V3 unless configured, so it signs no V2 transaction (no ledger-enforced expiry) unless set to.
 - **No content policy.** The driver's own policy allows every transaction it could check. The Gateway user's approval
