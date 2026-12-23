@@ -59,7 +59,7 @@ build the SDK from source. In your own app, install the published package.
 | [`daml`](../examples/daml/)                                         | A small Daml package, and the rules that let a wallet sign its commands.           |
 | [`organization-approvals`](../examples/organization-approvals/)     | An organization: the backend proposes, each member checks and approves.            |
 | [`dapp-sdk-browser`](../examples/dapp-sdk-browser/)                 | The SDK's provider behind `@canton-network/dapp-sdk`.                              |
-| [`conformance-python`](../examples/conformance-python/)             | A Python server written from the wire spec alone, which passes the runner.         |
+| [`conformance-python`](../examples/conformance-python/)             | A Python server written from the wire spec, which passes the runner.               |
 
 The [playground](../demo/) is a simulation over an in-memory participant, not evidence of a live integration. The
 [live checks](../CONTRIBUTING.md#live-checks) run against Privy and a LocalNet participant.
