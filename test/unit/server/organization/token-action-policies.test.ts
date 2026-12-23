@@ -127,6 +127,15 @@ function onlyFixtureCommand(name: string): Cip103Command {
   return command;
 }
 
+/** A V2 fixture's command, with these parties as its actors. */
+function withActors(name: string, actors: readonly string[]): Cip103Command {
+  const { ExerciseCommand } = structuredClone(onlyFixtureCommand(name)) as {
+    ExerciseCommand: { choiceArgument: Record<string, unknown> };
+  };
+  ExerciseCommand.choiceArgument["actors"] = [...actors];
+  return { ExerciseCommand } as unknown as Cip103Command;
+}
+
 function transactionIntent(
   command: Cip103Command,
   overrides: Partial<
@@ -179,7 +188,9 @@ describe("cantonPrivyOrganizationTokenActions", () => {
     };
     refuses({});
     refuses(null);
+    // An allocation's legs decide who is paid, so the app must read them.
     refuses({ "allocation.allocate": true });
+    refuses({ "allocation.cancel": () => true });
     refuses({ "mintOffer.accept": true, acceptMintOffers: true });
     refuses({ "mintOffer.accept": false });
     refuses({ "mintOffer.accept": "true" });
@@ -200,7 +211,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
     expect(declared).toHaveLength(3);
     const build = () =>
       cantonPrivyOrganizationTokenActions({
-        // @ts-expect-error an allocation is not an organization action.
+        // @ts-expect-error an allocation needs a rule function.
         "allocation.allocate": true,
       });
     expect(build).toThrow(CantonPrivyError);
@@ -211,6 +222,150 @@ describe("cantonPrivyOrganizationTokenActions", () => {
     const every: readonly CantonPrivyOrganizationTokenAction[] =
       CNTN_TOKEN_ACTIONS;
     expect(every.length).toBeGreaterThan(0);
+  });
+
+  describe("allocations", () => {
+    const executor = `executor::1220${"6".repeat(64)}`;
+    /** A DA wallet SDK allocation fixture for the organization, with times near the suite's clock. */
+    const allocation = (id: string, party = ORG): Cip103Command =>
+      JSON.parse(
+        JSON.stringify(onlyFixtureCommand(`da-wallet-sdk:${id}`))
+          .replaceAll(`alice::1220${"4".repeat(64)}`, party)
+          .replaceAll("2026-11-20T11:59:00.000Z", iso(-60_000))
+          .replaceAll("2026-11-21T12:00:00.000Z", iso(48 * 60 * 60_000))
+          .replaceAll("2026-11-22T12:00:00.000Z", iso(72 * 60 * 60_000)),
+      ) as Cip103Command;
+    /** Whether the wallet policy and the command policy allow the command: they must agree. */
+    const judged = async (
+      declared: Pick<
+        ReturnType<typeof cantonPrivyOrganizationTokenActions>,
+        "walletPolicy" | "commandPolicy"
+      >,
+      command: Cip103Command,
+    ) => {
+      const wallet = await declared
+        .walletPolicy({
+          id: "p",
+          privyPolicyIds: ["policy-1"],
+          partyHint: "acme",
+          partyId: ORG,
+        })
+        .authorize(transactionIntent(command), {});
+      const backend = await declared.commandPolicy({ now: () => NOW }).check({
+        operation: "prepare",
+        caller: undefined,
+        account: { ...ACCOUNT, organization: true },
+        commands: [command],
+        disclosedContracts: [],
+        ledger: emptyLedger(),
+      });
+      expect(wallet.allow).toBe(backend.allow);
+      return wallet.allow;
+    };
+
+    it("are never in the default list, and declared after it", () => {
+      expect(
+        ORGANIZATION_TOKEN_ACTIONS.some((name) =>
+          name.startsWith("allocation."),
+        ),
+      ).toBe(false);
+      expect(
+        cantonPrivyOrganizationTokenActions({
+          "allocation.withdraw": true,
+          "allocation.allocate": () => true,
+          "lock.release": true,
+        }).actions,
+      ).toEqual(["lock.release", "allocation.allocate", "allocation.withdraw"]);
+      // It needs other parties' authority too, so an organization cannot declare it.
+      expect(() =>
+        cantonPrivyOrganizationTokenActions({
+          "allocation.execute": true,
+        } as never),
+      ).toThrow("allocation.execute");
+    });
+
+    it("allow only the declared ones, and nothing else when only allocations are declared", async () => {
+      const withdrawOnly = cantonPrivyOrganizationTokenActions({
+        "allocation.withdraw": true,
+      });
+      for (const [id, allow] of [
+        ["v1.allocation.withdraw", true],
+        ["v2.allocation.withdraw", true],
+        ["v1.allocation.allocate", false],
+        ["v2.allocation.allocate", false],
+        ["v1.allocation.execute", false],
+      ] as const) {
+        await expect(judged(withdrawOnly, allocation(id)), id).resolves.toBe(
+          allow,
+        );
+      }
+      for (const command of [
+        commands.transfer(),
+        commands.acceptTransferOffer(),
+        commands.acceptMintOffer(),
+        commands.releaseExpiredLock(),
+      ]) {
+        await expect(judged(withdrawOnly, command)).resolves.toBe(false);
+      }
+      const accepting = cantonPrivyOrganizationTokenActions({
+        "allocation.withdraw": true,
+        "transfer.accept": true,
+      });
+      await expect(
+        judged(accepting, commands.acceptTransferOffer()),
+      ).resolves.toBe(true);
+      await expect(judged(accepting, commands.transfer())).resolves.toBe(false);
+    });
+
+    it("give the rule every leg, and refuse what it refuses, another party's tokens and another actor", async () => {
+      const seen: string[] = [];
+      const declared = cantonPrivyOrganizationTokenActions({
+        "allocation.allocate": ({ command }) => {
+          const payees =
+            command.standard === "v1"
+              ? [command.transferLeg.receiver]
+              : command.allocation.transferLegSides.map(
+                  (side) => side.otherside.owner,
+                );
+          seen.push(...payees);
+          return payees.every((payee) => payee === BOB);
+        },
+      });
+      for (const id of ["v1.allocation.allocate", "v2.allocation.allocate"]) {
+        await expect(judged(declared, allocation(id)), id).resolves.toBe(true);
+        await expect(
+          judged(declared, allocation(id, BOB)),
+          `${id} for another party`,
+        ).resolves.toBe(false);
+      }
+      const v2 = structuredClone(allocation("v2.allocation.allocate")) as {
+        ExerciseCommand: {
+          choiceArgument: {
+            actors: string[];
+            allocation: {
+              transferLegSides: { otherside: { owner: string } }[];
+            };
+          };
+        };
+      };
+      const argument = v2.ExerciseCommand.choiceArgument;
+      const [leg] = argument.allocation.transferLegSides;
+      if (leg === undefined) throw new Error("no leg");
+      argument.allocation.transferLegSides.push({
+        ...leg,
+        otherside: { ...leg.otherside, owner: executor },
+      });
+      seen.length = 0;
+      await expect(
+        judged(declared, v2 as unknown as Cip103Command),
+      ).resolves.toBe(false);
+      expect(new Set(seen)).toEqual(new Set([BOB, executor]));
+      argument.allocation.transferLegSides.pop();
+      argument.actors.push(executor);
+      await expect(
+        judged(declared, v2 as unknown as Cip103Command),
+      ).resolves.toBe(false);
+    });
   });
 
   describe("walletPolicy", () => {
@@ -287,12 +442,13 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       ).resolves.toMatchObject({ allow: false });
     });
 
-    it("never allows a V2 answer under a V1 action, as the command policy refuses it", async () => {
-      const v1Policy = cantonPrivyOrganizationTokenActions({
+    it("allows a V1 or V2 answer, V2 only when the organization is its only actor", async () => {
+      const declared = cantonPrivyOrganizationTokenActions({
         "transfer.accept": true,
         "transfer.reject": true,
         "transfer.withdraw": true,
-      }).walletPolicy({
+      });
+      const answers = declared.walletPolicy({
         id: "org-policy",
         privyPolicyIds: ["policy-1"],
         partyHint: "acme",
@@ -302,16 +458,44 @@ describe("cantonPrivyOrganizationTokenActions", () => {
         const v1 = onlyFixtureCommand(
           `da-wallet-sdk:v1.transfer-instruction.${choice}`,
         );
-        const v2 = onlyFixtureCommand(
-          `da-wallet-sdk:v2.transfer-instruction.${choice}`,
-        );
         await expect(
-          v1Policy.authorize(transactionIntent(v1), {}),
+          answers.authorize(transactionIntent(v1), {}),
         ).resolves.toMatchObject({ allow: true });
-        await expect(
-          v1Policy.authorize(transactionIntent(v2), {}),
-        ).resolves.toMatchObject({ allow: false });
+        const v2 = `da-wallet-sdk:v2.transfer-instruction.${choice}`;
+        for (const [actors, allow] of [
+          [[ORG], true],
+          [[BOB], false],
+          [[ORG, BOB], false],
+          [[], false],
+        ] as const) {
+          await expect(
+            answers.authorize(transactionIntent(withActors(v2, actors)), {}),
+            `${choice} ${String(actors.length)}`,
+          ).resolves.toMatchObject({ allow });
+        }
       }
+    });
+
+    it("lets a rule keep an action to V1", async () => {
+      const v1Only = cantonPrivyOrganizationTokenActions({
+        "transfer.accept": ({ command }) => command.standard === "v1",
+      }).walletPolicy({
+        id: "org-policy",
+        privyPolicyIds: ["policy-1"],
+        partyHint: "acme",
+        partyId: ORG,
+      });
+      await expect(
+        v1Only.authorize(transactionIntent(commands.acceptTransferOffer()), {}),
+      ).resolves.toMatchObject({ allow: true });
+      await expect(
+        v1Only.authorize(
+          transactionIntent(
+            withActors("da-wallet-sdk:v2.transfer-instruction.accept", [ORG]),
+          ),
+          {},
+        ),
+      ).resolves.toMatchObject({ allow: false });
     });
 
     it("allows a list only when every command is a declared action its rule allows", async () => {

@@ -11,6 +11,8 @@ import {
   type Cip103Command,
   type Cip103TxChangedEvent,
   type CantonPrivySigningIntent,
+  describeCantonPrivySigningIntent,
+  MAX_COMMANDS_PER_SUBMISSION,
 } from "../../src/index.js";
 import {
   fingerprintEd25519PublicKey,
@@ -984,6 +986,46 @@ describe("CIP-0103 provider", () => {
     expect(privy.signRawHash).not.toHaveBeenCalled();
   });
 
+  it("prepares, shows and executes 32 commands, and refuses them all when the policy denies one", async () => {
+    const contractIds = Array.from(
+      { length: MAX_COMMANDS_PER_SUBMISSION },
+      (_, index) => `00c${index.toString(16).padStart(2, "0")}`,
+    );
+    const commands = contractIds.map((id) => mintOfferCommand(id));
+    const shown: string[] = [];
+    const confirm: CantonPrivyAppConfirm = async (intent) => {
+      shown.push(describeCantonPrivySigningIntent(intent).description);
+      return true;
+    };
+    const allowed = await setup({ confirm, authorizeCommand: () => true });
+    await expect(
+      allowed.provider.request(prepareExecute({ commands })),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    expect(allowed.ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ commands }),
+    );
+    expect(allowed.ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(shown).toHaveLength(1);
+    contractIds.forEach((id, index) => {
+      expect(shown[0]).toContain(`Command ${String(index + 1)} of 32`);
+      expect(shown[0]).toContain(id);
+    });
+
+    // The last command alone is denied: the whole submission is, before the ledger or the user.
+    const denied = await setup({
+      confirm,
+      authorizeCommand: ({ command }) =>
+        command.ExerciseCommand?.["contractId"] !== contractIds.at(-1),
+    });
+    await expect(
+      denied.provider.request(prepareExecute({ commands })),
+    ).rejects.toMatchObject({ data: { submitted: false } });
+    expect(denied.ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+    expect(shown).toHaveLength(1);
+  });
+
   it("two providers on one confirm queue: the second waits for the first, and both execute", async () => {
     const queue = createCantonPrivyConfirmQueue();
     const shown: string[] = [];
@@ -1010,7 +1052,7 @@ describe("CIP-0103 provider", () => {
     expect([...shown].sort()).toEqual(["cmd-1", "cmd-2"]);
   });
 
-  it("validates params: 1 to 8 commands, its own party", async () => {
+  it("validates params: 1 to 32 commands, its own party", async () => {
     const other = await createKey("bob");
     let release: ((value: boolean) => void) | undefined;
     const { provider } = await setup({
@@ -1021,7 +1063,9 @@ describe("CIP-0103 provider", () => {
     });
     for (const commands of [
       [],
-      Array.from({ length: 9 }, (_, index) => mintOfferCommand(`00b${index}`)),
+      Array.from({ length: MAX_COMMANDS_PER_SUBMISSION + 1 }, (_, index) =>
+        mintOfferCommand(`00b${index}`),
+      ),
       [mintOfferCommand(), {}],
       [{ ...mintOfferCommand(), CreateCommand: {} }],
       "not a list",
@@ -2556,7 +2600,7 @@ function acsBody(partyId: string, extra: Record<string, unknown> = {}) {
 }
 
 describe("CIP-0103 backend", () => {
-  it("prepares 1 to 8 commands as one submission, asking the command policy once with the list", async () => {
+  it("prepares 1 to 32 commands as one submission, asking the command policy once with the list", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
     const check = vi.fn(async () => ({ allow: true as const }));
@@ -2577,22 +2621,23 @@ describe("CIP-0103 backend", () => {
         envelope("prepare", alice, { commandId, commands }),
         SESSION,
       );
-    const eight = Array.from({ length: 8 }, (_, index) =>
-      mintOfferCommand(`00e${String(index)}`),
+    const most = Array.from(
+      { length: MAX_COMMANDS_PER_SUBMISSION },
+      (_, index) => mintOfferCommand(`00e${String(index)}`),
     );
-    await expect(prepare(eight)).resolves.toMatchObject({ status: 200 });
+    await expect(prepare(most)).resolves.toMatchObject({ status: 200 });
     expect(check).toHaveBeenCalledTimes(1);
     expect(check).toHaveBeenCalledWith(
-      expect.objectContaining({ operation: "prepare", commands: eight }),
+      expect.objectContaining({ operation: "prepare", commands: most }),
     );
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
-      expect.objectContaining({ commandId: "cmd-many", commands: eight }),
+      expect.objectContaining({ commandId: "cmd-many", commands: most }),
     );
     check.mockClear();
     for (const commands of [
       [],
       [
-        ...eight,
+        ...most,
         mintOfferCommand(
           "00f000000000000000000000000000000000000000000000000000000000000000",
         ),
@@ -2618,7 +2663,7 @@ describe("CIP-0103 backend", () => {
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
   });
 
-  it("prepares an organization operation of several commands, asking the command policy about all of them; nine are refused before anyone", async () => {
+  it("prepares an organization operation of several commands, asking the command policy about all of them; 33 are refused before anyone", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
     const check = vi.fn(async () => ({ allow: true as const }));
@@ -2647,11 +2692,13 @@ describe("CIP-0103 backend", () => {
     await expect(
       backend.handle(
         envelope("prepare", alice, {
-          commandId: "cmd-org-nine",
-          commands: Array.from({ length: 9 }, () =>
-            mintOfferCommand(
-              "00a000000000000000000000000000000000000000000000000000000000000000",
-            ),
+          commandId: "cmd-org-33",
+          commands: Array.from(
+            { length: MAX_COMMANDS_PER_SUBMISSION + 1 },
+            () =>
+              mintOfferCommand(
+                "00a000000000000000000000000000000000000000000000000000000000000000",
+              ),
           ),
           organization: { ttlMs: 60_000 },
         }),

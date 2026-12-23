@@ -234,75 +234,139 @@ describe("bindingMatches", () => {
     ).toBe(false);
   });
 
-  it("binds only V1 token-standard commands: a V2 transfer or offer answer with the same fields is not the action", () => {
-    const deadline = new Date(NOW + DAY);
-    const v2Transfer = {
-      action: "transfer",
-      standard: "v2",
-      factoryId: FACTORY_CID,
-      actors: [party],
-      sender: party,
-      receiver: RECEIVER,
-      senderAccount: { owner: party, provider: null, id: "" },
-      receiverAccount: { owner: RECEIVER, provider: null, id: "" },
-      amount: "1.5",
-      instrumentId: CNTN,
-      requestedAt: iso(NOW - MINUTE),
-      executeBefore: iso(NOW + DAY),
-      inputHoldingCids: [
-        "00a100000000000000000000000000000000000000000000000000000000000000",
-      ],
-      choiceContext: {},
-      meta: {},
-    } as const;
-    const asked = {
-      type: "transfer",
-      receiver: RECEIVER,
-      instrumentId: CNTN,
-      amount: "1.5",
-      requirePreapproval: false,
-    } as const;
-    expect(bindingMatches(v2Transfer, asked, party, deadline)).toBe(false);
+  const deadline = new Date(NOW + DAY);
+  const v2Transfer = {
+    action: "transfer",
+    standard: "v2",
+    factoryId: FACTORY_CID,
+    actors: [party],
+    sender: party,
+    receiver: RECEIVER,
+    senderAccount: { owner: party, provider: null, id: "" },
+    receiverAccount: { owner: RECEIVER, provider: null, id: "" },
+    amount: "1.5",
+    instrumentId: CNTN,
+    requestedAt: iso(NOW - MINUTE),
+    executeBefore: iso(NOW + DAY),
+    inputHoldingCids: [
+      "00a100000000000000000000000000000000000000000000000000000000000000",
+    ],
+    choiceContext: {},
+    meta: {},
+  } as const;
+  const v1Transfer = (() => {
     const {
       actors: _actors,
       senderAccount: _s,
       receiverAccount: _r,
-      ...v1
+      ...rest
     } = v2Transfer;
-    expect(
-      bindingMatches(
-        { ...v1, standard: "v1", expectedAdmin: REGISTRAR },
-        asked,
-        party,
-        deadline,
-      ),
-    ).toBe(true);
-    const offer =
-      "00f100000000000000000000000000000000000000000000000000000000000000";
-    const answer = {
-      action: "transfer.accept",
-      contractId: offer,
-      choiceContext: {},
+    return {
+      ...rest,
+      standard: "v1",
+      expectedAdmin: REGISTRAR,
     } as const;
-    const askedAnswer = {
-      type: "transfer.accept",
-      transferOfferCid: offer,
-    } as const;
-    expect(
-      bindingMatches(
-        { ...answer, standard: "v1" },
-        askedAnswer,
-        party,
-        undefined,
-      ),
-    ).toBe(true);
-    expect(
-      bindingMatches(
-        { ...answer, standard: "v2", actors: [party] },
-        askedAnswer,
-        party,
-        undefined,
-      ),
-    ).toBe(false);
+  })();
+  const asked = {
+    type: "transfer",
+    receiver: RECEIVER,
+    instrumentId: CNTN,
+    amount: "1.5",
+    requirePreapproval: false,
+  } as const;
+  const matches = (
+    command: Parameters<typeof bindingMatches>[0],
+    request: Parameters<typeof bindingMatches>[1] = asked,
+  ) => bindingMatches(command, request, party, deadline);
+
+  it("binds a V2 transfer whose only actor is the organization, and no other", () => {
+    expect(matches(v2Transfer)).toBe(true);
+    const { actors: _actors, ...unnamed } = v2Transfer;
+    for (const [label, command] of [
+      ["another actor", { ...v2Transfer, actors: [SENDER] }],
+      ["a second actor", { ...v2Transfer, actors: [party, SENDER] }],
+      ["no actor", { ...v2Transfer, actors: [] }],
+      ["no actors field", unnamed],
+      ["another sender", { ...v2Transfer, sender: SENDER }],
+      ["another receiver", { ...v2Transfer, receiver: SENDER }],
+      ["another amount", { ...v2Transfer, amount: "1.6" }],
+      [
+        "another instrument",
+        { ...v2Transfer, instrumentId: { admin: REGISTRAR, id: "USDC" } },
+      ],
+      ["another deadline", { ...v2Transfer, executeBefore: iso(NOW + HOUR) }],
+    ] as const) {
+      expect(matches(command), label).toBe(false);
+    }
   });
+
+  it("binds a V2 transfer's accounts: the default one unless the app names another", () => {
+    const custody = { provider: REGISTRAR, id: "custody" } as const;
+    for (const side of ["senderAccount", "receiverAccount"] as const) {
+      const moved = {
+        ...v2Transfer,
+        [side]: { ...v2Transfer[side], ...custody },
+      };
+      expect(matches(moved), side).toBe(false);
+      expect(matches(moved, { ...asked, [side]: custody }), side).toBe(true);
+      // Named, but the command carries another provider, another ID or the default account.
+      expect(
+        matches(moved, { ...asked, [side]: { ...custody, provider: null } }),
+      ).toBe(false);
+      expect(matches(moved, { ...asked, [side]: { ...custody, id: "" } })).toBe(
+        false,
+      );
+      expect(matches(v2Transfer, { ...asked, [side]: custody })).toBe(false);
+      expect(
+        matches(v2Transfer, { ...asked, [side]: { provider: null, id: "" } }),
+      ).toBe(true);
+      // A V1 command has no accounts, so even the default one is refused.
+      expect(
+        matches(v1Transfer, { ...asked, [side]: { provider: null, id: "" } }),
+      ).toBe(false);
+    }
+    expect(matches(v1Transfer)).toBe(true);
+  });
+
+  it("reads an empty memo as none, and refuses any other difference", () => {
+    for (const transfer of [v1Transfer, v2Transfer]) {
+      expect(matches({ ...transfer, memo: "" })).toBe(true);
+      expect(matches(transfer, { ...asked, memo: "" })).toBe(true);
+      expect(matches({ ...transfer, memo: "rent" })).toBe(false);
+      expect(matches(transfer, { ...asked, memo: "rent" })).toBe(false);
+      expect(
+        matches({ ...transfer, memo: "rent" }, { ...asked, memo: "Rent" }),
+      ).toBe(false);
+      expect(
+        matches({ ...transfer, memo: "rent" }, { ...asked, memo: "rent" }),
+      ).toBe(true);
+    }
+  });
+
+  it.each(["accept", "reject", "withdraw"] as const)(
+    "binds a V1 or V2 %s, V2 only with the organization as its only actor",
+    (verb) => {
+      const offer =
+        "00f100000000000000000000000000000000000000000000000000000000000000";
+      const answer = {
+        action: `transfer.${verb}`,
+        contractId: offer,
+        choiceContext: {},
+      } as const;
+      const askedAnswer = {
+        type: `transfer.${verb}`,
+        transferOfferCid: offer,
+      } as const;
+      expect(matches({ ...answer, standard: "v1" }, askedAnswer)).toBe(true);
+      expect(
+        matches({ ...answer, standard: "v2", actors: [party] }, askedAnswer),
+      ).toBe(true);
+      for (const actors of [[], [SENDER], [party, SENDER]]) {
+        expect(
+          matches({ ...answer, standard: "v2", actors }, askedAnswer),
+        ).toBe(false);
+      }
+      expect(matches({ ...answer, standard: "v2" }, askedAnswer)).toBe(false);
+    },
+  );
 });

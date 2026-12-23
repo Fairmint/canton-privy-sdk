@@ -6,9 +6,11 @@ import {
   CIP103_ERROR_CODES as CODES,
   isCip103ErrorCode,
 } from "../../core/rpc-errors.js";
+import type { CantonPrivySignedPartyTopology } from "../../core/policy-types.js";
 import { boundedText, isRecord } from "../../internal/cip103.js";
 import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
 import { readCip103Reason } from "../../internal/reason.js";
+import { LedgerNotSentError } from "../ledger/transport.js";
 import type { BackendContext } from "./context.js";
 
 /** The HTTP status for a CIP-0103 error code. */
@@ -132,6 +134,22 @@ export class CantonPrivyPartyRefusedError extends Error {
   }
 }
 
+/**
+ * What `allocate()` rejects with in `policy.party.allocate` once the party was handed to the ledger and the ledger's
+ * answer is not known: this participant may have accepted it. `cause` is the ledger's failure. Let it reach the server
+ * (rethrow it), which answers "outcome unknown".
+ */
+export class CantonPrivyPartyOutcomeUnknownError extends Error {
+  /** As in a `pending` result: with `partyHosting`, send it to the other operators, who may be waited for. */
+  readonly signedTopology: CantonPrivySignedPartyTopology;
+
+  constructor(signedTopology: CantonPrivySignedPartyTopology, cause: unknown) {
+    super("The party allocation outcome is unknown.", { cause });
+    this.name = "CantonPrivyPartyOutcomeUnknownError";
+    this.signedTopology = signedTopology;
+  }
+}
+
 /** The -32000 data of a party refusal: its category, and the app's reason when it gave a valid one. */
 export function partyRefusalData(
   error: CantonPrivyPartyRefusedError,
@@ -197,7 +215,9 @@ export function outcomeUnknown<TAuth>(
  * refusal (an invalid command, a contract not found, a Daml error, a final verdict on the sequenced transaction) is
  * -32003 too; a duplicate (`DUPLICATE_COMMAND`: a
  * replay, or a retry of an operation that already ran, whose success the built-in port did not find in the
- * completions) and anything else is -32002, since the operation may have executed.
+ * completions) and anything else is -32002, since the operation may have executed. The built-in port's
+ * {@link LedgerNotSentError} is -32603 with `submitted: false`, but only with a replay store that declares
+ * `shared: true`: with any other, another instance or an earlier process may have executed the operation.
  */
 export function executeFailure<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -205,6 +225,18 @@ export function executeFailure<TAuth>(
   commandId: string,
 ): CantonProviderError {
   const { fail } = ctx;
+  if (error instanceof LedgerNotSentError) {
+    const notSent = { commandId, category: "unavailable" };
+    // The claim is spent, so the same submission can only answer -32002 from now on.
+    return ctx.replayStore.shared === true
+      ? fail(
+          CODES.internalError,
+          "The ledger could not be called; nothing was submitted. Prepare the operation again.",
+          { ...notSent, submitted: false },
+          error,
+        )
+      : outcomeUnknown(ctx, undefined, undefined, notSent, error);
+  }
   const cause = classifyLedgerFailure(error);
   const data = { commandId, ...causeData(cause) };
   if (isRecord(error) && error["code"] === CODES.transactionRejected) {
@@ -238,6 +270,20 @@ export function executeFailure<TAuth>(
     );
   }
   return outcomeUnknown(ctx, undefined, undefined, data, error);
+}
+
+/**
+ * Whether an `execute` answer is the one {@link executeFailure} gives for a {@link LedgerNotSentError}: nothing was
+ * submitted and the claim is spent, so the operation is over. No other refusal of an execute is `unavailable` without a
+ * `backendCode` (a Privy outage names itself, and leaves the operation unclaimed).
+ */
+export function isNotSentAnswer(error: CantonProviderError): boolean {
+  return (
+    error.code === CODES.internalError &&
+    error.data?.["submitted"] === false &&
+    error.data["category"] === "unavailable" &&
+    error.data["backendCode"] === undefined
+  );
 }
 
 export function causeData(cause: ReturnType<typeof classifyLedgerFailure>) {

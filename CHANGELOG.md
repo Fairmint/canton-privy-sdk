@@ -6,6 +6,83 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
+### Upgrading from 0.5.x
+
+Act on each line that names something your app does. Everything else in this section works without a change.
+
+- **You have an organization wallet:** its `transfer` and transfer answers now admit CIP-56 V2 commands, the default list
+  included, and your rule functions see them. To stay on V1, declare your actions with
+  `cantonPrivyOrganizationTokenActions` and give the rule `({ command }) => command.standard === "v1"` to each of
+  `transfer`, `transfer.accept`, `transfer.reject` and `transfer.withdraw`. The type
+  of `ticket.action` (`CantonPrivyOrganizationTokenAction`) gained the two allocation actions, so code that switches over
+  it, or passes it on as a narrower type, may no longer compile.
+- **Your command policy relied on at most 8 commands:** a transaction may carry 32. Add your own check. Deploy the server
+  and the page together before you send more than 8: an earlier page refuses to show them.
+- **You draw your own approval prompt, or check signing intents in a policy:** a `party` intent has `hosting` (every
+  host and how many must confirm) when the server sets `partyHosting`. Show or check it.
+- **You read these events from the raw webhook body because they came back as `other`:** `user.deleted`,
+  `user.unlinked_account`, `user.transferred_account`, `mfa.disabled` and `wallet.recovered` now have their own `type`.
+- **You call the `privyServerWallets` adapter's `rawSign` or `authorizeIntent` yourself:** pass the `keyRef` that
+  `appAuthorizationKey()` returns. Any other is `AUTHORIZATION_KEY_UNAVAILABLE`.
+
+### Added: organizations
+
+- **CIP-56 V2 transfers**, and accepting, rejecting and withdrawing them, built by any library. The command's `actors` must
+  be exactly the organization's party. The `transfer` action takes `senderAccount` and `receiverAccount`
+  (`{ provider, id }`); left out, the command must use the default account.
+- **Allocations** (`allocation.allocate`, `allocation.withdraw`), off until the app declares them. `allocation.allocate`
+  needs a rule function, because its legs decide who is paid
+  ([allocations](docs/organizations.md#allocations)).
+- The window to approve a V2 accept or reject ends a minute before the offer's `executeBefore`, or its `expiresAt` when
+  that is earlier.
+- **`readCantonPrivyOrganizationIntent`** (`/browser`) reads a proposal's intent from Privy with the member's own token, in
+  the shapes the two approval functions take. It replaces the reader each app had to write
+  ([member's browser](docs/integration-guide.md#members-browser)).
+
+### Added: parties on several participants
+
+- **`partyHosting`** on `createCantonPrivyServer` creates parties hosted by several participants, with an explicit
+  confirmation threshold ([guide](docs/integration-guide.md#parties-on-several-participants)). The SDK never contacts the
+  other participants: each operator submits the signed topology. Tested on two LocalNet participants.
+- Until they accept, creating the party answers -32002 with `partyPending: true`. Connect again with the same `partyHint`
+  afterwards. A `policy.party.allocate` hook gets `pending` from `allocate()`, with the `signedTopology` for the other
+  operators. When the ledger's answer is not known, `allocate()` rejects with `CantonPrivyPartyOutcomeUnknownError`, which
+  holds it too. A party port of your own must answer `pending`.
+- **Every host and the threshold are shown** when a party is created under `partyHosting`, and by `signTopology`, which
+  reads them from the signed bytes. A threshold above the number of hosts that confirm is refused; observers no longer count.
+- `verifyCantonPrivyOrganizationTicket` takes `partyHosting` instead of `participantUid` for such a party.
+- Deploy pages with this version before you set `partyHosting`: an earlier one refuses the party. Do not change it while
+  a party is pending.
+
+### Added: server
+
+- **`previousAuthorizationKeys`** on `privyServerWallets`: at most 3 earlier keys that may still own server wallets while
+  you move them to a new one, so jobs keep running during a rotation. Everything else uses the current key only. Remove a
+  key once its wallets are moved: a listed key is still trusted
+  ([rotation](docs/privy-setup.md#rotate-the-secrets)).
+- **`verifyPrivyWebhook` reads the events on a user's own account:** `user.deleted`, `user.unlinked_account`,
+  `user.transferred_account`, `mfa.disabled` and `wallet.recovered` name the user, so you can stop signing for them. Every
+  other event carries Privy's own type as `privyType`.
+
+### Changed: server
+
+- **A transaction may carry 32 commands**, not 8 (`MAX_COMMANDS_PER_SUBMISSION`). The approval lists every one, and the
+  command policy checks every one. An organization's token action still carries exactly one.
+- **An execute that was never sent, because the server got no ledger access token, is not submitted** (-32603, category
+  `unavailable`) when the replay store declares `shared: true`: prepare it again (an organization's
+  proposal ends `failed`: propose it again). Otherwise it stays -32002, which is not safe to repeat: look the outcome up
+  first.
+
+### Fixed: organizations
+
+- **A proposal that was already submitted could be answered as not submitted**, which reads as safe to propose again. It
+  happened when `status`, `approve` or `resumeByIntent` refused its action because the app no longer declares it, and when
+  a `policy.party.allocate`, actor or signers hook refused a party another call had just submitted. Both are -32002 now.
+- **A proposal whose action the app no longer declares is refused with outcome `unknown`** while it is open, not
+  `not-submitted`: an instance that still declares it may execute it. Reject the proposal before you propose it again.
+
+## 0.5.0 - 2026-12-22
+
 ### Upgrading from 0.4.x
 
 Act on each line that names something your app does. Everything else in this section works without a change.

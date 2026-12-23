@@ -13,7 +13,10 @@ import {
   type PrivyHookInputs,
   type UseCantonPrivyOptions,
 } from "../../../src/browser/session/hooks.js";
-import type { CantonChoiceDescriber } from "../../../src/index.js";
+import type {
+  CantonChoiceDescriber,
+  CantonPartyHosting,
+} from "../../../src/index.js";
 import { connectCantonPrivy } from "../../../src/browser/connection.js";
 import { userWallet } from "../../../src/browser/user-wallet.js";
 import {
@@ -27,6 +30,7 @@ import {
   createTestPartyLedger,
   privyCantonWallet,
   signRawHashWith,
+  TEST_PARTICIPANT_UID,
   type TestKey,
 } from "../../support/index.js";
 
@@ -54,6 +58,7 @@ async function harness(
     appFetch = true,
     partyLedger = createTestPartyLedger(),
     ttlMs,
+    partyHosting,
     sharedQueue = false,
     options: extra = {},
   }: {
@@ -61,6 +66,7 @@ async function harness(
     readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
     /** The server's `ttlMs`. */
     readonly ttlMs?: number;
+    readonly partyHosting?: CantonPartyHosting;
     /** Leaves `confirm` out, so `useConfirmQueue`'s queue asks. */
     readonly sharedQueue?: boolean;
     readonly options?: Partial<UseCantonPrivyOptions>;
@@ -69,6 +75,7 @@ async function harness(
   const { server } = await createTestBackend({
     partyLedger,
     ...(ttlMs !== undefined ? { ttlMs } : {}),
+    ...(partyHosting !== undefined ? { partyHosting } : {}),
   });
   const headers: Record<string, string | null>[] = [];
   const fetch = vi.fn(
@@ -708,6 +715,63 @@ describe("useCantonPrivy's partyPolicy", () => {
     expect(partyLedger.allocate).not.toHaveBeenCalled();
     controller.dispose();
   });
+
+  it.each([
+    ["no hint", true, undefined, "savings"],
+    ["its hint", true, "savings", "savings"],
+    ["no hint, the list cut short", false, undefined, "savings"],
+    // Canton takes these; the rule for a hint a user types does not.
+    ["a hint the rule for new ones refuses", true, undefined, "app:user_1"],
+    ["a longer hint than a new one's", true, undefined, "a".repeat(45)],
+    ["that hint, passed", true, "app:user_1", "app:user_1"],
+  ])(
+    "asks for the stored party again while it waits for its other hosts, never for a second one: %s",
+    async (_name, complete, partyHint, storedHint) => {
+      const key = await createEd25519Key();
+      const partyLedger = createTestPartyLedger();
+      partyLedger.listPartiesMock.mockImplementation(async () => ({
+        parties: [],
+        complete,
+      }));
+      const storedPartyId = `${storedHint}::${key.fingerprint}`;
+      const { controller } = await harness(
+        key,
+        {},
+        {
+          partyLedger,
+          partyHosting: {
+            participants: [
+              {
+                participantUid: TEST_PARTICIPANT_UID,
+                permission: "CONFIRMATION",
+              },
+              {
+                participantUid: `second::1220${"cd".repeat(32)}`,
+                permission: "CONFIRMATION",
+              },
+            ],
+            confirmationThreshold: 2,
+          },
+          options: { partyPolicy: { storedPartyId } },
+        },
+      );
+      const connect = () =>
+        partyHint === undefined
+          ? controller.connect()
+          : controller.onboard({ partyHint });
+      await connect();
+      expect(controller.getState().error).toMatchObject({
+        code: "LEDGER_OUTCOME_UNKNOWN",
+        safeContext: { partyId: storedPartyId, partyPending: true },
+      });
+      expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+      partyLedger.parties.add(storedPartyId);
+      await connect();
+      expect(controller.getState().snapshot.partyId).toBe(storedPartyId);
+      expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+      controller.dispose();
+    },
+  );
 
   it("still recovers a party made by connect itself without it", async () => {
     const key = await createEd25519Key();

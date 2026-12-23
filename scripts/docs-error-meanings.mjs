@@ -217,7 +217,7 @@ export const ERROR_MEANINGS = {
     rpc: { code: -32002 },
     retryable: "no: never resubmit automatically; look the outcome up",
     meaning:
-      "The ledger may have executed the operation (a lost answer, a replayed or expired token, a duplicate).",
+      "The ledger may have executed the operation (a lost answer, a replayed or expired token, a duplicate). With `safeContext.partyPending` `true`, a new party is signed and waits for its other hosts: connect again with the same `partyHint` once they have accepted it.",
   },
   SUBMISSION_MISMATCH: {
     retryable: "no",
@@ -254,7 +254,7 @@ export const ERROR_MEANINGS = {
     retryable:
       "yes when `category` is `rate-limited`, `timeout` or `unavailable`; no otherwise",
     meaning:
-      "Any other backend refusal; `rpcCode` and `category` say which (`unavailable`: the backend could not ask Privy). The outcome is `unknown` unless `data.submitted` is false. Also a config `GET` the server refused: `safeContext.status` holds the HTTP status, and nothing was submitted.",
+      "Any other backend refusal; `rpcCode` and `category` say which (`unavailable`: the backend could not ask Privy, or got no ledger access token). The outcome is `unknown` unless `data.submitted` is false. Also a config `GET` the server refused: `safeContext.status` holds the HTTP status, and nothing was submitted.",
   },
   APPROVAL_ATTRIBUTION_MISMATCH: {
     retryable: "no: propose the action again",

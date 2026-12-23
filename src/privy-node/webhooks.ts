@@ -22,7 +22,12 @@ export type CantonPrivyWalletWebhookType =
   | "wallet.restored"
   | "wallet.private_key_export"
   | "wallet.seed_phrase_export"
+  | "wallet.recovered"
   | "user.wallet_created";
+
+/** Events on a user's own account that matter to a wallet they own, or let the server sign with. */
+export type CantonPrivyUserWebhookType =
+  "user.deleted" | "user.unlinked_account" | "mfa.disabled";
 
 /** A verified Privy webhook, narrowed. Never carries the raw payload. */
 export type CantonPrivyWebhookEvent =
@@ -74,7 +79,29 @@ export type CantonPrivyWebhookEvent =
       /** The user the event names, canonical (without `did:privy:`), when it names one. */
       readonly userId?: string;
     }
-  | { readonly type: "other"; readonly eventId?: string };
+  | {
+      readonly type: CantonPrivyUserWebhookType;
+      /** Privy's `event_id`, stable across repeat deliveries: deduplicate on it. */
+      readonly eventId: string;
+      /** The user, canonical (without `did:privy:`). */
+      readonly userId: string;
+    }
+  | {
+      /** A login moved from one user to another; Privy deleted `fromUserId`. */
+      readonly type: "user.transferred_account";
+      /** Privy's `event_id`, stable across repeat deliveries: deduplicate on it. */
+      readonly eventId: string;
+      /** The user who had the login, canonical. */
+      readonly fromUserId: string;
+      /** The user who has it now, canonical. */
+      readonly toUserId: string;
+    }
+  | {
+      readonly type: "other";
+      readonly eventId?: string;
+      /** Privy's own type (`user.created`, `mfa.enabled`, ...). */
+      readonly privyType: string;
+    };
 
 /** {@link verifyPrivyWebhook}'s options. */
 export interface VerifyPrivyWebhookOptions {
@@ -106,9 +133,16 @@ const WALLET_TYPES: ReadonlySet<string> = new Set<CantonPrivyWalletWebhookType>(
     "wallet.restored",
     "wallet.private_key_export",
     "wallet.seed_phrase_export",
+    "wallet.recovered",
     "user.wallet_created",
   ],
 );
+
+const USER_TYPES: ReadonlySet<string> = new Set<CantonPrivyUserWebhookType>([
+  "user.deleted",
+  "user.unlinked_account",
+  "mfa.disabled",
+]);
 
 /**
  * Verifies a Privy webhook (Privy's `webhooks().verify`: the svix signature and a fresh timestamp) and narrows it.
@@ -120,8 +154,9 @@ const WALLET_TYPES: ReadonlySet<string> = new Set<CantonPrivyWalletWebhookType>(
  *
  * Intent events give `{ type, eventId, intentId, intentType, status, actionStatusCode? }`; wallet events `{ type,
  * eventId, walletId, address, chainType?, userId? }` (user IDs canonical, without `did:privy:`; `user.wallet_created`
- * names `walletId` only when Privy's linked wallet carries an ID); any other type is `{
- * type: "other" }`. A verified intent or wallet event without those fields is `PRIVY_INVALID_RESPONSE`.
+ * names `walletId` only when Privy's linked wallet carries an ID); `user.deleted`, `user.unlinked_account` and
+ * `mfa.disabled` `{ type, eventId, userId }`; `user.transferred_account` `{ type, eventId, fromUserId, toUserId }`; any
+ * other type `{ type: "other", eventId?, privyType }`. A verified event without those fields is `PRIVY_INVALID_RESPONSE`.
  *
  * An event is a hint, never authority: before acting, read the intent through the organization (`resumeByIntent`),
  * which counts the approvals against the current signers.
@@ -253,9 +288,34 @@ function narrow(event: unknown): CantonPrivyWebhookEvent {
       ...extra,
     });
   }
+  if (USER_TYPES.has(type)) {
+    const userId = nonEmpty(
+      type === "mfa.disabled" ? event.user_id : field(event, "user", "id"),
+    );
+    if (eventId === undefined || userId === undefined) throw invalidEvent();
+    return Object.freeze({
+      type: type as CantonPrivyUserWebhookType,
+      eventId,
+      userId: canonicalPrivyUserId(userId),
+    });
+  }
+  if (type === "user.transferred_account") {
+    const from = nonEmpty(field(event, "fromUser", "id"));
+    const to = nonEmpty(field(event, "toUser", "id"));
+    if (eventId === undefined || from === undefined || to === undefined) {
+      throw invalidEvent();
+    }
+    return Object.freeze({
+      type: "user.transferred_account" as const,
+      eventId,
+      fromUserId: canonicalPrivyUserId(from),
+      toUserId: canonicalPrivyUserId(to),
+    });
+  }
   return Object.freeze({
     type: "other" as const,
     ...(eventId !== undefined ? { eventId } : {}),
+    privyType: type,
   });
 }
 

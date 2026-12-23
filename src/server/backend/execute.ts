@@ -190,7 +190,7 @@ export async function transactionMismatch<TAuth>(
 }
 
 /**
- * What execute asks the command policy again: every command (1 to 8, in order), the disclosed contracts and the
+ * What execute asks the command policy again: every command (1 to 32, in order), the disclosed contracts and the
  * caller's synchronizer and package preference, as its prepare kept them in the binding token's state. A state without
  * readable commands (a token issued before execute asked again) is refused (4100, `submitted: false`): nothing is
  * executed unchecked; prepare it again.
@@ -250,7 +250,7 @@ const SETTINGS_REFUSALS: ReadonlySet<unknown> = new Set([
  * Whether the replay store says the operation was claimed, or did not answer. False for a store without `isClaimed`,
  * which cannot be asked without claiming.
  */
-async function mayBeClaimed<TAuth>(
+export async function mayBeClaimed<TAuth>(
   ctx: BackendContext<TAuth>,
   claimKey: string,
 ): Promise<boolean> {
@@ -266,11 +266,12 @@ async function mayBeClaimed<TAuth>(
  * `refusal` (`submitted: false`), or outcome unknown when the operation may already have been submitted: a replay never
  * reads as safe to prepare again.
  */
-async function unlessClaimed<TAuth>(
+export async function unlessClaimed<TAuth>(
   ctx: BackendContext<TAuth>,
   refusal: CantonProviderError,
   claimKey: string,
-  commandId: string,
+  /** Absent for a party, which has none. */
+  commandId: string | undefined,
 ): Promise<CantonProviderError> {
   if (!(await mayBeClaimed(ctx, claimKey))) return refusal;
   return mayHaveRun(ctx, refusal, commandId);
@@ -280,7 +281,7 @@ async function unlessClaimed<TAuth>(
 function mayHaveRun<TAuth>(
   ctx: BackendContext<TAuth>,
   refusal: CantonProviderError,
-  commandId: string,
+  commandId: string | undefined,
 ): CantonProviderError {
   return outcomeUnknown(
     ctx,

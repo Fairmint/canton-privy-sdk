@@ -500,6 +500,14 @@ export interface CantonPrivyServerWalletAdapter {
     readonly signal?: AbortSignal;
   }) => Promise<PrivyAuthorizationKeyRef>;
   /**
+   * The app's earlier authorization keys, by the references `rawSign` knows them by, while wallets move to a new key.
+   * Asked only for a single-key server wallet the current key does not own: one of these may own it, and then signs for
+   * it. Nothing else uses them. Absent or empty: only the current key may own a wallet.
+   */
+  readonly previousAuthorizationKeys?: (input: {
+    readonly signal?: AbortSignal;
+  }) => Promise<readonly PrivyAuthorizationKeyRef[]>;
+  /**
    * The user's unarchived `canton` wallet at `address`, from Privy's listing of the user's wallets
    * (`wallets().list({ user_id, chain_type: "canton" })`), or null. For delegated wallets.
    */

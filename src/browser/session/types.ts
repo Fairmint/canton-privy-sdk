@@ -510,8 +510,8 @@ export interface CantonPrivySession<
   /** Clears a step's failure; a failed provider build stays until `retry()`. */
   clearError(): void;
   /**
-   * Why `create(hint)` would be refused, for the button: `policy`, a hint code, or null. A `missing` row's hint is not
-   * `taken`; every other row's is, since creating it could sign a topology for a party that already exists.
+   * Why `create(hint)` would be refused, for the button: `policy`, a hint code, or null. A `missing` row's hint is
+   * neither `taken` nor held to the rule for new hints; every other row's is `taken`, since creating it could sign a topology for a party that already exists.
    */
   createBlocker(hint: string): CantonPrivyPartyHintError | "policy" | null;
   /** Aborts every call and disconnects the built provider (cancelling its pending approvals). Idempotent. */

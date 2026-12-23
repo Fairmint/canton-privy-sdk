@@ -31,6 +31,24 @@ describe("intentSummary", () => {
       ],
     });
     expect(
+      intentSummary({
+        ...party,
+        hosting: {
+          participants: [
+            { participantUid: "own::1220aa", permission: "CONFIRMATION" },
+            { participantUid: "other::1220bb", permission: "OBSERVATION" },
+          ],
+          threshold: 1,
+        },
+      }).rows,
+    ).toEqual(
+      expect.arrayContaining([
+        ["Host", "own::1220aa (confirmation)"],
+        ["Host", "other::1220bb (observation)"],
+        ["Confirmations needed", "1"],
+      ]),
+    );
+    expect(
       intentSummary({ kind: "message", partyId: "p::1220", message: "Hi" }),
     ).toStrictEqual({
       title: "Sign a message (not a transaction)",

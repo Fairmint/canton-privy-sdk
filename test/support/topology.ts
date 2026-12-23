@@ -182,11 +182,16 @@ export async function oracleMultiHashHex(
 /** The test participant every test party ledger answers for. */
 export const TEST_PARTICIPANT_UID = `participant1::1220${"ab".repeat(32)}`;
 
-/** What generate-topology returns for this party and key on {@link TEST_PARTICIPANT_UID}. */
+/**
+ * What generate-topology returns for this party and key: on {@link TEST_PARTICIPANT_UID} alone, or on `participants`
+ * (permissions as Canton numbers them) at `threshold`.
+ */
 export async function generatedTopology(input: {
   readonly partyId: string;
   readonly publicKeyDer: string;
   readonly participantUid?: string;
+  readonly participants?: readonly TopologyParticipant[];
+  readonly threshold?: number;
   readonly protoVersion?: 30 | 31;
 }): Promise<{
   readonly topologyTransactions: string[];
@@ -195,9 +200,10 @@ export async function generatedTopology(input: {
   const transaction = encodePartyTopology({
     protoVersion: input.protoVersion ?? 31,
     partyId: input.partyId,
-    participants: [
+    participants: input.participants ?? [
       { participantUid: input.participantUid ?? TEST_PARTICIPANT_UID },
     ],
+    threshold: input.threshold ?? 1,
     keys: [{ publicKeyDer: derKey(input.publicKeyDer) }],
   });
   return {

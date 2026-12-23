@@ -131,40 +131,88 @@ once](https://docs.privy.io/basics/get-started/dashboard/app-secrets): create a 
 one.
 
 **The authorization key**, while you still hold the old one. (Lost or leaked:
-[Recovery](recovery.md#the-apps-authorization-key-was-lost-or-leaked).) The SDK takes one key and refuses a server
-wallet that any other key owns (`WALLET_OWNERSHIP_MISMATCH`). It has no helper to move a wallet, and this repository's
-tests do not cover the Privy calls below: rehearse them on a dev app.
+[Recovery](recovery.md#the-apps-authorization-key-was-lost-or-leaked).) `previousAuthorizationKeys` lists up to 3
+earlier keys that may still own server wallets, so jobs keep running while you move the wallets. The SDK reads each
+wallet's owner at Privy and signs with that key. An owner that is neither the current key nor a listed one is refused
+(`WALLET_OWNERSHIP_MISMATCH`).
+
+Only server wallets use a listed key. New wallets, organizations, delegated wallets, standalone signers and approvals
+use `authorizationKey` alone, and so does the Wallet Gateway driver. The SDK has no helper to move a wallet, and this
+repository's tests do not cover the Privy calls below: rehearse them on a dev app.
 
 1. Generate the new key. Keep the old one deployed.
-2. **Organizations** whose quorum has the app's key as a member: open a
-   [signers change](organizations.md#signers-changes) with the new `publicKeysDer`, and have it approved.
-3. **Delegated signers:** put the new key in the app's key quorum. Its ID stays the same, so users grant nothing again.
-4. **Server wallets:** pause the jobs that use them. Move each policy the old key owns (those of delegated signers too),
-   then each wallet, to the new key. The old key signs each change:
+2. **Delegated signers:** put the new key beside the old one in the app's key quorum, with threshold 1. The quorum's ID
+   stays the same, so users grant nothing again.
+3. **Organizations** whose quorum has the app's key as a member: open a
+   [signers change](organizations.md#signers-changes) with the new `publicKeysDer`, and have it approved. The app cannot
+   approve for them from then until step 4 is done.
+4. Deploy the new key on every instance, with the old one in the list:
 
    <!-- docs-typecheck: prelude
    import type { PrivyClient } from "@privy-io/node";
-   declare const client: PrivyClient, oldPrivateKey: string, newPublicKeyDer: string;
+   import { privyServerWallets } from "@fairmint/canton-privy-sdk/privy-node";
+   declare const client: PrivyClient; -->
+
+   ```ts
+   const privy = privyServerWallets(client, {
+     authorizationKey: process.env.PRIVY_AUTHORIZATION_KEY!, // the new key
+     previousAuthorizationKeys: [process.env.PRIVY_PREVIOUS_AUTHORIZATION_KEY!],
+   });
+   ```
+
+   An instance still on the old settings refuses a wallet that a new instance creates. If your app creates wallets while
+   it deploys, first deploy the old key as `authorizationKey` with the new one in the list.
+
+5. Move each policy the old key owns (those of delegated signers too), then each server wallet, to the new key. The old
+   key signs each change:
+
+   <!-- docs-typecheck: prelude
+   import type { PrivyClient } from "@privy-io/node";
+   declare const client: PrivyClient, oldPrivateKey: string, oldPublicKeyDer: string, newPublicKeyDer: string;
    declare const signerQuorumId: string, policyId: string, walletId: string; -->
 
    ```ts
    const authorization_context = {
      authorization_private_keys: [oldPrivateKey],
    };
-   const owner = { public_key: newPublicKeyDer };
-   // Step 3: a quorum of the app's key alone.
+   // Step 2: a quorum of the app's key alone. In step 7, list the new key only.
    await client.keyQuorums().update(signerQuorumId, {
-     public_keys: [newPublicKeyDer],
+     public_keys: [oldPublicKeyDer, newPublicKeyDer],
+     authorization_threshold: 1,
      authorization_context,
    });
-   // Step 4.
+   // Step 5.
+   const owner = { public_key: newPublicKeyDer };
    await client.policies().update(policyId, { owner, authorization_context });
    await client.wallets().update(walletId, { owner, authorization_context });
    ```
 
-5. Deploy the new `PRIVY_AUTHORIZATION_KEY` on every instance, then resume. From step 3 until here, instances with the
-   wrong key cannot sign.
-6. Destroy the old key.
+   - A `provider` or `signer` keeps the key it was made with. Make it again after its wallet moved.
+   - `createPrivyCantonPolicy` finds a policy by its owner. Call it with the new key only after the policy moved, or it
+     creates a second one.
+
+6. Check that nothing still needs the old key. Page through its wallets, archived ones included, until no server wallet
+   is left (organization and delegated wallets are listed by their quorum's keys too). For policies, compare each
+   `client.policies().list()` item's `owner_id` with the old key's.
+
+   <!-- docs-typecheck: prelude
+   import type { PrivyClient } from "@privy-io/node";
+   declare const client: PrivyClient, oldPublicKeyDer: string; -->
+
+   ```ts
+   import { listPrivyCantonWallets } from "@fairmint/canton-privy-sdk/privy-node";
+
+   const page = await listPrivyCantonWallets({
+     client,
+     owner: { publicKeyDer: oldPublicKeyDer },
+     includeArchived: true,
+   });
+   ```
+
+7. Remove the old key from `previousAuthorizationKeys` and from the app's key quorum, and deploy. A listed key is still
+   trusted: whoever holds it can sign for the wallets it owns, and the SDK accepts it as an owner. If it may have leaked,
+   remove it as soon as the wallets are moved.
+8. Destroy the old key.
 
 The wallet keeps its ID, its key and its party.
 
@@ -228,7 +276,9 @@ const quorum = await createPrivyKeyQuorum({
 ## Webhooks
 
 1. In the dashboard, add an endpoint (your route) for `intent.authorized`, `intent.executed`, `intent.failed`,
-   `intent.rejected`, `wallet.private_key_export` and `wallet.archived`.
+   `intent.rejected`, `wallet.private_key_export` and `wallet.archived`. If users own wallets, or let your server sign
+   with them, add `user.deleted`, `user.unlinked_account`, `user.transferred_account`, `mfa.disabled` and
+   `wallet.recovered`: each names the user, so you can pause signing for them.
 2. Copy its signing secret to the server (`PRIVY_WEBHOOK_SECRET`). Pass it to `verifyPrivyWebhook`, or give it to
    `PrivyClient` as `webhookSigningSecret`.
 3. Run the sweep too: Privy sends no event when an intent expires

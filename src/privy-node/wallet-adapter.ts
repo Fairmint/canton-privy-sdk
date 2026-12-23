@@ -31,8 +31,7 @@ import {
   PRIVY_INTENT_MAX_TTL_MS,
 } from "../core/privy-limits.js";
 import {
-  appAuthorizationKeyRef,
-  authorizationContextOf,
+  appAuthorizationKeys,
   type CantonPrivyAuthorizationKey,
 } from "./authorization-key.js";
 
@@ -56,6 +55,13 @@ export interface PrivyServerWalletsOptions {
    */
   readonly authorizationKey: CantonPrivyAuthorizationKey;
   /**
+   * The app's earlier authorization keys, while its server wallets move to `authorizationKey`: at most 3, none given
+   * twice. A single-key server wallet one of them owns is still found, and signed for with that key. Nothing else uses
+   * them: new wallets, organizations, delegated wallets and approvals use `authorizationKey` only. A listed key is
+   * trusted, so remove it once no wallet needs it. Defaults to none.
+   */
+  readonly previousAuthorizationKeys?: readonly CantonPrivyAuthorizationKey[];
+  /**
    * The Privy app ID `client` was built with. Needed only for approvals by signature
    * (`server.organization(spec).approvalRequest()`): the request a member signs names it, and `PrivyClient` does not
    * expose it. Without it, `approvalRequest` is `INVALID_SIGNING_REQUEST`.
@@ -66,8 +72,9 @@ export interface PrivyServerWalletsOptions {
 /**
  * The server's `privy` option over `@privy-io/node`: `createCantonPrivyServer({ ..., privy: privyServerWallets(client,
  * { authorizationKey }) })`. `client` is the app's `PrivyClient` (`new PrivyClient({ appId, appSecret })`; keep its
- * `logLevel` below `debug`). The key is the app's one authorization key (see {@link CantonPrivyAuthorizationKey}); a
- * malformed one is refused here with `AUTHORIZATION_KEY_UNAVAILABLE`.
+ * `logLevel` below `debug`). The key is the app's one authorization key (see {@link CantonPrivyAuthorizationKey}), with
+ * the ones it replaces in `previousAuthorizationKeys` during a rotation. A malformed one is `AUTHORIZATION_KEY_UNAVAILABLE`,
+ * here or, when only its use shows it, on the first call.
  *
  * The adapter is thin: it maps Privy's wallets and intents onto the core's records and leaves every check to the core
  * (see the module notes below for what it refuses on its own and how Privy's failures map to error codes).
@@ -83,21 +90,15 @@ export function privyServerWallets(
       "privyServerWallets needs { authorizationKey }.",
     );
   }
-  const context = authorizationContextOf(options.authorizationKey);
-  const { authorizationKey } = options;
-  let appKey: Promise<PrivyAuthorizationKeyRef> | undefined;
-  // One key: every key reference the core names is the app's key.
+  const keys = appAuthorizationKeys(
+    options.authorizationKey,
+    options.previousAuthorizationKeys,
+  );
   return createPrivyAdapter({
     client,
-    authorizationContext: () => context,
-    // Cached once it resolves; a failure (a KMS key that could not sign the probe) is asked again next time.
-    appAuthorizationKey: () =>
-      (appKey ??= appAuthorizationKeyRef(authorizationKey).catch(
-        (error: unknown) => {
-          appKey = undefined;
-          throw error;
-        },
-      )),
+    authorizationContext: keys.context,
+    appAuthorizationKey: keys.current,
+    previousAuthorizationKeys: keys.previous,
     ...(options.appId !== undefined ? { appId: options.appId } : {}),
   });
 }
@@ -109,12 +110,13 @@ export interface PrivyAdapterOptions {
   /**
    * The Privy authorization context that signs for an authorization key reference (the wallet's
    * `authorizationKey.keyRef`, or a quorum member key the core names): `{ authorization_private_keys: [pkcs8Base64] }`,
-   * or `{ sign_fns: [...] }` for a key held in a KMS. Called for each signature or approval; `undefined` (an unknown
-   * `keyRef`) refuses with `AUTHORIZATION_KEY_UNAVAILABLE` before Privy is called. The SDK never stores what it
+   * or `{ sign_fns: [...] }` for a key held in a KMS. Called for each signature or approval, with which of the two it
+   * is; `undefined` (an unknown `keyRef`) refuses with `AUTHORIZATION_KEY_UNAVAILABLE` before Privy is called. The SDK never stores what it
    * returns.
    */
   readonly authorizationContext: (
     keyRef: string,
+    use: "raw-sign" | "approval",
   ) =>
     | AuthorizationContext
     | undefined
@@ -123,6 +125,10 @@ export interface PrivyAdapterOptions {
   readonly appId?: string;
   /** The app's own key and its reference, for `appAuthorizationKey` (absent: the adapter has none). */
   readonly appAuthorizationKey?: () => Promise<PrivyAuthorizationKeyRef>;
+  /** The app's earlier keys and their references, for `previousAuthorizationKeys` (absent: the adapter has none). */
+  readonly previousAuthorizationKeys?: () => Promise<
+    readonly PrivyAuthorizationKeyRef[]
+  >;
 }
 
 /**
@@ -226,11 +232,14 @@ export function createPrivyAdapter(
   }
 
   /** The context for one key reference, or `AUTHORIZATION_KEY_UNAVAILABLE` (never the app's failure or the ref). */
-  async function keyContext(keyRef: unknown): Promise<AuthorizationContext> {
+  async function keyContext(
+    keyRef: unknown,
+    use: "raw-sign" | "approval",
+  ): Promise<AuthorizationContext> {
     if (typeof keyRef !== "string") throw authorizationKeyUnavailable();
     let context: AuthorizationContext | undefined;
     try {
-      context = await authorizationContext(keyRef);
+      context = await authorizationContext(keyRef, use);
     } catch {
       throw authorizationKeyUnavailable();
     }
@@ -472,8 +481,12 @@ export function createPrivyAdapter(
   }
 
   const appKey = options.appAuthorizationKey;
+  const previousKeys = options.previousAuthorizationKeys;
   return {
     ...(appKey !== undefined ? { appAuthorizationKey: () => appKey() } : {}),
+    ...(previousKeys !== undefined
+      ? { previousAuthorizationKeys: () => previousKeys() }
+      : {}),
 
     async findUserWallet({ userId, address, signal }) {
       const found: Wallet[] = [];
@@ -646,7 +659,7 @@ export function createPrivyAdapter(
     },
 
     async rawSign(input) {
-      const context = await keyContext(input.authorizationKeyRef);
+      const context = await keyContext(input.authorizationKeyRef, "raw-sign");
       const tracked = trackSignFns(context);
       let response: { readonly encoding: string; readonly signature: string };
       try {
@@ -776,7 +789,7 @@ export function createPrivyAdapter(
             ? { user_auth: [{ user_jwt: userJwt, mfa_token: mfaToken }] }
             : { user_jwts: [userJwt] };
       } else {
-        context = await keyContext(authorizationKeyRef);
+        context = await keyContext(authorizationKeyRef, "approval");
       }
       const tracked = trackSignFns(context);
       // Privy's authorize takes no abort signal; the core races the abort itself.

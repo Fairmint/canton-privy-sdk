@@ -7,6 +7,7 @@
     "build": "npm run typecheck && vite build",
     "comparison:lines": "node scripts/check-integrations.mjs --ranges",
     "dev": "tsx server/index.ts",
+    "localnet:party-hosting": "tsx --tsconfig tsconfig.server.json scripts/localnet-party-hosting.ts",
     "localnet:record-time": "tsx --tsconfig tsconfig.server.json scripts/localnet-record-time.ts",
     "org:m-of-n": "tsx server/organization/cli.ts m-of-n",
     "org:one-signer": "tsx server/organization/cli.ts one-signer",

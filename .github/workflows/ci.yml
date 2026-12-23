@@ -478,7 +478,12 @@ jobs:
           npx --yes @fairmint/canton-dev-tools@0.2.1 start
           npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
 
+      # demo/scripts/localnet-party-hosting.ts: one party on LocalNet's app-provider and app-user participants.
+      - name: Party hosting check, two participants
+        run: npm --prefix demo run localnet:party-hosting
+
       - name: Record-time check
+        if: success() || failure()
         run: |
           set -o pipefail
           npm --prefix demo run localnet:record-time 2>&1 | tee record-time.log

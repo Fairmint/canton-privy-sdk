@@ -31,13 +31,14 @@
 - `suggestCantonPrivyPartyHint` (function)
 - `toSafeCantonPrivyError` (function)
 
-## Type exports (59)
+## Type exports (61)
 
 - `BuildCntnRegistryCommandOptions`
 - `CantonChoiceDescriber`
 - `CantonInstrumentId`
 - `CantonKnownContracts`
 - `CantonKnownTransferOffer`
+- `CantonPartyHosting`
 - `CantonPrivyApprovalDetail`
 - `CantonPrivyApprovalPrompt`
 - `CantonPrivyErrorCategory`
@@ -60,6 +61,7 @@
 - `CantonPrivySafeError`
 - `CantonPrivySignedSubmission`
 - `CantonPrivySigningIntent`
+- `CantonPrivyTopologyHosting`
 - `CantonPrivyTransport`
 - `CantonPrivyWalletKind`
 - `CantonRegistryChoiceContext`

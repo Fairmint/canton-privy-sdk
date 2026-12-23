@@ -241,6 +241,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
       partyId,
       partyHint,
       publicKeyDer,
+      ...(prepared.hosting !== undefined ? { hosting: prepared.hosting } : {}),
       prepared: Object.freeze(shown),
     } as const),
     options.signal,

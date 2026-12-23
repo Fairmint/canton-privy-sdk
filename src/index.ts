@@ -6,6 +6,7 @@ export {
   type CantonSigningPurpose,
   type CantonPrivyPreparedOperation,
   type CantonPrivyExternalCall,
+  type CantonPrivyTopologyHosting,
   type CantonPrivyOperationReceipt,
   type CantonPrivySignedSubmission,
   PROTOCOL_VERSION,
@@ -62,6 +63,7 @@ export {
   type Cip103ProviderEvents,
 } from "./core/cip103-types.js";
 export {
+  type CantonPartyHosting,
   type CantonPrivyWalletKind,
   type CantonPrivyPartyResult,
   type CantonPrivyPartyDiscovery,

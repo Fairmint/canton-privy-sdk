@@ -1,12 +1,12 @@
 /**
- * The member's side of an organization approval: what Privy itself says the member is approving.
+ * The member's side of an organization approval: the server's approval request against what Privy itself says the
+ * member is approving.
  *
  * The app's server built the proposal, so it is the party being checked: nothing the page shows or signs may rest on
- * its word alone. The page reads the intent from Privy with the member's own access token, checks the ticket against
- * it, then accepts the server's approval request only if it is exactly that intent's request.
- *
- * No imports: plain `fetch` and structural types, so it runs (and is tested) without the SDK or Privy's SDK.
+ * its word alone. The page reads the intent from Privy (the SDK's `readCantonPrivyOrganizationIntent`), checks the
+ * ticket against it, then accepts the server's approval request only if it is exactly that intent's request.
  */
+import type { CantonPrivyOrganizationIntentAsRead } from "@fairmint/canton-privy-sdk/browser";
 
 /** A JSON value, as Privy's request bodies are. */
 export type Json =
@@ -16,29 +16,6 @@ export type Json =
   | null
   | readonly Json[]
   | { readonly [key: string]: Json };
-
-/** A Privy `RAW_SIGN` intent, as Privy answered `GET /v1/intents/<id>` to the member. */
-export interface PrivyIntentAsRead {
-  /** What `verifyCantonPrivyOrganizationTicket` takes as `intent`. */
-  readonly intent: {
-    readonly intentId: string;
-    /** Privy's `resource_id`: the wallet the intent signs with. */
-    readonly walletId: string;
-    /** `request_details.body.params.hash`, lowercase hex without `0x`. */
-    readonly hashHex: string;
-  };
-  /** `request_details`: the request the intent runs once approved, which the member's signature covers. */
-  readonly request: {
-    readonly method: string;
-    readonly url: string;
-    readonly body: Json;
-  };
-  /**
-   * The `privy-request-expiry` header the authorization signs: `String(expires_at)` when the intent has a custom
-   * expiry, absent otherwise (as `@privy-io/node`'s `intents.authorize` builds it).
-   */
-  readonly requestExpiry?: string;
-}
 
 /**
  * The approval request the app's server relays (`server.organization(spec).approvalRequest(ticket)`): Privy's
@@ -78,30 +55,11 @@ export type VerifiedTicket =
 
 const HASH_HEX = /^(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{4})?$/u;
 
-/**
- * Privy's REST API. A user's access token retrieves only the intents that user created, must approve, or has signed
- * (others answer 404).
- */
-export const PRIVY_API = "https://api.privy.io";
-
 /** Privy refuses an intent authorization whose `timestamp` is more than 5 minutes from its server time. */
 export const PRIVY_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isJson(value: unknown, depth = 0): value is Json {
-  if (depth > 32) return false;
-  if (value === null || typeof value === "string" || typeof value === "boolean")
-    return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value))
-    return value.every((item) => isJson(item, depth + 1));
-  return (
-    isRecord(value) &&
-    Object.values(value).every((item) => isJson(item, depth + 1))
-  );
 }
 
 /** Deep equality of two JSON values, whatever their key order. */
@@ -170,80 +128,6 @@ function bodyHash(body: unknown): string | undefined {
 }
 
 /**
- * Reads a pending `RAW_SIGN` intent from Privy with the member's own access token. Throws on anything else: no answer,
- * another intent, another kind, an intent no longer pending, no hash.
- */
-export async function readPrivyIntent(options: {
-  readonly appId: string;
-  readonly intentId: string;
-  readonly accessToken: string;
-  readonly fetchImpl?: typeof fetch;
-  readonly api?: string;
-}): Promise<PrivyIntentAsRead> {
-  const { appId, intentId, accessToken } = options;
-  const fetchImpl: typeof fetch =
-    options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-  if (!appId || !intentId || !accessToken) {
-    throw new Error(
-      "Reading the intent from Privy needs the app ID, the intent ID and the member's token.",
-    );
-  }
-  const response = await fetchImpl(
-    `${options.api ?? PRIVY_API}/v1/intents/${encodeURIComponent(intentId)}`,
-    {
-      headers: {
-        "privy-app-id": appId,
-        authorization: `Bearer ${accessToken}`,
-      },
-    },
-  );
-  if (!response.ok) {
-    throw new Error(
-      `Privy did not return the intent to this member (${response.status}).`,
-    );
-  }
-  const raw: unknown = await response.json();
-  const details = isRecord(raw) ? raw["request_details"] : undefined;
-  if (
-    !isRecord(raw) ||
-    raw["intent_id"] !== intentId ||
-    raw["intent_type"] !== "RAW_SIGN" ||
-    typeof raw["resource_id"] !== "string" ||
-    raw["resource_id"] === "" ||
-    !isRecord(details) ||
-    typeof details["method"] !== "string" ||
-    typeof details["url"] !== "string" ||
-    !isJson(details["body"])
-  ) {
-    throw new Error("Privy's answer is not this intent's raw signature.");
-  }
-  if (raw["status"] !== "pending") {
-    throw new Error(
-      `The intent is ${String(raw["status"])}, not pending: there is nothing to approve.`,
-    );
-  }
-  const hashHex = bodyHash(details["body"]);
-  if (hashHex === undefined) throw new Error("Privy's intent names no hash.");
-  let requestExpiry: string | undefined;
-  if (raw["custom_expiry"] === true) {
-    const expiresAt = raw["expires_at"];
-    if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt)) {
-      throw new Error("Privy's intent has a custom expiry but no expires_at.");
-    }
-    requestExpiry = String(expiresAt);
-  }
-  return {
-    intent: { intentId, walletId: raw["resource_id"], hashHex },
-    request: {
-      method: details["method"],
-      url: details["url"],
-      body: details["body"],
-    },
-    ...(requestExpiry === undefined ? {} : { requestExpiry }),
-  };
-}
-
-/**
  * Accepts the server's approval request only when it approves exactly the intent the member read from Privy: same
  * intent ID, Privy's own method, URL and body (so its hash is the verified hash), this app's ID and the intent's own
  * expiry header, no other field; `payloadBase64` is exactly that input's canonical bytes; `timestamp` is within Privy's
@@ -252,7 +136,7 @@ export async function readPrivyIntent(options: {
  */
 export function checkApprovalRequest(options: {
   readonly request: unknown;
-  readonly privy: PrivyIntentAsRead;
+  readonly privy: CantonPrivyOrganizationIntentAsRead;
   readonly verified: VerifiedTicket;
   readonly appId: string;
   /** The clock, Unix ms (default `Date.now`). */
@@ -291,9 +175,9 @@ export function checkApprovalRequest(options: {
   }
   if (
     input["method"] !== "POST" ||
-    privy.request.method !== "POST" ||
-    input["url"] !== privy.request.url ||
-    !sameJson(input["body"], privy.request.body)
+    privy.intentRequest.method !== "POST" ||
+    input["url"] !== privy.intentRequest.url ||
+    !sameJson(input["body"], privy.intentRequest.body)
   ) {
     throw refuse("it is not the request of the intent read from Privy.");
   }
@@ -315,15 +199,15 @@ export function checkApprovalRequest(options: {
   const expected: Json = {
     version: 1,
     method: "POST",
-    url: privy.request.url,
-    body: privy.request.body,
+    url: privy.intentRequest.url,
+    body: privy.intentRequest.body as Json, // equal to the relayed body, which was JSON
     timestamp,
     intent_id: privy.intent.intentId,
     headers: {
       "privy-app-id": appId,
-      ...(privy.requestExpiry === undefined
+      ...(privy.intentRequest.requestExpiry === undefined
         ? {}
-        : { "privy-request-expiry": privy.requestExpiry }),
+        : { "privy-request-expiry": privy.intentRequest.requestExpiry }),
     },
   };
   if (!sameJson(input, expected)) {

@@ -7,6 +7,7 @@ import {
   type CantonPrivySigningIntent,
   type Cip103Command,
   describeCantonPrivySigningIntent,
+  MAX_COMMANDS_PER_SUBMISSION,
 } from "../../../src/index.js";
 
 const ALICE = `alice::1220${"a".repeat(64)}`;
@@ -586,24 +587,34 @@ describe("a transaction of several commands", () => {
     expect(value(described, "JSON")).toContain("Note_Burn");
   });
 
-  it("refuses more than 8 commands", () => {
-    const commands = Array.from({ length: 9 }, () => giveNote) as [
-      Cip103Command,
-      ...Cip103Command[],
-    ];
-    expect(() => describeCantonPrivySigningIntent(intent(commands))).toThrow(
-      CantonPrivyError,
-    );
+  it("shows each of the most commands a submission carries, and refuses one more", () => {
+    expect(MAX_COMMANDS_PER_SUBMISSION).toBe(32);
+    const commands = Array.from(
+      { length: MAX_COMMANDS_PER_SUBMISSION + 1 },
+      (_, index) => exercise(NOTE, "Note_Give", {}, `00c${String(index)}`),
+    ) as [Cip103Command, ...Cip103Command[]];
     try {
       describeCantonPrivySigningIntent(intent(commands));
+      expect.unreachable();
     } catch (error) {
+      expect(error).toBeInstanceOf(CantonPrivyError);
       expect((error as CantonPrivyError).outcome).toBe("not-submitted");
     }
-    expect(
-      describeCantonPrivySigningIntent(
-        intent(commands.slice(0, 8) as [Cip103Command, ...Cip103Command[]]),
-      ).title,
-    ).toBe("Approve 8 commands");
+    const described = describeCantonPrivySigningIntent(
+      intent(commands.slice(0, -1) as [Cip103Command, ...Cip103Command[]]),
+    );
+    expect(described.title).toBe("Approve 32 commands");
+    // Every command has its own section, whole and in order: never "and N more".
+    const lines = described.lines.map(([label]) => label);
+    const shown = described.lines
+      .filter(([label]) => label === "JSON")
+      .map(([, value]) => value);
+    expect(shown).toHaveLength(32);
+    for (let index = 0; index < 32; index += 1) {
+      expect(lines).toContain(`Command ${String(index + 1)} of 32`);
+      expect(shown[index]).toContain(`"00c${String(index)}"`);
+      expect(described.description).toContain(`"00c${String(index)}"`);
+    }
   });
 });
 

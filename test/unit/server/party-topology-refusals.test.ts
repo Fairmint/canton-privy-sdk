@@ -5,6 +5,7 @@
 import { CantonProtocolError } from "@fairmint/canton-protocol/topology";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { singleHosting } from "../../../src/internal/party-hosting.js";
 import { checkPartyTopology } from "../../../src/server/party-topology.js";
 import {
   GENERATED_TOPOLOGY,
@@ -25,7 +26,7 @@ vi.mock("@fairmint/canton-protocol/topology", async (importOriginal) => ({
 const EXPECTED = {
   partyId: GENERATED_TOPOLOGY_PARTY_ID,
   publicKeyDer: GENERATED_TOPOLOGY_PUBLIC_KEY,
-  participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID,
+  hosting: singleHosting(GENERATED_TOPOLOGY_PARTICIPANT_UID),
 };
 const VECTOR = GENERATED_TOPOLOGY.v31;
 const HASH = Buffer.from(VECTOR.multiHash, "base64").toString("hex");
@@ -40,7 +41,11 @@ describe("checkPartyTopology over canton-protocol", () => {
 
   it("passes this package's onboarding policy as the expectation", () => {
     verify.mockReturnValue({ multiHash: HASH });
-    expect(run()).toEqual({ ok: true, multiHashHex: HASH });
+    expect(run()).toEqual({
+      ok: true,
+      multiHashHex: HASH,
+      hosting: EXPECTED.hosting,
+    });
     expect(verify).toHaveBeenCalledTimes(1);
     const [input] = verify.mock.calls[0] as [Record<string, unknown>];
     expect(input).toMatchObject({
@@ -51,7 +56,7 @@ describe("checkPartyTopology over canton-protocol", () => {
         threshold: 1,
         participants: [
           {
-            participantUid: EXPECTED.participantUid,
+            participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID,
             permission: "CONFIRMATION",
           },
         ],

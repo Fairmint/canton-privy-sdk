@@ -52,6 +52,7 @@ import {
   type PartyTopologyInput,
   type ProtoField,
 } from "../../support/topology.js";
+import { singleHosting } from "../../../src/internal/party-hosting.js";
 import { RPC_PROTOCOL } from "../../../src/core/wire.js";
 import { base64ToBytes, bytesToBase64 } from "../../../src/core/encoding.js";
 
@@ -59,11 +60,11 @@ const hex = (base64: string) => Buffer.from(base64, "base64").toString("hex");
 const EXPECTED: ExpectedPartyTopology = {
   partyId: GENERATED_TOPOLOGY_PARTY_ID,
   publicKeyDer: GENERATED_TOPOLOGY_PUBLIC_KEY,
-  participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID,
+  hosting: singleHosting(GENERATED_TOPOLOGY_PARTICIPANT_UID),
 };
 const BASE: PartyTopologyInput = {
   partyId: EXPECTED.partyId,
-  participants: [{ participantUid: EXPECTED.participantUid }],
+  participants: [{ participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID }],
   keys: [{ publicKeyDer: EXPECTED.publicKeyDer }],
 };
 
@@ -114,7 +115,7 @@ const participantField = (): ProtoField => [
   3,
   2,
   message([
-    [1, 2, utf8(EXPECTED.participantUid)],
+    [1, 2, utf8(GENERATED_TOPOLOGY_PARTICIPANT_UID)],
     [2, 0, 2],
     [3, 0, 4],
   ]),
@@ -265,7 +266,7 @@ describe("verifyPartyOnboardingTopology reads what the visualizer reads", () => 
           ? participants
           : [
               {
-                participantUid: EXPECTED.participantUid,
+                participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID,
                 permission: "CONFIRMATION",
               },
             ],
@@ -335,7 +336,11 @@ describe("verifyPartyOnboardingTopology reads what the visualizer reads", () => 
         protoVersion: 31,
         threshold: 2,
         participants: [
-          { participantUid: EXPECTED.participantUid, permission: 3, state: 3 },
+          {
+            participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID,
+            permission: 3,
+            state: 3,
+          },
           { participantUid: "other::1220" + "cd".repeat(32), permission: 1 },
         ],
         keys: [
@@ -352,7 +357,7 @@ describe("verifyPartyOnboardingTopology reads what the visualizer reads", () => 
         protoVersion: 31,
         threshold: 2,
         participants: [
-          { participantUid: EXPECTED.participantUid, permission: 3 },
+          { participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID, permission: 3 },
           { participantUid: "other::1220" + "cd".repeat(32), permission: 1 },
         ],
         keys: [{ publicKeyDer: EXPECTED.publicKeyDer, usage: [4] }],
@@ -430,7 +435,106 @@ describe("checkPartyTopology", () => {
       ).toEqual({
         ok: true,
         multiHashHex: hex(vector.multiHash),
+        hosting: EXPECTED.hosting,
       });
+    }
+  });
+
+  it("accepts exactly the expected hosts, permissions and threshold, in any order", async () => {
+    const [second, third] = ["cd", "ef"].map(
+      (byte) => `other-${byte}::1220${byte.repeat(32)}`,
+    ) as [string, string];
+    const own = GENERATED_TOPOLOGY_PARTICIPANT_UID;
+    const expected: ExpectedPartyTopology = {
+      ...EXPECTED,
+      hosting: {
+        participants: [
+          { participantUid: third, permission: "OBSERVATION" },
+          { participantUid: own, permission: "CONFIRMATION" },
+          { participantUid: second, permission: "CONFIRMATION" },
+        ],
+        threshold: 2,
+      },
+    };
+    const participants = [
+      { participantUid: own, permission: 2 },
+      { participantUid: second, permission: 2 },
+      { participantUid: third, permission: 3 },
+    ];
+    for (const protoVersion of [30, 31] as const) {
+      const checkHosts = (input: Partial<PartyTopologyInput>) =>
+        check(
+          [
+            encodePartyTopology({
+              ...BASE,
+              protoVersion,
+              participants,
+              threshold: 2,
+              ...input,
+            }),
+          ],
+          expected,
+        );
+      // The hosting returned is the bytes', in their order.
+      expect(await checkHosts({})).toMatchObject({
+        ok: true,
+        hosting: {
+          participants: [
+            { participantUid: own, permission: "CONFIRMATION" },
+            { participantUid: second, permission: "CONFIRMATION" },
+            { participantUid: third, permission: "OBSERVATION" },
+          ],
+          threshold: 2,
+        },
+      });
+      const refused: [string, Partial<PartyTopologyInput>][] = [
+        [
+          "an extra host",
+          {
+            participants: [
+              ...participants,
+              { participantUid: `evil::1220${"01".repeat(32)}`, permission: 3 },
+            ],
+          },
+        ],
+        ["a missing host", { participants: participants.slice(0, 2) }],
+        [
+          "another host",
+          {
+            participants: [
+              ...participants.slice(0, 2),
+              { participantUid: `evil::1220${"01".repeat(32)}`, permission: 3 },
+            ],
+          },
+        ],
+        [
+          "a changed permission",
+          {
+            participants: participants.map((host) => ({
+              ...host,
+              permission: 2,
+            })),
+          },
+        ],
+        [
+          "a host that may submit",
+          {
+            participants: participants.map((host) =>
+              host.participantUid === second
+                ? { ...host, permission: 1 }
+                : host,
+            ),
+          },
+        ],
+        ["a lower threshold", { threshold: 1 }],
+        ["the default hosting", { ...BASE, protoVersion }],
+      ];
+      for (const [name, input] of refused) {
+        expect(await checkHosts(input), name).toMatchObject({
+          ok: false,
+          reason: "unexpected",
+        });
+      }
     }
   });
 
@@ -512,8 +616,9 @@ describe("checkPartyTopology", () => {
         [LEGACY_THREE_TRANSACTION_TOPOLOGY.topologyTransactions[2]!],
         {
           ...EXPECTED,
-          participantUid:
+          hosting: singleHosting(
             "participant::12202e95d2f61efe7b232b6d163fe006188af3b6b05885bd59d47e52e176501b56cd",
+          ),
         },
       ),
     ).toMatchObject({ ok: false, reason: "unexpected" });
@@ -942,7 +1047,7 @@ describe("checkPartyTopology", () => {
         3,
         2,
         message([
-          [1, 2, utf8(`${bom}${EXPECTED.participantUid}`)],
+          [1, 2, utf8(`${bom}${GENERATED_TOPOLOGY_PARTICIPANT_UID}`)],
           [2, 0, 2],
           [3, 0, 4],
         ]),
@@ -973,7 +1078,7 @@ describe("checkPartyTopology", () => {
         3,
         2,
         message([
-          [1, 2, utf8(`${EXPECTED.participantUid}\n`)],
+          [1, 2, utf8(`${GENERATED_TOPOLOGY_PARTICIPANT_UID}\n`)],
           [2, 0, 2],
           [3, 0, 4],
         ]),
@@ -1010,7 +1115,7 @@ describe("checkPartyTopology", () => {
   it("refuses a participant id that is not a participant unique identifier", async () => {
     const vector = GENERATED_TOPOLOGY.v31;
     for (const participantUid of [
-      `PAR::${EXPECTED.participantUid}`,
+      `PAR::${GENERATED_TOPOLOGY_PARTICIPANT_UID}`,
       "participant1",
       `participant1::1220${"AB".repeat(32)}`,
       "",
@@ -1018,7 +1123,7 @@ describe("checkPartyTopology", () => {
       expect(
         checkPartyTopology(vector.topologyTransactions, hex(vector.multiHash), {
           ...EXPECTED,
-          participantUid,
+          hosting: singleHosting(participantUid),
         }),
       ).toMatchObject({
         ok: false,

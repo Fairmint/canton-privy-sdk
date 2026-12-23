@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CantonProviderError,
   deriveCantonPrivyStableId,
+  describeCantonPrivySigningIntent,
+  type CantonPartyHosting,
   type Cip103Account,
   type CantonPrivyTransport,
 } from "../../src/index.js";
@@ -16,6 +18,8 @@ import {
 } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyFetchTransport,
+  createCantonPrivyProvider,
+  type CantonPrivyAppConfirm,
   onboardCantonPrivyParty as onboardUserParty,
 } from "../../src/browser.js";
 import {
@@ -33,6 +37,7 @@ import {
   AUDIENCE,
   SECRET,
   SYNCHRONIZER,
+  TEST_PARTICIPANT_UID,
   allowAllPolicy,
   createAuthorizationKey,
   createEd25519Key,
@@ -71,6 +76,7 @@ async function backendWith(
       op: CantonPrivyOperation,
     ) => Promise<Cip103Account | null>;
     readonly authorizeParty?: () => boolean;
+    readonly partyHosting?: CantonPartyHosting;
   } = {},
 ) {
   const partyLedger =
@@ -84,6 +90,7 @@ async function backendWith(
     ledger: createTestLedger(),
     synchronizerId: SYNCHRONIZER,
     ...(partyLedger ? { parties: partyLedger } : {}),
+    ...(options.partyHosting ? { partyHosting: options.partyHosting } : {}),
     policy: {
       writes: () => true,
       account: options.resolveAccount ?? (async (_auth, claimed) => claimed),
@@ -346,11 +353,19 @@ describe("onboarding with recovery", () => {
     options: {
       readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
       readonly client?: (inner: CantonPrivyTransport) => CantonPrivyTransport;
+      readonly partyHosting?: CantonPartyHosting;
+      readonly onAllocated?: (
+        event: CantonPrivyPartyAllocatedEvent<string>,
+      ) => void;
     } = {},
   ) {
     const key = await createEd25519Key();
     const partyLedger = options.partyLedger ?? createTestPartyLedger();
-    const { backend } = await backendWith({ partyLedger });
+    const { backend } = await backendWith({
+      partyLedger,
+      ...(options.partyHosting ? { partyHosting: options.partyHosting } : {}),
+      ...(options.onAllocated ? { onAllocated: options.onAllocated } : {}),
+    });
     const ops: string[] = [];
     const sent: Record<string, unknown>[] = [];
     const inner = createCantonPrivyFetchTransport({
@@ -366,7 +381,7 @@ describe("onboarding with recovery", () => {
       },
     });
     const signRawHash = signRawHashWith(key);
-    const appConfirm = vi.fn(async () => true);
+    const appConfirm = vi.fn<CantonPrivyAppConfirm>(async () => true);
     const wallet = {
       kind: "user" as const,
       privyWallet: privyCantonWallet(key),
@@ -394,6 +409,8 @@ describe("onboarding with recovery", () => {
       sent,
       signRawHash,
       appConfirm,
+      wallet,
+      transport: backendClient,
       onboard,
     };
   }
@@ -429,6 +446,90 @@ describe("onboarding with recovery", () => {
     });
     expect(setup.signRawHash).toHaveBeenCalledTimes(1);
   });
+
+  const HOSTING: CantonPartyHosting = {
+    participants: [
+      { participantUid: TEST_PARTICIPANT_UID, permission: "CONFIRMATION" },
+      {
+        participantUid: `second::1220${"cd".repeat(32)}`,
+        permission: "CONFIRMATION",
+      },
+    ],
+    confirmationThreshold: 1,
+  };
+
+  it("user: shows every host, keeps the pending answer, then recovers the party on the next run", async () => {
+    const events: string[] = [];
+    const setup = await userSetup({
+      partyHosting: HOSTING,
+      onAllocated: (event) => void events.push(event.outcome),
+    });
+    await expect(setup.onboard({ partyHint: "alice" })).rejects.toMatchObject({
+      message:
+        "The party is signed and waiting for its other hosts to accept. Connect again once they have.",
+      rpcCode: -32002,
+      cause: { data: { partyPending: true, partyId: setup.key.partyId } },
+    });
+    const [intent] = setup.appConfirm.mock.calls[0]!;
+    const shown = describeCantonPrivySigningIntent(intent).lines;
+    expect(
+      shown.filter(([label]) => /Host|Confirmations/u.test(label)),
+    ).toEqual([
+      ["Host", `${TEST_PARTICIPANT_UID} confirms`],
+      ["Host", `${HOSTING.participants[1]!.participantUid} confirms`],
+      [
+        "Confirmations needed",
+        "1 of 2. Any one of these confirming hosts can confirm for the party alone.",
+      ],
+    ]);
+    expect(events).toEqual([]);
+
+    setup.partyLedger.parties.add(setup.key.partyId);
+    await expect(setup.onboard({ partyHint: "alice" })).resolves.toMatchObject({
+      outcome: "recovered",
+    });
+    expect(events).toEqual(["recovered"]);
+    expect(setup.signRawHash).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["with partyHosting", HOSTING],
+    ["without it", undefined],
+  ])(
+    "user: a party that several hosts already accepted is recovered and executes (%s)",
+    async (_name, partyHosting) => {
+      const setup = await userSetup(partyHosting ? { partyHosting } : {});
+      setup.partyLedger.parties.add(setup.key.partyId);
+      await expect(
+        setup.onboard({ partyHint: "alice" }),
+      ).resolves.toMatchObject({ outcome: "recovered" });
+      const provider = await createCantonPrivyProvider({
+        audience: AUDIENCE,
+        wallet: setup.wallet,
+        partyId: setup.key.partyId,
+        networkId: NETWORK_ID,
+        transport: setup.transport,
+      });
+      await expect(
+        provider.request({
+          method: "prepareExecuteAndWait",
+          params: {
+            commands: [
+              {
+                ExerciseCommand: {
+                  templateId: "#app:App.Note:Note",
+                  contractId: "00ab",
+                  choice: "Note_Archive",
+                  choiceArgument: {},
+                },
+              },
+            ],
+          },
+        }),
+      ).resolves.toMatchObject({ tx: { status: "executed" } });
+      expect(setup.partyLedger.generateTopology).not.toHaveBeenCalled();
+    },
+  );
 
   it("never creates after a failed lookup: -32601 from findParty, a ledger failure or a transport failure", async () => {
     // A backend answering findParty with -32601 is a failed lookup, not "no lookup": nothing is prepared or signed.

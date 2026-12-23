@@ -190,7 +190,7 @@ export interface ProviderContext<TContext> {
  * The CIP-0103 provider for one party. The seam decides who approves and how the wallet signs; this core runs every
  * method the same way for both wallet kinds:
  *
- * - `prepareExecuteAndWait`: 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) commands as one transaction: backend `prepare`,
+ * - `prepareExecuteAndWait`: 1 to `MAX_COMMANDS_PER_SUBMISSION` (32) commands as one transaction: backend `prepare`,
  *   check the prepared operation, `authorize`, recheck, `sign`, recheck and verify the signature, backend `execute`
  *   (once: the binding token is claimed, and the ledger deduplicates the command). `txChanged` follows it: `pending`,
  *   `signed`, then `executed` or `failed` with the error. Before the backend executes, a failure is 4001 (declined, or

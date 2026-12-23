@@ -127,7 +127,7 @@ wallet's owner. No error carries the key, the signature, the ciphertext or Privy
 ### An organization wallet
 
 An organization wallet (owned by a key quorum with users, more than one key, or a threshold above 1) cannot be exported
-through the SDK yet. `exportPrivyCantonKey` signs with one authorization key, so Privy refuses it
+through the SDK. `exportPrivyCantonKey` signs with one authorization key, so Privy refuses it
 (`WALLET_OWNERSHIP_MISMATCH`). The SDK has no path for the intent the quorum's members would approve. Plan recovery as
 moving the assets with proposals its signers approve, not as an export.
 

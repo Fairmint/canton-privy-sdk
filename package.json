@@ -1,6 +1,6 @@
 {
   "name": "@fairmint/canton-privy-sdk",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Canton parties signed by Privy wallets: user, server and organization wallets as CIP-0103 providers",
   "keywords": [
     "canton",

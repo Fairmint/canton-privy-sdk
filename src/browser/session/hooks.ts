@@ -89,7 +89,8 @@ export interface UseCantonPrivyOptions {
   /**
    * The app's stored party for this user (`storedPartyId`) and why it would refuse a choice, as the app's server
    * answered them. The stored party is looked up exactly, even when the participant's party list is cut short, so
-   * `connect` recovers it instead of creating another. Read each time the parties are loaded or one was chosen: when the
+   * `connect` recovers it instead of creating another. When the participant does not have it (its other hosts may not
+   * have accepted it yet) and hosts no other party of the key, `connect` creates it again under its own hint. Read each time the parties are loaded or one was chosen: when the
    * value comes from your server, call `connect` once it has arrived. A party already in use is kept, also one this
    * browser remembered and the returning visit recovered first: `onboard({ partyHint })` changes it. Defaults to none:
    * the hint this browser remembers, else the first hosted party.

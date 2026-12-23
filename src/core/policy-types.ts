@@ -177,6 +177,31 @@ export interface CantonPrivyPartyAllowInput<TCaller> {
   readonly partyHint: string;
 }
 
+/** What `allocate()` resolves with in `policy.party.allocate`. */
+export type CantonPrivyPartyAllocation =
+  | { readonly outcome: "created" | "already-existed" }
+  | {
+      /** Submitted, and not a party until its other hosts accept it. */
+      readonly outcome: "pending";
+      /**
+       * What each other host submits to its own participant to accept the party. Send it to their operators; it holds
+       * no secret. Not available before the submission: whoever has it can submit the party.
+       */
+      readonly signedTopology: CantonPrivySignedPartyTopology;
+    };
+
+/** A party's topology and its key's signature: the content of `POST /v2/parties/external/allocate` on any host. */
+export interface CantonPrivySignedPartyTopology {
+  /** The synchronizer the party is created on. */
+  readonly synchronizerId: string;
+  /** The serialized topology transactions, base64. */
+  readonly topologyTransactions: readonly string[];
+  /** The party key's raw Ed25519 signature over their multi-hash, base64. */
+  readonly signatureBase64: string;
+  /** The fingerprint of the key that signed (`signedBy`): the part of the party ID after `::`. */
+  readonly publicKeyFingerprint: string;
+}
+
 /**
  * What `policy.party.allocate` receives: the verified party about to be allocated for `caller`, and `allocate`, the
  * ledger allocation itself. The hook runs the app's critical section around it (lock, recheck, `await allocate()`,
@@ -198,12 +223,12 @@ export interface CantonPrivyPartyAllocateInput<TCaller> {
   readonly signal?: AbortSignal;
   /**
    * Hands the signed topology to the ledger. Call it at most once (a second call returns the same promise), and only
-   * while the hook runs. Its result is checked before it resolves (`created` or `already-existed`; anything else
-   * rejects). Once called, any failure is "outcome unknown" (-32002): the party may exist.
+   * while the hook runs. Its result is checked before it resolves (`created`, `already-existed`, or `pending` while the
+   * party's other hosts have not accepted it). Once called, any failure is "outcome unknown" (-32002): the party may
+   * exist. When the ledger was asked and its answer is not known, it rejects with
+   * `CantonPrivyPartyOutcomeUnknownError`, which holds the `signedTopology` too.
    */
-  readonly allocate: () => Promise<{
-    readonly outcome: "created" | "already-existed";
-  }>;
+  readonly allocate: () => Promise<CantonPrivyPartyAllocation>;
 }
 
 /** What `policy.party.onAllocated` receives: a party allocated or recovered for `caller`. */
@@ -232,7 +257,7 @@ export interface CantonPrivyCommandCheckInput<TCaller = unknown> {
   readonly operation: "prepare" | "execute" | "organization.execute";
   /** The account the commands act as; `organization: true` for an organization operation. */
   readonly account: CantonPrivyAccount;
-  /** The submission's commands, in order (1 to 8). */
+  /** The submission's commands, in order (1 to 32). */
   readonly commands: readonly Cip103Command[];
   /** The contracts the caller discloses with the submission. */
   readonly disclosedContracts: readonly Cip103DisclosedContract[];

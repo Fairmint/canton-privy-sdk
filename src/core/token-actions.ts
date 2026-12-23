@@ -82,8 +82,24 @@ export type CantonTokenActionRequest =
       readonly instrumentId: CantonInstrumentId;
       /** The transfer's deadline; the command must carry exactly it when given. */
       readonly executeBefore?: Date;
-      /** The transfer's reason, shown to the receiver: the command must carry exactly it (or none, when left out). */
+      /**
+       * The transfer's reason, shown to the receiver: the command must carry exactly it. Left out, the command must
+       * carry none (an empty one counts as none).
+       */
       readonly memo?: string;
+      /**
+       * CIP-56 V2 only: the organization's account the tokens leave. Left out, the command must name the default
+       * account (`{ provider: null, id: "" }`). Refused with a V1 command, which has no accounts.
+       */
+      readonly senderAccount?: {
+        readonly provider: string | null;
+        readonly id: string;
+      };
+      /** CIP-56 V2 only: the receiver's account, as `senderAccount`. */
+      readonly receiverAccount?: {
+        readonly provider: string | null;
+        readonly id: string;
+      };
     }
   | {
       readonly type:

@@ -129,9 +129,9 @@ class Backend:
         command_id, commands = params.get("commandId"), params.get("commands")
         if not isinstance(command_id, str) or not COMMAND_ID.match(command_id) or command_id != command_id.strip():
             raise refuse(-32602, "commandId is invalid.")
-        if (not isinstance(commands, list) or not 1 <= len(commands) <= 8
+        if (not isinstance(commands, list) or not 1 <= len(commands) <= 32
                 or not all(isinstance(c, dict) and len(c) == 1 and set(c) <= COMMAND_KINDS and isinstance(next(iter(c.values())), dict) for c in commands)):
-            raise refuse(-32602, "commands must hold 1 to 8 Ledger API commands, each exactly one command.")
+            raise refuse(-32602, "commands must hold 1 to 32 Ledger API commands, each exactly one command.")
         if "organization" in params: raise refuse(-32602, "Organization approval is not offered.")
         synchronizer = params.get("synchronizerId", self.config["synchronizerId"])
         started = self.now()

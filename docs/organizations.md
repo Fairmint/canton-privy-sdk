@@ -10,10 +10,19 @@ Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown.
 
 ## Limits
 
-- Token actions are CIP-56 V1 transfers and transfer answers, the CNTN actions and Canton Coin lock releases. An
-  organization cannot send or answer a V2 transfer, or take part in an allocation (delivery versus payment), even when
-  your personal wallets may ([raw transactions](#raw-transactions)).
-- The SDK creates parties hosted by one participant only.
+- Token actions are CIP-56 V1 and V2 transfers and transfer answers, the CNTN actions and Canton Coin lock releases.
+  Allocations (delivery versus payment) are refused until you [declare them](#allocations).
+- A V2 command may name only the organization's party as an actor. One that also names an account's provider is refused:
+  the organization's wallet cannot sign for the provider.
+- Members see an offer's amount only for a DA Utility Registry offer, which the SDK reads from the transaction. For an
+  offer from any other registry they see its contract ID. If your app shows an amount there, say that it comes from
+  your app: the SDK did not check it.
+- Nested key quorums are refused (`WALLET_OWNERSHIP_MISMATCH`). List every member in the organization's own quorum. A
+  rule across two groups ("2 of 3 directors and 1 of 2 compliance officers") cannot be enforced at Privy with this SDK.
+- `approve` signs with one key only, the app's own. The holder of another key in the quorum
+  [approves at Privy](#approving-with-another-quorum-key).
+- An organization's party is hosted on your server's participant alone, unless the server sets
+  [`partyHosting`](integration-guide.md#parties-on-several-participants).
 - Privy caps a proposal's window at 72 hours, and Canton caps a transaction's at 24.
 
 ## Keep the wallet out of personal flows
@@ -158,6 +167,32 @@ const approval = await signCantonPrivyOrganizationApproval({
   `generateAuthorizationSignature` over `approvalRequest(ticket)` on the server. The final approval must still be a
   token or the app's key ([attribution](#how-approvals-are-attributed)).
 
+### Approving with another quorum key
+
+`{ authorizationKey: true }` uses the app's own key. For any other P-256 key in the quorum, your server asks its holder to
+sign the request, so the key never leaves them and your app secret never leaves the server. The app then runs the
+proposal with `org.status(ticket)`:
+
+<!-- docs-typecheck: prelude
+import type { PrivyClient } from "@privy-io/node";
+import type { CantonPrivyOrganization, CantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/server";
+declare const privy: PrivyClient;
+declare const org: CantonPrivyOrganization;
+declare const ticket: CantonPrivyOrganizationTicket;
+/** Asks the key's holder: a base64 ECDSA P-256 signature over exactly these bytes. */
+declare function askKeyHolder(payload: Uint8Array): Promise<string>; -->
+
+```ts
+await privy.intents().authorize(ticket.intentId, {
+  // The holder checks the ticket, then signs these bytes (ECDSA P-256 over SHA-256, base64) with their own key.
+  authorization_context: { sign_fns: [askKeyHolder] },
+});
+const status = await org.status(ticket); // executes once the threshold is met
+```
+
+The holder checks a transaction or party ticket with `verifyCantonPrivyOrganizationTicket` before signing. The actor hook is not
+asked about this approval, only about the calls your app makes, such as the `status` that executes.
+
 ### What the actor hook sees
 
 On `approve`, `policy.organization.actor` receives `approver`, for every kind of proposal:
@@ -281,18 +316,31 @@ The app says what it means (a `CantonTokenActionRequest`, no template ID) and pa
 made. The SDK reads the command with `parseCantonTokenCommand` and refuses it before anything reaches Privy:
 
 - `SUBMISSION_MISMATCH` unless the command is exactly that action, for the organization's party (receiver, amount,
-  instrument, contract).
+  instrument, contract, memo).
 - `POLICY_DENIED` when the action is not in the organization's `actions`. The list is checked again at execute, so
   removing an action fails the proposals still pending.
 
 The member's browser check (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in
 order, as `commands`.
 
+**V1 and V2.** A transfer and a transfer answer may be CIP-56 V1 or V2: the command your builder made decides.
+
+- A V2 command's `actors` must be exactly the organization's party.
+- A V2 transfer must use the default account (`{ provider: null, id: "" }`) on both sides. To use another, name it in
+  the action as `senderAccount` or `receiverAccount`. The command must carry exactly that account. On a V1 command,
+  naming either is refused.
+- An accept or reject reads the offer's deadline through the interface the command uses. If the participant does not
+  serve the offer's V2 view, a V2 answer is refused before anything is proposed. A V2 offer that expires before its
+  `executeBefore` (`expiresAt`) ends the window at that earlier time.
+- An empty memo counts as no memo.
+- To allow V1 only, declare the actions yourself and give the rule `({ command }) => command.standard === "v1"` to each of
+  `transfer`, `transfer.accept`, `transfer.reject` and `transfer.withdraw`.
+
 ### Raw transactions
 
 A raw `{ kind: "transaction", submission }` (no `action`) is for the app's own templates.
 
-- It has 1 to 8 commands in one transaction: all execute or none. Nine or more is `INVALID_SIGNING_REQUEST`.
+- It has 1 to 32 commands in one transaction: all execute or none. More is `INVALID_SIGNING_REQUEST`.
 - The server's command policy judges every command, at prepare and again at execute. The wallet's `policy` judges them
   before the intent is opened.
 - A CNTN command among them is refused. Propose it as its action, on its own (an action proposal is always exactly one
@@ -301,8 +349,8 @@ A raw `{ kind: "transaction", submission }` (no `action`) is for the app's own t
   template by package ID, or an argument of another shape): `SUBMISSION_MISMATCH`. A ticket carrying one is refused at
   `status` and `approve` too. This covers CIP-56 V1 and V2 transfers and instructions, V1 and V2 allocations, the DA
   Utility Registry templates and Splice's `LockedAmulet`.
-- An allocation the reader reads is `POLICY_DENIED` (it is no organization action), and so is any action the
-  organization did not declare. A V2 transfer or transfer-instruction answer is never bound to an action, which is V1.
+- A token action the organization did not declare is `POLICY_DENIED`. A declared [allocation](#allocations) is the one
+  token command proposed this way, as the submission's only command.
 
 `cantonPrivyOrganizationTokenActions` declares token actions only, so both of its policies deny your own templates.
 Wrap them:
@@ -475,6 +523,69 @@ Propose it as `{ type: "lock.release", contractId }`, the locked holding. The co
 ledger lets only the owner run it, and only once the lock expired, so it returns the organization's own coin and moves
 nothing to anyone else. It has no deadline of its own: the window is `ttlMs` (default the longest).
 
+### Allocations
+
+An allocation locks the organization's tokens for a settlement that someone else runs, so none is allowed by default.
+Declare the ones you need:
+
+<!-- docs-typecheck: prelude
+import type { CantonPrivyServer, CantonPrivyOrganizationWalletSpec } from "@fairmint/canton-privy-sdk/server";
+import type { Cip103Command, Cip103DisclosedContract } from "@fairmint/canton-privy-sdk";
+declare const server: CantonPrivyServer<{ readonly userId: string }>;
+declare const userId: string, partyId: string, VENUE: string, PAYEES: ReadonlySet<string>;
+declare const wallet: CantonPrivyOrganizationWalletSpec;
+declare const command: Cip103Command, disclosedContracts: readonly Cip103DisclosedContract[]; -->
+
+```ts
+import { cantonPrivyOrganizationTokenActions } from "@fairmint/canton-privy-sdk/server";
+
+const pays = (to: { owner: string; provider: string | null; id: string }) =>
+  PAYEES.has(to.owner) && to.provider === null && to.id === "";
+
+const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
+  transfer: true,
+  // Must be a function: the legs decide who is paid. Check the executors, every leg and its account.
+  "allocation.allocate": ({ command }) =>
+    command.standard === "v1"
+      ? command.settlement.executor === VENUE &&
+        // A V1 settlement can name more executors in its metadata.
+        command.settlement.meta["cip-112/extra-executors"] === undefined &&
+        PAYEES.has(command.transferLeg.receiver)
+      : command.settlement.executors.every((party) => party === VENUE) &&
+        // With iterated settlement on, the executors may add legs later.
+        command.allocation.nextIterationFunding === null &&
+        command.allocation.transferLegSides.every(
+          (leg) => leg.side === "ReceiverSide" || pays(leg.otherside),
+        ),
+  "allocation.withdraw": true,
+});
+// Use its walletPolicy and commandPolicy as for any other action, and pass the list to the spec:
+const org = server.organization({
+  wallet,
+  partyId,
+  actions: ORG_ACTIONS.actions,
+  auth: { userId },
+});
+const ticket = await org.propose({
+  kind: "transaction", // no action: the command is the submission
+  submission: { commands: [command], disclosedContracts },
+});
+```
+
+- `allocation.allocate` and `allocation.withdraw` are V1 and V2. `true` for `allocation.allocate` throws when the
+  organization's actions are built.
+- `allocation.execute` cannot be declared: the ledger needs the executor, the sender and the receiver to sign together,
+  and the organization signs alone.
+- The app sends no `action`, so the SDK does not compare the command with what the app meant, V2 accounts included. Your
+  rule is that check. It is asked at the proposal and again before execution.
+- The spec's `actions` alone holds no rule. Take the list and both policies from the same helper.
+- The allocation must be the submission's only command, and lock the organization's own tokens
+  (`SUBMISSION_MISMATCH` otherwise).
+- Members see every leg, the executors, the deadline, and a warning when the allocation has no deadline or cannot be
+  withdrawn. The proposal expires by the allocation's own deadline.
+- A V2 allocation that only receives, with no input holdings, is refused for now: canton-protocol's reader does not
+  accept an empty list.
+
 ## Webhooks and the sweep
 
 A proposal executes when the call that sees its intent signed runs it: `status`, `approve` or `resumeByIntent`. Members
@@ -587,8 +698,12 @@ ticket. When a change is `executed`, it also stores, in the same database transa
 - for a signers or owner change, the status's `keyQuorum`;
 - for an additional-signers change, each signer's `keyQuorumId` as `additionalSignerIds`.
 
-Three cases to expect:
+Four cases to expect:
 
+- A party hosted on [several participants](integration-guide.md#parties-on-several-participants) rejects with
+  `safeContext.partyPending` `true` in the run that submits it, then answers `claimed` until the other hosts accept.
+  Keep its ticket and call `status()` yourself if they may take more than 72 hours after the intent expires:
+  `listIntents` no longer returns it then.
 - A transaction that keeps answering `claimed` was executed or closed by another call, which may still be running or may
   have stopped before it stored the answer. Read the row you recorded when you proposed it
   ([how](integration-guide.md#when-the-outcome-is-unknown)). Propose it again only when that row is gone: "not found"

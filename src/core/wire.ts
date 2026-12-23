@@ -54,6 +54,12 @@ export interface CantonPrivyPreparedOperation {
    * V2 or V3. Signed with the operation; the approval shows each one in full (`describeCantonPrivySigningIntent`).
    */
   readonly externalCalls?: readonly CantonPrivyExternalCall[];
+  /**
+   * Where a new party's topology hosts it, read by the backend from the bytes it hashed. Present only when the server
+   * has a `partyHosting` option; without it the party is on the server's one participant. Signed with the operation; the
+   * approval shows every host.
+   */
+  readonly hosting?: CantonPrivyTopologyHosting;
 }
 
 /**
@@ -73,6 +79,21 @@ export interface CantonPrivyExternalCall {
   readonly input: string;
   /** What the extension returned, lowercase hex. */
   readonly output: string;
+}
+
+/**
+ * Where a party's topology hosts it, as the topology states it: every participant with its permission, and how many of
+ * the hosts that confirm (`CONFIRMATION` and `SUBMISSION`) must confirm each of the party's transactions.
+ */
+export interface CantonPrivyTopologyHosting {
+  readonly participants: readonly {
+    /** The participant's unique identifier, `name::1220…`, without the `PAR::` prefix. */
+    readonly participantUid: string;
+    /** `SUBMISSION` lets the participant act for the party without the party's key. */
+    readonly permission: "CONFIRMATION" | "OBSERVATION" | "SUBMISSION";
+  }[];
+  /** At 1, any one confirming host can confirm for the party alone. */
+  readonly threshold: number;
 }
 
 /** The most external calls one prepared transaction may make and still be shown (and signed). */
@@ -130,8 +151,8 @@ export interface CantonPrivyRpcOps {
     readonly params: {
       readonly commandId: string;
       /**
-       * 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) Ledger API commands, in order, prepared as one transaction, for an
-       * organization operation too: an organization's action proposal carries exactly one, its raw submission 1 to 8.
+       * 1 to `MAX_COMMANDS_PER_SUBMISSION` (32) Ledger API commands, in order, prepared as one transaction, for an
+       * organization operation too: an organization's action proposal carries exactly one, its raw submission 1 to 32.
        */
       readonly commands: readonly Cip103Command[];
       readonly disclosedContracts?: readonly Cip103DisclosedContract[];

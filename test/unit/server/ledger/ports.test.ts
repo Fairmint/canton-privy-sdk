@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import { PROTOCOL_VERSION, type Cip103Command } from "../../../../src/index.js";
 import {
+  createInMemoryCantonPrivyReplayStore,
+  createLedgerApiFetch,
   isCantonLedgerPortError,
   type CantonLedgerApi,
 } from "../../../../src/server.js";
@@ -1026,5 +1028,175 @@ describe("built-in ledger port: the outcome of a deduplicated execute", () => {
       },
     });
     expect(executes).toBe(1);
+  });
+});
+
+describe("built-in ledger port: an execute whose access token fails", () => {
+  const LEDGER_END = "/v2/state/ledger-end";
+  const EXECUTE = "/v2/interactive-submission/executeAndWait";
+
+  /**
+   * One execute through the backend over the built-in transport. `token` answers each request's token by its resource
+   * and attempt (from 1); `retries` wraps the transport as an app may; `sent` lists the resources that reached `fetch`.
+   */
+  async function run(options: {
+    readonly token?: (resource: string, attempt: number) => string;
+    readonly answer?: (resource: string) => Response | undefined;
+    readonly retries?: number;
+    readonly shared?: boolean;
+  }) {
+    const key = await createEd25519Key();
+    const built = await buildPreparedTransaction({
+      partyId: key.partyId,
+      commandId: "cmd-1",
+    });
+    const sent: string[] = [];
+    const attempts = new Map<string, number>();
+    let current = "";
+    const transport = createLedgerApiFetch({
+      url: "https://participant.example",
+      token: async () => {
+        const token = options.token ?? (() => "tok");
+        return token(current, attempts.get(current) ?? 0);
+      },
+      fetch: async (input) => {
+        const resource = new URL(String(input)).pathname;
+        sent.push(resource);
+        const answered = options.answer?.(resource);
+        if (answered !== undefined) return answered;
+        if (resource === LEDGER_END) return Response.json({ offset: 1 });
+        if (resource === EXECUTE) {
+          return Response.json({ updateId: "u-1", completionOffset: 2 });
+        }
+        return Response.json({
+          preparedTransaction: built.preparedTransaction,
+          preparedTransactionHash: bytesToBase64(
+            fromHex(built.preparedTransactionHashHex),
+          ),
+          hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        });
+      },
+    });
+    const ledgerApi: CantonLedgerApi = {
+      async request(args, requestOptions) {
+        for (let left = options.retries ?? 0; ; left -= 1) {
+          current = args.params.resource;
+          attempts.set(current, (attempts.get(current) ?? 0) + 1);
+          try {
+            return await transport.request(args, requestOptions);
+          } catch (error) {
+            if (left === 0) throw error;
+          }
+        }
+      },
+    };
+    const store = createInMemoryCantonPrivyReplayStore();
+    const { backend } = await createTestBackend({
+      ledger: createBuiltInLedgerPort({
+        ledgerApi,
+        userId: "app-user",
+      }) as never,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      replayStore:
+        options.shared === false ? store : { ...store, shared: true },
+    });
+    const prepared = await backend.handle(
+      envelope("prepare", key, {
+        commandId: "cmd-1",
+        commands: [mintAccept()],
+      }),
+      { type: "session" },
+    );
+    const op = (prepared.body as { result: Record<string, string> }).result;
+    const submission = envelope("execute", key, {
+      operationId: op["operationId"],
+      requestId: op["requestId"],
+      bindingToken: op["bindingToken"],
+      publicKeyDer: key.publicKeyDer,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(op["payloadHex"] ?? "")),
+      ),
+    });
+    const execute = () => backend.handle(submission, { type: "session" });
+    return { answer: await execute(), execute, sent };
+  }
+
+  const failFor =
+    (failing: string, from = 1) =>
+    (resource: string, attempt: number) => {
+      if (resource === failing && attempt >= from) throw new Error("idp down");
+      return "tok";
+    };
+  const executes = (sent: readonly string[]) =>
+    sent.filter((resource) => resource === EXECUTE).length;
+
+  it("answers not submitted, sends no execute, and spends the claim", async () => {
+    for (const token of [
+      failFor(LEDGER_END),
+      // An invalid token is never sent either.
+      (resource: string) => (resource === LEDGER_END ? "" : "tok"),
+    ]) {
+      const { answer, execute, sent } = await run({ token });
+      expect(answer.body).toMatchObject({
+        error: {
+          code: -32603,
+          data: {
+            commandId: "cmd-1",
+            submitted: false,
+            category: "unavailable",
+          },
+        },
+      });
+      expect(executes(sent)).toBe(0);
+      expect(sent).not.toContain(LEDGER_END);
+      const again = await execute();
+      expect(again.body).toMatchObject({ error: { code: -32002 } });
+      expect(executes(sent)).toBe(0);
+    }
+  });
+
+  it("answers outcome unknown when the replay store may not know an earlier execute", async () => {
+    const { answer, sent } = await run({
+      token: failFor(LEDGER_END),
+      shared: false,
+    });
+    expect(answer.body).toMatchObject({
+      error: { code: -32002, data: { category: "unavailable" } },
+    });
+    expect(JSON.stringify(answer.body)).not.toContain('submitted":');
+    expect(executes(sent)).toBe(0);
+  });
+
+  it("still executes when the ledger end read fails for any other reason", async () => {
+    const { answer, sent } = await run({
+      answer: (resource) =>
+        resource === LEDGER_END ? new Response("", { status: 500 }) : undefined,
+    });
+    expect(answer).toMatchObject({
+      status: 200,
+      body: { result: { updateId: "u-1" } },
+    });
+    expect(executes(sent)).toBe(1);
+  });
+
+  it("answers outcome unknown when only the execute's token fails", async () => {
+    const { answer, sent } = await run({ token: failFor(EXECUTE) });
+    expect(answer.body).toMatchObject({ error: { code: -32002 } });
+    expect(JSON.stringify(answer.body)).not.toContain('submitted":');
+    expect(executes(sent)).toBe(0);
+  });
+
+  it("answers outcome unknown when a retry fails on the token after an execute that was sent", async () => {
+    const { answer, sent } = await run({
+      retries: 1,
+      token: failFor(EXECUTE, 2),
+      answer: (resource) => {
+        if (resource === EXECUTE) throw new TypeError("connection reset");
+        return undefined;
+      },
+    });
+    expect(answer.body).toMatchObject({ error: { code: -32002 } });
+    expect(JSON.stringify(answer.body)).not.toContain('submitted":');
+    expect(executes(sent)).toBe(1);
   });
 });

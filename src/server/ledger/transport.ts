@@ -117,6 +117,34 @@ class LedgerPortFailure extends Error implements CantonLedgerPortError {
   }
 }
 
+/** The built-in transport's failures before it called `fetch`. Internal: only the ledger port reads it. */
+const failedBeforeFetch = new WeakSet<object>();
+
+function neverFetched(message: string, cause?: unknown): LedgerPortFailure {
+  const failure = new LedgerPortFailure({}, message, cause);
+  failedBeforeFetch.add(failure);
+  return failure;
+}
+
+/**
+ * Whether the built-in transport failed with `error` before it called `fetch`. It speaks for that one attempt, never
+ * for a whole mutation: an app may wrap the transport with retries, and an earlier attempt may have reached the
+ * participant. So only a read made before the mutation may be judged by it.
+ */
+export function isFailureBeforeFetch(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && failedBeforeFetch.has(error)
+  );
+}
+
+/** The built-in ledger port's failure before it asked the transport to execute (internal). `cause` says why. */
+export class LedgerNotSentError extends Error {
+  constructor(cause: unknown) {
+    super("The ledger could not be called; nothing was sent.", { cause });
+    this.name = "LedgerNotSentError";
+  }
+}
+
 /** The fields of a Canton error body the core reads, copied (never its `cause` text or `context`, which name values). */
 function readCantonError(
   value: unknown,
@@ -303,8 +331,7 @@ export function createLedgerApiFetch(
         bearer = await token();
       } catch (error) {
         // Nothing was sent: never an unknown outcome.
-        throw new LedgerPortFailure(
-          {},
+        throw neverFetched(
           "The ledger API token could not be obtained.",
           error,
         );
@@ -314,14 +341,13 @@ export function createLedgerApiFetch(
         bearer.length === 0 ||
         /[\r\n]/u.test(bearer)
       ) {
-        throw new LedgerPortFailure({}, "The ledger API token is invalid.");
+        throw neverFetched("The ledger API token is invalid.");
       }
       // Without an app fetch, the global fetch is looked up at each call (one installed later is used) and called as
       // `globalThis.fetch(...)`, with its own receiver.
       if (appFetch === undefined && typeof globalThis.fetch !== "function") {
         // Nothing was sent: never an unknown outcome.
-        throw new LedgerPortFailure(
-          {},
+        throw neverFetched(
           "There is no global fetch: pass fetch to createLedgerApiFetch.",
         );
       }

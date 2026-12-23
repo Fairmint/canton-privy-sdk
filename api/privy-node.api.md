@@ -21,7 +21,7 @@
 - `verifyPrivyRequest` (function)
 - `verifyPrivyWebhook` (function)
 
-## Type exports (69)
+## Type exports (70)
 
 - `ArchivePrivyCantonWalletOptions`
 - `ArchivePrivyCantonWalletOwner`
@@ -36,6 +36,7 @@
 - `CantonPrivySignerPolicy`
 - `CantonPrivySignerPolicyOptions`
 - `CantonPrivySignerWallet`
+- `CantonPrivyUserWebhookType`
 - `CantonPrivyWalletWebhookType`
 - `CantonPrivyWebhookEvent`
 - `CantonPublicKey`

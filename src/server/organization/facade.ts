@@ -123,11 +123,13 @@ import {
 } from "./ticket.js";
 import type { IntentAdapterMethod } from "./intent.js";
 import {
+  isOrganizationTokenAction,
   ORGANIZATION_TOKEN_ACTIONS,
   type CantonPrivyOrganizationTokenAction,
 } from "./token-actions.js";
 import {
   approveCantonPrivyOrganizationTransaction,
+  assertOrganizationTransactionUnclaimed,
   openCantonPrivyOrganizationIntent,
   prepareCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
@@ -152,8 +154,9 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
   /**
    * The token actions the organization may propose (default {@link ORGANIZATION_TOKEN_ACTIONS}, every CNTN action and
    * `lock.release`). An action proposal outside the list is `POLICY_DENIED`, and a proposal whose action left the list
-   * since is refused before it executes. A list naming any other token action (an allocation) is
-   * `INVALID_SIGNING_REQUEST`.
+   * since is refused before it executes. An allocation (`allocation.allocate`, `allocation.withdraw`)
+   * is allowed only when named here, and the wallet's and the server's policies must allow it too:
+   * pass `cantonPrivyOrganizationTokenActions(...).actions`, whose policies ask the app's rule about each one.
    */
   readonly actions?: readonly CantonTokenAction[];
   /**
@@ -190,9 +193,11 @@ export interface CantonPrivyOrganizationSignersTarget {
  *   command the app's builder made for it (node-sdk, wallet-sdk, or any other). The command must be exactly that action
  *   for the organization's party (`SUBMISSION_MISMATCH` otherwise) and the action one of the declared ones
  *   (`POLICY_DENIED`); the approval window follows the action's deadline (see {@link CantonPrivyOrganization.deadline}).
- * - `transaction` without `action`: a raw submission of 1 to 8 commands (one transaction: all execute or none), judged
- *   by the server's command policy only, at prepare and again at execute; a CNTN token command among them is refused
- *   (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`): propose it as its action, on its own.
+ * - `transaction` without `action`: a raw submission of up to `MAX_COMMANDS_PER_SUBMISSION` commands (one transaction:
+ *   all execute or none), judged by the server's command policy only, at prepare and again at execute; a CNTN token
+ *   command among them is refused
+ *   (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`): propose it as its action, on its own. A declared
+ *   allocation has no `action`: it is proposed here, as the submission's only command.
  * - `party`: the organization's party (`partyHint` defaults to the spec's `partyId`'s).
  * - `signers`: a change of the signers to `to` (users, keys and threshold), approved by the current signers. The server's
  *   `policy.organization.actor` judges it (`kind: "signers"`, with `from` and `to`): the app's signer policy. A single
@@ -235,7 +240,7 @@ export type CantonPrivyOrganizationProposeOptions =
           readonly action?: undefined;
           /** The commands to submit as one transaction, and the contracts they disclose. */
           readonly submission: {
-            /** 1 to 8 commands, in order: one transaction. More are `INVALID_SIGNING_REQUEST`. */
+            /** Up to `MAX_COMMANDS_PER_SUBMISSION` commands, in order: one transaction. More are `INVALID_SIGNING_REQUEST`. */
             readonly commands: readonly [Cip103Command, ...Cip103Command[]];
             readonly disclosedContracts?: readonly Cip103DisclosedContract[];
           };
@@ -311,8 +316,8 @@ export interface CantonPrivyOrganizationDeadline {
  * (`required`). `executed` carries what the proposal did, by `kind`. `rejected`, `expired` and `failed` are final:
  * nothing was submitted, allocated or changed, and nothing can be any more (propose again); `code` says why
  * (`USER_REJECTED`, `SIGNING_REQUEST_EXPIRED`, or for `failed` `PRIVY_POLICY_DENIED` when Privy's policy refused to
- * sign, `PRIVY_SIGNING_FAILED`, `STATE_CONFLICT` when the signers changed since the proposal, `LEDGER_REJECTED`). Every
- * other failure is thrown.
+ * sign, `PRIVY_SIGNING_FAILED`, `STATE_CONFLICT` when the signers changed since the proposal, `LEDGER_REJECTED`,
+ * `BACKEND_REFUSED` when the server had no ledger access token to execute with). Every other failure is thrown.
  */
 export type CantonPrivyOrganizationStatus =
   | {
@@ -700,7 +705,7 @@ export function createOrganizationFacade<TCaller>(
    * A command that targets a token template or choice in a form the SDK does not read is refused as well.
    * The ticket's own `action` field is not trusted on its own: stripping it does not skip the declared list.
    */
-  const recheckAction = (ticket: unknown): void => {
+  const checkAction = (ticket: unknown): void => {
     const named = isRecord(ticket) ? ticket["action"] : undefined;
     const prepared = isRecord(ticket) ? ticket["prepared"] : undefined;
     const state = isRecord(prepared)
@@ -717,6 +722,7 @@ export function createOrganizationFacade<TCaller>(
         "SUBMISSION_MISMATCH",
         "input",
         "The proposal's command is not the action its ticket names.",
+        { outcome: "unknown" },
       );
     // A token template or choice the SDK cannot read (a package ID, another argument shape) never passes as ordinary.
     if (
@@ -745,11 +751,32 @@ export function createOrganizationFacade<TCaller>(
       throw new CantonPrivyError(
         "POLICY_DENIED",
         "policy",
-        "The proposal's action is no longer one of the organization's declared actions; it can only be rejected.",
-        { safeContext: { action: token.action } },
+        "The proposal's action is no longer one of the organization's declared actions; it can only be rejected. Reject it before you propose it again.",
+        { outcome: "unknown", safeContext: { action: token.action } },
       );
     }
     if (named !== token.action) throw notTheAction();
+  };
+
+  /**
+   * {@link checkAction}, or -32002 when the proposal was already closed or submitted. The refusal is outcome unknown as
+   * well: it leaves the proposal open, and an instance that still declares the action may execute it. Only a reject
+   * proves that none will.
+   */
+  const recheckAction = async (
+    ticket: unknown,
+    signal: AbortSignal | undefined,
+  ): Promise<void> => {
+    try {
+      checkAction(ticket);
+    } catch (refusal) {
+      await assertOrganizationTransactionUnclaimed({
+        ...transactionOptions(),
+        ...(signal ? { signal } : {}),
+        ticket: ticket as CantonPrivyOrganizationTransactionTicket,
+      });
+      throw refusal;
+    }
   };
 
   /** Runs a status-returning call; a proposal's final refusal is returned as its terminal state. */
@@ -965,7 +992,7 @@ export function createOrganizationFacade<TCaller>(
       settle(async () => {
         switch (organizationTicketKind(ticket)) {
           case "transaction":
-            recheckAction(ticket);
+            await recheckAction(ticket, options?.signal);
             return transactionStatus(
               await resumeCantonPrivyOrganizationTransaction({
                 ...transactionOptions(),
@@ -1014,7 +1041,7 @@ export function createOrganizationFacade<TCaller>(
       settle(async () => {
         switch (organizationTicketKind(ticket)) {
           case "transaction":
-            recheckAction(ticket);
+            await recheckAction(ticket, options?.signal);
             return transactionStatus(
               await approveCantonPrivyOrganizationTransaction({
                 ...transactionOptions(),
@@ -1223,6 +1250,7 @@ export function createOrganizationFacade<TCaller>(
         } catch (error) {
           if (
             (kind === "transaction" || kind === "party") &&
+            !partyPending(error) &&
             (await claimedElsewhere(error, () =>
               facade.status(ticket, options),
             ))
@@ -1324,7 +1352,17 @@ async function claimedElsewhere(
   }
 }
 
-/** The declared actions: organization actions, at least one, each once; default every organization action. */
+/** This call submitted the party, which now waits for its other hosts: the caller must hear that, not `claimed`. */
+function partyPending(error: unknown): boolean {
+  const original = error instanceof CantonPrivyError ? error.cause : error;
+  return (
+    original instanceof CantonProviderError &&
+    (original.data as { partyPending?: unknown } | undefined)?.partyPending ===
+      true
+  );
+}
+
+/** The declared actions: organization actions, at least one, each once; default {@link ORGANIZATION_TOKEN_ACTIONS}. */
 function readActions(
   value: unknown,
 ): readonly CantonPrivyOrganizationTokenAction[] {
@@ -1332,20 +1370,16 @@ function readActions(
   if (
     !Array.isArray(value) ||
     value.length === 0 ||
-    !value.every(
-      (action: unknown) =>
-        typeof action === "string" &&
-        (ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(action),
-    ) ||
+    !value.every(isOrganizationTokenAction) ||
     new Set(value).size !== value.length
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "actions must be distinct organization token actions (CNTN actions or lock.release, at least one).",
+      "actions must be distinct organization token actions (CNTN actions, lock.release or allocations, at least one).",
     );
   }
-  return Object.freeze([...(value as CantonPrivyOrganizationTokenAction[])]);
+  return Object.freeze([...value]);
 }
 
 /**

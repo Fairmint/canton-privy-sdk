@@ -56,6 +56,8 @@ export type {
   CantonPrivyOrganizationChangeAction,
   CantonPrivyPartyAllowInput,
   CantonPrivyPartyAllocateInput,
+  CantonPrivyPartyAllocation,
+  CantonPrivySignedPartyTopology,
   CantonPrivyPartyAllocatedEvent,
   CantonPrivyPolicyDecision,
   CantonPrivyPolicyRefusalCode,
@@ -68,6 +70,7 @@ export {
 } from "./server/rate-limit.js";
 export {
   cantonPrivyRpcHttpStatus,
+  CantonPrivyPartyOutcomeUnknownError,
   CantonPrivyPartyRefusedError,
 } from "./server/backend/errors.js";
 

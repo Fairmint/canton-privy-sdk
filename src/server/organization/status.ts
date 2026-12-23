@@ -25,6 +25,7 @@ import type {
 } from "../managed/types.js";
 import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { canonicalP256Spki } from "../managed/wallet.js";
+import { isNotSentAnswer } from "../backend/errors.js";
 import { approvalAttributionMismatch } from "./approval.js";
 import {
   approvalCounts,
@@ -40,8 +41,8 @@ import type { OrganizationContext } from "./wallet.js";
 
 /**
  * The errors that end a proposal for good (the intent ended unsigned or was superseded, and the backend closed the
- * operation; or the ledger rejected the transaction). The facade's `status` returns them as its terminal states
- * instead of throwing them; every other error is thrown.
+ * operation; or the ledger rejected the transaction, or was never sent it). The facade's `status` returns them as its
+ * terminal states instead of throwing them; every other error is thrown.
  */
 const TERMINAL = new WeakSet<object>();
 
@@ -280,7 +281,11 @@ function organizationAllocationFailure(
     (error.code === CODES.resourceUnavailable ||
       error.data?.["submitted"] === false)
   ) {
-    return error;
+    // The backend closed it for good (it was approved for other hosts): final, never `claimed` on the next run.
+    return error.data?.["submitted"] === false &&
+      error.data["hostingChanged"] === true
+      ? terminal(error)
+      : error;
   }
   return new CantonProviderError(
     CODES.resourceUnavailable,
@@ -795,8 +800,11 @@ function organizationExecuteFailure(
 ): unknown {
   if (wasAbortedBeforeDispatch(error)) return error;
   if (error instanceof CantonProviderError) {
-    // The ledger's definite refusal ends the proposal: its operation is claimed, and nothing executed.
-    if (error.code === CODES.transactionRejected) return terminal(error);
+    // The ledger's definite refusal, or an execute never sent, ends the proposal: its operation is claimed, and nothing
+    // executed. Thrown instead, a retry would read it as claimed by another call that ran it.
+    if (error.code === CODES.transactionRejected || isNotSentAnswer(error)) {
+      return terminal(error);
+    }
     if (
       error.code === CODES.resourceUnavailable ||
       error.data?.["submitted"] === false

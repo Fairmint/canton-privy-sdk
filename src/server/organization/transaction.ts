@@ -109,7 +109,7 @@ export type CantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     /** How long the members have to approve: the prepared operation's lifetime and the intent's expiry. */
     readonly ttlMs: number;
-    /** 1 to 8 Ledger API commands, in order, acting as the organization's party. */
+    /** 1 to 32 Ledger API commands, in order, acting as the organization's party. */
     readonly commands: readonly Cip103Command[];
     /** Defaults to a random ID. */
     readonly commandId?: string;
@@ -364,6 +364,22 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   );
   const record = await readIntent(org, ticket, options.signal);
   return organizationStatus(org, ticket, record, options.signal);
+}
+
+/**
+ * Throws -32002 when the ticket's transaction was already closed or submitted, and the ticket's own refusal when its
+ * binding token does not authenticate it. Asks no hook. For a caller about to refuse the ticket as not submitted.
+ */
+export async function assertOrganizationTransactionUnclaimed<TAuth>(
+  options: ResumeCantonPrivyOrganizationTransactionOptions<TAuth>,
+): Promise<void> {
+  const org = await openOrganization(options, ["getIntent"]);
+  await authenticateOrganizationTicket(
+    org,
+    parseOrganizationTicket(options.ticket, org),
+    "inspect",
+    options.signal,
+  );
 }
 
 /** The options of {@link approveCantonPrivyOrganizationTransaction} (`server.organization(spec).approve()`). */
