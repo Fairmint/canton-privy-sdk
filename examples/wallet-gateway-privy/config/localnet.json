@@ -1,0 +1,52 @@
+{
+  "kernel": { "id": "wallet-gateway-privy", "clientType": "remote" },
+  "server": {
+    "port": 3030,
+    "allowedOrigins": ["http://localhost:5173"]
+  },
+  "signingProviders": {
+    "privy": {
+      "appId": "${PRIVY_APP_ID}",
+      "participantId": "${PARTICIPANT_ID}",
+      "privyPolicyIds": ["${PRIVY_POLICY_ID}"],
+      "appSecretEnv": "PRIVY_APP_SECRET",
+      "authorizationKeyEnv": "PRIVY_AUTHORIZATION_KEY",
+      "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V3"
+    }
+  },
+  "hashingScheme": { "version": "HASHING_SCHEME_VERSION_V3" },
+  "store": {
+    "connection": { "type": "sqlite", "database": "store.sqlite" }
+  },
+  "signingStore": {
+    "connection": { "type": "sqlite", "database": "signing-store.sqlite" }
+  },
+  "idps": [
+    { "id": "self-signed", "type": "self_signed", "issuer": "unsafe-auth" }
+  ],
+  "networks": [
+    {
+      "id": "canton:localnet",
+      "name": "LocalNet",
+      "description": "A LocalNet participant that accepts tokens signed with its shared secret",
+      "identityProviderId": "self-signed",
+      "auth": {
+        "method": "self_signed",
+        "issuer": "unsafe-auth",
+        "audience": "${LEDGER_AUDIENCE}",
+        "scope": "openid daml_ledger_api offline_access",
+        "clientId": "${LEDGER_USER_ID}",
+        "clientSecretEnv": "LEDGER_SHARED_SECRET"
+      },
+      "adminAuth": {
+        "method": "self_signed",
+        "issuer": "unsafe-auth",
+        "audience": "${LEDGER_AUDIENCE}",
+        "scope": "daml_ledger_api",
+        "clientId": "${LEDGER_USER_ID}",
+        "clientSecretEnv": "LEDGER_SHARED_SECRET"
+      },
+      "ledgerApi": { "baseUrl": "${LEDGER_API_URL}" }
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "kernel": { "id": "wallet-gateway-privy", "clientType": "remote" },
+  "server": {
+    "port": 3030,
+    "allowedOrigins": ["http://localhost:5173"]
+  },
+  "signingProviders": {
+    "privy": {
+      "appId": "${PRIVY_APP_ID}",
+      "participantId": "${PARTICIPANT_ID}",
+      "privyPolicyIds": ["${PRIVY_POLICY_ID}"],
+      "appSecretEnv": "PRIVY_APP_SECRET",
+      "authorizationKeyEnv": "PRIVY_AUTHORIZATION_KEY",
+      "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V3"
+    }
+  },
+  "hashingScheme": { "version": "HASHING_SCHEME_VERSION_V3" },
+  "store": {
+    "connection": { "type": "sqlite", "database": "store.sqlite" }
+  },
+  "signingStore": {
+    "connection": { "type": "sqlite", "database": "signing-store.sqlite" }
+  },
+  "idps": [
+    {
+      "id": "oidc",
+      "type": "oauth",
+      "issuer": "${OIDC_ISSUER}",
+      "configUrl": "${LEDGER_OIDC_CONFIG_URL}"
+    }
+  ],
+  "networks": [
+    {
+      "id": "canton:devnet",
+      "name": "DevNet",
+      "description": "A DevNet participant behind an OIDC identity provider",
+      "identityProviderId": "oidc",
+      "auth": {
+        "method": "authorization_code",
+        "clientId": "${OIDC_USER_CLIENT_ID}",
+        "scope": "openid daml_ledger_api offline_access",
+        "audience": "${LEDGER_AUDIENCE}"
+      },
+      "adminAuth": {
+        "method": "client_credentials",
+        "clientId": "${LEDGER_CLIENT_ID}",
+        "clientSecretEnv": "LEDGER_CLIENT_SECRET",
+        "scope": "daml_ledger_api",
+        "audience": "${LEDGER_AUDIENCE}"
+      },
+      "ledgerApi": { "baseUrl": "${LEDGER_API_URL}" }
+    }
+  ]
+}
