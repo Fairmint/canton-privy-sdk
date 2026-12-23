@@ -10,16 +10,16 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@canton-network/dapp-sdk": "1.10.0",
-    "@privy-io/react-auth": "3.52.1",
+    "@canton-network/dapp-sdk": "1.14.0",
+    "@privy-io/react-auth": "3.54.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "typescript": "7.0.2",
-    "vite": "8.3.8"
+    "typescript": "7.1.2",
+    "vite": "8.4.5"
   },
   "engines": {
     "node": ">=22.12.0"

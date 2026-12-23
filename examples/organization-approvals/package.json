@@ -11,10 +11,10 @@
   },
   "dependencies": {
     "@fairmint/canton-privy-sdk": "file:../..",
-    "@privy-io/node": "0.42.0"
+    "@privy-io/node": "0.43.0"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
-    "typescript": "7.0.2"
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
   }
 }

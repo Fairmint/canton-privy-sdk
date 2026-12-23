@@ -4,8 +4,7 @@
  * signs it. The builder is wallet-sdk's in both wirings; `LEDGER_CLIENT` changes only the transport the Privy server
  * uses.
  */
-import { AuthTokenProvider } from "@canton-network/core-wallet-auth";
-import { LedgerProvider, SDK } from "@canton-network/wallet-sdk";
+import { SDK } from "@canton-network/wallet-sdk";
 
 import type { ReferenceEnv } from "./env.js";
 import { DEVNET_TAP_DISCLOSURES } from "./policy.js";
@@ -72,13 +71,10 @@ function built(
 }
 
 export function createCommandBuilder(env: ReferenceEnv): CommandBuilder {
-  const accessTokenProvider = new AuthTokenProvider(env.ledgerAuth);
   const create = () =>
     SDK.create({
-      ledgerProvider: new LedgerProvider({
-        baseUrl: env.ledgerApiUrl,
-        accessTokenProvider,
-      }),
+      ledgerClientUrl: env.ledgerApiUrl,
+      auth: env.ledgerAuth,
       ...(env.synchronizerId !== undefined
         ? { synchronizerId: env.synchronizerId }
         : {}),

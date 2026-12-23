@@ -6,7 +6,10 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
-Nothing yet.
+### Internal
+
+- Built on `@fairmint/canton-protocol` 0.8.2 and TypeScript 7.1.2, and tested with `@privy-io/node` 0.43.0,
+  `@privy-io/react-auth` 3.54.0 and `@privy-io/expo` 0.81.3. The peer ranges are the same.
 
 ## 1.0.0 - 2026-12-24
 

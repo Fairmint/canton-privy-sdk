@@ -41,7 +41,7 @@ refuses any other, and the server checks the same at runtime.
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Built-in fetch transport                           | `ledgerApi: createLedgerApiFetch({ url, token })` (`/server`)                                                 | A minimal `fetch` transport, no client library. `token` returns the participant user's bearer token per request. It never retries.                                                                                                                          |
 | DA `LedgerProvider` (`@canton-network/wallet-sdk`) | `ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider })`                                             | Assigns as it is (`test/types/ledger-clients.types.test.ts`). It rejects with the bare Canton error body and no HTTP status; the SDK classifies that body. It retries gRPC-shaped errors only.                                                              |
-| canton-node-sdk (`@fairmint/canton-node-sdk`)      | A 20-line adapter over `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`)              | Version 0.0.316, the one the example pins, also has a `LedgerJsonApiClient.request` of this shape. It typechecks as `ledgerApi: client`, but this repository has not run it against a participant. The adapter lives in the example, never in this package. |
+| canton-node-sdk (`@fairmint/canton-node-sdk`)      | A 20-line adapter over `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`)              | Version 0.0.329, the one the example pins, also has a `LedgerJsonApiClient.request` of this shape. It typechecks as `ledgerApi: client`, but this repository has not run it against a participant. The adapter lives in the example, never in this package. |
 | Your own port                                      | `ledger: myLedgerPort` (a `CantonLedgerPort`), and `parties: myPartyPort` or `parties: false` (no onboarding) | Replaces the built-in ports. Follow the port contract below.                                                                                                                                                                                                |
 
 `examples/devnet-reference` runs one backend with either DA's `LedgerProvider` or the node-sdk adapter
@@ -198,7 +198,7 @@ Whichever client carries it, the server builds every prepare and execute itself:
 - The prepared-transaction hash is recomputed from the transaction with `@fairmint/canton-protocol/transaction`, never
   taken from the participant's answer.
 
-Do not route the execute through wallet-sdk's `sdk.ledger.execute`: in wallet-sdk 1.7.0 it always sends hashing scheme
+Do not route the execute through wallet-sdk's `sdk.ledger.execute`: in wallet-sdk 1.9.0 it always sends hashing scheme
 V2 and an empty deduplication period (`{ Empty: {} }`), which drops the replay guard above. Pass the `LedgerProvider`
 as `ledgerApi` instead, and let the SDK send the execute.
 
