@@ -212,7 +212,7 @@ export type CantonPrivyServerLedgerApiOptions = {
       readonly parties?: CantonPartyPort | false;
     }
   | {
-      /** Replaces the built-in ledger port (prepare, execute and the reads the server forwards). */
+      /** Replaces the built-in ledger port (prepare, execute and the reads of `CantonLedgerRead`). */
       readonly ledger: CantonLedgerPort;
       readonly parties?: never;
     }
@@ -223,7 +223,7 @@ export type CantonPrivyServerLedgerApiOptions = {
  * no transport. Party onboarding is offered only with a party port in `parties`.
  */
 export interface CantonPrivyServerLedgerPortOptions {
-  /** The ledger port (prepare, execute and the reads the server forwards). */
+  /** The ledger port (prepare, execute and the reads of `CantonLedgerRead`). */
   readonly ledger: CantonLedgerPort;
   /**
    * The party port. Without one (or with `false`) party onboarding is off (`listParties`, `findParty`, `prepareParty`

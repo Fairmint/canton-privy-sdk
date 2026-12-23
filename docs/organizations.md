@@ -510,6 +510,10 @@ await org.propose({
 - Transfers and burn requests keep 60 minutes after the approval window, else `INVALID_SIGNING_REQUEST`.
 - Accepts and rejects of an offer end 1 minute before the offer's own deadline, which the SDK reads from the ledger.
   `STATE_CONFLICT` when the offer is gone, `SIGNING_REQUEST_EXPIRED` when too little time is left.
+- That read asks for the one offer by its ID (`POST /v2/events/events-by-contract-id`), so it works however many offers
+  the party has. If your ledger client or gateway refuses that endpoint, the SDK looks in the party's active contracts
+  instead. The participant refuses to list more than its limit (200 by default), and the proposal then fails with
+  `TRANSPORT_FAILED`, not retryable: allow the endpoint.
 - A transaction proposal lives at most 24 hours (Canton's preparation tolerance). Party and signers proposals live at
   most 72 hours (Privy's intent expiry cap).
 

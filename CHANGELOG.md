@@ -6,6 +6,12 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
+### Since 0.6.0
+
+- **An organization with more than 200 offers can accept and reject them again** through `propose({ action })`. The SDK
+  now reads the one offer by its ID (`POST /v2/events/events-by-contract-id`): allow that path in
+  [your gateway or ledger port](docs/ledger-clients.md#ledger-api-paths).
+
 ### Upgrading from 0.5.x
 
 Act on each line that names something your app does. Everything else in this section works without a change.

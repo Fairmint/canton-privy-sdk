@@ -54,11 +54,24 @@ import {
   type CantonTokenCommandOf,
 } from "../core/token-actions.js";
 
-/** The only ledger reads the backend forwards. The adapter receives these constants, never the browser's string. */
+/**
+ * The only reads the server makes through a ledger port. The port receives these constants, never the browser's string:
+ * the browser can ask for all of them but `/v2/events/events-by-contract-id`.
+ */
 export type CantonLedgerRead =
   | {
       readonly requestMethod: "get";
       readonly resource: "/v2/state/ledger-end";
+    }
+  | {
+      /** One contract's create and archive events: the offer an organization accepts or rejects. */
+      readonly requestMethod: "post";
+      readonly resource: "/v2/events/events-by-contract-id";
+      /** `{ contractId, eventFormat }`, filtered to the organization's party only. */
+      readonly body: Readonly<Record<string, unknown>> & {
+        readonly contractId: string;
+      };
+      readonly query?: never;
     }
   | {
       readonly requestMethod: "post";
