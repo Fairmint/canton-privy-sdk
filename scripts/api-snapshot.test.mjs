@@ -30,7 +30,7 @@ const FILES = {
   "dist/index.js": `export const VERSION = "1.2.3";\nexport function connect() {}\n`,
   "dist/index.d.ts": [
     `export { connect, VERSION } from "./connect.js";`,
-    `export type { Connection, ConnectOptions, Status } from "./connect.js";`,
+    `export type { Connection, CloseOptions, ConnectOptions, Status } from "./connect.js";`,
     "",
   ].join("\n"),
   "dist/connect.d.ts": [
@@ -52,6 +52,9 @@ const FILES = {
     "    /** Sends it. */",
     "    send(command: LedgerCommand): Promise<Status>;",
     "    close(): Promise<void>;",
+    "}",
+    "export interface CloseOptions {",
+    "    readonly timeoutMs?: number;",
     "}",
     "/** Opens a connection. */",
     "export declare function connect(options: ConnectOptions): Connection;",
@@ -131,6 +134,17 @@ for (const [name, from, to, shown = to] of BREAKING) {
     assert.ok(problems[0].includes(shown), problems[0]);
   });
 }
+
+test("a removed line that another type also has is still named", async () => {
+  const line = "    readonly timeoutMs?: number;\n";
+  const [problem, ...rest] = await problemsAfter(
+    "dist/connect.d.ts",
+    `CloseOptions {\n${line}`,
+    "CloseOptions {\n",
+  );
+  assert.deepEqual(rest, []);
+  assert.match(problem, /^ {2}- \d+: {3}readonly timeoutMs\?: number;$/mu);
+});
 
 test("a changed shape in canton-protocol fails the check", async () => {
   const [problem, ...rest] = await problemsAfter(

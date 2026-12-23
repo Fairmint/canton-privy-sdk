@@ -285,16 +285,57 @@ export async function snapshotProblems(root) {
   return problems;
 }
 
-/** Up to 40 lines that only one side has, marked `-` (the snapshot) or `+` (the build). A hint, not a full diff. */
+const MAX_SHOWN_LINES = 40;
+
+/**
+ * The first 40 lines of the diff, marked `-` (the snapshot) or `+` (the build), each with its line number on that side.
+ */
 function changedLines(before, after) {
-  const only = (lines, others, mark) => {
-    const rest = new Set(others);
-    return lines
-      .filter((line) => line !== "" && !rest.has(line))
-      .map((line) => `  ${mark} ${line}`);
-  };
   const [old, now] = [before.split("\n"), after.split("\n")];
-  return [...only(old, now, "-"), ...only(now, old, "+")].slice(0, 40);
+  let start = 0;
+  while (start < old.length && start < now.length && old[start] === now[start])
+    start += 1;
+  let [oldEnd, nowEnd] = [old.length, now.length];
+  while (
+    oldEnd > start &&
+    nowEnd > start &&
+    old[oldEnd - 1] === now[nowEnd - 1]
+  ) {
+    oldEnd -= 1;
+    nowEnd -= 1;
+  }
+  // common[i][j]: the most lines old[i..oldEnd] and now[j..nowEnd] have in common, in order (both offset by `start`).
+  const [height, width] = [oldEnd - start, nowEnd - start];
+  const common = Array.from(
+    { length: height + 1 },
+    () => new Uint32Array(width + 1),
+  );
+  for (let i = height - 1; i >= 0; i -= 1)
+    for (let j = width - 1; j >= 0; j -= 1)
+      common[i][j] =
+        old[start + i] === now[start + j]
+          ? common[i + 1][j + 1] + 1
+          : Math.max(common[i + 1][j], common[i][j + 1]);
+  const lines = [];
+  for (let i = 0, j = 0; i < height || j < width;) {
+    if (i < height && j < width && old[start + i] === now[start + j]) {
+      i += 1;
+      j += 1;
+    } else if (
+      j === width ||
+      (i < height && common[i + 1][j] >= common[i][j + 1])
+    ) {
+      lines.push(`  - ${start + i + 1}: ${old[start + i]}`);
+      i += 1;
+    } else {
+      lines.push(`  + ${start + j + 1}: ${now[start + j]}`);
+      j += 1;
+    }
+  }
+  const hidden = lines.length - MAX_SHOWN_LINES;
+  return hidden > 0
+    ? [...lines.slice(0, MAX_SHOWN_LINES), `  and ${hidden} more lines`]
+    : lines;
 }
 
 async function main(mode) {
