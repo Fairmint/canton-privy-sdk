@@ -125,6 +125,12 @@ const INVALID_COMMAND_IDS: ReadonlySet<string> = new Set([
   "LEDGER_API_INTERNAL_ERROR_INVALID_ARGUMENT",
 ]);
 
+/**
+ * The answer to an unpaged list with more entries than the participant's `http-list-max-elements-limit` (HTTP 413).
+ * Canton files it with contention (category 2, retryable), but the same read fails again until the list is shorter.
+ */
+export const LIST_LIMIT_ID = "JSON_API_MAXIMUM_LIST_ELEMENTS_NUMBER_REACHED";
+
 /** The category of each `errorCategory` the classifier knows; another id falls back to `grpcCodeValue` and status. */
 const BY_ERROR_CATEGORY: ReadonlyMap<number, CantonPrivyErrorCategory> =
   new Map<number, CantonPrivyErrorCategory>([
@@ -156,9 +162,10 @@ const BY_ERROR_CATEGORY: ReadonlyMap<number, CantonPrivyErrorCategory> =
  * 2. `outcomeUnknown`: the command may have run, so `unknown`, never a refusal.
  * 3. A final verdict ({@link FINAL_VERDICT_IDS}): `ledger-rejected`, whatever `definiteAnswer` says.
  * 4. Canton's `definiteAnswer: false`: `unknown`, as in 2.
- * 5. A rate limit: HTTP 429 or gRPC RESOURCE_EXHAUSTED.
- * 6. Canton's numeric `errorCategory` ({@link CANTON_ERROR_CATEGORY}), when it is one the classifier knows.
- * 7. Without one: the error ID (overload, malformed command), then `grpcCodeValue`, then the HTTP status.
+ * 5. A list over the participant's limit ({@link LIST_LIMIT_ID}): `ledger-rejected`, since a retry cannot help.
+ * 6. A rate limit: HTTP 429 or gRPC RESOURCE_EXHAUSTED.
+ * 7. Canton's numeric `errorCategory` ({@link CANTON_ERROR_CATEGORY}), when it is one the classifier knows.
+ * 8. Without one: the error ID (overload, malformed command), then `grpcCodeValue`, then the HTTP status.
  *
  * A port error with neither a status nor a Canton error (nothing answered: a network failure or timeout on a read, a
  * token that could not be obtained) is `unknown`. Pure; no I/O.
@@ -187,6 +194,7 @@ export function classifyCantonLedgerPortError(
     return cause("ledger-rejected");
   }
   if (cantonError?.definiteAnswer === false) return cause("unknown");
+  if (cantonErrorId === LIST_LIMIT_ID) return cause("ledger-rejected");
   if (status === 429 || grpc === GRPC.resourceExhausted) {
     return cause("rate-limited");
   }

@@ -315,6 +315,14 @@ type CantonLedgerRead =
     }
   | {
       readonly requestMethod: "post";
+      readonly resource: "/v2/events/events-by-contract-id";
+      readonly body: Readonly<Record<string, unknown>> & {
+        readonly contractId: string;
+      };
+      readonly query?: never;
+    }
+  | {
+      readonly requestMethod: "post";
       readonly resource:
         | "/v2/state/active-contracts-page"
         | "/v2/state/active-contracts"

@@ -33,7 +33,10 @@ import {
   parseCantonTokenCommand,
   targetsCantonToken,
 } from "@fairmint/canton-protocol/token-standard";
-import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
+import {
+  LIST_LIMIT_ID,
+  classifyLedgerFailure,
+} from "../../internal/ledger-errors.js";
 import type { CantonLedgerPort } from "../backend/ports.js";
 import {
   DEFAULT_BURN_WINDOW_MS,
@@ -563,8 +566,6 @@ export function readTokenActionRequest(
 
 /** The participant has no create event of that ID for the party: unknown, filtered out, or archived and pruned. */
 const CONTRACT_EVENTS_NOT_FOUND = "CONTRACT_EVENTS_NOT_FOUND";
-/** The unpaged list has more entries than the participant's `http-list-max-elements-limit` (HTTP 413). */
-const LIST_LIMIT_REACHED = "JSON_API_MAXIMUM_LIST_ELEMENTS_NUMBER_REACHED";
 
 /**
  * An offer's deadline, read through the ledger port: a mint offer's `executeBefore` from its `MintOffer` contract, a
@@ -689,7 +690,7 @@ export async function readOfferDeadline(
       return await ledger.read(input);
     } catch (cause) {
       const { status, cantonErrorId } = classifyLedgerFailure(cause);
-      if (status !== 413 && cantonErrorId !== LIST_LIMIT_REACHED) {
+      if (status !== 413 && cantonErrorId !== LIST_LIMIT_ID) {
         throw failed(cause);
       }
       // Too many offers to look through. The participant's own "not found" then stands.
