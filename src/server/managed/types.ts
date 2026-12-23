@@ -293,8 +293,9 @@ export type PrivyIntentRecord =
   | PrivyOtherIntentRecord;
 
 /**
- * The app's port to Privy's managed-wallet API. A ready-made one over `@privy-io/node` is
- * `privyServerWallets(client, { authorizationKey })` in `@fairmint/canton-privy-sdk/privy-node`.
+ * Privy's managed-wallet API as the server uses it: what `privyServerWallets(client, { authorizationKey })` of
+ * `@fairmint/canton-privy-sdk/privy-node` returns. Pass it to `createCantonPrivyServer` as it is. A minor release may
+ * change its members and records.
  */
 export interface CantonPrivyServerWalletAdapter {
   /** The `canton` wallet whose external ID is exactly `externalId` (archived ones included), or null. */

@@ -222,7 +222,10 @@ export interface PrivyNodeWebhooks {
   }): WebhookPayload;
 }
 
-/** The part of `@privy-io/node`'s `PrivyClient` this entry calls. A `PrivyClient` is one. */
+/**
+ * The part of `@privy-io/node`'s `PrivyClient` this entry calls: pass a `PrivyClient`. A minor release may add a member
+ * that every supported `PrivyClient` has.
+ */
 export interface PrivyNodeClient {
   wallets(): PrivyNodeWallets;
   keyQuorums(): PrivyNodeKeyQuorums;

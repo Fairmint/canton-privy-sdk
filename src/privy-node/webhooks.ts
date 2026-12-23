@@ -99,7 +99,10 @@ export type CantonPrivyWebhookEvent =
   | {
       readonly type: "other";
       readonly eventId?: string;
-      /** Privy's own type (`user.created`, `mfa.enabled`, ...). */
+      /**
+       * Privy's own type (`user.created`, `mfa.enabled`, ...). A minor release may give an event its own `type`, and it
+       * then no longer arrives as `other`.
+       */
       readonly privyType: string;
     };
 

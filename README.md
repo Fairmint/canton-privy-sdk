@@ -5,7 +5,8 @@ becomes a [CIP-0103](https://github.com/global-synchronizer-foundation/cips/blob
 that any Canton dApp code can use.
 
 **It fits** a team whose users log in with [Privy](https://www.privy.io) (or whose server uses Privy wallets) and whose
-app acts on a Canton ledger. It works with any participant from Canton 3.5, any Daml package and any CIP-56 token, and
+app acts on a Canton ledger. It works with any participant from
+[Canton 3.5](docs/supported-versions.md), any Daml package and any CIP-56 token, and
 needs no hosted service but Privy's. **It does not fit** users who bring their own Canton wallet: connect to that
 wallet [through CIP-0103](docs/cip-0103.md) instead.
 
@@ -53,8 +54,8 @@ npm install --save-exact @fairmint/canton-privy-sdk @privy-io/react-auth react r
 { "overrides": { "@privy-io/node": { "@solana/kit": ">=5.1.0" } } }
 ```
 
-Pin an exact version and read the [changelog](CHANGELOG.md) before you upgrade: before 1.0 a minor version can break an
-integration ([versioning](docs/versioning.md#before-10)). The package is ESM only. CommonJS code can `require()` it on
+The package follows semantic versioning ([what 1.x keeps stable](docs/versioning.md)). It signs transactions, so pin an
+exact version, and read the [changelog](CHANGELOG.md) before you upgrade. The package is ESM only. CommonJS code can `require()` it on
 Node.js 22.12 or later. Every supported range: [docs/supported-versions.md](docs/supported-versions.md).
 
 | Entry                                   | Use it for                                                            | Optional peers                  |
@@ -363,8 +364,9 @@ Start at the [docs index](docs/README.md). The [integration guide](docs/integrat
 kind, the [examples](docs/README.md#examples) are runnable apps, and the [MainNet checklist](docs/mainnet-checklist.md)
 covers going live.
 
-CI runs the SDK against a Privy dev app and a Canton LocalNet, never a public Canton network
-([live checks](CONTRIBUTING.md#live-checks)).
+What is tested: every push to `main` checks server wallets against a Privy dev app. Opt-in CI jobs run the server on a
+Canton LocalNet with a local key. Token transfers and allocations are tested against captured commands, not on a ledger.
+CI never uses a public Canton network ([live checks](CONTRIBUTING.md#live-checks)).
 
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGELOG.md). License: [MIT](LICENSE), with
 [third-party notices](THIRD_PARTY_NOTICES.md).

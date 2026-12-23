@@ -1,12 +1,70 @@
 # Changelog
 
-Newest first. Before 1.0, a patch or minor release can break an integration: pin an exact version, and read every section
-between your version and the one you upgrade to ([versioning](docs/versioning.md#before-10)). `Internal` entries are about
+Newest first. From 1.0.0, only a major version can break an integration ([versioning](docs/versioning.md)). Before it, any
+release could: read every section between your version and the one you upgrade to. `Internal` entries are about
 developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
-### Since 0.6.0
+Nothing yet.
+
+## 1.0.0
+
+The first stable release. From here on, [semantic versioning](docs/versioning.md) applies: only a major version may break
+an integration. One method changed since 0.6.2. If you come from an earlier version, read each section between yours and
+this one.
+
+### Upgrading from 0.6.x
+
+- **You call `connectCantonPrivy().listParties()`:** it returns `{ parties, complete, suggestedHint }`, as
+  `listCantonPrivyParties` does, no longer an array. Read `parties`, and pass it to `cantonPrivyPartyChoices` if you used
+  the row fields (`listed`, `current`, `stored`, `blocker`). With `complete: false` the participant's list was cut short,
+  which the array could not say: do not take an empty list for "no party yet".
+
+### Changed
+
+- [Versioning](docs/versioning.md#what-the-10-api-covers) says what 1.x does not freeze: the members of
+  `CantonPrivyServerWalletAdapter` and of the `PrivyNode*` interfaces, which you pass on and do not implement, and types
+  that come from `@privy-io/node`. It also says that a minor release may read a new Ledger API path, or name a webhook
+  event that is `other` today.
+- The wire spec says how [organization tickets and a token's `state`](docs/wire-spec.md#how-version-1-grows) grow, and
+  lists the fields of `state`.
+
+### Fixed
+
+- The two published transaction tickets in `test/vectors/tickets` had an old field name, and the SDK refused them. They are
+  regenerated, and tested with `verifyCantonPrivyOrganizationTicket`.
+- The Wallet Gateway driver's wiring patch accepts this SDK's 1.x versions too.
+
+### Internal
+
+- A change of `api/` can no longer be published as an automatic patch: CI asks for a minor or major version
+  (`npm run check:api-version`).
+
+## 0.6.2 - 2026-12-23
+
+- The Wallet Gateway driver's wiring patch applies to canton-network/wallet `6eb1dc11` and uses this SDK's 0.6 line. It
+  now has the Gateway's config schema docs, and tests in the Gateway's transaction and wallet allocation suites.
+- `docs/wallet-gateway.md`: a transaction that was signed but not executed before a Gateway restart cannot be signed
+  again. It may already have been sent, so check the ledger before you submit the command again.
+- New example `examples/wallet-gateway-privy`: a script that builds a Wallet Gateway with the Privy driver, its config,
+  and a page that sends transactions through it. Not yet run on a real ledger.
+
+## 0.6.1 - 2026-12-23
+
+### Upgrading from 0.6.0
+
+- **An organization has more than 200 offers and your gateway, or your own ledger port, allows paths one by one:** allow
+  `POST /v2/events/events-by-contract-id` ([paths](docs/ledger-clients.md#ledger-api-paths)). Without it the SDK reads
+  the whole list, as before.
+- **Your own ledger port switches over every `CantonLedgerRead`:** the type has one more member, so it may no longer
+  compile. Refuse a resource you do not know.
+- **You retry on category `unavailable`:** a list the participant refuses for its length (HTTP 413, over 200 entries by
+  default) is now `ledger-rejected`, because a retry cannot help.
+- **You copied the documented `policy.organization.actor`:** the example now refuses a `kind` it does not name. Check
+  yours.
+
+### Changed
 
 - **Creating parties from another language:** the [wire specification](docs/wire-spec.md#party-topology-checks) now
   says how to decode, check and hash a party's topology, with vectors, conformance checks and a Python example.
@@ -14,25 +72,17 @@ developing the SDK; an integrator can skip them.
   pass `knownContracts`: without them an accept shows only the offer's contract ID.
 - Docs: the tested Splice version, who pays for hosting and traffic on MainNet, and how a DevNet reviewer reads a party's
   allocation.
-- **An organization with more than 200 offers can accept and reject them again** through `propose({ action })`. The SDK
-  now reads the one offer by its ID (`POST /v2/events/events-by-contract-id`): allow that path in
-  [your gateway or ledger port](docs/ledger-clients.md#ledger-api-paths).
-- A list the participant refuses for its length (HTTP 413, over 200 entries by default) is now reported as
-  `ledger-rejected`, no longer as `unavailable`: a retry could not help.
+- **An organization with more than 200 offers can now accept and reject them** through `propose({ action })`: the SDK
+  reads the one offer by its ID.
 - Internal: `api/` holds the declaration of every exported name, not only the name, so `npm run api:check` fails when a
   signature, an option or a union changes.
 - The wire spec says [how version 1 grows](docs/wire-spec.md#how-version-1-grows): clients ignore configuration fields
   they do not know, and the conformance check accepts them.
-- [Versioning](docs/versioning.md#what-the-10-api-covers) says which unions may gain members in a minor release. **Check
-  your `policy.organization.actor`:** the documented example now refuses a `kind` it does not name.
+- [Versioning](docs/versioning.md#what-the-10-api-covers) says which unions may gain members in a minor release.
 - Privy setup shows how a user [withdraws a delegated signer](docs/privy-setup.md#delegated-wallets).
 - [Errors](docs/errors.md#reading-an-error) documents `phase`: frozen like the codes, and meant for logs.
-- The Wallet Gateway driver's wiring patch applies to canton-network/wallet `6eb1dc11` and uses this SDK's 0.6 line. It
-  now has the Gateway's config schema docs, and tests in the Gateway's transaction and wallet allocation suites.
-- `docs/wallet-gateway.md`: a transaction that was signed but not executed before a Gateway restart cannot be signed
-  again. It may already have been sent, so check the ledger before you submit the command again.
-- New example `examples/wallet-gateway-privy`: a script that builds a Wallet Gateway with the Privy driver, its config,
-  and a page that sends transactions through it. Not yet run on a real ledger.
+
+## 0.6.0 - 2026-12-23
 
 ### Upgrading from 0.5.x
 
@@ -108,6 +158,10 @@ Act on each line that names something your app does. Everything else in this sec
   a `policy.party.allocate`, actor or signers hook refused a party another call had just submitted. Both are -32002 now.
 - **A proposal whose action the app no longer declares is refused with outcome `unknown`** while it is open, not
   `not-submitted`: an instance that still declares it may execute it. Reject the proposal before you propose it again.
+
+## 0.5.1 - 2026-12-22
+
+Only code comments changed.
 
 ## 0.5.0 - 2026-12-22
 

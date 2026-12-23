@@ -262,7 +262,7 @@ index c417a96..818697d 100644
      '@dfns/sdk-keysigner': ^0.8.38
      '@emotion/react': ^11.14.0
      '@emotion/styled': ^11.14.1
-+    '@fairmint/canton-privy-sdk': ^0.6.0
++    '@fairmint/canton-privy-sdk': ^0.6.0 || ^1.0.0
      '@fireblocks/ts-sdk': ^37.1.0
      '@fontsource/inter': ^5.3.2
      '@inquirer/prompts': ^9.0.0

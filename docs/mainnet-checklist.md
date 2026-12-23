@@ -40,8 +40,8 @@ A party ID is `hint::fingerprint`, and the fingerprint is the key's. A key used 
 
 MainNet mistakes cost real funds. These apply on DevNet too.
 
-- [ ] **Exact version.** Install with `npm install --save-exact`, and read the changelog before each upgrade. Before 1.0
-      a minor version may break your integration ([versioning.md](versioning.md#before-10)).
+- [ ] **Exact version.** Install with `npm install --save-exact`, and read the changelog before each upgrade
+      ([versioning.md](versioning.md)).
 - [ ] **Unknown outcomes.** Record every prepared payment, run the lookup job, and send again only as
       [the guide](integration-guide.md#when-the-outcome-is-unknown) says. Getting this wrong pays twice.
 - [ ] **Several instances.** Pass a shared, durable `replayStore` (a unique-key row, or Redis `SET NX` without expiry)
