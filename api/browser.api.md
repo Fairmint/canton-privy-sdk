@@ -198,7 +198,7 @@ interface CantonPrivyConnection {
   listParties(
     wallet: CantonPrivyUserWallet,
     options?: CantonPrivyListPartiesOptions,
-  ): Promise<readonly CantonPrivyPartyChoice[]>;
+  ): Promise<CantonPrivyPartyDiscovery>;
   onboard(
     wallet: CantonPrivyUserWallet,
     options?: CantonPrivyOnboardOptions,

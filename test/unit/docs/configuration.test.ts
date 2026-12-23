@@ -24,6 +24,7 @@ const DOCUMENTED = {
   PrivyServerWalletsOptions: "src/privy-node/wallet-adapter.ts",
   UseCantonPrivyOptions: "src/browser/session/hooks.ts",
   ConnectCantonPrivyOptions: "src/browser/connection.ts",
+  CantonPrivyListPartiesOptions: "src/browser/connection.ts",
   CantonPrivyOnboardOptions: "src/browser/connection.ts",
   CantonPrivyConnectOptions: "src/browser/connection.ts",
   CantonPrivyUserWalletOptions: "src/browser/user-wallet.ts",
