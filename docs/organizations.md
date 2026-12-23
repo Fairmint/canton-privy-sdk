@@ -910,7 +910,8 @@ The SDK enforces none of these. Put them in the server's `policy.organization.ac
 
 **One hook judges every kind of proposal**, so branch on `kind`. A hook that does not branch (for example
 `({ caller }) => isMember(caller)`) also lets every member propose and approve signers changes and wallet owner or
-policy changes, a single-signer `to` included. Return false for `signers` and `change` unless you mean it.
+policy changes, a single-signer `to` included. Return false for `signers` and `change` unless you mean it, and for any
+`kind` you do not name: a later version may ask about a new one.
 
 The hook is asked about:
 
@@ -958,7 +959,14 @@ const organization: CantonPrivyPolicy<Caller>["organization"] = {
       );
     }
     if (input.kind === "change") return isAdmin(input.caller.userId);
-    return isMember(input.account.partyId, input.caller.userId);
+    if (
+      input.kind === "transaction" ||
+      input.kind === "party" ||
+      input.kind === "message"
+    ) {
+      return isMember(input.account.partyId, input.caller.userId);
+    }
+    return false; // a kind this app does not know yet
   },
 }; // policy: { ..., organization }
 ```

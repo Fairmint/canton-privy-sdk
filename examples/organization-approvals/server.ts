@@ -123,8 +123,8 @@ const server = await createCantonPrivyServer<Caller>({
         : null,
     commands: actions.commandPolicy(),
     organization: {
-      // Deny by default. Members propose, approve and reject anything (transactions, signers, changes, messages);
-      // the job only resumes (execute, close and resume). What the organization does is its members' decision.
+      // Deny by default. Members propose, approve and reject every kind named below; the job only resumes (execute,
+      // close and resume). What the organization does is its members' decision.
       actor: (input) => {
         if (input.caller.userId === JOB.userId) {
           return ["execute", "close", "resume"].includes(input.action);
@@ -137,7 +137,14 @@ const server = await createCantonPrivyServer<Caller>({
         ) {
           return false;
         }
-        return true;
+        // A later SDK version may ask about a new kind: refused until this app names it.
+        return [
+          "transaction",
+          "party",
+          "signers",
+          "change",
+          "message",
+        ].includes(input.kind);
       },
     },
   },

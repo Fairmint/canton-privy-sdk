@@ -10,6 +10,9 @@ renamed or removed. The tables below are generated from the built package (`CANT
 data is in [`vectors/error-codes.json`](vectors/error-codes.json) and
 [`vectors/rpc-codes.json`](vectors/rpc-codes.json).
 
+Because the lists grow, keep a default branch wherever you branch on one, and treat an outcome you do not know as
+`unknown`.
+
 ## Reading an error
 
 - `outcome`: what happened to the operation.

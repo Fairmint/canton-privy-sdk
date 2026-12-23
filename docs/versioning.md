@@ -34,6 +34,9 @@ These are frozen for 1.x. They may grow; nothing in them is renamed or removed w
 - **Error codes, categories and outcomes** ([errors.md](errors.md)). Each list only grows; a new value goes at the end.
 - **Wallet kinds** (`CantonPrivyWalletKind`: `user`, `server`, `delegated`). An organization's wallet is a `server`
   wallet whose owner is a key quorum.
+- **Unions the SDK returns or passes to your hooks** (intent, ticket, status, action and event kinds). A minor release
+  may add a member, and a `switch` that names every member may then stop compiling. Keep a default branch. In a hook or
+  a policy, refuse what you do not know.
 - **Port and transport interfaces** an app implements: the ledger transport, the replay store, the rate limiter, the
   storage the browser session uses.
 - **Derivations**: stable IDs, operation IDs, external IDs and default party hints. A change would move a user to a
@@ -51,6 +54,9 @@ From 1.0.0. Until then, see [Before 1.0](#before-10).
 | A bug fix, or a stricter check that refuses something already documented as refused                                                                          | Patch   |
 | A new export, option, error code, wire field added [as the wire spec allows](wire-spec.md#how-version-1-grows), or supported Canton, Splice or Privy version | Minor   |
 | A removed or renamed export, a new required option, a changed default that alters what is signed or allowed                                                  | Major   |
+| A new member of a union the SDK returns or passes to a hook, or a new field on an object it returns                                                          | Minor   |
+| A new optional member of an interface the app implements                                                                                                     | Minor   |
+| A new required member of an interface the app implements                                                                                                     | Major   |
 | A new wire protocol version a v1 backend cannot serve                                                                                                        | Major   |
 | Dropping a Canton, Splice, Privy or Node version that 1.x supports                                                                                           | Major   |
 

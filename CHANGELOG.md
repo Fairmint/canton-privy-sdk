@@ -12,6 +12,8 @@ developing the SDK; an integrator can skip them.
   signature, an option or a union changes.
 - The wire spec says [how version 1 grows](docs/wire-spec.md#how-version-1-grows): clients ignore configuration fields
   they do not know, and the conformance check accepts them.
+- [Versioning](docs/versioning.md#what-the-10-api-covers) says which unions may gain members in a minor release. **Check
+  your `policy.organization.actor`:** the documented example now refuses a `kind` it does not name.
 
 ### Upgrading from 0.5.x
 
