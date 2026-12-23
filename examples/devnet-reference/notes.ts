@@ -87,7 +87,8 @@ function isListLimitRefusal(error: unknown): boolean {
   );
 }
 
-function noteFilter(partyId: string): unknown {
+/** The Ledger API event format of the party's notes. */
+export function noteFilter(partyId: string): unknown {
   return {
     filtersByParty: {
       [partyId]: {

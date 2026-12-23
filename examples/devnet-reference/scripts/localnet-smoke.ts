@@ -20,7 +20,9 @@
  *    copy in `/v2/commands/completions`: the same update id comes back, executed once;
  * 6. the non-CC example (examples/daml's Note, its DAR uploaded first): the policy refuses a Note owned by another
  *    party before the ledger, then the party creates a Note and exercises `Note_Edit` on it (each prepared, signed RAW
- *    and executed as in step 4), and the party's active notes show the edited text only.
+ *    and executed as in step 4), and the party's active notes show the edited text only. The note is read by its ID
+ *    (`/v2/events/events-by-contract-id`, how the SDK reads the offer an organization answers) while it is active, after
+ *    the edit archived it, and under an ID the ledger does not know.
  * 7. never pays twice (examples/outcome-lookup, a Note standing in for the payment): an execute whose answer was lost is
  *    found on the ledger and its payment refused after; two signed transactions of one command ID execute once; one that
  *    was never sent is `unknown` until a checkpoint passes its signed expiry, then `not-executed`, and is paid once.
@@ -66,7 +68,7 @@ import {
 } from "../env.js";
 import { ledgerApiFor } from "../ledger-clients.js";
 import { referencePolicy, type ReferenceCaller } from "../policy.js";
-import { noteDarUploaded, readActiveNotes } from "../notes.js";
+import { noteDarUploaded, noteFilter, readActiveNotes } from "../notes.js";
 import { createReferenceServer } from "../server.js";
 import { noteCreateCommand, noteEditCommand } from "../src/note-commands.js";
 import { findPartyTopologyUpdate, readLedgerEnd } from "./topology-update.js";
@@ -216,6 +218,52 @@ function read(
     { method: "ledgerApi", params: { requestMethod, resource, ...extra } },
     { semantics: "read" },
   );
+}
+
+/** The Canton error ID of a failed read, wherever the wiring's client puts the participant's error body. */
+function cantonErrorCode(error: unknown): string | undefined {
+  if (!isRecord(error)) return undefined;
+  for (const body of [error, error["context"], error["response"]]) {
+    if (body instanceof Error || !isRecord(body)) continue;
+    if (typeof body["code"] === "string") return body["code"];
+  }
+  return cantonErrorCode(error["cause"]);
+}
+
+/**
+ * A note by its contract ID, as the SDK reads the offer an organization accepts or rejects: `active` with a create event
+ * alone, `archived` with an archive event too, `unknown` when the participant answers `CONTRACT_EVENTS_NOT_FOUND`.
+ */
+async function noteById(
+  ledgerApi: CantonLedgerApi,
+  partyId: string,
+  contractId: string,
+): Promise<"active" | "archived" | "unknown"> {
+  let answer: unknown;
+  try {
+    answer = await read(ledgerApi, "post", "/v2/events/events-by-contract-id", {
+      body: { contractId, eventFormat: noteFilter(partyId) },
+    });
+  } catch (error) {
+    if (cantonErrorCode(error) === "CONTRACT_EVENTS_NOT_FOUND") {
+      return "unknown";
+    }
+    throw error;
+  }
+  const idOf = (side: string, event: string) => {
+    const value = isRecord(answer) ? answer[side] : undefined;
+    const found = isRecord(value) ? value[event] : undefined;
+    return isRecord(found) ? found["contractId"] : undefined;
+  };
+  if (idOf("created", "createdEvent") !== contractId) {
+    fail(`the events of ${contractId} do not hold its create event.`);
+  }
+  const archived = idOf("archived", "archivedEvent");
+  if (archived === undefined) return "active";
+  if (archived !== contractId) {
+    fail(`the events of ${contractId} hold another contract's archive.`);
+  }
+  return "archived";
 }
 
 /**
@@ -634,6 +682,16 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
     const before = await readActiveNotes(ledgerApi, partyId);
     const note = before.notes.find((active) => active.text === text);
     if (note === undefined) fail("the created note is not active.");
+    const byId = async (contractId: string, expected: string) => {
+      const found = await noteById(ledgerApi, partyId, contractId);
+      if (found !== expected) {
+        fail(`the note ${contractId} read by its ID is ${found}.`);
+      }
+    };
+    await byId(note.contractId, "active");
+    // The same ID with its last byte changed: well formed, and no contract's.
+    const lastByte = note.contractId.endsWith("00") ? "01" : "00";
+    await byId(`${note.contractId.slice(0, -2)}${lastByte}`, "unknown");
     const newText = `${text} (edited)`;
     const edited = await submitNote(noteEditCommand(note.contractId, newText));
     await readTransaction(ledgerApi, edited.updateId, partyId);
@@ -646,6 +704,7 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
         "after Note_Edit the party's notes do not show the edited note only.",
       );
     }
+    await byId(note.contractId, "archived");
     log(
       `6 Note created (update ${createdNote.updateId}) and edited with Note_Edit (update ${edited.updateId}).`,
     );

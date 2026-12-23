@@ -101,7 +101,9 @@ cuts.
 
 ## DevNet access list
 
-- **Participant Ledger JSON API URL** of a DevNet validator you operate.
+- **Participant Ledger JSON API URL** of a DevNet validator you operate. If a gateway in front of it allows paths one by
+  one, allow [every path the server calls](../../docs/ledger-clients.md#ledger-api-paths), and the ones this example
+  reads itself (`/v2/packages`, `/v2/updates/update-by-id`, `/v2/state/latest-pruned-offsets`).
 - **OIDC client-credentials user** on that participant with `actAs` for the parties it hosts, plus `ParticipantAdmin` or
   identity-provider admin (for `generate-topology`, `allocate` and granting `CanActAs` on each new party). If an
   identity-provider admin is refused `GET /v2/parties/participant-id`, it needs `ParticipantAdmin`. The one-time Note
@@ -167,8 +169,10 @@ Per wiring it:
    participant answers `DUPLICATE_COMMAND` and the server answers the first copy's update from
    `/v2/commands/completions`.
 6. Runs the non-CC example: the policy refuses a `Note` owned by another party before the ledger, then the party
-   creates a `Note` and exercises `Note_Edit`, and its active notes show the edited text only. It needs the DAR
-   uploaded first ([Non-CC example](#non-cc-example)); CI builds and uploads it. The shared-secret `ledger-api-user`
+   creates a `Note` and exercises `Note_Edit`, and its active notes show the edited text only. It also reads the note by
+   its ID (`POST /v2/events/events-by-contract-id`) while it is active, after the edit archived it, and under an ID the
+   ledger does not know: the SDK reads the offer an organization accepts or rejects this way. It needs the DAR uploaded
+   first ([Non-CC example](#non-cc-example)); CI builds and uploads it. The shared-secret `ledger-api-user`
    may upload packages on LocalNet.
 7. Runs the [outcome-lookup example](../outcome-lookup/README.md) with a `Note` as the payment. An execute whose answer
    was lost is found on the ledger, and the next payment under its command ID is refused. Two signed transactions of one
