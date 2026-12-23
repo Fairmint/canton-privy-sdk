@@ -858,10 +858,11 @@ the rule as a rule update's or delete's `resource_id` and nothing as a rule crea
 among the policy's own (seen live on DevNet, 10 December 2026, `scripts/live-privy-checks.ts change-intents`).
 
 The SDK reads a rule intent as its policy's. The `policy` object and the URL must name the same policy. A rule update's
-or delete's `resource_id` must be the URL's rule, and only a rule create may have none. An executed rule create may also
-name the rule it made, if the intent's `policy` object lists it (not yet seen live; `rule-create-executed` reports it).
-Anything else is `PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule changes under their
-policy, and a listing that names another policy is still refused.
+or delete's `resource_id` must be the URL's rule, and only a rule create may have none. An executed rule create has none
+either (seen live, 10 and 15 December 2026, `scripts/live-privy-checks.ts rule-create-executed`). If one names the rule
+it made, the SDK accepts it only when the intent's `policy` object lists that rule. Anything else is
+`PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule changes under their policy, and a
+listing that names another policy is still refused.
 
 A rule's new ID is not returned: read the policy.
 
