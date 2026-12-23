@@ -94,6 +94,7 @@ MainNet mistakes cost real funds. These apply on DevNet too.
       the whole path on DevNet first. Agree with each operator how and when they accept a party. Choose the threshold
       on purpose: at 1, any confirming host can confirm for the party alone; at the number of confirming hosts, one that
       is offline stops the party ([how it works](integration-guide.md#parties-on-several-participants)).
+- [ ] **Hosting costs.** You know who pays for hosting and for traffic ([who pays](#traffic)).
 - [ ] **Traffic is funded and monitored.** See [Traffic](#traffic).
 - [ ] **Deduplication.** Keep the participant's maximum deduplication duration (Canton's default is 7 days) above the
       longest operation lifetime plus 5 minutes: at most 24 hours and 5 minutes.
@@ -107,9 +108,17 @@ MainNet mistakes cost real funds. These apply on DevNet too.
 ## Traffic
 
 Traffic is the messages the Global Synchronizer's sequencers must order and deliver. Your participant spends it for
-the parties it hosts. Accounting is per participant: every hosted
-party shares one balance. The SDK adds no fee of its own; you pay for the traffic, plus running the validator or a
-hosting provider.
+the parties it hosts. Accounting is per participant: every hosted party shares one balance. The SDK adds no fee of its
+own.
+
+The network fee a validator pays is the synchronizer fee for this traffic. Canton's [list of
+fees](https://docs.canton.network/overview/reference/tokenomics-of-gsync#fee-schedules-and-round-snapshots) names two
+more, both small: a holding fee on Canton Coin and a fee for transfer preapprovals. It names none for hosting a party.
+Who pays depends on who runs the participant that hosts your parties:
+
+- **Your own validator.** You run the node and buy its traffic.
+- **A hosting provider.** Their terms decide. Agree the fee, who pays for the traffic, and what happens to the parties
+  when the contract ends.
 
 - **What spends it.** The confirmation request a participant sends when it `execute`s a user's transaction, and
   topology transactions such as a party allocation. Confirmation responses are free (since Splice 0.5.11). `prepare`
