@@ -1,0 +1,41 @@
+{
+  "name": "canton-privy-sdk-wallet-gateway-privy",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A Wallet Gateway built with the Privy signing driver, and a dApp page on @canton-network/dapp-sdk that connects to it.",
+  "type": "module",
+  "scripts": {
+    "build": "npm run typecheck && vite build",
+    "dev": "vite",
+    "gateway": "node --env-file=.env .gateway/wallet-gateway/remote/dist/index.js -c config.json",
+    "gateway:build": "bash scripts/build-gateway.sh",
+    "gateway:check": "vitest run --config vitest.config.ts",
+    "gateway:config": "tsx --env-file-if-exists=.env scripts/write-config.ts",
+    "note:upload": "tsx --env-file=.env ../devnet-reference/scripts/upload-note-dar.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit"
+  },
+  "dependencies": {
+    "@canton-network/core-wallet-auth": "2.9.0",
+    "@canton-network/dapp-sdk": "1.14.0",
+    "@canton-network/wallet-sdk": "1.9.0",
+    "@privy-io/node": "0.42.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "overrides": {
+    "@privy-io/node": {
+      "@solana/kit": "8.6.0"
+    }
+  }
+}

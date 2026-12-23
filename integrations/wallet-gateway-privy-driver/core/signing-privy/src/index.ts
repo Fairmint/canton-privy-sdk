@@ -1,6 +1,8 @@
 // Copyright (c) 2025-2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { createHash } from 'node:crypto'
+
 import {
     buildController,
     type ClaimsFor,
@@ -16,7 +18,6 @@ import {
     type PrivySigningDriverPolicy,
 } from '@fairmint/canton-privy-sdk/privy-node'
 import { PrivyClient } from '@privy-io/node'
-import { createHash } from 'node:crypto'
 
 export type PrivyHashingSchemeVersion =
     | 'HASHING_SCHEME_VERSION_V2'
