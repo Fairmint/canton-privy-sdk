@@ -40,9 +40,11 @@ export function prepareRelease() {
       `HEAD does not contain v${latest}: a newer release is out, so nothing is published from this commit.`,
     );
   }
+  // A manual run that only repairs the latest release releases nothing.
+  if (plan.shouldPublish || plan.shouldTag) {
+    assertApiVersion(plan.version, latest);
+  }
   if (plan.version !== version) {
-    // A manual run that only repairs the latest release releases nothing.
-    if (plan.shouldPublish || plan.shouldTag) assertApiVersion(version, latest);
     packageJson.version = plan.version;
     writeFileSync(packageUrl, `${JSON.stringify(packageJson, null, 2)}\n`);
     writeFileSync(versionFile, versionSource(plan.version));
@@ -65,18 +67,19 @@ export function prepareRelease() {
 }
 
 /**
- * Refuses to let a change of the public API (`api/`) go out as the automatic patch after a stable release: a person sets
- * the minor or major version. Which of the two, and a break that `api/` does not show (a changed default), stay a
- * reviewer's call.
+ * Refuses to let a change of the public API (`api/`) go out as a patch after a stable release, automatic or set by hand:
+ * a person sets the minor or major version. Which of the two, and a break that `api/` does not show (a changed default),
+ * stay a reviewer's call.
  */
 function assertApiVersion(version, latest) {
-  if (
-    latest === null ||
-    parseSemver(latest).prerelease !== null ||
-    compareSemver(version, latest) > 0
-  ) {
-    return;
-  }
+  if (latest === null) return;
+  const released = parseSemver(latest);
+  if (released.prerelease !== null) return;
+  const { core } = parseSemver(version);
+  const advances =
+    compareSemver(version, latest) > 0 &&
+    (core[0] !== released.core[0] || core[1] !== released.core[1]);
+  if (advances) return;
   const diff = spawnSync(
     "git",
     // From the merge base: a branch behind the release did not make the release's own changes.

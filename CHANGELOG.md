@@ -38,7 +38,7 @@ this one.
 
 ### Internal
 
-- A change of `api/` can no longer be published as an automatic patch: CI asks for a minor or major version
+- A change of `api/` can no longer be published as a patch: CI asks for a minor or major version
   (`npm run check:api-version`).
 
 ## 0.6.2 - 2026-12-23

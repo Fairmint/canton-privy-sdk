@@ -241,7 +241,7 @@ test("publishes from a commit that contains the latest release, or is it", (t) =
   assert.equal(version(), "0.2.2");
 });
 
-test("a public API change is never the automatic patch", (t) => {
+test("a public API change is never a patch", (t) => {
   const { git, prepare, root, version } = releaseRepository(t, []);
   const commit = (message) => {
     git("add", ".");
@@ -266,6 +266,13 @@ test("a public API change is never the automatic patch", (t) => {
     );
   }
   assert.equal(version(), "0.2.0");
+
+  setVersion("0.2.1");
+  commit("Set a patch version by hand");
+  for (const refused of [check(), prepare()]) {
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /changed since v0\.2\.0/u);
+  }
 
   setVersion("0.3.0");
   commit("Set the version");

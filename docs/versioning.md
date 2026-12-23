@@ -77,7 +77,7 @@ The supported ranges are in [supported-versions.md](supported-versions.md#privy)
 - Every merge to `main` is published from CI: `package.json`'s version when it is new, else the next patch (after a
   release candidate, the next candidate). A candidate becomes stable only when a person sets the stable version.
 - A pull request that needs a new minor or major version sets it in `package.json`. CI refuses to publish a change of
-  `api/` as an automatic patch. It cannot tell a minor from a major, or see a changed default: the reviewer does.
+  `api/` as a patch. It cannot tell a minor from a major, or see a changed default: the reviewer does.
 - The [changelog](../CHANGELOG.md) lists every user-visible change, and ships in the package. A change stays under
   `Unreleased` until the release owner moves it under the version that published it, with the date of that version's git
   tag.
