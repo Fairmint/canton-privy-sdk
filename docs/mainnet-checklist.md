@@ -120,6 +120,8 @@ Who pays depends on who runs the participant that hosts your parties:
 - **A hosting provider.** Their terms decide. Agree the fee, who pays for the traffic, and what happens to the parties
   when the contract ends.
 
+How traffic works:
+
 - **What spends it.** The confirmation request a participant sends when it `execute`s a user's transaction, and
   topology transactions such as a party allocation. Confirmation responses are free (since Splice 0.5.11). `prepare`
   is answered by your participant and reaches no synchronizer; `execute` is what is sequenced. Periodic ACS

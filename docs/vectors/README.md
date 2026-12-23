@@ -10,5 +10,5 @@ The entries of `prepared-transactions.json` whose `source` names Digital Asset's
 (Copyright Digital Asset (Switzerland) GmbH and/or its affiliates). The rest of this directory is under this repository's license.
 
 The keys of `conformance.json` are throwaway test keys made for these vectors, with public seeds (`01` repeated, `02`
-repeated and so on). The parties of `party-envelopes.json` and `ledger-fixtures/parties.json` exist on no network, and
-their signatures are real ones by the key `carol`. Never use one of these keys for anything else.
+repeated and so on). The parties of `party-envelopes.json` and `ledger-fixtures/parties.json` exist on no network. Their
+signatures are real ones by the key `carol`, unless a note names another key. Never use one of these keys for anything else.
