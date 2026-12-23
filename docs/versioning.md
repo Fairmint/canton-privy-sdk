@@ -24,7 +24,8 @@ npm install --save-exact @fairmint/canton-privy-sdk
 These are frozen for 1.x. They may grow; nothing in them is renamed or removed within 1.x.
 
 - **Entry points**: `.`, `./browser`, `./server`, `./privy-node`, `./react`, `./expo`, and every name each exports.
-  The exact list is in [`api/`](../api/); `npm run smoke:package` fails when the packed package and `api/` disagree.
+  The names, with the signature, members and options of each, are in [`api/`](../api/). `npm run api:check` fails in CI
+  when the build and `api/` disagree, so every change to them shows in a pull request.
 - **The wire protocol** `canton-privy-rpc` version 1 ([wire-spec.md](wire-spec.md)) and its
   [vectors](vectors/). A backend written against v1 keeps working with every 1.x browser.
 - **Error codes, categories and outcomes** ([errors.md](errors.md)). Each list only grows; a new value goes at the end.

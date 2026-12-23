@@ -6,6 +6,11 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
+### Since 0.6.0
+
+- Internal: `api/` holds the declaration of every exported name, not only the name, so `npm run api:check` fails when a
+  signature, an option or a union changes.
+
 ### Upgrading from 0.5.x
 
 Act on each line that names something your app does. Everything else in this section works without a change.

@@ -17,3 +17,26 @@
 - `UseCantonPrivyOptions`
 - `UseCantonPrivyResult`
 - `UseConfirmQueueResult`
+
+## Exports declared in another file (6)
+
+- `CantonPrivyApprovalRequest`: [react](react.api.md)
+- `CantonPrivyHookOnboardOptions`: [react](react.api.md)
+- `CantonPrivySnapshot`: [react](react.api.md)
+- `UseCantonPrivyOptions`: [react](react.api.md)
+- `UseCantonPrivyResult`: [react](react.api.md)
+- `UseConfirmQueueResult`: [react](react.api.md)
+
+## Declarations (4)
+
+```ts
+interface CantonPrivyExpoCryptoStatus {
+  readonly digest: "installed" | "present";
+}
+
+function installCantonPrivyExpoCrypto(): CantonPrivyExpoCryptoStatus;
+
+function useCantonPrivy(options: UseCantonPrivyOptions): UseCantonPrivyResult;
+
+function useConfirmQueue(): UseConfirmQueueResult;
+```

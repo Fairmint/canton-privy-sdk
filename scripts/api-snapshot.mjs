@@ -1,14 +1,15 @@
 /**
- * Public API snapshot: every runtime export and every type name of each package entry, written to
- * `api/<entry>.api.md` from the built `dist/` (run `npm run build` first; the npm scripts do).
+ * Public API snapshot: every name each package entry exports and its declaration (signature, members, options, unions),
+ * written to `api/<entry>.api.md` from the built `dist/` (run `npm run build` first; the npm scripts do).
  *
  *   node scripts/api-snapshot.mjs update   rewrite the snapshots
  *   node scripts/api-snapshot.mjs check    fail when a snapshot differs from the build (CI)
  *
- * Entries come from `package.json` `exports`. Type names are read from each entry's `.d.ts` (its top-level
- * `export` declarations and export clauses); runtime exports from importing the entry's JavaScript, so a
- * name that is both a value and a type (a class) is listed once, as a runtime export. Snapshot conflicts
- * are resolved by re-running `npm run api:update` after a merge, never by hand.
+ * Entries come from `package.json` `exports`. Runtime exports are read by importing the entry's JavaScript, so a name
+ * that is both a value and a type (a class) is listed once, as a runtime export. Everything else comes from the entry's
+ * `.d.ts`, without its comments (`scripts/api-declarations.mjs`). `scripts/smoke-package.mjs` parses the
+ * "Runtime exports" section. Snapshot conflicts are resolved by re-running `npm run api:update` after a merge, never by
+ * hand.
  */
 import {
   existsSync,
@@ -19,8 +20,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { register } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { INLINED_PACKAGES, readDeclarations } from "./api-declarations.mjs";
 
 /**
  * Peers that do not load in Node (Privy's React SDK needs a DOM, its Expo SDK React Native), with the names the
@@ -58,8 +61,11 @@ export function stubSource(specifier) {
   return null;
 }
 
+let stubsRegistered = false;
 /** Resolves every {@link STUBBED_PEERS} specifier to its stub for the rest of this process. */
 function registerPeerStubs() {
+  if (stubsRegistered) return;
+  stubsRegistered = true;
   const table = {};
   for (const [name, subpaths] of Object.entries(STUBBED_PEERS)) {
     for (const subpath of Object.keys(subpaths)) {
@@ -79,50 +85,10 @@ function registerPeerStubs() {
 }
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const apiDir = join(packageRoot, "api");
-const pkg = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
 
 /** `.` → `index`, `./browser` → `browser`. */
 function entryName(subpath) {
   return subpath === "." ? "index" : subpath.replace(/^\.\//, "");
-}
-
-/** Names a `.d.ts` exports, from its column-0 `export` statements (tsc's declaration output). */
-export function declaredExportNames(source) {
-  const names = new Set();
-  const lines = source.split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
-    let line = lines[index] ?? "";
-    if (!line.startsWith("export ")) continue;
-    if (/^export (type )?\{/.test(line)) {
-      while (!line.includes("}") && index + 1 < lines.length) {
-        index += 1;
-        line += ` ${lines[index] ?? ""}`;
-      }
-      const clause = line.slice(line.indexOf("{") + 1, line.indexOf("}"));
-      for (const raw of clause.split(",")) {
-        const specifier = raw.trim().replace(/^type\s+/, "");
-        if (specifier === "") continue;
-        const alias = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(specifier);
-        names.add(alias ? alias[1] : specifier);
-      }
-      continue;
-    }
-    const declaration =
-      /^export (?:declare )?(?:abstract )?(?:function|const|let|var|class|enum|interface|type|namespace)\s+([A-Za-z_$][\w$]*)/.exec(
-        line,
-      );
-    if (declaration) {
-      names.add(declaration[1]);
-      continue;
-    }
-    if (/^export default\b/.test(line)) {
-      names.add("default");
-      continue;
-    }
-    throw new Error(`api-snapshot: unrecognised export statement: ${line}`);
-  }
-  return names;
 }
 
 function runtimeKind(value) {
@@ -136,25 +102,75 @@ function runtimeKind(value) {
   return typeof value;
 }
 
-async function snapshot(subpath, target) {
-  const typesPath = join(packageRoot, target.types);
-  const jsPath = join(packageRoot, target.default);
-  if (!existsSync(typesPath) || !existsSync(jsPath)) {
-    throw new Error(
-      `api-snapshot: ${target.types} or ${target.default} is missing; run npm run build first`,
-    );
-  }
-  const declared = declaredExportNames(readFileSync(typesPath, "utf8"));
+/** A `## title (count)` section with one line per item. */
+function section(title, lines) {
+  return [
+    `## ${title} (${lines.length})`,
+    "",
+    ...(lines.length === 0 ? ["None."] : lines),
+    "",
+  ];
+}
+
+/** A section with `declarations` in one code block, formatted as the repository's own code is. */
+async function codeSection(title, declarations, version) {
+  if (declarations.length === 0) return [];
+  // Prettier is loaded here because the package smoke test imports this module only for its stubs.
+  const { format } = await import("prettier");
+  // The version constant changes with every release and is not a change to the API.
+  const code = declarations
+    .map(({ text }) => text)
+    .join("\n\n")
+    .replaceAll(`"${version}"`, '"<package version>"');
+  return [
+    `## ${title} (${declarations.length})`,
+    "",
+    "```ts",
+    (await format(code, { parser: "typescript" })).trimEnd(),
+    "```",
+    "",
+  ];
+}
+
+/** The declarations of one snapshot file, and where the names it does not declare come from. */
+async function declarationSections(content, version) {
+  return [
+    ...(content.elsewhere.length === 0
+      ? []
+      : section(
+          "Exports declared in another file",
+          content.elsewhere.map(
+            ({ name, as, file }) =>
+              `- \`${name}\`: ${as === name ? "" : `\`${as}\` in `}[${file}](${file}.api.md)`,
+          ),
+        )),
+    ...(await codeSection("Declarations", content.declared, version)),
+    ...(await codeSection(
+      "Declarations used above, not exported",
+      content.reached,
+      version,
+    )),
+    ...(content.foreign.length === 0
+      ? []
+      : section(
+          "Names from other packages",
+          content.foreign.map(
+            ({ name, module }) => `- \`${name}\` from \`${module}\``,
+          ),
+        )),
+  ];
+}
+
+async function entrySnapshot({ pkg, subpath, target, jsPath, content }) {
   const module = await import(pathToFileURL(jsPath).href);
   const runtime = Object.keys(module).sort();
   for (const name of runtime) {
-    if (!declared.has(name))
+    if (!content.exports.includes(name))
       throw new Error(
         `api-snapshot: ${subpath} exports ${name} at runtime but not in ${target.types}`,
       );
   }
-  const runtimeNames = new Set(runtime);
-  const types = [...declared].filter((name) => !runtimeNames.has(name)).sort();
+  const types = content.exports.filter((name) => !runtime.includes(name));
   const title =
     subpath === "." ? pkg.name : `${pkg.name}/${entryName(subpath)}`;
   return [
@@ -162,22 +178,23 @@ async function snapshot(subpath, target) {
     "",
     `<!-- Generated by \`npm run api:update\` from ${target.types}. Do not edit by hand. -->`,
     "",
-    `## Runtime exports (${runtime.length})`,
-    "",
-    ...(runtime.length === 0
-      ? ["None."]
-      : runtime.map((name) => `- \`${name}\` (${runtimeKind(module[name])})`)),
-    "",
-    `## Type exports (${types.length})`,
-    "",
-    ...(types.length === 0 ? ["None."] : types.map((name) => `- \`${name}\``)),
-    "",
+    ...section(
+      "Runtime exports",
+      runtime.map((name) => `- \`${name}\` (${runtimeKind(module[name])})`),
+    ),
+    ...section(
+      "Type exports",
+      types.map((name) => `- \`${name}\``),
+    ),
+    ...(await declarationSections(content, pkg.version)),
   ].join("\n");
 }
 
-async function expectedSnapshots() {
+/** The snapshot files of the package at `root`, by name. */
+async function expectedSnapshots(root) {
   registerPeerStubs();
-  const files = new Map();
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const entries = [];
   for (const [subpath, target] of Object.entries(pkg.exports)) {
     if (
       typeof target !== "object" ||
@@ -186,48 +203,121 @@ async function expectedSnapshots() {
       !target.default
     )
       continue;
-    files.set(`${entryName(subpath)}.api.md`, await snapshot(subpath, target));
+    const types = join(root, target.types);
+    const jsPath = join(root, target.default);
+    if (!existsSync(types) || !existsSync(jsPath))
+      throw new Error(
+        `api-snapshot: ${target.types} or ${target.default} is missing; run npm run build first`,
+      );
+    entries.push({ name: entryName(subpath), subpath, target, types, jsPath });
+  }
+  const contents = readDeclarations({ root, entries });
+  const files = new Map();
+  for (const entry of entries)
+    files.set(
+      `${entry.name}.api.md`,
+      await entrySnapshot({
+        pkg,
+        ...entry,
+        content: contents.get(entry.name),
+      }),
+    );
+  for (const [dependency, name] of Object.entries(INLINED_PACKAGES)) {
+    const content = contents.get(name);
+    if (content === undefined) continue;
+    files.set(
+      `${name}.api.md`,
+      [
+        `# Types from ${dependency}`,
+        "",
+        `<!-- Generated by \`npm run api:update\`. Do not edit by hand. -->`,
+        "",
+        `The declarations of ${dependency} that this package's public API uses. They are part of the API: a new`,
+        "version of the dependency that changes one of them changes this package's types.",
+        "",
+        ...(await declarationSections(content, pkg.version)),
+      ].join("\n"),
+    );
   }
   return files;
 }
 
-async function main(mode) {
-  const expected = await expectedSnapshots();
-  const present = existsSync(apiDir)
-    ? readdirSync(apiDir).filter((file) => file.endsWith(".api.md"))
+/** The snapshot files present in `api/` of the package at `root`. */
+function presentSnapshots(root) {
+  const dir = join(root, "api");
+  return existsSync(dir)
+    ? readdirSync(dir).filter((file) => file.endsWith(".api.md"))
     : [];
-  if (mode === "update") {
-    mkdirSync(apiDir, { recursive: true });
-    for (const file of present)
-      if (!expected.has(file)) rmSync(join(apiDir, file));
-    for (const [file, content] of expected) {
-      mkdirSync(dirname(join(apiDir, file)), { recursive: true });
-      writeFileSync(join(apiDir, file), content);
+}
+
+/** Rewrites `api/` of the package at `root`; returns the number of files. */
+export async function updateSnapshots(root) {
+  const expected = await expectedSnapshots(root);
+  for (const file of presentSnapshots(root))
+    if (!expected.has(file)) rmSync(join(root, "api", file));
+  mkdirSync(join(root, "api"), { recursive: true });
+  for (const [file, content] of expected)
+    writeFileSync(join(root, "api", file), content);
+  return expected.size;
+}
+
+/** What differs between `api/` and the build of the package at `root`; empty when they match. */
+export async function snapshotProblems(root) {
+  const expected = await expectedSnapshots(root);
+  const problems = presentSnapshots(root)
+    .filter((file) => !expected.has(file))
+    .map((file) => `api/${file} has no package entry`);
+  for (const [file, content] of expected) {
+    const path = join(root, "api", file);
+    if (!existsSync(path)) {
+      problems.push(`api/${file} is missing`);
+      continue;
     }
-    console.log(`api-snapshot: wrote ${expected.size} snapshot(s) to api/`);
+    const recorded = readFileSync(path, "utf8");
+    if (recorded !== content)
+      problems.push(
+        [
+          `api/${file} differs from the build`,
+          ...changedLines(recorded, content),
+        ].join("\n"),
+      );
+  }
+  return problems;
+}
+
+/** Up to 40 lines that only one side has, marked `-` (the snapshot) or `+` (the build). A hint, not a full diff. */
+function changedLines(before, after) {
+  const only = (lines, others, mark) => {
+    const rest = new Set(others);
+    return lines
+      .filter((line) => line !== "" && !rest.has(line))
+      .map((line) => `  ${mark} ${line}`);
+  };
+  const [old, now] = [before.split("\n"), after.split("\n")];
+  return [...only(old, now, "-"), ...only(now, old, "+")].slice(0, 40);
+}
+
+async function main(mode) {
+  if (mode === "update") {
+    const count = await updateSnapshots(packageRoot);
+    console.log(`api-snapshot: wrote ${count} snapshot(s) to api/`);
     return;
   }
   if (mode !== "check")
     throw new Error("usage: node scripts/api-snapshot.mjs update|check");
-  const problems = [];
-  for (const file of present)
-    if (!expected.has(file)) problems.push(`api/${file} has no package entry`);
-  for (const [file, content] of expected) {
-    const path = join(apiDir, file);
-    if (!existsSync(path)) problems.push(`api/${file} is missing`);
-    else if (readFileSync(path, "utf8") !== content)
-      problems.push(`api/${file} differs from the build`);
-  }
+  const problems = await snapshotProblems(packageRoot);
   if (problems.length > 0) {
     console.error(
       problems.map((problem) => `api-snapshot: ${problem}`).join("\n"),
     );
     console.error(
-      "api-snapshot: run `npm run api:update` and commit the diff (after a merge, re-run it; never edit by hand)",
+      "api-snapshot: if the change is intended, run `npm run api:update` and commit the diff (after a merge, re-run it; never edit by hand)",
     );
     process.exit(1);
   }
-  console.log(`api-snapshot: ${expected.size} snapshot(s) match the build`);
+  console.log(
+    `api-snapshot: ${presentSnapshots(packageRoot).length} snapshot(s) match the build`,
+  );
 }
 
 if (

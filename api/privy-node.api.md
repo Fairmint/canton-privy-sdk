@@ -93,3 +93,710 @@
 - `VerifyPrivyRequestOptions`
 - `VerifyPrivyWebhookOptions`
 - `WalletSdkLike`
+
+## Exports declared in another file (15)
+
+- `CantonEd25519PayloadRequest`: [browser](browser.api.md)
+- `CantonExternalSigner`: [canton-protocol](canton-protocol.api.md)
+- `CantonPrivyPendingSignature`: [browser](browser.api.md)
+- `CantonPrivyQuorumSignatureStatus`: [browser](browser.api.md)
+- `CantonPrivyQuorumSigner`: [browser](browser.api.md)
+- `CantonPrivySigner`: [browser](browser.api.md)
+- `CantonPrivySignerPolicy`: [server](server.api.md)
+- `CantonPrivySignerPolicyOptions`: [server](server.api.md)
+- `CantonPublicKey`: [canton-protocol](canton-protocol.api.md)
+- `CantonSignOptions`: [browser](browser.api.md)
+- `CantonWalletSdkPrepareOptions`: [browser](browser.api.md)
+- `CantonWalletSdkPrepareResponse`: [browser](browser.api.md)
+- `SignPreparedTransactionRequest`: [canton-protocol](canton-protocol.api.md)
+- `SignTopologyRequest`: [canton-protocol](canton-protocol.api.md)
+- `WalletSdkLike`: [browser](browser.api.md)
+
+## Declarations (71)
+
+```ts
+interface ArchivePrivyCantonWalletOptions {
+  readonly client: Pick<PrivyNodeClient, "wallets" | "keyQuorums">;
+  readonly owner: ArchivePrivyCantonWalletOwner;
+  readonly walletId: string;
+  readonly signal?: AbortSignal;
+}
+
+type ArchivePrivyCantonWalletOwner =
+  | {
+      readonly authorizationKey: CantonPrivyAuthorizationKey;
+    }
+  | {
+      readonly anyOwner: true;
+    };
+
+type CantonPrivyAuthorizationKey =
+  | string
+  | {
+      sign(payload: Uint8Array): Promise<string>;
+      readonly publicKeyDer?: string;
+    };
+
+type CantonPrivyIntentWebhookType =
+  | "intent.created"
+  | "intent.authorized"
+  | "intent.executed"
+  | "intent.failed"
+  | "intent.rejected";
+
+type CantonPrivySignerWallet =
+  | {
+      readonly walletId: string;
+    }
+  | {
+      readonly resourceKey: string;
+      readonly create?: boolean;
+      readonly displayName?: string;
+    };
+
+type CantonPrivyUserWebhookType =
+  "user.deleted" | "user.unlinked_account" | "mfa.disabled";
+
+type CantonPrivyWalletWebhookType =
+  | "wallet.archived"
+  | "wallet.restored"
+  | "wallet.private_key_export"
+  | "wallet.seed_phrase_export"
+  | "wallet.recovered"
+  | "user.wallet_created";
+
+type CantonPrivyWebhookEvent =
+  | {
+      readonly type: CantonPrivyIntentWebhookType;
+      readonly eventId: string;
+      readonly intentId: string;
+      readonly intentType: string;
+      readonly status: string;
+      readonly actionStatusCode?: number;
+    }
+  | {
+      readonly type: Exclude<
+        CantonPrivyWalletWebhookType,
+        "user.wallet_created"
+      >;
+      readonly eventId: string;
+      readonly walletId: string;
+      readonly address: string;
+      readonly chainType?: string;
+      readonly userId?: string;
+    }
+  | {
+      readonly type: "user.wallet_created";
+      readonly eventId: string;
+      readonly walletId?: string;
+      readonly address: string;
+      readonly chainType?: string;
+      readonly userId?: string;
+    }
+  | {
+      readonly type: CantonPrivyUserWebhookType;
+      readonly eventId: string;
+      readonly userId: string;
+    }
+  | {
+      readonly type: "user.transferred_account";
+      readonly eventId: string;
+      readonly fromUserId: string;
+      readonly toUserId: string;
+    }
+  | {
+      readonly type: "other";
+      readonly eventId?: string;
+      readonly privyType: string;
+    };
+
+interface ClassifyPrivyCantonWalletOptions {
+  readonly client: {
+    wallets(): Pick<PrivyNodeWallets, "get" | "list">;
+    keyQuorums(): Pick<PrivyNodeKeyQuorums, "get">;
+  };
+  readonly userId: string;
+  readonly wallet: {
+    readonly address: string;
+    readonly walletId?: string;
+  };
+  readonly signal?: AbortSignal;
+}
+
+interface CreatePrivyCantonPolicyOptions {
+  readonly client: Pick<PrivyNodeClient, "policies" | "keyQuorums">;
+  readonly name: string;
+  readonly owner:
+    | {
+        readonly publicKeyDer: string;
+      }
+    | {
+        readonly keyQuorumId: string;
+      };
+  readonly denyExport?: true;
+  readonly ruleName?: string;
+  readonly validFromMs?: number;
+  readonly validUntilMs?: number;
+}
+
+interface CreatePrivyCantonSignerOptions {
+  readonly client: PrivyNodeClient;
+  readonly authorizationKey: CantonPrivyAuthorizationKey;
+  readonly wallet: CantonPrivySignerWallet;
+  readonly policy: CantonPrivySignerPolicy;
+  readonly participantId?: string;
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
+}
+
+interface CreatePrivyKeyQuorumOptions {
+  readonly client: Pick<PrivyNodeClient, "keyQuorums">;
+  readonly userIds: readonly string[];
+  readonly publicKeysDer?: readonly string[];
+  readonly includeAppKey?: {
+    readonly publicKeyDer: string;
+  };
+  readonly threshold: number;
+  readonly displayName: string;
+  readonly keyQuorumId?: string;
+}
+
+interface ExportPrivyCantonKeyOptions {
+  readonly client: Pick<PrivyNodeClient, "wallets" | "utils">;
+  readonly appId: string;
+  readonly apiUrl?: string;
+  readonly authorizationKey: CantonPrivyAuthorizationKey;
+  readonly walletId: string;
+  readonly recipient: {
+    readonly publicKeyDer: string;
+  };
+  readonly signal?: AbortSignal;
+}
+
+interface ListPrivyCantonWalletsOptions {
+  readonly client: Pick<PrivyNodeClient, "wallets">;
+  readonly owner:
+    | {
+        readonly userId: string;
+      }
+    | {
+        readonly publicKeyDer: string;
+      };
+  readonly includeArchived?: boolean;
+  readonly cursor?: string;
+}
+
+const PRIVY_KEY_EXPORT_HPKE_SUITE: Readonly<{
+  readonly kem: "DHKEM(P-256, HKDF-SHA256)";
+  readonly kdf: "HKDF-SHA256";
+  readonly aead: "ChaCha20Poly1305";
+}>;
+
+interface PregenerateCantonPrivyUserWalletOptions {
+  readonly client: Pick<PrivyNodeClient, "users" | "wallets">;
+  readonly user: PrivyUserReference;
+  readonly delegatedSigner?: PrivyDelegatedSignerRequest;
+}
+
+interface PrivyArchivedCantonWallet {
+  readonly walletId: string;
+  readonly address: string;
+  readonly archivedAtMs: number;
+  readonly alreadyArchived: boolean;
+}
+
+interface PrivyCantonKeyExport {
+  readonly walletId: string;
+  readonly address: string;
+  readonly suite: typeof PRIVY_KEY_EXPORT_HPKE_SUITE;
+  readonly encapsulatedKey: string;
+  readonly ciphertext: string;
+}
+
+type PrivyCantonWalletClassification =
+  | {
+      readonly personal: true;
+      readonly walletId: string;
+    }
+  | {
+      readonly personal: false;
+      readonly reason: PrivyCantonWalletNotPersonalReason;
+    };
+
+type PrivyCantonWalletNotPersonalReason =
+  | "privy-not-found"
+  | "privy-archived"
+  | "privy-policy"
+  | "privy-external-id"
+  | "privy-owner";
+
+interface PrivyCantonWalletSummary {
+  readonly walletId: string;
+  readonly address: string;
+  readonly publicKeyDer: string;
+  readonly archived: boolean;
+  readonly externalId?: string;
+}
+
+interface PrivyDelegatedSignerRequest {
+  readonly signerId: string;
+  readonly policyIds?: readonly string[];
+}
+
+interface PrivyDriverError {
+  error: string;
+  error_description: string;
+}
+
+interface PrivyDriverKey {
+  id: string;
+  name: string;
+  publicKey: string;
+}
+
+interface PrivyDriverKeyIdentifier {
+  readonly publicKey?: string;
+  readonly id?: string;
+}
+
+type PrivyDriverSigningStatus = "pending" | "signed" | "rejected" | "failed";
+
+interface PrivyDriverTransaction {
+  txId: string;
+  status: PrivyDriverSigningStatus;
+  signature?: string;
+  publicKey?: string;
+  metadata?: Record<string, string>;
+  failureReason?: string;
+}
+
+type PrivyKeyQuorum = PrivyKeyQuorumOwner;
+
+interface PrivyNodeAuth {
+  verifyAccessToken(
+    accessToken: string,
+  ): PromiseLike<VerifyAccessTokenResponse>;
+  verifyIdentityToken(identityToken: string): PromiseLike<User>;
+}
+
+interface PrivyNodeAuthorizationKeyOptions {
+  readonly keyRef: string;
+  readonly privateKey: string;
+}
+
+interface PrivyNodeClient {
+  wallets(): PrivyNodeWallets;
+  keyQuorums(): PrivyNodeKeyQuorums;
+  policies(): PrivyNodePolicies;
+  intents(): PrivyNodeIntents;
+  users(): PrivyNodeUsers;
+  utils(): PrivyNodeUtils;
+  webhooks(): PrivyNodeWebhooks;
+}
+
+interface PrivyNodeIntents {
+  rawSign(
+    walletId: string,
+    input: PrivyIntentsService.RawSignInput,
+  ): PromiseLike<IntentResponse>;
+  get(
+    intentId: string,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<IntentResponse>;
+  authorize(
+    intentId: string,
+    input: PrivyIntentsService.AuthorizeInput,
+  ): PromiseLike<IntentResponse>;
+  _authorize(
+    intentId: string,
+    body: IntentAuthorizeParams,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<IntentResponse>;
+  reject(
+    intentId: string,
+    options?: {
+      body?: Readonly<Record<string, never>>;
+      signal?: AbortSignal;
+    },
+  ): PromiseLike<IntentResponse>;
+  updateKeyQuorum(
+    keyQuorumId: string,
+    input: PrivyIntentsService.UpdateKeyQuorumInput,
+  ): PromiseLike<KeyQuorumUpdateIntentResponse>;
+  updateWallet(
+    walletId: string,
+    input: PrivyIntentsService.UpdateWalletInput,
+  ): PromiseLike<IntentResponse>;
+  updatePolicy(
+    policyId: string,
+    input: PrivyIntentsService.UpdatePolicyInput,
+  ): PromiseLike<IntentResponse>;
+  createPolicyRule(
+    policyId: string,
+    input: PrivyIntentsService.CreatePolicyRuleInput,
+  ): PromiseLike<IntentResponse>;
+  updatePolicyRule(
+    ruleId: string,
+    input: PrivyIntentsService.UpdatePolicyRuleInput,
+  ): PromiseLike<IntentResponse>;
+  deletePolicyRule(
+    ruleId: string,
+    input: PrivyIntentsService.DeletePolicyRuleInput,
+  ): PromiseLike<IntentResponse>;
+  list(
+    query: IntentListParams,
+    options?: PrivyNodeRequestOptions,
+  ): AsyncIterable<IntentResponse> & PromiseLike<PrivyNodePage<IntentResponse>>;
+}
+
+interface PrivyNodeKeyQuorums {
+  get(
+    keyQuorumId: string,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<KeyQuorum>;
+  create(input: KeyQuorumCreateParams): PromiseLike<KeyQuorum>;
+}
+
+interface PrivyNodeOrganizationQuorum {
+  readonly keyQuorum: PrivyKeyQuorumOwner;
+  readonly policyId: string;
+  readonly displayName: string;
+}
+
+interface PrivyNodeOrganizationQuorumOptions {
+  readonly client: Pick<PrivyNodeClient, "keyQuorums" | "policies">;
+  readonly userIds: readonly string[];
+  readonly publicKeysDer?: readonly string[];
+  readonly includeAppKey?: {
+    readonly publicKeyDer: string;
+  };
+  readonly threshold: number;
+  readonly organizationId: string;
+  readonly displayName: string;
+  readonly policyName: string;
+  readonly policyRuleName?: string;
+  readonly keyQuorumId?: string;
+}
+
+interface PrivyNodePage<T> {
+  readonly data: readonly T[];
+  readonly next_cursor?: string | null;
+}
+
+interface PrivyNodePolicies {
+  create(input: PrivyPoliciesService.CreateInput): PromiseLike<Policy>;
+  get(policyId: string, options?: PrivyNodeRequestOptions): PromiseLike<Policy>;
+  list(
+    query?: PolicyListParams | null,
+    options?: PrivyNodeRequestOptions,
+  ): AsyncIterable<PolicyListItem>;
+}
+
+interface PrivyNodeRequestFormatter {
+  formatRequestForAuthorizationSignature(
+    input: WalletApiRequestSignatureInput,
+  ): Uint8Array;
+}
+
+interface PrivyNodeRequestOptions {
+  readonly signal?: AbortSignal;
+}
+
+interface PrivyNodeRequestSigner {
+  generateAuthorizationSignatures(input: {
+    authorizationContext: AuthorizationContext;
+    input: WalletApiRequestSignatureInput;
+  }): Promise<string[]>;
+}
+
+interface PrivyNodeUsers {
+  get(input: { id_token: string }): PromiseLike<User>;
+  _get(userId: string, options?: PrivyNodeRequestOptions): PromiseLike<User>;
+  create(
+    body: UserCreateParams,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<User>;
+  getByEmailAddress(
+    body: UserGetByEmailAddressParams,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<User>;
+}
+
+interface PrivyNodeUtils {
+  auth(): PrivyNodeAuth;
+  requestFormatter?(): PrivyNodeRequestFormatter;
+  requestSigner?(): PrivyNodeRequestSigner;
+}
+
+interface PrivyNodeWallets {
+  list(
+    query: WalletListParams,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<PrivyNodePage<Wallet>>;
+  get(
+    walletId: string,
+    query?: WalletGetParams | null,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<Wallet>;
+  archive(
+    walletId: string,
+    options?: {
+      body?: Readonly<Record<string, never>>;
+      signal?: AbortSignal;
+    },
+  ): PromiseLike<Wallet>;
+  create(input: PrivyWalletsService.CreateInput): PromiseLike<Wallet>;
+  rawSign(
+    walletId: string,
+    input: PrivyWalletsService.RawSignInput,
+  ): PromiseLike<{
+    readonly encoding: string;
+    readonly signature: string;
+  }>;
+  _export(
+    walletId: string,
+    params: WalletExportParams,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<WalletExportResponseBody>;
+}
+
+interface PrivyNodeWebhooks {
+  verify(input: {
+    payload: string;
+    headers: {
+      "svix-id": string;
+      "svix-timestamp": string;
+      "svix-signature": string;
+    };
+    signing_secret?: string;
+  }): WebhookPayload;
+}
+
+interface PrivyServerWalletsOptions {
+  readonly authorizationKey: CantonPrivyAuthorizationKey;
+  readonly previousAuthorizationKeys?: readonly CantonPrivyAuthorizationKey[];
+  readonly appId?: string;
+}
+
+interface PrivySigningDriverMethods {
+  signTransaction(params: {
+    readonly tx: string;
+    readonly txHash: string;
+    readonly keyIdentifier: PrivyDriverKeyIdentifier;
+    readonly internalTxId?: string;
+    readonly extraParams?: Readonly<Record<string, unknown>>;
+  }): Promise<PrivyDriverError | PrivyDriverTransaction>;
+  signMessage(params: {
+    readonly message: string;
+    readonly keyIdentifier: PrivyDriverKeyIdentifier;
+    readonly internalTxId?: string;
+    readonly extraParams?: Readonly<Record<string, unknown>>;
+  }): Promise<
+    | PrivyDriverError
+    | {
+        status: PrivyDriverSigningStatus;
+        signature?: string;
+        txId?: string;
+        failureReason?: string;
+      }
+  >;
+  getTransaction(params: {
+    readonly txId: string;
+  }): Promise<PrivyDriverError | PrivyDriverTransaction>;
+  getTransactions(params: {
+    readonly txIds?: readonly string[];
+    readonly publicKeys?: readonly string[];
+  }): Promise<
+    | PrivyDriverError
+    | {
+        transactions?: PrivyDriverTransaction[];
+      }
+  >;
+  getKeys(): Promise<
+    | PrivyDriverError
+    | {
+        keys: PrivyDriverKey[];
+      }
+  >;
+  createKey(params: {
+    readonly name: string;
+  }): Promise<PrivyDriverError | PrivyDriverKey>;
+  getConfiguration(): Promise<Record<string, string>>;
+  setConfiguration(
+    params: Readonly<Record<string, unknown>>,
+  ): Promise<Record<string, string>>;
+  subscribeTransactions(params: {
+    readonly txIds: readonly string[];
+  }): Promise<{
+    txId: string;
+    status: PrivyDriverSigningStatus;
+    signature?: string;
+    publicKey?: string;
+    metadata?: Record<string, string>;
+    failureReason?: string;
+  }>;
+}
+
+interface PrivySigningDriverOptions {
+  readonly client: PrivyNodeClient;
+  readonly authorizationKey: CantonPrivyAuthorizationKey;
+  readonly policy: PrivySigningDriverPolicy;
+  readonly participantId: string;
+  readonly userId: string;
+  readonly now?: () => number;
+}
+
+interface PrivySigningDriverPolicy extends CantonPrivySignerPolicy {
+  readonly privyPolicyIds: PrivyPolicyIds;
+}
+
+interface PrivyUserCantonWallet {
+  readonly userId: string;
+  readonly walletId: string;
+  readonly address: string;
+  readonly publicKeyDer: string;
+}
+
+type PrivyUserReference =
+  | {
+      readonly userId: string;
+    }
+  | {
+      readonly email: string;
+    };
+
+interface PrivyVerifiedCaller {
+  readonly subject: string;
+  readonly identity: PrivyVerifiedIdentity;
+}
+
+interface PrivyVerifiedCantonWallet {
+  readonly address: string;
+  readonly walletId?: string;
+}
+
+interface PrivyVerifiedIdentity {
+  readonly userId: string;
+  readonly cantonWallets: readonly PrivyVerifiedCantonWallet[];
+}
+
+interface ResolvePrivyUserIdsOptions {
+  readonly client: Pick<PrivyNodeClient, "users">;
+  readonly emails: readonly string[];
+  readonly createMissing?: boolean;
+}
+
+interface VerifyPrivyRequestOptions {
+  readonly client: {
+    utils(): PrivyNodeUtils;
+    wallets(): Pick<PrivyNodeWallets, "list"> &
+      Partial<Pick<PrivyNodeWallets, "get">>;
+    keyQuorums?(): Pick<PrivyNodeKeyQuorums, "get">;
+  };
+  readonly personalWalletsOnly?: boolean;
+  readonly accessToken?: (request: Request) => string | null;
+  readonly identityToken?: ((request: Request) => string | null) | false;
+}
+
+interface VerifyPrivyWebhookOptions {
+  readonly client: {
+    webhooks(): PrivyNodeWebhooks;
+  };
+  readonly signingSecret?: string;
+  readonly payload: string;
+  readonly headers: Headers | Readonly<Record<string, string>>;
+}
+
+function archivePrivyCantonWallet(
+  options: ArchivePrivyCantonWalletOptions,
+): Promise<PrivyArchivedCantonWallet>;
+
+function classifyPrivyCantonWallet(
+  options: ClassifyPrivyCantonWalletOptions,
+): Promise<PrivyCantonWalletClassification>;
+
+function createPrivyCantonPolicy(
+  options: CreatePrivyCantonPolicyOptions,
+): Promise<{
+  readonly policyId: string;
+}>;
+
+function createPrivyCantonSigner(
+  options: CreatePrivyCantonSignerOptions,
+): Promise<CantonPrivySigner | CantonPrivyQuorumSigner>;
+
+function createPrivyKeyQuorum(
+  options: CreatePrivyKeyQuorumOptions,
+): Promise<PrivyKeyQuorum>;
+
+function createPrivyNodeOrganizationQuorum(
+  input: PrivyNodeOrganizationQuorumOptions,
+): Promise<PrivyNodeOrganizationQuorum>;
+
+function exportPrivyCantonKey(
+  options: ExportPrivyCantonKeyOptions,
+): Promise<PrivyCantonKeyExport>;
+
+function listPrivyCantonWallets(
+  options: ListPrivyCantonWalletsOptions,
+): Promise<{
+  readonly wallets: readonly PrivyCantonWalletSummary[];
+  readonly next?: string;
+}>;
+
+function pregenerateCantonPrivyUserWallet(
+  options: PregenerateCantonPrivyUserWalletOptions,
+): Promise<PrivyUserCantonWallet>;
+
+function privyNodeAuthorizationKey(
+  input: PrivyNodeAuthorizationKeyOptions,
+): Promise<PrivyAuthorizationKeyRef>;
+
+function privyServerWallets(
+  client: PrivyNodeClient,
+  options: PrivyServerWalletsOptions,
+): CantonPrivyServerWalletAdapter;
+
+function privySigningDriverMethods(
+  options: PrivySigningDriverOptions,
+): PrivySigningDriverMethods;
+
+function resolvePrivyUserIds(
+  options: ResolvePrivyUserIdsOptions,
+): Promise<ReadonlyMap<string, string>>;
+
+function verifyPrivyRequest(
+  options: VerifyPrivyRequestOptions,
+): (request: Request) => Promise<PrivyVerifiedCaller | null>;
+
+function verifyPrivyWebhook(
+  options: VerifyPrivyWebhookOptions,
+): CantonPrivyWebhookEvent;
+```
+
+## Names from other packages (24)
+
+- `AuthorizationContext` from `@privy-io/node`
+- `IntentAuthorizeParams` from `@privy-io/node/resources`
+- `IntentListParams` from `@privy-io/node/resources`
+- `IntentResponse` from `@privy-io/node`
+- `KeyQuorum` from `@privy-io/node`
+- `KeyQuorumCreateParams` from `@privy-io/node/resources`
+- `KeyQuorumUpdateIntentResponse` from `@privy-io/node/resources`
+- `Policy` from `@privy-io/node`
+- `PolicyListItem` from `@privy-io/node/resources`
+- `PolicyListParams` from `@privy-io/node/resources`
+- `PrivyIntentsService` from `@privy-io/node`
+- `PrivyPoliciesService` from `@privy-io/node`
+- `PrivyWalletsService` from `@privy-io/node`
+- `User` from `@privy-io/node`
+- `UserCreateParams` from `@privy-io/node/resources`
+- `UserGetByEmailAddressParams` from `@privy-io/node/resources`
+- `VerifyAccessTokenResponse` from `@privy-io/node`
+- `Wallet` from `@privy-io/node`
+- `WalletApiRequestSignatureInput` from `@privy-io/node`
+- `WalletExportParams` from `@privy-io/node/resources`
+- `WalletExportResponseBody` from `@privy-io/node/resources`
+- `WalletGetParams` from `@privy-io/node/resources`
+- `WalletListParams` from `@privy-io/node/resources`
+- `WebhookPayload` from `@privy-io/node/resources`

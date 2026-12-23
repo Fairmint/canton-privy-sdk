@@ -164,3 +164,1506 @@
 - `SignTopologyRequest`
 - `TokenStandardPolicyOptions`
 - `WalletSdkLike`
+
+## Exports declared in another file (18)
+
+- `CantonEd25519PayloadRequest`: [browser](browser.api.md)
+- `CantonExternalSigner`: [canton-protocol](canton-protocol.api.md)
+- `CantonHashingScheme`: [browser](browser.api.md)
+- `CantonPrivyPendingSignature`: [browser](browser.api.md)
+- `CantonPrivyQuorumSignatureStatus`: [browser](browser.api.md)
+- `CantonPrivyQuorumSigner`: [browser](browser.api.md)
+- `CantonPrivySigner`: [browser](browser.api.md)
+- `CantonPublicKey`: [canton-protocol](canton-protocol.api.md)
+- `CantonSignOptions`: [browser](browser.api.md)
+- `CantonTokenActionRequest`: [index](index.api.md)
+- `CantonWalletSdkPrepareOptions`: [browser](browser.api.md)
+- `CantonWalletSdkPrepareResponse`: [browser](browser.api.md)
+- `Cip103Provider`: [index](index.api.md)
+- `PrivyAuthorizationJson`: [browser](browser.api.md)
+- `PrivyAuthorizationRequest`: [browser](browser.api.md)
+- `SignPreparedTransactionRequest`: [canton-protocol](canton-protocol.api.md)
+- `SignTopologyRequest`: [canton-protocol](canton-protocol.api.md)
+- `WalletSdkLike`: [browser](browser.api.md)
+
+## Declarations (139)
+
+```ts
+const AMULET_REGISTRY_DISCLOSURES: readonly CantonTemplateReference[];
+
+interface AllowChoicesOptions {
+  readonly now?: () => number;
+}
+
+interface AssertPrivyIdentityLinkedCantonKeyOptions {
+  readonly verifiedIdentity: unknown | null | undefined;
+  readonly publicKeyDer: string;
+  readonly excludedWalletAddresses?: readonly string[];
+}
+
+interface CantonBurnPolicy {
+  readonly maxExecuteBeforeMs?: number;
+  readonly requireUtcInstant?: boolean;
+}
+
+type CantonDefaultTokenAction = (typeof DEFAULT_TOKEN_ACTIONS)[number];
+
+interface CantonDisclosedContractsDefaults {
+  readonly expected: readonly string[];
+  readonly accepts: (contracts: readonly Cip103DisclosedContract[]) => boolean;
+}
+
+type CantonDisclosedContractsHook = (
+  contracts: readonly Cip103DisclosedContract[],
+  commands: readonly Cip103Command[],
+  defaults: CantonDisclosedContractsDefaults,
+) =>
+  | readonly Cip103DisclosedContract[]
+  | Promise<readonly Cip103DisclosedContract[]>;
+
+interface CantonLedgerApi {
+  request(
+    args: {
+      readonly method: "ledgerApi";
+      readonly params: {
+        readonly requestMethod: string;
+        readonly resource: string;
+        readonly body?: unknown;
+        readonly query?: unknown;
+        readonly path?: unknown;
+      };
+    },
+    options?: {
+      signal?: AbortSignal;
+      semantics?: "read" | "mutation";
+    },
+  ): Promise<unknown>;
+}
+
+interface CantonLedgerApiFetchOptions {
+  readonly url: string;
+  readonly token: () => Promise<string>;
+  readonly fetch?: typeof fetch;
+}
+
+interface CantonLedgerPort {
+  prepareSubmission(
+    input: {
+      readonly partyId: string;
+      readonly commandId: string;
+      readonly commands: readonly Cip103Command[];
+      readonly disclosedContracts: readonly Cip103DisclosedContract[];
+      readonly synchronizerId: string;
+      readonly packageIdSelectionPreference?: readonly string[];
+      readonly signal?: AbortSignal;
+    } & (
+      | {
+          readonly hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2";
+          readonly maxRecordTime?: never;
+        }
+      | {
+          readonly hashingSchemeVersion:
+            "HASHING_SCHEME_VERSION_V3" | "HASHING_SCHEME_VERSION_V4";
+          readonly maxRecordTime: string;
+        }
+    ),
+  ): Promise<{
+    readonly preparedTransaction: string;
+    readonly preparedTransactionHashHex: string;
+    readonly hashingSchemeVersion: CantonHashingScheme;
+  }>;
+  executeSubmissionAndWait(input: {
+    readonly partyId: string;
+    readonly publicKeyFingerprint: string;
+    readonly signatureBase64: string;
+    readonly preparedTransaction: string;
+    readonly hashingSchemeVersion: CantonHashingScheme;
+    readonly submissionId: string;
+    readonly deduplicationPeriodMs: number;
+  }): Promise<{
+    readonly updateId: string;
+    readonly completionOffset: number;
+  }>;
+  read(
+    input: CantonLedgerRead,
+    options?: {
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<unknown>;
+  connectedSynchronizers?(input?: {
+    readonly partyId?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<readonly string[]>;
+}
+
+interface CantonLedgerPortError {
+  readonly status?: number;
+  readonly cantonError?: {
+    code: string;
+    errorCategory?: number;
+    grpcCodeValue?: number;
+    definiteAnswer?: boolean;
+    retryInfo?: string;
+  };
+  readonly outcomeUnknown?: true;
+}
+
+type CantonLedgerRead =
+  | {
+      readonly requestMethod: "get";
+      readonly resource: "/v2/state/ledger-end";
+    }
+  | {
+      readonly requestMethod: "post";
+      readonly resource:
+        | "/v2/state/active-contracts-page"
+        | "/v2/state/active-contracts"
+        | "/v2/updates";
+      readonly body: Readonly<Record<string, unknown>>;
+      readonly query?: {
+        readonly limit?: number;
+        readonly stream_idle_timeout_ms?: number;
+      };
+    };
+
+interface CantonLedgerReader {
+  read(input: CantonLedgerRead): Promise<unknown>;
+}
+
+interface CantonPartyPort {
+  participantId(): Promise<string>;
+  generateTopology(input: {
+    readonly partyHint: string;
+    readonly publicKeyDer: string;
+    readonly publicKeyFingerprint: string;
+    readonly synchronizerId: string;
+    readonly hosting?: CantonPartyHosting;
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly partyId: string;
+    readonly multiHashHex: string;
+    readonly topologyTransactions: readonly string[];
+  }>;
+  allocate(input: {
+    readonly partyId: string;
+    readonly partyHint: string;
+    readonly synchronizerId: string;
+    readonly publicKeyDer: string;
+    readonly publicKeyFingerprint: string;
+    readonly multiHashHex: string;
+    readonly signatureBase64: string;
+    readonly topologyTransactions: readonly string[];
+    readonly submissionId: string;
+    readonly hosting?: CantonPartyHosting;
+  }): Promise<{
+    readonly outcome: "created" | "already-existed" | "pending";
+  }>;
+  findParty(input: {
+    readonly partyId: string;
+    readonly publicKeyDer: string;
+    readonly publicKeyFingerprint: string;
+    readonly signal?: AbortSignal;
+  }): Promise<ExternalPartyLookupAnswer>;
+  listParties(input: {
+    readonly publicKeyDer: string;
+    readonly publicKeyFingerprint: string;
+    readonly signal?: AbortSignal;
+  }): Promise<ExternalPartyListAnswer>;
+}
+
+interface CantonPrivyAccount extends Cip103Account {
+  readonly organization?: boolean;
+}
+
+type CantonPrivyAccountClaim = Cip103Account;
+
+interface CantonPrivyCommandCheckInput<TCaller = unknown> {
+  readonly operation: "prepare" | "execute" | "organization.execute";
+  readonly account: CantonPrivyAccount;
+  readonly commands: readonly Cip103Command[];
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
+  readonly ledger: CantonLedgerReader;
+  readonly signal?: AbortSignal;
+  readonly caller: TCaller;
+  readonly synchronizerId?: string;
+  readonly packageIdSelectionPreference?: readonly string[];
+}
+
+type CantonPrivyCommandDecision =
+  | {
+      readonly allow: true;
+      readonly replaceDisclosedContracts?: readonly Cip103DisclosedContract[];
+    }
+  | {
+      readonly allow: false;
+      readonly code?: "DISCLOSED_CONTRACT_REFUSED" | "POLICY_DENIED";
+      readonly reason?: string;
+    };
+
+interface CantonPrivyCommandPolicy<TCaller = unknown> {
+  check(
+    input: CantonPrivyCommandCheckInput<TCaller>,
+  ): Promise<CantonPrivyCommandDecision>;
+}
+
+type CantonPrivyDelegatedWalletPolicy = Pick<
+  PrivyServerWalletPolicy,
+  "id" | "authorize"
+>;
+
+interface CantonPrivyDelegatedWalletSpec<TCaller = unknown> {
+  readonly kind: "delegated";
+  readonly userId: string;
+  readonly address: string;
+  readonly signer: {
+    readonly keyQuorumId: string;
+    readonly policyIds?: readonly string[];
+  };
+  readonly policy: CantonPrivyDelegatedWalletPolicy;
+  readonly auth: CantonPrivyServerWalletAuth<TCaller>;
+  readonly networkId?: string;
+}
+
+interface CantonPrivyManagedWalletSpec<TCaller = unknown> {
+  readonly kind?: "server";
+  readonly resourceKey: string;
+  readonly policy: PrivyServerWalletPolicy;
+  readonly auth: CantonPrivyServerWalletAuth<TCaller>;
+  readonly networkId?: string;
+  readonly displayName?: string;
+  readonly additionalSignerIds?: readonly string[];
+}
+
+type CantonPrivyOperation = keyof CantonPrivyRpcOps;
+
+interface CantonPrivyOrganization<TCaller = unknown> {
+  createWallet(
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<CantonPrivyOrganizationWallet>;
+  propose(
+    options: CantonPrivyOrganizationProposeOptions,
+  ): Promise<CantonPrivyOrganizationTicket>;
+  deadline(
+    options: CantonPrivyOrganizationDeadlineOptions,
+  ): CantonPrivyOrganizationDeadline;
+  status(
+    ticket: CantonPrivyOrganizationTicket,
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<CantonPrivyOrganizationStatus>;
+  approve(
+    ticket: CantonPrivyOrganizationTicket,
+    approval: CantonPrivyOrganizationApproval,
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<CantonPrivyOrganizationStatus>;
+  approvalRequest(
+    ticket: CantonPrivyOrganizationTicket,
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<PrivyAuthorizationRequest>;
+  resumeByIntent(
+    options: CantonPrivyOrganizationResumeOptions,
+  ): Promise<CantonPrivyOrganizationResumeResult>;
+  listIntents(
+    options?: CantonPrivyOrganizationListIntentsOptions,
+  ): Promise<CantonPrivyOrganizationIntentPage>;
+  reject(
+    ticket: CantonPrivyOrganizationTicket,
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<CantonPrivyOrganizationStatus>;
+  recoverSigners(
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<readonly CantonPrivyOrganizationSignersTicket[]>;
+  recoverChanges(
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<readonly CantonPrivyOrganizationChangeTicket[]>;
+}
+
+type CantonPrivyOrganizationAction =
+  "propose" | "approve" | "reject" | "close" | "execute";
+
+type CantonPrivyOrganizationActorInput<TCaller> =
+  | CantonPrivyOrganizationOperationActorInput<TCaller>
+  | CantonPrivyOrganizationSignersActorInput<TCaller>
+  | CantonPrivyOrganizationChangeActorInput<TCaller>
+  | CantonPrivyOrganizationMessageActorInput<TCaller>;
+
+type CantonPrivyOrganizationApproval =
+  | {
+      readonly authorizationKey: true;
+    }
+  | {
+      readonly userId: string;
+      readonly jwt: string;
+      readonly mfaToken?: string;
+    }
+  | {
+      readonly userId: string;
+      readonly signature: string;
+      readonly timestamp: number;
+    };
+
+type CantonPrivyOrganizationApprover =
+  | {
+      readonly kind: "authorization-key";
+    }
+  | {
+      readonly kind: "user";
+      readonly userId: string;
+      readonly credential: "token" | "signature";
+    };
+
+interface CantonPrivyOrganizationCallOptions {
+  readonly signal?: AbortSignal;
+}
+
+type CantonPrivyOrganizationChange =
+  | {
+      readonly type: "owner";
+      readonly to: PrivyKeyQuorumOwner;
+      readonly confirmOwnerChange: true;
+    }
+  | {
+      readonly type: "policyOwner";
+      readonly policyId: string;
+      readonly to: PrivyKeyQuorumOwner;
+      readonly confirmOwnerChange: true;
+    }
+  | {
+      readonly type: "additionalSigners";
+      readonly signers: readonly PrivyKeyQuorumOwner[];
+    }
+  | {
+      readonly type: "policy";
+      readonly policyId: string;
+      readonly name?: string;
+      readonly rules?: readonly PrivyPolicyRule[];
+    }
+  | {
+      readonly type: "rule.create";
+      readonly policyId: string;
+      readonly rule: PrivyPolicyRule;
+    }
+  | {
+      readonly type: "rule.update";
+      readonly policyId: string;
+      readonly ruleId: string;
+      readonly rule: PrivyPolicyRule;
+    }
+  | {
+      readonly type: "rule.delete";
+      readonly policyId: string;
+      readonly ruleId: string;
+    };
+
+type CantonPrivyOrganizationChangeAction =
+  "propose" | "approve" | "reject" | "resume";
+
+interface CantonPrivyOrganizationChangeActorInput<
+  TCaller,
+> extends OrganizationActorInputBase<TCaller> {
+  readonly kind: "change";
+  readonly action: CantonPrivyOrganizationChangeAction;
+  readonly walletId: string;
+  readonly account?: Cip103Account;
+  readonly from: CantonPrivyOrganizationSignerSet;
+  readonly change: CantonPrivyOrganizationChange;
+  readonly intentId?: string;
+  readonly recovered?: true;
+}
+
+interface CantonPrivyOrganizationChangeTicket {
+  readonly version: 1;
+  readonly kind: "change";
+  readonly walletId: string;
+  readonly intentId: string;
+  readonly from: PrivyKeyQuorumOwner;
+  readonly change: CantonPrivyOrganizationChange;
+  readonly recovered?: true;
+}
+
+interface CantonPrivyOrganizationDeadline {
+  readonly executeBefore: Date;
+  readonly ttlMs: number;
+}
+
+interface CantonPrivyOrganizationDeadlineOptions {
+  readonly type: "transfer" | "burn.request";
+  readonly executeBefore?: Date;
+}
+
+interface CantonPrivyOrganizationIntentPage {
+  readonly intents: readonly CantonPrivyOrganizationIntentSummary[];
+  readonly next?: string;
+}
+
+interface CantonPrivyOrganizationIntentSummary {
+  readonly intentId: string;
+  readonly kind: "signature" | "signers" | "change";
+  readonly status: PrivyIntentStatus;
+  readonly createdAtMs: number;
+  readonly expiresAtMs: number;
+  readonly approvals: number;
+  readonly required: number;
+  readonly pendingMemberIds: readonly string[];
+  readonly superseded: boolean;
+}
+
+interface CantonPrivyOrganizationListIntentsOptions {
+  readonly status?: PrivyIntentStatus;
+  readonly pendingMemberId?: string;
+  readonly cursor?: string;
+  readonly includeSuperseded?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+interface CantonPrivyOrganizationMessageActorInput<
+  TCaller,
+> extends OrganizationActorInputBase<TCaller> {
+  readonly kind: "message";
+  readonly action: CantonPrivyOrganizationChangeAction;
+  readonly walletId: string;
+  readonly account: Cip103Account;
+  readonly message: string;
+  readonly intentId?: string;
+}
+
+interface CantonPrivyOrganizationMessageTicket {
+  readonly version: 1;
+  readonly kind: "message";
+  readonly walletId: string;
+  readonly intentId: string;
+  readonly partyId: string;
+  readonly message: string;
+}
+
+interface CantonPrivyOrganizationOperationActorInput<
+  TCaller,
+> extends OrganizationActorInputBase<TCaller> {
+  readonly kind: CantonPrivyOrganizationOperationKind;
+  readonly account: Cip103Account;
+  readonly action: CantonPrivyOrganizationAction;
+  readonly operationId?: string;
+}
+
+type CantonPrivyOrganizationOperationKind = "transaction" | "party";
+
+interface CantonPrivyOrganizationPartyTicket {
+  readonly version: 1;
+  readonly kind: "party";
+  readonly walletId: string;
+  readonly intentId: string;
+  readonly prepared: CantonPrivyPreparedOperation;
+}
+
+type CantonPrivyOrganizationProposeOptions =
+  CantonPrivyOrganizationCallOptions &
+    (
+      | {
+          readonly kind: "transaction";
+          readonly action: CantonTokenActionRequest;
+          readonly submission: {
+            readonly commands: readonly [Cip103Command];
+            readonly disclosedContracts?: readonly Cip103DisclosedContract[];
+          };
+          readonly ttlMs?: number;
+        }
+      | {
+          readonly kind: "transaction";
+          readonly action?: undefined;
+          readonly submission: {
+            readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+            readonly disclosedContracts?: readonly Cip103DisclosedContract[];
+          };
+          readonly ttlMs?: number;
+        }
+      | {
+          readonly kind: "party";
+          readonly partyHint?: string;
+          readonly ttlMs?: number;
+        }
+      | {
+          readonly kind: "signers";
+          readonly to: CantonPrivyOrganizationSignersTarget;
+          readonly ttlMs?: number;
+        }
+      | {
+          readonly kind: "change";
+          readonly change: CantonPrivyOrganizationChange;
+          readonly ttlMs?: number;
+        }
+      | {
+          readonly kind: "message";
+          readonly message: string;
+          readonly ttlMs?: number;
+        }
+    );
+
+interface CantonPrivyOrganizationResumeOptions extends CantonPrivyOrganizationCallOptions {
+  readonly intentId: string;
+  readonly loadTicket: (
+    intentId: string,
+  ) =>
+    | CantonPrivyOrganizationTicket
+    | null
+    | undefined
+    | Promise<CantonPrivyOrganizationTicket | null | undefined>;
+}
+
+type CantonPrivyOrganizationResumeResult =
+  | {
+      readonly found: false;
+    }
+  | {
+      readonly found: true;
+      readonly ticket: CantonPrivyOrganizationTicket;
+      readonly status: CantonPrivyOrganizationResumedStatus;
+    };
+
+type CantonPrivyOrganizationResumedStatus =
+  | CantonPrivyOrganizationStatus
+  | {
+      readonly state: "claimed";
+    };
+
+interface CantonPrivyOrganizationSignerSet {
+  readonly userIds: readonly string[];
+  readonly publicKeysDer: readonly string[];
+  readonly threshold: number;
+}
+
+interface CantonPrivyOrganizationSignersActorInput<
+  TCaller,
+> extends OrganizationActorInputBase<TCaller> {
+  readonly kind: "signers";
+  readonly action: CantonPrivyOrganizationChangeAction;
+  readonly walletId: string;
+  readonly account?: Cip103Account;
+  readonly from: CantonPrivyOrganizationSignerSet;
+  readonly to: CantonPrivyOrganizationSignerSet;
+  readonly intentId?: string;
+}
+
+interface CantonPrivyOrganizationSignersTarget {
+  readonly userIds: readonly string[];
+  readonly publicKeysDer?: readonly string[];
+  readonly threshold: number;
+}
+
+interface CantonPrivyOrganizationSignersTicket {
+  readonly version: 1;
+  readonly kind: "signers";
+  readonly walletId: string;
+  readonly intentId: string;
+  readonly from: PrivyKeyQuorumOwner;
+  readonly to: PrivyKeyQuorumOwner;
+}
+
+interface CantonPrivyOrganizationSpec<TCaller = unknown> {
+  readonly wallet: CantonPrivyOrganizationWalletSpec;
+  readonly partyId?: string;
+  readonly actions?: readonly CantonTokenAction[];
+  readonly auth?: CantonPrivyServerWalletAuth<TCaller>;
+}
+
+type CantonPrivyOrganizationStatus =
+  | {
+      readonly state: "pending";
+      readonly approvals: number;
+      readonly required: number;
+      readonly expiresAtMs: number;
+    }
+  | {
+      readonly state: "executed";
+      readonly kind: "transaction";
+      readonly updateId: string;
+      readonly commandId: string;
+      readonly completionOffset: number;
+    }
+  | {
+      readonly state: "executed";
+      readonly kind: "party";
+      readonly partyId: string;
+      readonly outcome: "created" | "already-existed" | "recovered";
+    }
+  | {
+      readonly state: "executed";
+      readonly kind: "signers";
+      readonly keyQuorum: PrivyKeyQuorumOwner;
+      readonly supersededIntentIds: readonly string[];
+    }
+  | {
+      readonly state: "executed";
+      readonly kind: "change";
+      readonly change: CantonPrivyOrganizationChange;
+      readonly keyQuorum?: PrivyKeyQuorumOwner;
+      readonly supersededIntentIds: readonly string[];
+    }
+  | {
+      readonly state: "executed";
+      readonly kind: "message";
+      readonly partyId: string;
+      readonly message: string;
+      readonly signature: string;
+    }
+  | {
+      readonly state: "rejected" | "expired" | "failed";
+      readonly code: CantonPrivyErrorCode;
+    };
+
+type CantonPrivyOrganizationTicket =
+  | CantonPrivyOrganizationTransactionTicket
+  | CantonPrivyOrganizationPartyTicket
+  | CantonPrivyOrganizationSignersTicket
+  | CantonPrivyOrganizationChangeTicket
+  | CantonPrivyOrganizationMessageTicket;
+
+type CantonPrivyOrganizationTokenAction =
+  | (typeof ORGANIZATION_TOKEN_ACTIONS)[number]
+  | "allocation.allocate"
+  | "allocation.withdraw";
+
+type CantonPrivyOrganizationTokenActionRule<
+  A extends CantonPrivyOrganizationTokenAction,
+> =
+  | (A extends "allocation.allocate" ? never : true)
+  | ((input: {
+      readonly partyId: string;
+      readonly command: CantonTokenCommandOf<A>;
+    }) => boolean | Promise<boolean>);
+
+interface CantonPrivyOrganizationTokenActions<
+  A extends CantonPrivyOrganizationTokenAction,
+> {
+  readonly actions: readonly A[];
+  walletPolicy(input: {
+    readonly id: string;
+    readonly privyPolicyIds: PrivyPolicyIds;
+    readonly partyHint: string;
+    readonly partyId: string | null;
+  }): PrivyServerWalletPolicy;
+  commandPolicy<TCaller = unknown>(input?: {
+    readonly burn?: CantonBurnPolicy;
+    readonly now?: () => number;
+    readonly disclosed?: readonly CantonTemplateReference[];
+    readonly disclosedContracts?: CantonDisclosedContractsHook;
+    readonly personal?: CantonPrivyCommandPolicy<TCaller>;
+  }): CantonPrivyCommandPolicy<TCaller>;
+}
+
+type CantonPrivyOrganizationTokenActionsOptions<
+  A extends CantonPrivyOrganizationTokenAction,
+> = {
+  readonly [K in A]: CantonPrivyOrganizationTokenActionRule<K>;
+};
+
+interface CantonPrivyOrganizationTransactionTicket {
+  readonly version: 1;
+  readonly kind: "transaction";
+  readonly walletId: string;
+  readonly intentId: string;
+  readonly action?: CantonPrivyOrganizationTokenAction;
+  readonly prepared: CantonPrivyPreparedOperation;
+}
+
+interface CantonPrivyOrganizationWallet {
+  readonly walletId: string;
+  readonly publicKeyDer: string;
+  readonly publicKeyFingerprint: string;
+}
+
+interface CantonPrivyOrganizationWalletSpec {
+  readonly resourceKey: string;
+  readonly policy: PrivyServerWalletPolicy;
+  readonly keyQuorum: PrivyKeyQuorumOwner;
+  readonly networkId?: string;
+  readonly displayName?: string;
+  readonly additionalSignerIds?: readonly string[];
+}
+
+interface CantonPrivyPartyAllocateInput<TCaller> {
+  readonly caller: TCaller;
+  readonly account: Cip103Account;
+  readonly partyId: string;
+  readonly partyHint: string;
+  readonly signal?: AbortSignal;
+  readonly allocate: () => Promise<CantonPrivyPartyAllocation>;
+}
+
+interface CantonPrivyPartyAllocatedEvent<TCaller> {
+  readonly caller: TCaller;
+  readonly account: Cip103Account;
+  readonly partyId: string;
+  readonly partyHint: string;
+  readonly outcome: "created" | "already-existed" | "recovered";
+  readonly recovered: boolean;
+}
+
+type CantonPrivyPartyAllocation =
+  | {
+      readonly outcome: "created" | "already-existed";
+    }
+  | {
+      readonly outcome: "pending";
+      readonly signedTopology: CantonPrivySignedPartyTopology;
+    };
+
+interface CantonPrivyPartyAllowInput<TCaller> {
+  readonly caller: TCaller;
+  readonly account: Cip103Account;
+  readonly partyHint: string;
+}
+
+interface CantonPrivyPartyListingOptions {
+  readonly pageSize?: number;
+  readonly maxPages?: number;
+  readonly timeoutMs?: number;
+  readonly cacheMs?: number;
+}
+
+class CantonPrivyPartyOutcomeUnknownError extends Error {
+  readonly signedTopology: CantonPrivySignedPartyTopology;
+  constructor(signedTopology: CantonPrivySignedPartyTopology, cause: unknown);
+}
+
+class CantonPrivyPartyRefusedError extends Error {
+  readonly reason: string | undefined;
+  constructor(
+    message?: string,
+    options?: {
+      readonly reason?: string;
+    },
+  );
+}
+
+interface CantonPrivyPolicy<TCaller> {
+  writes(caller: TCaller, op: CantonPrivyOperation): boolean | Promise<boolean>;
+  account(
+    caller: TCaller,
+    claimed: CantonPrivyAccountClaim,
+    op: CantonPrivyOperation,
+  ): Promise<CantonPrivyAccount | null>;
+  readonly commands?: CantonPrivyCommandPolicy<TCaller>;
+  readonly party?: {
+    allow?(
+      input: CantonPrivyPartyAllowInput<TCaller>,
+    ): boolean | Promise<boolean>;
+    allocate?(
+      input: CantonPrivyPartyAllocateInput<TCaller>,
+    ): Promise<void> | void;
+    onAllocated?(
+      event: CantonPrivyPartyAllocatedEvent<TCaller>,
+    ): void | Promise<void>;
+  };
+  readonly organization?: {
+    actor?(
+      input: CantonPrivyOrganizationActorInput<TCaller>,
+    ): boolean | Promise<boolean>;
+  };
+}
+
+interface CantonPrivyPolicyDecision {
+  readonly step: CantonPrivyPolicyStep;
+  readonly allowed: boolean;
+  readonly code?: CantonPrivyPolicyRefusalCode;
+  readonly reason?: string;
+}
+
+type CantonPrivyPolicyRefusalCode =
+  | "DENIED"
+  | "THREW"
+  | "INVALID"
+  | "DISCLOSED_CONTRACT_REFUSED"
+  | "POLICY_DENIED";
+
+type CantonPrivyPolicyStep =
+  | "writes"
+  | "account"
+  | "organization.actor"
+  | "party.allow"
+  | "party.allocate"
+  | "commands";
+
+interface CantonPrivyRateLimiter {
+  consume(input: {
+    readonly key: string;
+    readonly kind: "read" | "write";
+    readonly limit: number;
+    readonly windowMs: number;
+  }): boolean | Promise<boolean>;
+}
+
+interface CantonPrivyReplayStore {
+  readonly claim: (input: { readonly operationId: string }) => Promise<boolean>;
+  readonly isClaimed?: (input: {
+    readonly operationId: string;
+  }) => Promise<boolean>;
+  readonly shared?: true;
+}
+
+interface CantonPrivyReplayStoreContractTest {
+  readonly describe: (name: string, body: () => void) => unknown;
+  readonly it: (name: string, body: () => Promise<void>) => unknown;
+  readonly expect: (actual: unknown) => {
+    toBe(expected: unknown): unknown;
+    toEqual(expected: unknown): unknown;
+  };
+}
+
+interface CantonPrivyRpcResponse {
+  readonly status: number;
+  readonly body:
+    | {
+        readonly result: unknown;
+      }
+    | {
+        readonly error: {
+          readonly code: number;
+          readonly message: string;
+          readonly data?: unknown;
+        };
+      };
+}
+
+interface CantonPrivyServer<TCaller> {
+  handle(
+    request: Request,
+    options?: {
+      readonly caller?: TCaller;
+    },
+  ): Promise<Response>;
+  call(
+    body: CantonPrivyRpcRequest,
+    caller: TCaller,
+    options?: {
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<CantonPrivyRpcResponse>;
+  serverWallet(
+    spec: CantonPrivyServerWalletSpec<TCaller>,
+  ): CantonPrivyServerWallet<TCaller>;
+  organization(
+    spec: CantonPrivyOrganizationSpec<TCaller>,
+  ): CantonPrivyOrganization<TCaller>;
+}
+
+interface CantonPrivyServerCommonOptions<TCaller> {
+  readonly audience: string;
+  readonly networkId: string;
+  readonly secret: string | Uint8Array;
+  readonly previousSecrets?: readonly (string | Uint8Array)[];
+  readonly authenticate?: (request: Request) => Promise<TCaller | null>;
+  readonly subjectOf?: (caller: TCaller) => string;
+  readonly policy: CantonPrivyPolicy<TCaller>;
+  readonly privy?: CantonPrivyServerWalletAdapter;
+  readonly organization?: CantonPrivyServerOrganizationOptions<TCaller>;
+  readonly replayStore?: CantonPrivyReplayStore;
+  readonly limits?: {
+    readonly readsPerMinute?: number;
+    readonly writesPerMinute?: number;
+    readonly maxBodyBytes?: number;
+    readonly limiter?: CantonPrivyRateLimiter;
+  };
+  readonly onError?: (event: CantonPrivyServerErrorEvent) => void;
+  readonly synchronizerId?: string | (() => Promise<string>);
+  readonly ttlMs?: number;
+  readonly hashingSchemeVersion?: CantonHashingScheme;
+  readonly externalCalls?:
+    | "refuse"
+    | {
+        readonly allowExtensions: readonly string[];
+      };
+  readonly partyHosting?: CantonPartyHosting;
+  readonly maxPageSize?: number;
+  readonly now?: () => number;
+}
+
+interface CantonPrivyServerErrorEvent {
+  readonly op?: CantonPrivyOperation;
+  readonly partyId?: string;
+  readonly code: number;
+  readonly message: string;
+  readonly status: number;
+  readonly category?: CantonPrivyErrorCategory;
+  readonly backendCode?: string;
+  readonly cantonErrorId?: string;
+  readonly subject?: string;
+  readonly cause?: unknown;
+  readonly decisions?: readonly CantonPrivyPolicyDecision[];
+}
+
+type CantonPrivyServerLedgerApiOptions = {
+  readonly ledgerApi: CantonLedgerApi;
+  readonly userId: string;
+  readonly identityProviderId?: string;
+  readonly partyListing?: CantonPrivyPartyListingOptions;
+} & (
+  | {
+      readonly ledger?: never;
+      readonly parties?: CantonPartyPort | false;
+    }
+  | {
+      readonly ledger: CantonLedgerPort;
+      readonly parties?: never;
+    }
+);
+
+interface CantonPrivyServerLedgerPortOptions {
+  readonly ledger: CantonLedgerPort;
+  readonly parties?: CantonPartyPort | false;
+  readonly ledgerApi?: never;
+  readonly userId?: never;
+  readonly identityProviderId?: never;
+  readonly partyListing?: never;
+}
+
+type CantonPrivyServerOptions<TCaller> =
+  CantonPrivyServerCommonOptions<TCaller> &
+    (CantonPrivyServerLedgerApiOptions | CantonPrivyServerLedgerPortOptions);
+
+interface CantonPrivyServerOrganizationOptions<TCaller> {
+  readonly keyQuorum: (input: {
+    readonly caller: TCaller;
+    readonly account: Cip103Account;
+    readonly kind: CantonPrivyOrganizationOperationKind;
+  }) => PrivyKeyQuorumOwner | Promise<PrivyKeyQuorumOwner>;
+  readonly maxTtlMs?: number;
+  readonly maxPartyTtlMs?: number;
+}
+
+interface CantonPrivyServerWallet<TCaller> {
+  onboard(
+    options: CantonPrivyServerWalletOnboardOptions,
+  ): Promise<CantonPrivyPartyResult>;
+  provider(
+    options: CantonPrivyServerWalletProviderOptions,
+  ): Promise<Cip103Provider>;
+  signer(): Promise<CantonPrivySigner>;
+}
+
+interface CantonPrivyServerWalletAdapter {
+  readonly findWalletByExternalId: (input: {
+    readonly externalId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyServerWalletRecord | null>;
+  readonly getWallet?: (input: {
+    readonly walletId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyServerWalletRecord | null>;
+  readonly getKeyQuorum?: (input: {
+    readonly keyQuorumId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyKeyQuorumRecord | null>;
+  readonly getPolicy?: (input: {
+    readonly policyId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyPolicyRecord | null>;
+  readonly createWallet: (input: {
+    readonly externalId: string;
+    readonly displayName: string;
+    readonly ownerAuthorizationPublicKeyDer: string;
+    readonly policyIds: PrivyPolicyIds;
+    readonly idempotencyKey: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyServerWalletRecord>;
+  readonly rawSign: (input: {
+    readonly walletId: string;
+    readonly authorizationKeyRef: string;
+    readonly payloadHex: string;
+    readonly idempotencyKey: string;
+    readonly expiresAtMs: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<{
+    readonly signatureHex: string;
+  }>;
+  readonly createKeyQuorumWallet?: (input: {
+    readonly externalId: string;
+    readonly displayName: string;
+    readonly ownerKeyQuorumId: string;
+    readonly additionalSignerIds: readonly string[];
+    readonly policyIds: PrivyPolicyIds;
+    readonly idempotencyKey: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyServerWalletRecord>;
+  readonly createRawSignIntent?: (input: {
+    readonly walletId: string;
+    readonly payloadHex: string;
+    readonly expiresAtMs: number;
+    readonly idempotencyKey: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  readonly getIntent?: (input: {
+    readonly intentId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  readonly authorizeIntent?: (input: {
+    readonly intentId: string;
+    readonly authorizationKeyRef?: string;
+    readonly userJwt?: string;
+    readonly mfaToken?: string;
+    readonly signature?: {
+      readonly signature: string;
+      readonly timestamp: number;
+    };
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  readonly verifyUserJwt?: (input: {
+    readonly jwt: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<{
+    readonly userId: string;
+  }>;
+  readonly intentAuthorizationRequest?: (input: {
+    readonly intentId: string;
+    readonly timestamp: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<{
+    readonly intent: PrivyIntentRecord;
+    readonly request: PrivyAuthorizationRequest;
+  }>;
+  readonly rejectIntent?: (input: {
+    readonly intentId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  readonly createKeyQuorumUpdateIntent?: (input: {
+    readonly keyQuorumId: string;
+    readonly threshold: number;
+    readonly userIds: readonly string[];
+    readonly authorizationPublicKeysDer: readonly string[];
+    readonly expiresAtMs: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  readonly createChangeIntent?: (input: {
+    readonly change: PrivyResourceChange;
+    readonly expiresAtMs: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  readonly listIntents?: (input: {
+    readonly resourceId: string;
+    readonly status?: PrivyIntentStatus;
+    readonly intentType?: PrivyListedIntentType;
+    readonly signal?: AbortSignal;
+  }) => Promise<readonly PrivyIntentRecord[]>;
+  readonly listIntentPage?: (input: {
+    readonly resourceId: string;
+    readonly status?: PrivyIntentStatus;
+    readonly intentType?: PrivyListedIntentType;
+    readonly cursor?: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<{
+    readonly intents: readonly PrivyIntentRecord[];
+    readonly next?: string;
+  }>;
+  readonly appAuthorizationKey?: (input: {
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyAuthorizationKeyRef>;
+  readonly previousAuthorizationKeys?: (input: {
+    readonly signal?: AbortSignal;
+  }) => Promise<readonly PrivyAuthorizationKeyRef[]>;
+  readonly findUserWallet?: (input: {
+    readonly userId: string;
+    readonly address: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyUserWalletRecord | null>;
+}
+
+type CantonPrivyServerWalletAuth<TAuth> =
+  TAuth | ((account: Cip103Account) => TAuth);
+
+interface CantonPrivyServerWalletOnboardOptions {
+  readonly partyHint?: string;
+  readonly create?: boolean;
+  readonly requestId?: string;
+  readonly maxPreparedTtlMs?: number;
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
+}
+
+interface CantonPrivyServerWalletProviderOptions {
+  readonly partyId: string;
+  readonly allowMessage?: (message: string) => boolean;
+  readonly maxPreparedTtlMs?: number;
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
+}
+
+type CantonPrivyServerWalletSpec<TCaller = unknown> =
+  | CantonPrivyManagedWalletSpec<TCaller>
+  | CantonPrivyDelegatedWalletSpec<TCaller>;
+
+interface CantonPrivySignedPartyTopology {
+  readonly synchronizerId: string;
+  readonly topologyTransactions: readonly string[];
+  readonly signatureBase64: string;
+  readonly publicKeyFingerprint: string;
+}
+
+interface CantonPrivySignerPolicy {
+  readonly id: string;
+  readonly authorize: (
+    intent: CantonPrivySigningIntent,
+    options: CantonPrivySignerPolicyOptions,
+  ) => Promise<PrivyServerWalletPolicyDecision>;
+  readonly privyPolicyIds?: PrivyPolicyIds;
+  readonly allowMessage?: (message: string) => boolean;
+}
+
+interface CantonPrivySignerPolicyOptions {
+  readonly signal?: AbortSignal;
+  readonly knownContracts?: CantonKnownContracts;
+}
+
+interface CantonRule {
+  readonly templateId: CantonTemplateReference;
+  readonly choice?: string;
+  readonly create?: true;
+  readonly kind?: "CreateAndExerciseCommand" | "ExerciseByKeyCommand";
+  readonly allows?: (input: CantonRuleInput) => boolean;
+  readonly disclosed?: readonly CantonTemplateReference[];
+  readonly describe?: (argument: unknown) => CantonPrivyApprovalPrompt;
+}
+
+interface CantonRuleInput {
+  readonly account: Cip103Account;
+  readonly command: Cip103Command;
+  readonly argument: unknown;
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
+  readonly now: number;
+}
+
+interface CantonRulePack {
+  readonly [cantonRulePackBrand]: true;
+  readonly name: string;
+  readonly actions: readonly CantonTokenAction[];
+  readonly rules: readonly CantonRule[];
+}
+
+type CantonTemplateReference = `#${string}:${string}:${string}`;
+
+const DA_UTILITY_REGISTRY_DISCLOSURES: readonly CantonTemplateReference[];
+
+interface FindPrivyIdentityLinkedCantonKeyOptions {
+  readonly verifiedIdentity: unknown;
+  readonly publicKeyDer: string;
+  readonly excludedWalletAddresses?: readonly string[];
+}
+
+interface InMemoryCantonPrivyRateLimiterOptions {
+  readonly maxTrackedKeys?: number;
+  readonly now?: () => number;
+}
+
+const ORGANIZATION_TOKEN_ACTIONS: readonly [
+  "transfer",
+  "transfer.accept",
+  "transfer.reject",
+  "transfer.withdraw",
+  "mintOffer.accept",
+  "mintOffer.reject",
+  "burn.request",
+  "burn.cancel",
+  "preapproval.create",
+  "preapproval.remove",
+  "lock.release",
+];
+
+interface PrivyAuthorizationKeyRef {
+  readonly keyRef: string;
+  readonly publicKeyDer: string;
+}
+
+interface PrivyChangeIntentRecord {
+  readonly intentId: string;
+  readonly intentType: "CHANGE";
+  readonly privyIntentType: "WALLET" | "POLICY" | "RULE";
+  readonly resourceId: string;
+  readonly change: PrivyResourceChange;
+  readonly status: PrivyIntentStatus;
+  readonly expiresAtMs: number;
+  readonly createdAtMs: number;
+  readonly actionStatusCode?: number;
+  readonly executedAtMs?: number;
+  readonly approvals: readonly PrivyIntentApproval[];
+}
+
+interface PrivyIntentApproval {
+  readonly threshold: number;
+  readonly approved: number;
+  readonly keyQuorumId?: string;
+  readonly signedUserIds: readonly string[];
+  readonly signedAuthorizationPublicKeysDer: readonly string[];
+  readonly memberUserIds?: readonly string[];
+  readonly memberAuthorizationPublicKeysDer?: readonly string[];
+}
+
+type PrivyIntentRecord =
+  | PrivyRawSignIntentRecord
+  | PrivyKeyQuorumUpdateIntentRecord
+  | PrivyChangeIntentRecord
+  | PrivyOtherIntentRecord;
+
+type PrivyIntentStatus =
+  | "pending"
+  | "processing"
+  | "executed"
+  | "failed"
+  | "expired"
+  | "rejected"
+  | "dismissed";
+
+type PrivyJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PrivyJsonValue[]
+  | {
+      readonly [key: string]: PrivyJsonValue;
+    };
+
+interface PrivyKeyQuorumOwner {
+  readonly keyQuorumId: string;
+  readonly threshold: number;
+  readonly userIds: readonly string[];
+  readonly authorizationPublicKeysDer: readonly string[];
+}
+
+interface PrivyKeyQuorumRecord extends PrivyKeyQuorumOwner {
+  readonly nestedKeyQuorumIds?: readonly string[];
+}
+
+interface PrivyKeyQuorumUpdateIntentRecord {
+  readonly intentId: string;
+  readonly intentType: "KEY_QUORUM";
+  readonly keyQuorumId: string;
+  readonly update: {
+    readonly threshold?: number;
+    readonly userIds?: readonly string[];
+    readonly authorizationPublicKeysDer?: readonly string[];
+    readonly nestedKeyQuorumIds?: readonly string[];
+    readonly displayName?: string;
+  };
+  readonly status: PrivyIntentStatus;
+  readonly expiresAtMs: number;
+  readonly createdAtMs: number;
+  readonly actionStatusCode?: number;
+  readonly executedAtMs?: number;
+  readonly approvals: readonly PrivyIntentApproval[];
+}
+
+interface PrivyLinkedCantonWallet {
+  readonly address: string;
+  readonly walletId?: string;
+  readonly raw: unknown;
+}
+
+type PrivyListedIntentType =
+  "RAW_SIGN" | "KEY_QUORUM" | "WALLET" | "POLICY" | "RULE";
+
+interface PrivyOtherIntentRecord {
+  readonly intentId: string;
+  readonly intentType: "OTHER";
+  readonly privyIntentType: string;
+  readonly resourceId: string;
+  readonly status: PrivyIntentStatus;
+  readonly expiresAtMs: number;
+  readonly createdAtMs: number;
+}
+
+type PrivyPolicyIds = readonly [string, ...string[]];
+
+interface PrivyPolicyRecord {
+  readonly policyId: string;
+  readonly ownerId?: string;
+}
+
+interface PrivyPolicyRule {
+  readonly name: string;
+  readonly method: string;
+  readonly action: "ALLOW" | "DENY";
+  readonly conditions: readonly {
+    readonly [key: string]: PrivyJsonValue;
+  }[];
+}
+
+interface PrivyRawSignIntentRecord {
+  readonly intentId: string;
+  readonly intentType: "RAW_SIGN";
+  readonly walletId: string;
+  readonly hashHex: string;
+  readonly status: PrivyIntentStatus;
+  readonly expiresAtMs: number;
+  readonly createdAtMs: number;
+  readonly signatureHex?: string;
+  readonly actionStatusCode?: number;
+  readonly approvals: readonly PrivyIntentApproval[];
+}
+
+type PrivyResourceChange =
+  | {
+      readonly type: "wallet.owner";
+      readonly walletId: string;
+      readonly keyQuorumId: string;
+    }
+  | {
+      readonly type: "wallet.additionalSigners";
+      readonly walletId: string;
+      readonly signerIds: readonly string[];
+    }
+  | {
+      readonly type: "policy.update";
+      readonly policyId: string;
+      readonly name?: string;
+      readonly rules?: readonly PrivyPolicyRule[];
+    }
+  | {
+      readonly type: "policy.owner";
+      readonly policyId: string;
+      readonly keyQuorumId: string;
+    }
+  | {
+      readonly type: "rule.create";
+      readonly policyId: string;
+      readonly rule: PrivyPolicyRule;
+    }
+  | {
+      readonly type: "rule.update";
+      readonly policyId: string;
+      readonly ruleId: string;
+      readonly rule: PrivyPolicyRule;
+    }
+  | {
+      readonly type: "rule.delete";
+      readonly policyId: string;
+      readonly ruleId: string;
+    };
+
+interface PrivyServerWalletPolicy {
+  readonly id: string;
+  readonly privyPolicyIds: PrivyPolicyIds;
+  readonly authorize: (
+    intent: CantonPrivySigningIntent,
+    options: {
+      readonly signal?: AbortSignal;
+    },
+  ) => Promise<PrivyServerWalletPolicyDecision>;
+}
+
+type PrivyServerWalletPolicyDecision =
+  | {
+      readonly allow: true;
+      readonly decisionId: string;
+    }
+  | {
+      readonly allow: false;
+      readonly reason: string;
+    };
+
+interface PrivyServerWalletRecord {
+  readonly walletId: string;
+  readonly externalId: string;
+  readonly address: string;
+  readonly publicKeyDer: string;
+  readonly ownerAuthorizationPublicKeyDer?: string;
+  readonly ownerKeyQuorum?: PrivyKeyQuorumRecord;
+  readonly additionalSignerIds: readonly string[];
+  readonly policyIds: PrivyPolicyIds;
+  readonly displayName?: string;
+}
+
+interface PrivyUserWalletRecord {
+  readonly walletId: string;
+  readonly address: string;
+  readonly publicKeyDer: string;
+  readonly ownerKeyQuorum?: PrivyKeyQuorumRecord;
+  readonly additionalSigners: readonly {
+    readonly signerId: string;
+    readonly overridePolicyIds: readonly string[];
+  }[];
+}
+
+const TOKEN_WALLET_ACTIONS: Readonly<
+  Record<CantonDefaultTokenAction, CantonRule>
+>;
+
+interface TokenStandardPolicyOptions<TCaller = unknown> {
+  readonly actions?: readonly CantonTokenAction[];
+  readonly packs?: readonly CantonRulePack[];
+  readonly rules?: readonly CantonRule[];
+  readonly burn?: CantonBurnPolicy;
+  readonly disclosed?: readonly CantonTemplateReference[];
+  readonly authorize?: (
+    input: CantonPrivyCommandCheckInput<TCaller> & {
+      readonly command: Cip103Command;
+      readonly action: CantonTokenCommand | null;
+    },
+  ) => boolean | Promise<boolean>;
+  readonly disclosedContracts?: CantonDisclosedContractsHook;
+  readonly now?: () => number;
+}
+
+const allocationPack: CantonRulePack;
+
+function allowChoices(
+  rules: readonly CantonRule[],
+  options?: AllowChoicesOptions,
+): CantonPrivyCommandPolicy;
+
+const amuletPack: CantonRulePack;
+
+function assertPrivyIdentityLinkedCantonKey(
+  input: AssertPrivyIdentityLinkedCantonKeyOptions,
+): PrivyLinkedCantonWallet;
+
+function cantonPrivyOrganizationTokenActions<
+  const A extends CantonPrivyOrganizationTokenAction,
+>(
+  rules: CantonPrivyOrganizationTokenActionsOptions<A>,
+): CantonPrivyOrganizationTokenActions<A>;
+
+function cantonPrivyReplayStoreContract(
+  makeStore: () => CantonPrivyReplayStore | Promise<CantonPrivyReplayStore>,
+  test: CantonPrivyReplayStoreContractTest,
+): void;
+
+function cantonPrivyRpcHttpStatus(code: number): number;
+
+const cntnRegistryPack: CantonRulePack;
+
+function createCantonPrivyServer<TCaller>(
+  options: CantonPrivyServerOptions<TCaller>,
+): Promise<CantonPrivyServer<TCaller>>;
+
+function createInMemoryCantonPrivyRateLimiter(
+  options?: InMemoryCantonPrivyRateLimiterOptions,
+): CantonPrivyRateLimiter;
+
+function createInMemoryCantonPrivyReplayStore(): CantonPrivyReplayStore;
+
+function createLedgerApiFetch(
+  options: CantonLedgerApiFetchOptions,
+): CantonLedgerApi;
+
+function findPrivyIdentityLinkedCantonKey(
+  input: FindPrivyIdentityLinkedCantonKeyOptions,
+): PrivyLinkedCantonWallet | null;
+
+function isCantonLedgerPortError(
+  value: unknown,
+): value is CantonLedgerPortError;
+
+const tokenStandardPack: CantonRulePack;
+
+function tokenStandardPolicy<TCaller = unknown>(
+  options?: TokenStandardPolicyOptions<TCaller>,
+): CantonPrivyCommandPolicy<TCaller>;
+```
+
+## Declarations used above, not exported (2)
+
+```ts
+interface OrganizationActorInputBase<TCaller> {
+  readonly caller: TCaller;
+  readonly approver?: CantonPrivyOrganizationApprover;
+}
+
+const cantonRulePackBrand: unique symbol;
+```
