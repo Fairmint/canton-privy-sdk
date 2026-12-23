@@ -1038,8 +1038,10 @@ export class SimulationLedger {
       // 4200. Wallets then read the unpaged ACS.
       throw { status: 405 };
     }
+    const byId = input.resource === "/v2/events/events-by-contract-id";
     const body = input.body as {
-      readonly activeAtOffset: number;
+      readonly contractId?: string;
+      readonly activeAtOffset?: number;
       readonly eventFormat: {
         readonly filtersByParty: Readonly<Record<string, unknown>>;
       };
@@ -1051,7 +1053,8 @@ export class SimulationLedger {
     const entries: unknown[] = [];
     for (const contract of this.#contracts.values()) {
       // Contracts created after the snapshot's offset are not in it (archived ones are gone: no history is kept).
-      if (contract.offset > body.activeAtOffset) continue;
+      if (contract.offset > (body.activeAtOffset ?? this.#offset)) continue;
+      if (byId && contract.contractId !== body.contractId) continue;
       if (!this.#visible(partyId, contract)) continue;
       const templateMatch = selection.templates.some((template) =>
         templateMatches(contract.template, template),
@@ -1065,32 +1068,42 @@ export class SimulationLedger {
       if (!selection.wildcard && !templateMatch && views.length === 0) {
         continue;
       }
+      const createdEvent = {
+        offset: contract.offset,
+        nodeId: 0,
+        contractId: contract.contractId,
+        templateId: reportedId(contract.template),
+        packageName: packageNameOf(contract.template),
+        signatories: [...contract.signatories],
+        observers: [...contract.observers],
+        witnessParties: [partyId],
+        createArgument: contract.createArgument,
+        interfaceViews: views.map(([interfaceId, viewValue]) => ({
+          interfaceId: reportedId(interfaceId),
+          viewStatus: { code: 0, message: "", details: [] },
+          viewValue,
+        })),
+        createdAt: contract.createdAt,
+      };
+      if (byId) {
+        return {
+          created: { createdEvent, synchronizerId: SIM_SYNCHRONIZER_ID },
+        };
+      }
       entries.push({
         workflowId: "",
         contractEntry: {
           JsActiveContract: {
             synchronizerId: SIM_SYNCHRONIZER_ID,
             reassignmentCounter: 0,
-            createdEvent: {
-              offset: contract.offset,
-              nodeId: 0,
-              contractId: contract.contractId,
-              templateId: reportedId(contract.template),
-              packageName: packageNameOf(contract.template),
-              signatories: [...contract.signatories],
-              observers: [...contract.observers],
-              witnessParties: [partyId],
-              createArgument: contract.createArgument,
-              interfaceViews: views.map(([interfaceId, viewValue]) => ({
-                interfaceId: reportedId(interfaceId),
-                viewStatus: { code: 0, message: "", details: [] },
-                viewValue,
-              })),
-              createdAt: contract.createdAt,
-            },
+            createdEvent,
           },
         },
       });
+    }
+    // Unknown, archived (no history is kept) or not visible to the party: what a pruned participant answers.
+    if (byId) {
+      throw { status: 404, cantonError: { code: "CONTRACT_EVENTS_NOT_FOUND" } };
     }
     return entries;
   }

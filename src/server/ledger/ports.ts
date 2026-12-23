@@ -70,7 +70,8 @@ export async function ledgerRequest(
  *   405 or 501
  *   (Canton 3.5 serves it as GET only), later paged reads answer 404 without a round trip, so the caller falls back to
  *   the unpaged read at once. A transport that rejects with the answer's body alone (DA's `LedgerProvider`: no status,
- *   no Canton error) is answered 404 for that read too, without remembering it.
+ *   no Canton error) is answered 404 for that read too, without remembering it. So is one contract's events
+ *   (`/v2/events/events-by-contract-id`), where a 404 may also be the contract's (`CONTRACT_EVENTS_NOT_FOUND`).
  * - `connectedSynchronizers` reads `/v2/state/connected-synchronizers` for the party asked about (no configured party:
  *   without one, the participant's own).
  */
@@ -235,6 +236,8 @@ export function createBuiltInLedgerPort(
         );
       }
       const paged = input.resource === "/v2/state/active-contracts-page";
+      const byContractId =
+        input.resource === "/v2/events/events-by-contract-id";
       if (paged && pagedUnserved) {
         throw toCantonLedgerPortError({ status: 404 }, "read");
       }
@@ -244,7 +247,9 @@ export function createBuiltInLedgerPort(
         body: input.body,
         ...(input.query !== undefined ? { query: input.query } : {}),
       } as const;
-      if (!paged) return ledgerRequest(ledgerApi, params, "read", signal);
+      if (!paged && !byContractId) {
+        return ledgerRequest(ledgerApi, params, "read", signal);
+      }
       let raw: unknown;
       try {
         return await ledgerApi.request(
@@ -256,6 +261,7 @@ export function createBuiltInLedgerPort(
       }
       const error = toCantonLedgerPortError(raw, "read");
       if (
+        paged &&
         isRecord(error) &&
         typeof error["status"] === "number" &&
         UNSERVED_HTTP_STATUSES.has(error["status"])
@@ -264,7 +270,8 @@ export function createBuiltInLedgerPort(
       } else if (isBareRejection(raw, error)) {
         // DA's client rejects a non-2xx with the parsed body alone, never its status: the 405 text Canton 3.5 answers,
         // or nothing. Without a status or a Canton error the endpoint may be unserved, so the caller falls back to the
-        // unpaged read (always correct). Not remembered: the same answer may come from a passing failure.
+        // unpaged read (always correct); a contract that is not found is a Canton error, never this. Not remembered: the
+        // same answer may come from a passing failure.
         throw toCantonLedgerPortError({ status: 404, cause: raw }, "read");
       }
       throw error;

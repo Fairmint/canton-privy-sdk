@@ -6,6 +6,28 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
+### Since 0.6.0
+
+- **Creating parties from another language:** the [wire specification](docs/wire-spec.md#party-topology-checks) now
+  says how to decode, check and hash a party's topology, with vectors, conformance checks and a Python example.
+- Docs: [the prompts](docs/signing-boundary.md#accepting-a-transfer) for accepting a transfer and creating a party. Always
+  pass `knownContracts`: without them an accept shows only the offer's contract ID.
+- Docs: the tested Splice version, who pays for hosting and traffic on MainNet, and how a DevNet reviewer reads a party's
+  allocation.
+- **An organization with more than 200 offers can accept and reject them again** through `propose({ action })`. The SDK
+  now reads the one offer by its ID (`POST /v2/events/events-by-contract-id`): allow that path in
+  [your gateway or ledger port](docs/ledger-clients.md#ledger-api-paths).
+- A list the participant refuses for its length (HTTP 413, over 200 entries by default) is now reported as
+  `ledger-rejected`, no longer as `unavailable`: a retry could not help.
+- Internal: `api/` holds the declaration of every exported name, not only the name, so `npm run api:check` fails when a
+  signature, an option or a union changes.
+- The wire spec says [how version 1 grows](docs/wire-spec.md#how-version-1-grows): clients ignore configuration fields
+  they do not know, and the conformance check accepts them.
+- [Versioning](docs/versioning.md#what-the-10-api-covers) says which unions may gain members in a minor release. **Check
+  your `policy.organization.actor`:** the documented example now refuses a `kind` it does not name.
+- Privy setup shows how a user [withdraws a delegated signer](docs/privy-setup.md#delegated-wallets).
+- [Errors](docs/errors.md#reading-an-error) documents `phase`: frozen like the codes, and meant for logs.
+
 ### Upgrading from 0.5.x
 
 Act on each line that names something your app does. Everything else in this section works without a change.

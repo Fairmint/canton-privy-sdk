@@ -8,7 +8,11 @@ import { readFileSync } from "node:fs";
 import type { CantonLedgerApi } from "@fairmint/canton-privy-sdk/server";
 
 import { NOTE_TEMPLATE } from "../daml/note-policy.js";
-import { readLedgerEnd } from "./scripts/topology-update.js";
+import {
+  createdEventOf,
+  isRecord,
+  readActivePage,
+} from "./active-contracts.js";
 
 /** The DAR's main package id, as examples/daml/build.sh checks it and examples/daml/upload.mjs uploads it. */
 export const NOTE_PACKAGE_ID = readFileSync(
@@ -19,10 +23,6 @@ export const NOTE_PACKAGE_ID = readFileSync(
 export interface ActiveNote {
   readonly contractId: string;
   readonly text: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -57,37 +57,8 @@ export interface ActiveNotes {
   readonly truncated: boolean;
 }
 
-/** Statuses of a participant that does not serve the paged endpoint (Canton 3.5 answers it GET only). */
-const UNSERVED_STATUSES: ReadonlySet<number> = new Set([404, 405, 501]);
-
-const LIST_LIMIT_MESSAGE =
-  "This party has more notes than the participant lists at once.";
-
-/** The HTTP status on an error or its `cause` chain, if any. */
-function statusOf(error: unknown): number | undefined {
-  for (let depth = 0, next = error; depth < 4 && isRecord(next); depth++) {
-    const status = next["status"] ?? next["statusCode"];
-    if (typeof status === "number") return status;
-    next = next["cause"];
-  }
-  return undefined;
-}
-
-/** Whether the paged endpoint is unserved: a 404/405/501, or a bare rejection (DA's client drops the status). */
-function isPagedUnserved(error: unknown): boolean {
-  const status = statusOf(error);
-  if (status !== undefined) return UNSERVED_STATUSES.has(status);
-  return !(error instanceof Error) && !(isRecord(error) && "code" in error);
-}
-
-function isListLimitRefusal(error: unknown): boolean {
-  return (
-    statusOf(error) === 413 ||
-    (error instanceof Error && /list-max-elements-limit/u.test(error.message))
-  );
-}
-
-function noteFilter(partyId: string): unknown {
+/** The Ledger API event format of the party's notes. */
+export function noteFilter(partyId: string): unknown {
   return {
     filtersByParty: {
       [partyId]: {
@@ -110,76 +81,26 @@ function noteFilter(partyId: string): unknown {
 }
 
 function toNotes(entries: readonly unknown[]): ActiveNote[] {
-  return entries.flatMap((entry: unknown) => {
-    const contract =
-      isRecord(entry) && isRecord(entry["contractEntry"])
-        ? entry["contractEntry"]["JsActiveContract"]
-        : undefined;
-    const created = isRecord(contract) ? contract["createdEvent"] : undefined;
-    if (!isRecord(created) || typeof created["contractId"] !== "string") {
-      return [];
-    }
-    const argument = created["createArgument"];
+  return entries.flatMap((entry) => {
+    const created = createdEventOf(entry);
+    const argument = created?.["createArgument"];
     const text = isRecord(argument) ? argument["text"] : undefined;
-    return typeof text === "string"
-      ? [{ contractId: created["contractId"], text }]
+    return created !== undefined && typeof text === "string"
+      ? [{ contractId: created.contractId, text }]
       : [];
   });
 }
 
-/**
- * The party's active notes at the ledger end, in the participant's order.
- *
- * Reads one page of `POST /v2/state/active-contracts-page`. Canton 3.5 does not serve it (404/405/501), so then it
- * reads the unpaged `POST /v2/state/active-contracts`: there the participant refuses an answer above its
- * `http-list-max-elements-limit` (413) instead of cutting it, which throws {@link LIST_LIMIT_MESSAGE}.
- */
+/** The party's active notes at the ledger end, in the participant's order: one page ({@link readActivePage}). */
 export async function readActiveNotes(
   ledgerApi: CantonLedgerApi,
   partyId: string,
 ): Promise<ActiveNotes> {
-  const activeAtOffset = await readLedgerEnd(ledgerApi);
-  const body = { activeAtOffset, eventFormat: noteFilter(partyId) };
-  const post = (resource: string, extra: Record<string, unknown>) =>
-    ledgerApi.request(
-      {
-        method: "ledgerApi",
-        params: {
-          requestMethod: "post",
-          resource,
-          ...extra,
-        },
-      },
-      { semantics: "read" },
-    );
-
-  let paged: unknown;
-  try {
-    paged = await post("/v2/state/active-contracts-page", {
-      body: { ...body, maxPageSize: MAX_NOTES_READ },
-    });
-  } catch (error) {
-    if (!isPagedUnserved(error)) throw error;
-  }
-  if (paged !== undefined) {
-    if (!isRecord(paged) || !Array.isArray(paged["activeContracts"])) {
-      throw new Error("/v2/state/active-contracts-page answered no page.");
-    }
-    return {
-      notes: toNotes(paged["activeContracts"]),
-      truncated: typeof paged["nextPageToken"] === "string",
-    };
-  }
-
-  let answer: unknown;
-  try {
-    answer = await post("/v2/state/active-contracts", { body });
-  } catch (error) {
-    if (isListLimitRefusal(error)) throw new Error(LIST_LIMIT_MESSAGE);
-    throw error;
-  }
-  if (!Array.isArray(answer)) {
-    throw new Error("/v2/state/active-contracts answered no list.");
-  }
-  return { notes: toNotes(answer), truncated: false };
+  const { entries, truncated } = await readActivePage(
+    ledgerApi,
+    noteFilter(partyId),
+    MAX_NOTES_READ,
+    "notes",
+  );
+  return { notes: toNotes(entries), truncated };
 }

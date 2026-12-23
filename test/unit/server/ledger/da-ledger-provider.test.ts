@@ -223,6 +223,44 @@ describe("DA's LedgerProvider as the transport", () => {
     expect((error as { status?: number }).status).toBeUndefined();
   });
 
+  it("tells an offer the participant does not know from an endpoint it does not serve", async () => {
+    const byId = {
+      requestMethod: "post",
+      resource: "/v2/events/events-by-contract-id",
+      body: { contractId: "00ab", eventFormat: {} },
+    } as const;
+    const refusal = async (answer: () => Response): Promise<unknown> => {
+      const { ledgerApi } = stubParticipant(answer);
+      const error: unknown = await createBuiltInLedgerPort({
+        ledgerApi,
+        userId: "u",
+      })
+        .read(byId)
+        .catch((thrown: unknown) => thrown);
+      vi.unstubAllGlobals();
+      return error;
+    };
+    const unknown = await refusal(() =>
+      json(
+        {
+          code: "CONTRACT_EVENTS_NOT_FOUND",
+          cause: "Contract events not found, or not visible.",
+          errorCategory: 11,
+          grpcCodeValue: 5,
+        },
+        404,
+      ),
+    );
+    expect(unknown).toMatchObject({
+      cantonError: { code: "CONTRACT_EVENTS_NOT_FOUND" },
+    });
+    for (const body of ["Not Found", ""]) {
+      const unserved = await refusal(() => new Response(body, { status: 404 }));
+      expect(unserved).toMatchObject({ status: 404 });
+      expect(unserved).not.toHaveProperty("cantonError");
+    }
+  });
+
   it("finds a party: Canton's PARTY_NOT_FOUND (no status reaches the port) is not found", async () => {
     const input = {
       partyId: `alice::1220${"4".repeat(64)}`,

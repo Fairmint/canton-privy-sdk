@@ -248,14 +248,21 @@ jobs:
       - name: Conformance against the TypeScript server
         run: npm run conformance:ts
 
-      - name: Conformance against the Python stub (examples/conformance-python)
+      - name: Topology vectors in Python (examples/conformance-python)
+        run: python3 examples/conformance-python/test_topology.py
+
+      - name: Conformance against the Python stub, without and with onboarding
         run: |
           python3 examples/conformance-python/server.py --port 8788 &
-          for attempt in $(seq 1 30); do
-            curl -fsS -H "authorization: Bearer conformance-caller" http://127.0.0.1:8788/rpc >/dev/null && break
-            sleep 1
+          python3 examples/conformance-python/server.py --port 8789 --onboarding &
+          for server in 8788:off 8789:on; do
+            port="${server%:*}"
+            for attempt in $(seq 1 30); do
+              curl -fsS -H "authorization: Bearer conformance-caller" "http://127.0.0.1:$port/rpc" >/dev/null && break
+              sleep 1
+            done
+            npm run conformance -- "http://127.0.0.1:$port/rpc" --onboarding "${server#*:}"
           done
-          npm run conformance -- http://127.0.0.1:8788/rpc
 
   # Package freeze checks: each its own job, so a failure names the check.
   attw:

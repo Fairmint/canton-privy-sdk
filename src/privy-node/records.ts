@@ -267,9 +267,9 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
  * The policy a `RULE` intent changes, which the record names as its resource. Privy answers (live on DevNet, 10 December
  * 2026) a `policy` object and a request URL `/v1/policies/{policy}/rules[/{rule}]`; both must name the same policy. Its
  * `resource_id` is the rule for an update or delete, which must be the URL's rule, and empty for a create (`POST` to
- * `.../rules`, no rule exists yet): only there may it be empty or absent. An executed create may instead name the rule
- * it made, so it is accepted there only when the intent's own `policy` object lists that rule (not yet seen live; the
- * `rule-create-executed` live check reports it). `PRIVY_INVALID_RESPONSE` otherwise.
+ * `.../rules`, no rule exists yet): only there may it be empty or absent. An executed create leaves it empty too (seen
+ * live, 10 and 15 December 2026). One that named the rule it made, which Privy was not seen to do, is accepted only when
+ * the intent's own `policy` object lists that rule. `PRIVY_INVALID_RESPONSE` otherwise.
  */
 function ruleIntentPolicyId(raw: Record<string, unknown>): string {
   const target = readPrivyRuleRequestTarget(

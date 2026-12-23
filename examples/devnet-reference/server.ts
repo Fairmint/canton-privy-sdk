@@ -22,15 +22,17 @@ import { AuthTokenProvider } from "@canton-network/core-wallet-auth";
 import { LedgerProvider } from "@canton-network/wallet-sdk";
 import {
   createCantonPrivyServer,
+  type CantonLedgerApi,
   type CantonPrivyServer,
 } from "@fairmint/canton-privy-sdk/server";
 import { PrivyClient } from "@privy-io/node";
 
+import { readPendingTransfers } from "./active-contracts.js";
 import { createCommandBuilder, type CommandBuilder } from "./commands.js";
 import { readReferenceEnv, type ReferenceEnv } from "./env.js";
 import { ledgerApiFor } from "./ledger-clients.js";
 import { nodeSdkLedgerApi, nodeSdkLedgerClient } from "./node-sdk-transport.js";
-import { readActiveNotes, type ActiveNotes } from "./notes.js";
+import { readActiveNotes } from "./notes.js";
 import {
   callerOwnsParty,
   referencePolicy,
@@ -193,16 +195,16 @@ function stringField(body: unknown, name: string): string {
 }
 
 /**
- * `/api/build/*`: CC commands for the page to submit, built by wallet-sdk, and the party's active notes (the Note the
- * page's `Note_Edit` names). Authenticated like `/api/canton`, and only for the caller's own parties (a party of one of
- * the user's linked Privy `canton` wallets).
+ * `/api/build/*`: CC commands for the page to submit, built by wallet-sdk, the party's pending transfers, and its
+ * active notes (the Note the page's `Note_Edit` names). Authenticated like `/api/canton`, and only for the caller's own
+ * parties (a party of one of the user's linked Privy `canton` wallets).
  */
 async function handleBuild(
   request: Request,
   route: string,
   authenticate: (request: Request) => Promise<ReferenceCaller | null>,
   builder: CommandBuilder,
-  notes: (partyId: string) => Promise<ActiveNotes>,
+  ledgerApi: CantonLedgerApi,
 ): Promise<Response> {
   if (request.method !== "POST") return json(405, { error: "POST only." });
   const caller = await authenticate(request);
@@ -239,7 +241,9 @@ async function handleBuild(
         }),
       );
     case "pending":
-      return json(200, { pending: await builder.pending(own("partyId")) });
+      return json(200, {
+        pending: await readPendingTransfers(ledgerApi, own("partyId")),
+      });
     case "accept":
       own("partyId");
       return json(
@@ -247,7 +251,7 @@ async function handleBuild(
         await builder.accept(stringField(body, "transferInstructionCid")),
       );
     case "notes":
-      return json(200, await notes(own("partyId")));
+      return json(200, await readActiveNotes(ledgerApi, own("partyId")));
     default:
       return json(404, { error: "Unknown route." });
   }
@@ -290,7 +294,6 @@ export async function startReferenceServer(
   const server = await createReferenceServer(env);
   const builder = createCommandBuilder(env);
   const ledgerApi = ledgerApiFor(env, env.ledgerClient);
-  const notes = (partyId: string) => readActiveNotes(ledgerApi, partyId);
   const authenticate = privyAuthenticate(env);
   const origin = `http://localhost:${String(env.port)}`;
   const config = {
@@ -316,7 +319,7 @@ export async function startReferenceServer(
             pathname.slice("/api/build/".length),
             authenticate,
             builder,
-            notes,
+            ledgerApi,
           );
         } else if (request.method === "GET") {
           response = await serveStatic(pathname);

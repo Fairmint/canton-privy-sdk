@@ -1,6 +1,6 @@
 /**
- * The approval prompt of a Canton Coin transfer as DA's wallet-sdk builds it. Pins the exact text, which the "What the
- * user sees" section of docs/signing-boundary.md must show verbatim.
+ * The approval prompts of a Canton Coin transfer and of accepting one, as DA's wallet-sdk builds them, and of creating a
+ * party. Pins the exact texts, which the "What the user sees" section of docs/signing-boundary.md must show verbatim.
  */
 import { readFileSync } from "node:fs";
 
@@ -41,6 +41,50 @@ function amuletTransferIntent(): CantonPrivySigningIntent {
       expiresAt: "2026-11-20T12:05:00.000Z",
     } as Extract<CantonPrivySigningIntent, { kind: "transaction" }>["prepared"],
   };
+}
+
+const TRANSFER_ACCEPT = tokenStandardFixture(
+  "da-wallet-sdk:v1.transfer-instruction.accept",
+);
+
+function acceptIntent(): CantonPrivySigningIntent {
+  const [command, ...rest] = TRANSFER_ACCEPT.commands;
+  if (command === undefined) throw new Error("The fixture has no command");
+  return {
+    kind: "transaction",
+    partyId: RECEIVER,
+    commandId: "accept-1",
+    commands: [command, ...rest],
+    disclosedContracts: TRANSFER_ACCEPT.disclosedContracts,
+    prepared: {
+      expiresAt: "2026-11-20T12:05:00.000Z",
+    } as Extract<CantonPrivySigningIntent, { kind: "transaction" }>["prepared"],
+  };
+}
+
+/** The offer the fixture's command accepts, as the app read it from the ledger. */
+const OFFER = {
+  contractId: cid("f1"),
+  sender: SENDER,
+  receiver: RECEIVER,
+  amount: "25.0",
+  instrumentId: { admin: DSO, id: "Amulet" },
+  memo: "dinner",
+};
+
+/** Every ```text block of one `###` part of the page. */
+function documentedBlocks(heading: string): string[] {
+  const page = readFileSync(
+    new URL("../../../docs/signing-boundary.md", import.meta.url),
+    "utf8",
+  );
+  const part = page
+    .split(/^#{2,3} /mu)
+    .find((candidate) => candidate.startsWith(`${heading}\n`));
+  if (part === undefined) throw new Error(`No '${heading}' part`);
+  return [...part.matchAll(/^```text\n([\s\S]*?)\n```$/gmu)].map(
+    ([, block]) => block ?? "",
+  );
 }
 
 /** The first ```text block of the page's "What the user sees" section. */
@@ -157,5 +201,80 @@ describe("what the user sees: an external call (hashing scheme V4)", () => {
         .map(([label, value]) => `${label}: ${value}`)
         .join("\n"),
     );
+  });
+});
+
+describe("what the user sees: accepting a transfer from DA wallet-sdk 1.7.0", () => {
+  const describeWith = (offer?: typeof OFFER) =>
+    describeCantonPrivySigningIntent(
+      acceptIntent(),
+      offer === undefined
+        ? {}
+        : { knownContracts: { transferOffers: { incoming: [offer] } } },
+    );
+
+  it("names only the offer's contract ID without knownContracts", () => {
+    const described = describeWith();
+    expect(described.title).toBe("Accept transfer offer");
+    expect(described.buttonText).toBe("Accept");
+    expect(described.description.split("\n")[0]).toBe(
+      "Accept a transfer offer.",
+    );
+    expect(described.lines.map(([label]) => label)).toEqual([
+      "Action",
+      "Offer",
+      "Choice context",
+      "Disclosed contract 1",
+      "Party",
+      "Expires",
+    ]);
+  });
+
+  it("shows the amount, instrument, parties and memo of the matching offer", () => {
+    const described = describeWith(OFFER);
+    expect(described.title).toBe("Accept transfer offer");
+    expect(described.buttonText).toBe("Accept");
+    expect(described.lines.slice(0, 8)).toEqual([
+      ["Action", "Accept transfer offer"],
+      ["Amount", "25.0"],
+      ["Instrument", "Amulet"],
+      ["Instrument admin", DSO],
+      ["From", SENDER],
+      ["To", "you"],
+      ["Memo", "dinner"],
+      ["Offer", cid("f1")],
+    ]);
+  });
+
+  it("ignores an offer with another contract ID or another receiver", () => {
+    const unknown = describeWith().description;
+    expect(describeWith({ ...OFFER, contractId: cid("f2") }).description).toBe(
+      unknown,
+    );
+    expect(describeWith({ ...OFFER, receiver: SENDER }).description).toBe(
+      unknown,
+    );
+  });
+
+  it("is the text docs/signing-boundary.md shows, verbatim", () => {
+    expect(documentedBlocks("Accepting a transfer")).toEqual([
+      describeWith().description,
+      describeWith(OFFER).description,
+    ]);
+  });
+});
+
+describe("what the user sees: creating a party", () => {
+  it("is the text docs/signing-boundary.md shows, verbatim", () => {
+    const described = describeCantonPrivySigningIntent({
+      kind: "party",
+      partyId: SENDER,
+      partyHint: "alice",
+    } as Extract<CantonPrivySigningIntent, { kind: "party" }>);
+    expect(described.title).toBe("Create Canton party");
+    expect(described.buttonText).toBe("Create party");
+    expect(documentedBlocks("Creating a party")).toEqual([
+      described.description,
+    ]);
   });
 });

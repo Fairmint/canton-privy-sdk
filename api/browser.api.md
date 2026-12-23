@@ -113,3 +113,851 @@
 - `SignTopologyRequest`
 - `VerifyCantonPrivyOrganizationTicketOptions`
 - `WalletSdkLike`
+
+## Exports declared in another file (5)
+
+- `CantonExternalSigner`: [canton-protocol](canton-protocol.api.md)
+- `CantonPublicKey`: [canton-protocol](canton-protocol.api.md)
+- `Cip103Provider`: [index](index.api.md)
+- `SignPreparedTransactionRequest`: [canton-protocol](canton-protocol.api.md)
+- `SignTopologyRequest`: [canton-protocol](canton-protocol.api.md)
+
+## Declarations (101)
+
+```ts
+interface CantonEd25519PayloadRequest {
+  readonly purpose: "external-party-topology" | "interactive-submission";
+  readonly operationId: string;
+  readonly partyId: string;
+  readonly publicKeyBase64: string;
+  readonly publicKeyFingerprint: string;
+  readonly synchronizerId: string;
+  readonly payloadHex: string;
+  readonly payloadBase64: string;
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly context?: Readonly<Record<string, string | number | boolean | null>>;
+}
+
+type CantonHashingScheme =
+  | "HASHING_SCHEME_VERSION_V2"
+  | "HASHING_SCHEME_VERSION_V3"
+  | "HASHING_SCHEME_VERSION_V4";
+
+type CantonPrivyAdapterSession = Pick<
+  CantonPrivySessionLike,
+  "connect" | "restore" | "dispose"
+>;
+
+type CantonPrivyAppConfirm = (
+  intent: CantonPrivySigningIntent,
+  options: {
+    readonly signal: AbortSignal;
+  },
+) => Promise<boolean>;
+
+interface CantonPrivyConfigOptions {
+  readonly signal?: AbortSignal;
+}
+
+interface CantonPrivyConfirmQueue {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): CantonPrivyConfirmRequest | null;
+  readonly confirm: CantonPrivyAppConfirm;
+  ask(
+    content: Omit<CantonPrivyConfirmRequest, "id" | "intent">,
+    signal?: AbortSignal,
+  ): Promise<boolean>;
+  settle(id: number, approved: boolean): void;
+  dispose(): void;
+}
+
+interface CantonPrivyConfirmQueueOptions {
+  readonly knownContracts?: () => CantonKnownContracts | null | undefined;
+  readonly describers?: readonly CantonChoiceDescriber[];
+}
+
+interface CantonPrivyConfirmRequest {
+  readonly id: number;
+  readonly title: string;
+  readonly lines: readonly (readonly [label: string, value: string])[];
+  readonly intent?: CantonPrivySigningIntent;
+}
+
+interface CantonPrivyConnectOptions {
+  readonly partyId: string;
+  readonly allowMessage?: (message: string) => boolean;
+  readonly maxPreparedTtlMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+interface CantonPrivyConnection {
+  readonly url: string;
+  readonly transport: CantonPrivyTransport;
+  config(options?: CantonPrivyConfigOptions): Promise<CantonPrivyServerConfig>;
+  listParties(
+    wallet: CantonPrivyUserWallet,
+    options?: CantonPrivyListPartiesOptions,
+  ): Promise<readonly CantonPrivyPartyChoice[]>;
+  onboard(
+    wallet: CantonPrivyUserWallet,
+    options?: CantonPrivyOnboardOptions,
+  ): Promise<CantonPrivyPartyResult>;
+  connect(
+    wallet: CantonPrivyUserWallet,
+    options: CantonPrivyConnectOptions,
+  ): Promise<Cip103Provider>;
+}
+
+interface CantonPrivyCreatePartyBlockerOptions {
+  readonly hint: string;
+  readonly choices: readonly Pick<CantonPrivyKnownParty, "partyHint">[];
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+}
+
+interface CantonPrivyFetchTransportOptions {
+  readonly url: string;
+  readonly getHeaders?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
+  readonly fetch?: typeof fetch;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+interface CantonPrivyHookState<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
+  readonly ready: boolean;
+  readonly authenticated: boolean;
+  readonly user: PrivyUserLike | null;
+  readonly walletsReady?: boolean;
+  readonly wallets?: readonly TWallet[];
+  readonly excludedWalletAddresses?: readonly string[];
+  signRawHash(input: PrivyCantonSignRawHashInput): Promise<unknown>;
+  createWallet?(input: { readonly chainType: string }): Promise<unknown>;
+  login?(): unknown;
+}
+
+interface CantonPrivyListPartiesOptions {
+  readonly hintBase?: string;
+  readonly signal?: AbortSignal;
+}
+
+interface CantonPrivyLiveProvider {
+  subscribe(listener: () => void): () => void;
+  getProvider(): Cip103Provider | null;
+  getRetainKey(): string | null;
+}
+
+interface CantonPrivyOnboardOptions {
+  readonly partyHint?: string;
+  readonly hintBase?: string;
+  readonly requestId?: string;
+  readonly maxPreparedTtlMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+interface CantonPrivyOrganizationApprovalSignature {
+  readonly userId: string;
+  readonly signature: string;
+  readonly timestamp: number;
+}
+
+interface CantonPrivyOrganizationIntent {
+  readonly intentId: string;
+  readonly walletId: string;
+  readonly hashHex: string;
+}
+
+interface CantonPrivyOrganizationIntentAsRead {
+  readonly intent: CantonPrivyOrganizationIntent;
+  readonly intentRequest: CantonPrivyOrganizationIntentRequest;
+}
+
+interface CantonPrivyOrganizationIntentRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly body: unknown;
+  readonly requestExpiry?: string;
+}
+
+type CantonPrivyOrganizationTicketCheck =
+  | {
+      readonly kind: "transaction";
+      readonly walletId: string;
+      readonly intentId: string;
+      readonly partyId: string;
+      readonly commandId: string;
+      readonly synchronizerId: string;
+      readonly hashHex: string;
+      readonly hashingScheme: CantonHashingScheme;
+      readonly expiresAtMs: number;
+      readonly maxRecordTimeMs?: number;
+      readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+      readonly externalCalls: readonly CantonPrivyExternalCall[];
+      readonly tokenWalletCommand: CantonTokenCommand | null;
+      readonly description: CantonPrivyIntentDescription;
+    }
+  | {
+      readonly kind: "party";
+      readonly walletId: string;
+      readonly intentId: string;
+      readonly partyId: string;
+      readonly partyHint: string;
+      readonly publicKeyDer: string;
+      readonly multiHashHex: string;
+      readonly expiresAtMs: number;
+      readonly description: CantonPrivyIntentDescription;
+    };
+
+type CantonPrivyOrganizationTicketRefusal =
+  | "input"
+  | "ticket"
+  | "wallet"
+  | "intent"
+  | "party"
+  | "hash"
+  | "transaction"
+  | "command"
+  | "topology"
+  | "expired";
+
+interface CantonPrivyPartyChoice extends CantonPrivyKnownParty {
+  readonly current: boolean;
+  readonly stored: boolean;
+  readonly listed: boolean;
+  readonly blocker: "not-hosted" | null;
+}
+
+interface CantonPrivyPartyChoicesOptions {
+  readonly parties: readonly CantonPrivyKnownParty[];
+  readonly publicKeyFingerprint: string;
+  readonly currentPartyId?: string | null;
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+}
+
+type CantonPrivyPartyHintError = "empty" | "too-long" | "charset" | "taken";
+
+interface CantonPrivyPartyPolicy {
+  readonly storedPartyId?: string | null;
+  readonly choiceBlocker?: string | null;
+}
+
+interface CantonPrivyPendingSignature {
+  readonly status: "pending";
+  readonly intentId: string;
+  readonly hashHex: string;
+  readonly expiresAt: string;
+}
+
+interface CantonPrivyProviderAdapterOptions {
+  readonly session: CantonPrivyAdapterSession;
+  readonly providerId?: string;
+  readonly name?: string;
+  readonly icon?: string;
+}
+
+interface CantonPrivyProviderOptions<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
+  readonly wallet: CantonPrivyUserWallet<TWallet>;
+  readonly audience: string;
+  readonly partyId: string;
+  readonly networkId: string;
+  readonly transport: CantonPrivyTransport;
+  readonly allowMessage?: (message: string) => boolean;
+  readonly maxPreparedTtlMs?: number;
+  readonly now?: () => number;
+}
+
+type CantonPrivyQuorumSignatureStatus =
+  | {
+      readonly status: "pending";
+      readonly intentId: string;
+    }
+  | {
+      readonly status: "signed";
+      readonly intentId: string;
+      readonly hashHex: string;
+      readonly signature: string;
+    }
+  | {
+      readonly status: "rejected" | "expired" | "failed";
+      readonly intentId: string;
+      readonly code: CantonPrivyErrorCode;
+    };
+
+interface CantonPrivyQuorumSigner {
+  readonly kind: "quorum";
+  readonly publicKey: CantonPublicKey;
+  signPreparedTransaction(
+    input: SignPreparedTransactionRequest,
+    options?: CantonSignOptions,
+  ): Promise<CantonPrivyPendingSignature>;
+  signTopology(
+    input: SignTopologyRequest,
+    options?: CantonSignOptions,
+  ): Promise<CantonPrivyPendingSignature>;
+  signature(options: {
+    readonly intentId: string;
+    readonly signal?: AbortSignal;
+  }): Promise<CantonPrivyQuorumSignatureStatus>;
+}
+
+interface CantonPrivyServerConfig {
+  readonly protocol: typeof RPC_PROTOCOL;
+  readonly version: typeof PROTOCOL_VERSION;
+  readonly audience: string;
+  readonly networkId: string;
+  readonly onboarding: boolean;
+}
+
+interface CantonPrivySession<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> extends CantonPrivySessionLike {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): CantonPrivySessionSnapshot<TWallet>;
+  update(state: CantonPrivyHookState<TWallet>): void;
+  setWallet(address: string | null): void;
+  createWallet(): Promise<CantonPrivySessionResult>;
+  load(options?: {
+    readonly recoverPreferred?: boolean;
+  }): Promise<CantonPrivySessionResult>;
+  refreshParties(): Promise<CantonPrivySessionResult>;
+  choose(hint: string): Promise<CantonPrivySessionResult>;
+  create(hint: string): Promise<CantonPrivySessionResult>;
+  retry(): CantonPrivySessionResult;
+  clearError(): void;
+  createBlocker(hint: string): CantonPrivyPartyHintError | "policy" | null;
+  dispose(): void;
+}
+
+interface CantonPrivySessionChoice {
+  readonly partyId: string;
+  readonly recovered: boolean;
+  readonly policyFollowed: boolean | null;
+}
+
+interface CantonPrivySessionConnectOptions {
+  readonly signal?: AbortSignal;
+  readonly partyHint?: string;
+}
+
+interface CantonPrivySessionContext {
+  readonly audience: string;
+  readonly networkId: string;
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+}
+
+type CantonPrivySessionErrorPhase = CantonPrivySessionStep | "build-provider";
+
+interface CantonPrivySessionLike {
+  connect(options?: CantonPrivySessionConnectOptions): Promise<Cip103Provider>;
+  restore(): Promise<Cip103Provider | null>;
+  dispose(): void;
+  readonly live: CantonPrivyLiveProvider;
+}
+
+interface CantonPrivySessionOptions {
+  readonly transport: (input: {
+    readonly purpose: CantonPrivyTransportPurpose;
+    readonly signal: AbortSignal;
+  }) => CantonPrivyTransport;
+  readonly loadContext: (
+    signal: AbortSignal,
+  ) => Promise<CantonPrivySessionContext>;
+  readonly refreshPolicy?: (
+    signal: AbortSignal,
+  ) => Promise<CantonPrivyPartyPolicy | undefined>;
+  readonly confirm: CantonPrivyAppConfirm;
+  readonly hintBase?: string;
+  readonly maxPreparedTtlMs?: number;
+  readonly storage?: CantonPrivyStorageLike | null;
+  readonly storageKey?: string;
+  readonly latch?: CantonPrivyWriteLatch;
+  readonly latchLabel?: string;
+  readonly identityTokenReader?: Pick<PrivyIdentityTokenReader, "userChanged">;
+}
+
+interface CantonPrivySessionPartyChoice extends CantonPrivyPartyChoice {
+  readonly missing: boolean;
+}
+
+type CantonPrivySessionPhase =
+  "login" | "wallet" | "load" | "choose-party" | "build-provider" | "ready";
+
+type CantonPrivySessionRefusal =
+  | "busy"
+  | "disposed"
+  | "latch-unavailable"
+  | "logged-out"
+  | "no-wallet"
+  | "not-loaded"
+  | "unknown-party"
+  | "unsupported-hint"
+  | "missing-party"
+  | "wallet-exists"
+  | "not-ready"
+  | "create-wallet-unavailable"
+  | "nothing-to-retry"
+  | CantonPrivyPartyHintError
+  | "policy";
+
+type CantonPrivySessionResult =
+  | {
+      readonly status: "done";
+    }
+  | {
+      readonly status: "refused";
+      readonly reason: CantonPrivySessionRefusal;
+    }
+  | {
+      readonly status: "failed";
+    }
+  | {
+      readonly status: "superseded";
+    };
+
+interface CantonPrivySessionSnapshot<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
+  readonly phase: CantonPrivySessionPhase;
+  readonly operation: CantonPrivySessionStep | null;
+  readonly busy: boolean;
+  readonly walletStep: CantonPrivyWalletStep;
+  readonly wallets: readonly TWallet[];
+  readonly wallet: TWallet | null;
+  readonly keyFingerprint: string | null;
+  readonly context: CantonPrivySessionContext | null;
+  readonly parties: readonly CantonPrivySessionPartyChoice[] | null;
+  readonly partiesComplete: boolean;
+  readonly suggestedHint: string;
+  readonly partyId: string | null;
+  readonly provider: Cip103Provider | null;
+  readonly lastChoice: CantonPrivySessionChoice | null;
+  readonly buildFailed: boolean;
+  readonly error: {
+    readonly phase: CantonPrivySessionErrorPhase;
+    readonly error: unknown;
+  } | null;
+}
+
+type CantonPrivySessionStep =
+  "create-wallet" | "load" | "list-parties" | "choose-party" | "create-party";
+
+interface CantonPrivySigner extends CantonExternalSigner {
+  readonly kind: "key";
+  readonly publicKeyBase64: string;
+  signMessage(message: string, options?: CantonSignOptions): Promise<string>;
+  signCantonPayload(
+    request: CantonEd25519PayloadRequest,
+    options?: CantonSignOptions,
+  ): Promise<{
+    readonly signatureBase64: string;
+  }>;
+  submit(
+    sdk: WalletSdkLike,
+    options: CantonWalletSdkPrepareOptions,
+    signOptions?: CantonSignOptions,
+  ): Promise<{
+    readonly updateId: string;
+  }>;
+}
+
+interface CantonPrivyStorageLike {
+  getItem(key: string): string | null | Promise<string | null>;
+  setItem(key: string, value: string): void | Promise<void>;
+  removeItem(key: string): void | Promise<void>;
+}
+
+type CantonPrivyTransportPurpose =
+  | "list-parties"
+  | "recover-party"
+  | "choose-party"
+  | "create-party"
+  | "provider";
+
+interface CantonPrivyUserWallet<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
+  readonly kind: "user";
+  readonly privyWallet: TWallet;
+  readonly walletId?: string | null;
+  signRawHash(input: PrivyCantonSignRawHashInput): Promise<unknown>;
+  readonly appConfirm: CantonPrivyAppConfirm;
+  readonly signingTimeoutMs?: number;
+}
+
+interface CantonPrivyUserWalletOptions {
+  readonly user: PrivyUserLike | null | undefined;
+  readonly signRawHash: CantonPrivyUserWallet["signRawHash"];
+  readonly confirm: CantonPrivyAppConfirm;
+  readonly address?: string;
+  readonly excludedWalletAddresses?: readonly string[];
+  readonly signingTimeoutMs?: number;
+}
+
+type CantonPrivyWalletStep = "loading" | "create" | "select" | "unlisted";
+
+interface CantonPrivyWriteLatch {
+  run<T>(
+    label: string,
+    fn: (context: {
+      readonly signal: AbortSignal;
+      markSubmitted?(): void;
+    }) => Promise<T>,
+  ): Promise<{
+    readonly status: string;
+    readonly reason?: string;
+  }>;
+  getSnapshot?(): {
+    readonly holder: object | null;
+  };
+  subscribe?(listener: () => void): () => void;
+}
+
+interface CantonSignOptions {
+  readonly signal?: AbortSignal;
+}
+
+interface CantonWalletSdkPrepareOptions {
+  readonly partyId: string;
+  readonly commands: unknown;
+  readonly commandId?: string;
+  readonly synchronizerId?: string;
+  readonly disclosedContracts?: readonly unknown[];
+  readonly hashingSchemeVersion?: CantonHashingScheme;
+}
+
+interface CantonWalletSdkPrepareResponse {
+  readonly preparedTransaction: string;
+  readonly preparedTransactionHash: string;
+  readonly hashingSchemeVersion: string;
+}
+
+interface Cip103AdapterProvider {
+  request<TResult = unknown>(args: {
+    readonly method: string;
+    readonly params?: unknown;
+  }): Promise<TResult>;
+  on<TArg>(
+    event: string,
+    listener: (...args: TArg[]) => void,
+  ): Cip103AdapterProvider;
+  removeListener<TArg>(
+    event: string,
+    listener: (...args: TArg[]) => void,
+  ): Cip103AdapterProvider;
+  emit<TArg>(event: string, ...args: TArg[]): boolean;
+}
+
+interface Cip103ProviderAdapter {
+  readonly providerId: string;
+  readonly name: string;
+  readonly type: "browser";
+  readonly icon?: string;
+  getInfo(): Cip103ProviderAdapterInfo;
+  detect(): Promise<boolean>;
+  provider(): Cip103AdapterProvider;
+  teardown(): void;
+  restore(): Promise<Cip103AdapterProvider | null>;
+}
+
+interface Cip103ProviderAdapterInfo {
+  readonly providerId: string;
+  readonly name: string;
+  readonly type: "browser";
+  readonly description: string;
+  readonly icon?: string;
+}
+
+interface ConnectCantonPrivyOptions {
+  readonly url: string;
+  readonly getHeaders?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
+  readonly fetch?: typeof fetch;
+  readonly timeoutMs?: number;
+}
+
+interface CreateCantonPrivyBrowserSignerOptions {
+  readonly wallet: PrivyCantonBrowserWallet;
+  readonly signRawHash: (
+    input: PrivyCantonSignRawHashInput,
+  ) => Promise<unknown>;
+  readonly confirm: CantonPrivyAppConfirm;
+  readonly participantId?: string;
+  readonly now?: () => number;
+}
+
+interface ExportCantonPrivyKeyOptions {
+  readonly wallet: PrivyCantonBrowserWallet;
+  readonly exportWallet: (input: { address: string }) => Promise<unknown>;
+  readonly confirm: CantonPrivyAppConfirm;
+  readonly signal?: AbortSignal;
+}
+
+interface GrantCantonPrivyServerSignerOptions {
+  readonly wallet: PrivyCantonBrowserWallet;
+  readonly addSigners: (input: {
+    address: string;
+    signers: PrivySignerInput[];
+  }) => Promise<unknown>;
+  readonly signerId: string;
+  readonly policyIds: readonly string[];
+  readonly confirm: CantonPrivyAppConfirm;
+  readonly signal?: AbortSignal;
+}
+
+interface ListCantonPrivyPartiesOptions<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
+  readonly wallet: CantonPrivyUserWallet<TWallet>;
+  readonly transport: CantonPrivyTransport;
+  readonly hintBase?: string;
+  readonly signal?: AbortSignal;
+}
+
+interface OnboardCantonPrivyPartyOptions<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
+  readonly wallet: CantonPrivyUserWallet<TWallet>;
+  readonly audience: string;
+  readonly transport: CantonPrivyTransport;
+  readonly requestId?: string;
+  readonly partyHint?: string;
+  readonly hintBase?: string;
+  readonly maxPreparedTtlMs?: number;
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
+}
+
+interface PreferredCantonPrivyPartyOptions {
+  readonly parties: readonly CantonPrivyKnownParty[];
+  readonly publicKeyFingerprint: string;
+  readonly rememberedHint?: string | null;
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+}
+
+type PrivyAuthorizationJson =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PrivyAuthorizationJson[]
+  | {
+      readonly [key: string]: PrivyAuthorizationJson;
+    };
+
+interface PrivyAuthorizationRequest {
+  readonly intentId: string;
+  readonly input: {
+    readonly version: 1;
+    readonly method: "POST" | "PUT" | "PATCH" | "DELETE";
+    readonly url: string;
+    readonly body: PrivyAuthorizationJson;
+    readonly timestamp: number;
+    readonly intent_id: string;
+    readonly headers: {
+      readonly "privy-app-id": string;
+      readonly "privy-request-expiry"?: string;
+    };
+  };
+  readonly payloadBase64: string;
+  readonly signBeforeMs: number;
+}
+
+interface PrivyCantonBrowserWallet {
+  readonly id?: string | null;
+  readonly address: string;
+  readonly publicKey?: string | null;
+  readonly chainType?: string;
+  readonly walletClientType?: string;
+}
+
+interface PrivyCantonSignRawHashInput {
+  readonly address: string;
+  readonly chainType: string;
+  readonly hash: `0x${string}`;
+}
+
+interface PrivyIdentityTokenReader {
+  (): Promise<string | null>;
+  userChanged(userId?: string | null): void;
+}
+
+interface PrivyIdentityTokenReaderOptions {
+  readonly current: () => string | null;
+  readonly fetch: () => Promise<string | null>;
+  readonly userId: () => string | null;
+  readonly timeoutMs?: number;
+}
+
+interface PrivyLinkedAccountLike {
+  readonly type?: string;
+  readonly id?: string | null;
+  readonly address?: string;
+  readonly publicKey?: string | null;
+  readonly walletClientType?: string;
+  readonly chainType?: string;
+  readonly public_key?: string | null;
+  readonly wallet_client_type?: string;
+  readonly chain_type?: string;
+}
+
+interface PrivySignerInput {
+  readonly signerId: string;
+  readonly policyIds?: string[];
+}
+
+interface PrivyUserLike {
+  readonly id?: string | null;
+  readonly linkedAccounts?: readonly PrivyLinkedAccountLike[] | null;
+  readonly linked_accounts?: readonly PrivyLinkedAccountLike[] | null;
+}
+
+interface ReadCantonPrivyOrganizationIntentOptions {
+  readonly intentId: string;
+  readonly appId: string;
+  readonly accessToken: string;
+  readonly signal?: AbortSignal;
+  readonly fetch?: typeof fetch;
+}
+
+interface RevokeCantonPrivyServerSignerOptions {
+  readonly wallet: PrivyCantonBrowserWallet;
+  readonly removeSigners: (input: { address: string }) => Promise<unknown>;
+}
+
+interface SignCantonPrivyOrganizationApprovalOptions {
+  readonly request: unknown;
+  readonly verified: CantonPrivyOrganizationTicketCheck;
+  readonly intentRequest: CantonPrivyOrganizationIntentRequest;
+  readonly appId: string;
+  readonly generateAuthorizationSignature: (
+    input: PrivyAuthorizationRequest["input"],
+  ) => Promise<{
+    readonly signature: string;
+  }>;
+  readonly userId: string;
+  readonly now?: () => number;
+}
+
+interface VerifyCantonPrivyOrganizationTicketOptions {
+  readonly ticket: unknown;
+  readonly intent: CantonPrivyOrganizationIntent;
+  readonly walletId: string;
+  readonly partyId: string;
+  readonly participantUid?: string;
+  readonly partyHosting?: CantonPartyHosting;
+  readonly describers?: readonly CantonChoiceDescriber[];
+  readonly now?: () => number;
+}
+
+interface WalletSdkLike {
+  readonly ledger: {
+    prepare(options: CantonWalletSdkPrepareOptions): {
+      readonly preparedPromise: PromiseLike<CantonWalletSdkPrepareResponse>;
+    };
+    fromSignature(
+      response: CantonWalletSdkPrepareResponse,
+      signature: string,
+    ): {
+      execute(options: { partyId: string }): PromiseLike<{
+        updateId: string;
+      }>;
+    };
+  };
+}
+
+function cantonPrivyCreatePartyBlocker(
+  input: CantonPrivyCreatePartyBlockerOptions,
+): CantonPrivyPartyHintError | "policy" | null;
+
+function cantonPrivyPartyChoices(
+  input: CantonPrivyPartyChoicesOptions,
+): CantonPrivyPartyChoice[];
+
+function connectCantonPrivy(
+  options: ConnectCantonPrivyOptions,
+): CantonPrivyConnection;
+
+function createCantonPrivyBrowserSigner(
+  options: CreateCantonPrivyBrowserSignerOptions,
+): CantonPrivySigner;
+
+function createCantonPrivyConfirmQueue(
+  options?: CantonPrivyConfirmQueueOptions,
+): CantonPrivyConfirmQueue;
+
+function createCantonPrivyFetchTransport(
+  options: CantonPrivyFetchTransportOptions,
+): CantonPrivyTransport;
+
+function createCantonPrivyProvider<TWallet extends PrivyCantonBrowserWallet>(
+  options: CantonPrivyProviderOptions<TWallet>,
+): Promise<Cip103Provider>;
+
+function createCantonPrivyProviderAdapter(
+  options: CantonPrivyProviderAdapterOptions,
+): Cip103ProviderAdapter;
+
+function createCantonPrivySession<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+>(input: CantonPrivySessionOptions): CantonPrivySession<TWallet>;
+
+function createPrivyIdentityTokenReader(
+  input: PrivyIdentityTokenReaderOptions,
+): PrivyIdentityTokenReader;
+
+function exportCantonPrivyKey(
+  options: ExportCantonPrivyKeyOptions,
+): Promise<void>;
+
+function grantCantonPrivyServerSigner(
+  options: GrantCantonPrivyServerSignerOptions,
+): Promise<void>;
+
+function listCantonPrivyParties<TWallet extends PrivyCantonBrowserWallet>(
+  options: ListCantonPrivyPartiesOptions<TWallet>,
+): Promise<CantonPrivyPartyDiscovery>;
+
+function onboardCantonPrivyParty<TWallet extends PrivyCantonBrowserWallet>(
+  options: OnboardCantonPrivyPartyOptions<TWallet>,
+): Promise<CantonPrivyPartyResult>;
+
+function personalPrivyUser<TUser extends PrivyUserLike | null | undefined>(
+  user: TUser,
+  excludedWalletAddresses: readonly string[],
+): TUser;
+
+function preferredCantonPrivyParty(
+  input: PreferredCantonPrivyPartyOptions,
+): CantonPrivyKnownParty | null;
+
+function readCantonPrivyOrganizationIntent(
+  options: ReadCantonPrivyOrganizationIntentOptions,
+): Promise<CantonPrivyOrganizationIntentAsRead>;
+
+function revokeCantonPrivyServerSigner(
+  options: RevokeCantonPrivyServerSignerOptions,
+): Promise<void>;
+
+function signCantonPrivyOrganizationApproval(
+  options: SignCantonPrivyOrganizationApprovalOptions,
+): Promise<CantonPrivyOrganizationApprovalSignature>;
+
+function userWallet(
+  options: CantonPrivyUserWalletOptions,
+): CantonPrivyUserWallet;
+
+function validateCantonPrivyPartyHint(
+  hint: string,
+  taken?: readonly string[],
+): CantonPrivyPartyHintError | null;
+
+function verifyCantonPrivyOrganizationTicket(
+  input: VerifyCantonPrivyOrganizationTicketOptions,
+): Promise<CantonPrivyOrganizationTicketCheck>;
+```

@@ -7,14 +7,16 @@ spec and the vectors in [`vectors/`](vectors/) are enough to build one. The Type
 [`examples/conformance-python/`](../examples/conformance-python/) are two implementations.
 
 The protocol is `canton-privy-rpc`, version `1`. Version 1 is frozen for 1.0: fields and codes are only added, never
-renamed or removed. MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
+renamed or removed, and a field only [as described below](#how-version-1-grows). MUST, MUST NOT, SHOULD and MAY are used
+as in RFC 2119.
 
-Supported Canton, protocol, hashing-scheme and Privy versions are in [supported-versions.md](supported-versions.md).
+Supported Canton, protocol, hashing-scheme, Splice and Privy versions are in [supported-versions.md](supported-versions.md).
 Every SDK error code is in [errors.md](errors.md).
 
 ## Contents
 
 - [Roles](#roles)
+- [How version 1 grows](#how-version-1-grows)
 - [Transport](#transport)
 - [Configuration (GET)](#configuration-get)
 - [Request envelope](#request-envelope)
@@ -27,6 +29,7 @@ Every SDK error code is in [errors.md](errors.md).
 - [Replay rejection](#replay-rejection)
 - [Times: expiry, clock skew and deduplication](#times-expiry-clock-skew-and-deduplication)
 - [Prepared-transaction checks](#prepared-transaction-checks)
+- [Party topology checks](#party-topology-checks)
 - [Retry and timeout](#retry-and-timeout)
 - [Error codes on the wire](#error-codes-on-the-wire)
 - [Vectors and conformance](#vectors-and-conformance)
@@ -43,6 +46,24 @@ Every SDK error code is in [errors.md](errors.md).
   the operation once and asks the participant to execute.
 - The **participant** is trusted for a transaction's ledger effects, never for its hash. See
   [Prepared-transaction checks](#prepared-transaction-checks).
+
+## How version 1 grows
+
+Outside the configuration, both sides refuse most fields they do not know, and a released app cannot be changed. So a
+new field is sent only where the other side accepts it:
+
+- **Configuration (`GET`):** a backend may add fields. A client MUST ignore the ones it does not know.
+- **Requests:** a client sends a new field or operation only when the backend's configuration announces it. An older
+  backend refuses it (`-32600`, `-32601` or `-32602`, or `4100` for a field of `account`) and submits nothing.
+- **Answers to a `POST`:** a backend adds a field to a prepared operation, a receipt or a party list only when its
+  operator turned on an option for it, as for [`hosting`](#party-hosting). Deploy the pages that know the field before
+  you turn the option on. An older page refuses a prepared operation with an unknown field before it asks the user to
+  sign. It also refuses such a receipt, but by then the party may exist.
+- **A new value of an existing field** follows the same rules. An older page refuses, for example, a receipt with an
+  `outcome` it does not know. New error codes and categories need no option: a client reads the ones it does not know as
+  the [error rules](#responses-and-errors) say.
+
+An older 1.x page therefore keeps working with a newer 1.x backend whose options did not change.
 
 ## Transport
 
@@ -82,7 +103,8 @@ A `POST` is checked in this order. The first failure answers.
 
 ## Configuration (GET)
 
-`GET` with the caller's credentials answers `200` with exactly these five fields:
+`GET` with the caller's credentials answers `200` with at least these five fields. A client ignores any other field
+([why](#how-version-1-grows)).
 
 ```json
 {
@@ -207,8 +229,10 @@ below).
 ## Operations
 
 Callable over HTTP: `prepare`, `execute`, `ledgerApi`, `findParty`, `listParties`, `prepareParty`, `allocateParty`.
-In process only: `organizationAction`. Request and answer examples for each are in
-[`vectors/envelopes.json`](vectors/envelopes.json).
+In process only: `organizationAction`. Request and answer examples are in
+[`vectors/envelopes.json`](vectors/envelopes.json) (`prepare`, `execute`, the ledger-end read of `ledgerApi`, and the
+refusals of a backend without onboarding) and [`vectors/party-envelopes.json`](vectors/party-envelopes.json) (the party
+ops, with onboarding on).
 
 ### `prepare`
 
@@ -305,15 +329,15 @@ only, so clients fall back to the unpaged read). The result is the participant's
 
 ### `findParty`
 
-Looks up the exact party `partyHint::fingerprint` of the account's key. Creates nothing. Params `{ partyHint }`; the
-account's `partyId` MUST be `partyHint::fingerprint` (else `-32602`). Result `{ partyId, exists }`. A party that
-exists but is not hosted on this participant is `-32000`, `category: "not-allowed"`. When the backend records parties,
-a hit is recorded and `findParty` counts as a write.
+Looks up the exact party `partyHint::fingerprint` of the account's key ([the call](#ledger-api-calls-for-a-party)).
+Creates nothing. Params exactly `{ partyHint }`; the account's `partyId` MUST be `partyHint::fingerprint` (else
+`-32602`). Result `{ partyId, exists }`. A party that exists but is not hosted on this participant is `-32000`,
+`category: "not-allowed"`. When the backend records parties, a hit is recorded and `findParty` counts as a write.
 
 ### `listParties`
 
 Every party of the account's key this participant knows. Params `{ hints? }`, at most 8 hints, each looked up exactly
-as well. The account is any party in the key's namespace. Result:
+as well when the list does not show it. The account is any party in the key's namespace. Result:
 
 ```json
 {
@@ -324,22 +348,44 @@ as well. The account is any party in the key's namespace. Result:
 }
 ```
 
-`parties` is sorted by hint. `complete` is false when the participant's list ran out of pages or time.
+`parties` is sorted by hint. `complete` is false when the participant's list ran out of pages or time. A server may
+cache the participant's list (the TypeScript server does, for 30 seconds), but shows at once a party it allocated.
 
 ### `prepareParty`
 
 Prepares an external party's topology for the account's key. Params `{ requestId, partyHint, organization? }`; the
-account's `partyId` MUST be `partyHint::fingerprint`. The backend asks the app's party policy, asks the participant to
-generate the topology, and checks it before anything is signed: exactly this party, on exactly the expected hosts (this
-participant alone, or the server's [party hosting](#party-hosting)), with this key alone, and the multi-hash recomputed from the topology transactions' bytes. A failure is `-32603`,
-`category: "integrity"`, `submitted: false`. Result: a [prepared operation](#prepared-operation) with purpose
-`external-party-topology`, `requestId` as given, `payloadHex` = the 34-byte multi-hash (`1220…`) and
-`context: { partyHint }`. `organization: { ttlMs? }` makes it an organization's party proposal, up to 72 hours.
+account's `partyId` MUST be `partyHint::fingerprint` (else `-32602`). The backend:
+
+1. Asks the app's party policy. A denial is `-32000` "Party not allowed.".
+2. Asks the participant to [generate the topology](#ledger-api-calls-for-a-party). A failure is answered as a ledger
+   failure during [`prepare`](#prepare).
+3. Checks the topology and recomputes its multi-hash ([Party topology checks](#party-topology-checks)). A failure is
+   `-32603`, `category: "integrity"`, `submitted: false`, and nothing is signed.
+4. Issues a [prepared operation](#prepared-operation) with purpose `external-party-topology`, `requestId` as given,
+   `payloadHex` = the recomputed multi-hash (34 bytes, `1220…`) and `context: { partyHint }`. The binding token's
+   `state` keeps the topology transactions exactly as the participant returned them. It expires the backend's lifetime
+   after `issuedAt`.
+
+`organization: { ttlMs? }` makes it an organization's party proposal, up to 72 hours. It is `-32602` on a backend
+without organization support.
 
 ### `allocateParty`
 
 Allocates the party once its multi-hash is signed. Params: the five `execute` fields, and `organization: true` for an
-organization's proposal. Result, the **receipt**:
+organization's proposal. The backend:
+
+1. Verifies the token and the signature as for `execute` ([Binding token](#binding-token), steps 1 to 7), with purpose
+   `external-party-topology`.
+2. Checks the topology from the token's state again, with the same [checks](#party-topology-checks), against the
+   operation: its party, its key and `payloadHex` as the multi-hash. A failure is `-32603`, `category: "integrity"`,
+   `submitted: false`.
+3. Sends the transactions and the signature to the participant
+   ([the call](#ledger-api-calls-for-a-party)). From here on a failure is `-32002` "The party allocation outcome is
+   unknown.", never `submitted: false`.
+4. Records the party, when the backend records parties. If that fails, the party exists, so the answer is `-32603` with
+   `submitted: true` and `partyId`; `findParty` then records it.
+
+Result, the **receipt**:
 
 ```json
 {
@@ -596,8 +642,9 @@ signed it:
 1. Refuses an answer under another hashing scheme than requested (V2, V3 or V4; see
    [supported-versions.md](supported-versions.md)).
 2. Recomputes the hash from the transaction bytes (the TypeScript server uses `@fairmint/canton-protocol/transaction`
-   over DA's `@canton-network/core-tx-hashing`; another language uses its Canton hashing library) and refuses a
-   mismatch: a **substituted payload**.
+   over DA's `@canton-network/core-tx-hashing`; another language uses its Canton hashing library, or implements Canton's
+   [hashing specification](https://docs.canton.network/appdev/deep-dives/external-signing-hashing-algorithm)) and
+   refuses a mismatch: a **substituted payload**.
 3. Checks the metadata: `actAs` is exactly the account's party, the command ID is the request's, the synchronizer is
    the requested one.
 4. Checks the times above (`preparationTime` within the skew window; V3 or V4 `maxRecordTime`).
@@ -654,6 +701,171 @@ Not compared, by design:
 
 [`vectors/prepared-transactions.json`](vectors/prepared-transactions.json) lists transactions (two captured from
 Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomputed hash and metadata.
+
+## Party topology checks
+
+To create a party, the participant generates a topology transaction and its multi-hash, and the party's key signs the
+multi-hash. The backend trusts neither. It decodes the transaction, compares every field with the request, and
+recomputes the multi-hash from the same bytes. [`examples/conformance-python/`](../examples/conformance-python/) does
+all of this with the Python standard library.
+
+### What the topology must be
+
+Checked in this order. Any failure refuses the whole topology.
+
+1. **One transaction.** The participant's list holds exactly one. Canton 3.4 and later generate one. The three
+   transactions of Canton 3.3 and earlier are refused, even when all are the party's own.
+2. **Its text.** At most 4096 characters of standard base64, with padding, and canonical (encoding the decoded bytes
+   gives the same text).
+3. **Its encoding.** A strictly encoded `PartyToParticipant` of version 30 or 31 ([Decoding](#decoding-the-transaction)).
+4. **Its content:**
+   - the operation is `ADD_REPLACE` (1) and the serial is 1;
+   - `party` is the account's party;
+   - `threshold` is 1, and there is one host: this participant, with permission `CONFIRMATION` (2). With
+     [party hosting](#party-hosting), the threshold, the hosts and their permissions are exactly the configured ones,
+     in any order, each host once;
+   - under version 31, the state of every host is `ACTIVE` (4);
+   - the party has signing keys, with threshold 1, and exactly one key: format 4 (DER `SubjectPublicKeyInfo`), key spec
+     1 (Ed25519), the account's key in its 44-byte DER form, and usages 1, 4 and 5 (`NAMESPACE`, `PROTOCOL`,
+     `PROOF_OF_OWNERSHIP`), each once, in any order and no other.
+5. **Its multi-hash.** The participant's multi-hash, decoded from base64, is the one the backend
+   [recomputes](#multi-hash).
+
+This is why the signature authorizes only what the user asked for. A `SUBMISSION` host could act without the party's
+key, another host could confirm for it, another key could sign for it, and a second transaction could do anything.
+
+### Decoding the transaction
+
+The bytes are protobuf messages, nested like this. Fields are written `number: name (type)`.
+
+```text
+UntypedVersionedMessage    1: data (bytes: a TopologyTransaction)   2: version (varint: 30 or 31)
+TopologyTransaction        1: operation (varint)   2: serial (varint)   3: mapping (TopologyMapping)
+TopologyMapping            9: party_to_participant (PartyToParticipant)
+
+PartyToParticipant, 30     1: party (string)   2: threshold (varint)   3: participants (repeated HostingParticipant)
+                           6: party_signing_keys (SigningKeysWithThreshold)
+PartyToParticipant, 31     1, 2 and 3 as in 30   4: party_signing_keys (SigningKeysWithThreshold)
+HostingParticipant, 30     1: participant_uid (string)   2: permission (varint)
+HostingParticipant, 31     1 and 2 as in 30   3: state (varint)
+
+SigningKeysWithThreshold   1: keys (repeated SigningPublicKey)   2: threshold (varint)
+SigningPublicKey           2: format (varint)   3: public_key (bytes)   5: usage (repeated varint, packed)
+                           6: key_spec (varint)
+```
+
+Enum values: operation 1 `ADD_REPLACE`, 2 `REMOVE`; permission 1 `SUBMISSION`, 2 `CONFIRMATION`, 3 `OBSERVATION`; state
+4 `ACTIVE`; usage 1 `NAMESPACE`, 3 `SEQUENCER_AUTHENTICATION`, 4 `PROTOCOL`, 5 `PROOF_OF_OWNERSHIP`.
+
+A field starts with a varint tag: `number * 8 + wire type`. Wire type 0 is a varint. Wire type 2 is a varint length and
+that many bytes, for messages, strings, bytes and the packed `usage`. A varint holds 7 bits per byte, the lowest first,
+and every byte but the last has its high bit set.
+
+A usual protobuf parser accepts bytes that a stricter reader would read differently or refuse. The multi-hash covers the
+bytes, so the backend refuses every encoding but the canonical one:
+
+- a field the list above does not have for that version. So a deprecated `scheme` (4) in a key, and a version 30 host
+  still being onboarded (3), are refused, and so is a mapping of any other type than 9;
+- a field with another wire type;
+- fields out of order. Numbers only go up; only a repeated message (`participants`, `keys`) may follow itself;
+- a field that holds its default: a varint of 0, or an empty string or bytes. The encoder leaves those out, and a field
+  left out reads as its default. A message may be empty;
+- a varint, tags and lengths included, that is longer than it must be (it has several bytes and the last is 0), over 5
+  bytes, or above 2,147,483,647. The single byte 0 is the length of an empty message;
+- a length past the end of its message, or bytes left over;
+- a string with a byte outside printable ASCII (hex 20 to 7e);
+- a wrapper without data, a transaction without a mapping, or a mapping that is empty.
+
+### Multi-hash
+
+`cantonHash(purpose, bytes)` is `1220` followed by `SHA-256(int32be(purpose) || bytes)`: 34 bytes. `int32be` is a 4-byte
+big-endian integer.
+
+```text
+transactionHash = cantonHash(11, the decoded base64 of the transaction, wrapper included)
+multiHash       = cantonHash(55, int32be(n) || int32be(34) || hash_1 || ... || int32be(34) || hash_n)
+```
+
+`hash_1` to `hash_n` are the transaction hashes, each once, sorted by their lowercase hex. An accepted topology has
+`n = 1`. The user signs the 34 bytes of `multiHash`. Canton documents `cantonHash` and the
+[hash purposes](https://docs.canton.network/appdev/deep-dives/external-signing-topology), and
+[what the multi-hash is for](https://docs.canton.network/appdev/deep-dives/external-signing-onboarding). Those two pages
+do not give the formula of `multiHash`. The `digital-asset-` entries of [`vectors/topology.json`](vectors/topology.json)
+check it against answers Digital Asset published.
+
+### Ledger API calls for a party
+
+These are the calls of the TypeScript server, on the participant's Ledger JSON API. The access token's user needs
+`ParticipantAdmin` or identity-provider admin ([more](integration-guide.md#what-you-need-from-canton)).
+
+**The participant's own UID**, for the expected host: `GET /v2/parties/participant-id` answers `{ participantId }`. It
+does not change, so a server may keep it.
+
+**Generate the topology:** `POST /v2/parties/external/generate-topology`.
+
+```json
+{
+  "synchronizer": "global-domain::1220…",
+  "partyHint": "alice",
+  "publicKey": {
+    "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+    "keyData": "MCowBQYDK2VwAyEA…",
+    "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+  },
+  "localParticipantObservationOnly": false,
+  "confirmationThreshold": 0
+}
+```
+
+`keyData` is the key's DER form in base64. With one host, a `confirmationThreshold` of 0 gives a threshold of 1. With
+[party hosting](#party-hosting) the request also has `otherConfirmingParticipantUids` and `observingParticipantUids`,
+`localParticipantObservationOnly` says whether this participant only observes, and `confirmationThreshold` is the number
+itself, because Canton reads 0 as every confirming host.
+
+The answer is `{ partyId, publicKeyFingerprint, topologyTransactions, multiHash }`, with the transactions and the
+multi-hash in base64. An answer for another party or key, or one with no transaction or no readable multi-hash, is
+`-32603` with `submitted: false`; its `category` need not be `integrity`. Generating writes nothing to the ledger.
+
+**Allocate:** `POST /v2/parties/external/allocate`.
+
+```json
+{
+  "synchronizer": "global-domain::1220…",
+  "identityProviderId": "",
+  "onboardingTransactions": [{ "transaction": "CvABCAEQ…" }],
+  "multiHashSignatures": [
+    {
+      "format": "SIGNATURE_FORMAT_RAW",
+      "signature": "…",
+      "signedBy": "1220…",
+      "signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519"
+    }
+  ],
+  "userId": "app-backend"
+}
+```
+
+`transaction` is the participant's text, unchanged. `signature` is the 64-byte Ed25519 signature over the multi-hash's
+bytes, base64. `signedBy` is the key's fingerprint. With `userId`, the participant lets that user act as the new party
+(`CanActAs`), which `prepare` and `execute` need. An answer `{ partyId }` that names the signed party is `created`; any
+other is `-32002`. With several hosts the party exists only once the others accept it: the server looks it up once, and
+answers `-32002` with `partyPending: true` and `partyId` while it is not there.
+
+**A party that already exists** makes `allocate` fail with HTTP 400 and code `INVALID_ARGUMENT`, or with an
+`ALREADY_EXISTS` code. That answer alone proves nothing, since a bad request looks the same. The server looks the party
+up: found with `isLocal: true` is `already-existed`, and anything else is `-32002`.
+
+**Look one party up:** `GET /v2/parties/{party}` answers `{ partyDetails: [{ party, isLocal }] }`. HTTP 404, code
+`PARTY_NOT_FOUND`, or a list without the party means it does not exist. `isLocal` says whether this participant hosts
+it.
+
+**List parties:** `GET /v2/parties?pageSize=1000` answers `{ partyDetails, nextPageToken }`; pass a non-empty
+`nextPageToken` back as `pageToken` for the next page. Keep only the parties whose namespace is the account's
+fingerprint.
+
+[`vectors/topology.json`](vectors/topology.json) holds transactions with their decoded fields and hashes, and encodings
+to refuse. [`vectors/party-envelopes.json`](vectors/party-envelopes.json) holds the party ops with the participant calls
+each one made.
 
 ## Retry and timeout
 
@@ -729,17 +941,20 @@ rule, are in [errors.md](errors.md).
 `npm run docs:vectors` computes these files from the built server, `@canton-network/core-tx-hashing` and `node:crypto`
 (all but the tickets, which are the tests' own files). `npm run docs:vectors:check` fails CI when they drift.
 
-| File                                                                                                       | Holds                                                                                    |
-| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [`vectors/conformance.json`](vectors/conformance.json)                                                     | The conformance configuration and test keys (public seeds).                              |
-| [`vectors/envelopes.json`](vectors/envelopes.json)                                                         | Requests and the TypeScript server's exact answers, every op and refusal.                |
-| [`vectors/binding-token.json`](vectors/binding-token.json)                                                 | An issued token, its MAC inputs, and the answer to each tampered submission.             |
-| [`vectors/stable-ids.json`](vectors/stable-ids.json)                                                       | Operation IDs and Privy idempotency keys.                                                |
-| [`vectors/prepared-transactions.json`](vectors/prepared-transactions.json)                                 | Prepared transactions, recomputed hashes and metadata.                                   |
-| [`vectors/ledger-fixtures/conformance.json`](vectors/ledger-fixtures/conformance.json)                     | A participant's canned prepare, execute and read answers.                                |
-| [`vectors/rpc-codes.json`](vectors/rpc-codes.json), [`vectors/error-codes.json`](vectors/error-codes.json) | The code tables.                                                                         |
-| [`test/vectors/tickets/`](../test/vectors/tickets/)                                                        | Organization ticket v1, one per kind: transaction, party, signers, message, each change. |
-| [`vectors/derivations/stable-ids.json`](vectors/derivations/stable-ids.json)                               | Wallet external IDs, Privy idempotency keys and other internal derivations.              |
+| File                                                                                                       | Holds                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`vectors/conformance.json`](vectors/conformance.json)                                                     | The conformance configuration and test keys (public seeds).                                                                                               |
+| [`vectors/envelopes.json`](vectors/envelopes.json)                                                         | Requests and the TypeScript server's exact answers, without onboarding: configuration, `prepare`, `execute`, `ledgerApi`'s ledger-end read, and refusals. |
+| [`vectors/party-envelopes.json`](vectors/party-envelopes.json)                                             | The same with onboarding: the party ops, their refusals, and the participant calls each one made.                                                         |
+| [`vectors/topology.json`](vectors/topology.json)                                                           | Topology transactions with their fields, hashes and multi-hashes, and encodings to refuse.                                                                |
+| [`vectors/binding-token.json`](vectors/binding-token.json)                                                 | An issued token, its MAC inputs, and the answer to each tampered submission.                                                                              |
+| [`vectors/stable-ids.json`](vectors/stable-ids.json)                                                       | Operation IDs and Privy idempotency keys.                                                                                                                 |
+| [`vectors/prepared-transactions.json`](vectors/prepared-transactions.json)                                 | Prepared transactions, recomputed hashes and metadata.                                                                                                    |
+| [`vectors/ledger-fixtures/conformance.json`](vectors/ledger-fixtures/conformance.json)                     | A participant's canned prepare, execute and read answers.                                                                                                 |
+| [`vectors/ledger-fixtures/parties.json`](vectors/ledger-fixtures/parties.json)                             | A participant's answers for party onboarding: good, altered and existing parties.                                                                         |
+| [`vectors/rpc-codes.json`](vectors/rpc-codes.json), [`vectors/error-codes.json`](vectors/error-codes.json) | The code tables.                                                                                                                                          |
+| [`test/vectors/tickets/`](../test/vectors/tickets/)                                                        | Organization ticket v1, one per kind: transaction, party, signers, message, each change.                                                                  |
+| [`vectors/derivations/stable-ids.json`](vectors/derivations/stable-ids.json)                               | Wallet external IDs, Privy idempotency keys and other internal derivations.                                                                               |
 
 The tickets are the tests' golden vectors, linked where they live, not computed by the script. The derivations are a
 copy of `test/vectors/derivations/` with each one recomputed.
@@ -747,7 +962,8 @@ copy of `test/vectors/derivations/` with each one recomputed.
 **Conformance runner.** `node scripts/conformance.mjs <url>` drives the package's own browser provider and raw HTTP
 against a backend and prints each check with its basis: `real` (the server must compute it: configuration, envelope
 validation, the binding token's MAC and fields, tamper refusals, expiry, claim-once replay, idempotency-key reuse, a
-random account) or `fixture` (the ledger's answer or the Canton hash comes from the vectors). The server under test:
+random account, and with onboarding the topology checks and multi-hash) or `fixture` (the ledger's answer or the
+prepared transaction's hash comes from the vectors). The server under test:
 
 - uses the configuration in `vectors/conformance.json`: audience `conformance.example`, network
   `canton:conformance`, the secret given there, `ttlMs` 4000, the synchronizer given there, and
@@ -757,25 +973,32 @@ random account) or `fixture` (the ledger's answer or the Canton hash comes from 
 - prepares under hashing scheme V2 (`hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"`): the fixture transactions
   were prepared once and carry no `maxRecordTime`;
 - runs its clock from the fixture epoch (`2026-01-01T00:00:00.000Z`) at the moment it starts, so the fixture
-  transactions' `preparationTime` stays inside the 5-minute skew window for 5 minutes.
+  transactions' `preparationTime` stays inside the 5-minute skew window for 5 minutes;
+- with `onboarding: true`, answers the participant's party calls from `vectors/ledger-fixtures/parties.json`, whose
+  description says how, and keeps the parties allocated in the run. Start it anew for each run. With
+  `onboarding: false` the runner skips the party checks and checks that the party ops are refused. Pass
+  `--onboarding on` or `--onboarding off` to fail a server that answers the other value.
 
-`npm run conformance:ts` runs it against the TypeScript server. `examples/conformance-python/` is a Python
-standard-library server written from this page, and CI runs the runner against both.
+`npm run conformance:ts` runs it against the TypeScript server, with onboarding off and on.
+[`examples/conformance-python/`](../examples/conformance-python/) is a Python standard-library server written from this
+page, and CI runs the runner against it both ways too.
 
 ## Negative tests
 
-Each refusal below has a stable test. The conformance runner checks two of them against any backend on the wire:
-party fingerprint mismatch and payload substitution.
+Each refusal below has a stable test. The conformance runner checks some of them against any backend on the wire:
+party fingerprint mismatch and payload substitution, and the topology refusals when the backend offers onboarding.
 
-| Refusal                                    | Test file                                | Test name                                                                                                                                    | Conformance check               |
-| ------------------------------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| Wrong linked key                           | `test/unit/server/handler.test.ts`       | "createCantonPrivyServer end to end › refuses a key that is not linked to the caller's identity with 4100"                                   | (app policy: not on the wire)   |
-| Wrong linked key                           | `test/integration/index.test.ts`         | "server identity › rejects an unlinked key, and a missing identity"                                                                          |                                 |
-| Party fingerprint mismatch                 | `test/integration/index.test.ts`         | "server wallet resolution and onboarding › refuses a canton wallet whose address is not exactly its key's fingerprint, before any signature" | `envelope.fingerprint-mismatch` |
-| Payload substitution                       | `test/integration/cip103.test.ts`        | "CIP-0103 provider › refuses execute when a transport substitutes the prepared transaction"                                                  | `hash.substitution`             |
-| Payload substitution (participant's hash)  | `test/unit/server/prepared-hash.test.ts` | "refuses a participant's hash of another transaction (a substituted transaction)"                                                            | `hash.substitution`             |
-| Managed path without the authorization key | `test/integration/index.test.ts`         | "server wallet resolution and onboarding › refuses onboarding with no authorization key, creating no wallet and allocating nothing"          | (server wallet: in process)     |
-| Managed path without the authorization key | `test/integration/cip103.test.ts`        | "server provider › refuses a wallet with no authorization key, before Privy, without leaking it"                                             | (server wallet: in process)     |
+| Refusal                                    | Test file                                 | Test name                                                                                                                                    | Conformance check                            |
+| ------------------------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Wrong linked key                           | `test/unit/server/handler.test.ts`        | "createCantonPrivyServer end to end › refuses a key that is not linked to the caller's identity with 4100"                                   | (app policy: not on the wire)                |
+| Wrong linked key                           | `test/integration/index.test.ts`          | "server identity › rejects an unlinked key, and a missing identity"                                                                          |                                              |
+| Party fingerprint mismatch                 | `test/integration/index.test.ts`          | "server wallet resolution and onboarding › refuses a canton wallet whose address is not exactly its key's fingerprint, before any signature" | `envelope.fingerprint-mismatch`              |
+| Payload substitution                       | `test/integration/cip103.test.ts`         | "CIP-0103 provider › refuses execute when a transport substitutes the prepared transaction"                                                  | `hash.substitution`                          |
+| Payload substitution (participant's hash)  | `test/unit/server/prepared-hash.test.ts`  | "refuses a participant's hash of another transaction (a substituted transaction)"                                                            | `hash.substitution`                          |
+| Substituted party topology                 | `test/unit/server/party-topology.test.ts` | "checkPartyTopology › refuses a topology for another party, key or participant"                                                              | `topology.substituted`, `topology.wrong-key` |
+| More than one topology transaction         | `test/unit/server/party-topology.test.ts` | "checkPartyTopology › refuses any number of transactions but one, a repeat and the three-transaction shape"                                  | `topology.count`                             |
+| Managed path without the authorization key | `test/integration/index.test.ts`          | "server wallet resolution and onboarding › refuses onboarding with no authorization key, creating no wallet and allocating nothing"          | (server wallet: in process)                  |
+| Managed path without the authorization key | `test/integration/cip103.test.ts`         | "server provider › refuses a wallet with no authorization key, before Privy, without leaking it"                                             | (server wallet: in process)                  |
 
 ## Verified against Privy
 

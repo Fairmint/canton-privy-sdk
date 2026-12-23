@@ -24,12 +24,19 @@ npm install --save-exact @fairmint/canton-privy-sdk
 These are frozen for 1.x. They may grow; nothing in them is renamed or removed within 1.x.
 
 - **Entry points**: `.`, `./browser`, `./server`, `./privy-node`, `./react`, `./expo`, and every name each exports.
-  The exact list is in [`api/`](../api/); `npm run smoke:package` fails when the packed package and `api/` disagree.
+  The names, with the signature, members and options of each, are in [`api/`](../api/). `npm run api:check` fails in CI
+  when the build and `api/` disagree, so every change to them shows in a pull request.
 - **The wire protocol** `canton-privy-rpc` version 1 ([wire-spec.md](wire-spec.md)) and its
-  [vectors](vectors/). A backend written against v1 keeps working with every 1.x browser.
-- **Error codes, categories and outcomes** ([errors.md](errors.md)). Each list only grows; a new value goes at the end.
+  [vectors](vectors/). A backend written against v1 keeps working with every 1.x browser. A 1.x page, or an installed
+  app, keeps working with a newer 1.x server while the server's options stay the same. When you turn on an option that
+  changes what the browser is asked to sign, deploy the pages first
+  ([how version 1 grows](wire-spec.md#how-version-1-grows)).
+- **Error codes, categories, outcomes and phases** ([errors.md](errors.md)). Each list only grows; a new value goes at the end.
 - **Wallet kinds** (`CantonPrivyWalletKind`: `user`, `server`, `delegated`). An organization's wallet is a `server`
   wallet whose owner is a key quorum.
+- **Unions the SDK returns or passes to your hooks** (intent, ticket, status, action and event kinds). A minor release
+  may add a member, and a `switch` that names every member may then stop compiling. Keep a default branch. In a hook or
+  a policy, refuse what you do not know.
 - **Port and transport interfaces** an app implements: the ledger transport, the replay store, the rate limiter, the
   storage the browser session uses.
 - **Derivations**: stable IDs, operation IDs, external IDs and default party hints. A change would move a user to a
@@ -42,13 +49,16 @@ the playground.
 
 From 1.0.0. Until then, see [Before 1.0](#before-10).
 
-| Change                                                                                                           | Version |
-| ---------------------------------------------------------------------------------------------------------------- | ------- |
-| A bug fix, or a stricter check that refuses something already documented as refused                              | Patch   |
-| A new export, option, error code, wire field the server may ignore, or supported Canton, Splice or Privy version | Minor   |
-| A removed or renamed export, a new required option, a changed default that alters what is signed or allowed      | Major   |
-| A new wire protocol version a v1 backend cannot serve                                                            | Major   |
-| Dropping a Canton, Splice, Privy or Node version that 1.x supports                                               | Major   |
+| Change                                                                                                                                                                | Version |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| A bug fix, or a stricter check that refuses something already documented as refused                                                                                   | Patch   |
+| A new export, option, error code, wire field or value added [as the wire spec allows](wire-spec.md#how-version-1-grows), or supported Canton, Splice or Privy version | Minor   |
+| A removed or renamed export, a new required option, a changed default that alters what is signed or allowed                                                           | Major   |
+| A new member of a union the SDK returns or passes to a hook, or a new field on an object it returns                                                                   | Minor   |
+| A new optional member of an interface the app implements                                                                                                              | Minor   |
+| A new required member of an interface the app implements                                                                                                              | Major   |
+| A new wire protocol version a v1 backend cannot serve                                                                                                                 | Major   |
+| Dropping a Canton, Splice, Privy or Node version that 1.x supports                                                                                                    | Major   |
 
 There are no deprecated aliases. When a name changes in a major version, the old name is removed and the
 [changelog](../CHANGELOG.md) says what to use instead.

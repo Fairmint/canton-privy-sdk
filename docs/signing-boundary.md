@@ -183,9 +183,8 @@ Where each line comes from:
 - **The submission**: one `Disclosed contract` line per disclosed contract (its contract ID, and the `templateId` and
   `synchronizerId` the caller claimed), then `Party` and `Expires`, the prepared operation's expiry.
 - **External calls** (hashing scheme V4 only): none here. See [External calls](#external-calls).
-- **Known contracts**: not used by a transfer, whose command carries every fact. An accept, reject or withdraw names
-  only the offer's contract ID, unless the app passes `knownContracts`. The amount, instrument, parties and memo then
-  come from the app's own read of the ledger, not from the signed command.
+- **Known contracts**: not used by a transfer, whose command carries every fact. An accept, reject or withdraw
+  needs them: see [Accepting a transfer](#accepting-a-transfer).
 
 What the user does not see:
 
@@ -201,6 +200,67 @@ What the user does not see:
 - **`readAs`, the command ID and the disclosed contracts' blobs.** `readAs` is set by the ledger port and is not in the
   prepared transaction. The command ID only deduplicates. The participant authenticates each blob against the contract
   ID shown.
+
+### Accepting a transfer
+
+Always pass `knownContracts`, with the offers your app read from the ledger. The command that accepts an offer names
+only the offer's contract ID, so without them the user is asked to accept something the prompt cannot describe.
+
+The title is `Accept transfer offer` and the button text `Accept`. Both prompts below are for the fixture
+`v1.transfer-instruction.accept` of the same file, which `bob` signs. Without `knownContracts`:
+
+```text
+Accept a transfer offer.
+
+Action: Accept transfer offer
+Offer: 00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1
+Choice context: {"fixture/transfer-instruction-v1-accept":{"tag":"AV_ContractId","value":"000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"}}
+Disclosed contract 1: {"contractId":"000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c","templateId":"#fixture-registry:Fixture.Registry:Rules","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Party: bob::12203333333333333333333333333333333333333333333333333333333333333333
+Expires: 2026-11-20T12:05:00.000Z
+```
+
+With `knownContracts` holding that offer in `transferOffers.incoming`:
+
+```text
+Accept 25.0 of instrument "Amulet" from alice::12204444444444444444444444444444444444444444444444444444444444444444.
+
+Action: Accept transfer offer
+Amount: 25.0
+Instrument: Amulet
+Instrument admin: dso::12205555555555555555555555555555555555555555555555555555555555555555
+From: alice::12204444444444444444444444444444444444444444444444444444444444444444
+To: you
+Memo: dinner
+Offer: 00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1
+Choice context: {"fixture/transfer-instruction-v1-accept":{"tag":"AV_ContractId","value":"000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"}}
+Disclosed contract 1: {"contractId":"000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c","templateId":"#fixture-registry:Fixture.Registry:Rules","synchronizerId":"fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"}
+Party: bob::12203333333333333333333333333333333333333333333333333333333333333333
+Expires: 2026-11-20T12:05:00.000Z
+```
+
+- **When the details appear.** Only when an offer has the command's contract ID and the signing party is its receiver.
+  Any other list gives the first prompt. A reject works the same way, with the title `Reject transfer offer` and the
+  button `Reject`. A withdraw (`Withdraw transfer offer`, `Withdraw`) looks in `transferOffers.outgoing` for an
+  offer whose sender is the signing party.
+- **Where they come from.** `Amount`, `Instrument`, `From`, `To` and `Memo` are the app's own read of the
+  ledger. They are not in the signed command, and the SDK does not check them.
+
+### Creating a party
+
+The title is `Create Canton party` and the button text `Create party`. By default the party is on the server's own
+participant alone, and the prompt has two lines after the action:
+
+```text
+Create a Canton party controlled by this wallet's key.
+
+Action: Create Canton party
+Party: alice::12204444444444444444444444444444444444444444444444444444444444444444
+Party hint: alice
+```
+
+The party ID and its hint are public and permanent on the ledger. The prompt names no host. When the server creates
+parties on several participants, it does: see [A new party's hosts](#a-new-partys-hosts).
 
 ### External calls
 

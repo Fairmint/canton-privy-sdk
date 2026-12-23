@@ -239,6 +239,8 @@ const { policyId } = await createPrivyCantonPolicy({
   retried.
 - Let a quorum own an organization's policy, so the app's key alone can never loosen it.
 - A policy name is at most 100 characters, a rule name at most 50.
+- To allow signing only for a time, pass `validFromMs`, `validUntilMs` or both (epoch milliseconds; Privy compares whole
+  seconds). A policy of the same name and owner with another window is `STATE_CONFLICT`.
 - Exporting a key (`exportCantonPrivyKey` in the browser, `exportPrivyCantonKey` on the server) needs a policy that
   allows `exportPrivateKey`, attached deliberately. An export is a security event: see
   [Exporting a key](recovery.md#exporting-a-key).
@@ -262,6 +264,8 @@ const quorum = await createPrivyKeyQuorum({
 });
 ```
 
+- To get `userIds` from email addresses, call `resolvePrivyUserIds({ client, emails })`. An email with no Privy user is
+  left out of the answer. With `createMissing: true` it creates that user, with no wallet.
 - If the quorum's keys alone meet the threshold, the app can sign without any person. Keep the threshold above the
   number of keys unless that is the point.
 - For an organization of users only, leave out `includeAppKey`. The app's authorization key then signs none of its
@@ -320,6 +324,24 @@ sign for the user under the app's policy.
    pregenerate the wallet with the signer (`pregenerateCantonPrivyUserWallet({ delegatedSigner })`).
 3. On the server, use
    `server.serverWallet({ kind: "delegated", userId, address, signer: { keyQuorumId, policyIds }, policy, auth })`.
+
+To let the user withdraw it, call `revokeCantonPrivyServerSigner` in the browser:
+
+<!-- docs-typecheck: prelude
+import type { PrivyCantonBrowserWallet } from "@fairmint/canton-privy-sdk/browser";
+declare const wallet: PrivyCantonBrowserWallet; -->
+
+```tsx
+import { useSigners } from "@privy-io/react-auth"; // or @privy-io/expo
+import { revokeCantonPrivyServerSigner } from "@fairmint/canton-privy-sdk/browser";
+
+const { removeSigners } = useSigners();
+const revoke = () => revokeCantonPrivyServerSigner({ wallet, removeSigners });
+```
+
+- It removes every additional signer of the wallet, not only yours: Privy's `removeSigners` takes only the wallet.
+- It does not ask `confirm`, because it only takes authority away. Show your own prompt if you want one.
+- The server's next sign with that wallet is refused with `SIGNER_NOT_GRANTED`, until the user adds the signer again.
 
 Before every sign the SDK checks the wallet exactly and refuses with `SIGNER_NOT_GRANTED`, `WALLET_POLICY_MISMATCH`,
 `WALLET_OWNERSHIP_MISMATCH` or `NO_CANTON_WALLET`. Privy enforces the signer's `override_policy_ids` on `canton` raw

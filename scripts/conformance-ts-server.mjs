@@ -3,10 +3,11 @@
  * The TypeScript conformance server: the built package's `createCantonPrivyServer` on one HTTP route, over the fixture
  * ledger in `docs/vectors/ledger-fixtures/conformance.json`, with the conformance audience, secret and lifetime from
  * `docs/wire-spec.md` ("Conformance"). Its clock starts at the fixture epoch, so the fixture transactions' preparation
- * time is current for 5 minutes after start.
+ * time is current for 5 minutes after start. With `--onboarding` it also offers the party ops: the package's built-in
+ * party port over the participant in `docs/vectors/ledger-fixtures/parties.json`.
  *
- *   npm run build && node scripts/conformance-ts-server.mjs [--port 8787]
- *   npm run build && node scripts/conformance-ts-server.mjs --check   # serve, run scripts/conformance.mjs, exit
+ *   npm run build && node scripts/conformance-ts-server.mjs [--port 8787] [--onboarding]
+ *   npm run build && node scripts/conformance-ts-server.mjs --check   # run scripts/conformance.mjs with both, exit
  */
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -23,15 +24,34 @@ import {
   TTL_MS,
   createFixtureLedgerPort,
 } from "./conformance-fixtures.mjs";
+import { createFixturePartyLedgerApi } from "./conformance-party-fixtures.mjs";
 
 const ROOT = new URL("../", import.meta.url);
 
-export async function createConformanceRpc({ fixtures, now }) {
+/** The participant user the conformance server acts as: the user who may act for a party it allocates. */
+const USER_ID = "conformance-backend";
+
+/**
+ * The conformance server. With `partyFixtures` it offers the party ops, and `onPartyRequest` sees each party request it
+ * makes of the participant.
+ */
+export async function createConformanceRpc({
+  fixtures,
+  now,
+  partyFixtures,
+  onPartyRequest,
+}) {
   const { createCantonPrivyServer } = await import(
     new URL("dist/server.js", ROOT).href
   );
   return createCantonPrivyServer({
     ledger: createFixtureLedgerPort(fixtures),
+    ...(partyFixtures === undefined
+      ? {}
+      : {
+          ledgerApi: createFixturePartyLedgerApi(partyFixtures, onPartyRequest),
+          userId: USER_ID,
+        }),
     audience: AUDIENCE,
     networkId: NETWORK_ID,
     secret: SECRET,
@@ -54,20 +74,24 @@ export async function createConformanceRpc({ fixtures, now }) {
   });
 }
 
-async function readFixtures() {
+async function readFixtures(name) {
   return JSON.parse(
     await readFile(
-      new URL("docs/vectors/ledger-fixtures/conformance.json", ROOT),
+      new URL(`docs/vectors/ledger-fixtures/${name}.json`, ROOT),
       "utf8",
     ),
   );
 }
 
 /** Serves the conformance RPC on `port` (0 for any); resolves with its URL and a `close`. */
-export async function startConformanceServer({ port = 0 } = {}) {
+export async function startConformanceServer({
+  port = 0,
+  onboarding = false,
+} = {}) {
   const startedAt = Date.now();
   const rpc = await createConformanceRpc({
-    fixtures: await readFixtures(),
+    fixtures: await readFixtures("conformance"),
+    ...(onboarding ? { partyFixtures: await readFixtures("parties") } : {}),
     now: () => EPOCH_MS + (Date.now() - startedAt),
   });
   const server = createServer(async (incoming, outgoing) => {
@@ -106,18 +130,30 @@ export async function startConformanceServer({ port = 0 } = {}) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.includes("--check")) {
-    const { url, close } = await startConformanceServer();
-    const runner = spawn(
-      process.execPath,
-      [fileURLToPath(new URL("conformance.mjs", import.meta.url)), url],
-      { stdio: "inherit" },
-    );
-    const code = await new Promise((resolve) => runner.on("exit", resolve));
-    await close();
-    process.exit(code ?? 1);
+    let failed = false;
+    for (const onboarding of [false, true]) {
+      const { url, close } = await startConformanceServer({ onboarding });
+      const runner = spawn(
+        process.execPath,
+        [
+          fileURLToPath(new URL("conformance.mjs", import.meta.url)),
+          url,
+          "--onboarding",
+          onboarding ? "on" : "off",
+        ],
+        { stdio: "inherit" },
+      );
+      const code = await new Promise((resolve) => runner.on("exit", resolve));
+      failed ||= code !== 0;
+      await close();
+    }
+    process.exit(failed ? 1 : 0);
   }
   const index = process.argv.indexOf("--port");
   const port = index === -1 ? 8787 : Number(process.argv[index + 1]);
-  const { url } = await startConformanceServer({ port });
+  const { url } = await startConformanceServer({
+    port,
+    onboarding: process.argv.includes("--onboarding"),
+  });
   console.log(`canton-privy-rpc conformance server (TypeScript) at ${url}`);
 }

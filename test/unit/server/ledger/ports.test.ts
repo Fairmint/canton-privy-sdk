@@ -111,6 +111,7 @@ describe("built-in ledger port", () => {
     for (const resource of [
       "/v2/state/active-contracts",
       "/v2/state/active-contracts-page",
+      "/v2/events/events-by-contract-id",
     ] as const) {
       await port.read({ requestMethod: "post", resource, body: {} } as never, {
         signal,
@@ -121,6 +122,7 @@ describe("built-in ledger port", () => {
       ["/v2/state/ledger-end", signal],
       ["/v2/state/active-contracts", signal],
       ["/v2/state/active-contracts-page", signal],
+      ["/v2/events/events-by-contract-id", signal],
     ]);
   });
 
@@ -383,6 +385,55 @@ describe("built-in ledger port", () => {
     fail = false;
     await expect(port.read(paged)).resolves.toEqual([]);
     expect(calls).toHaveLength(2);
+  });
+
+  it("reads one contract's events as sent, tells an unserved endpoint from an unknown contract, and asks again each time", async () => {
+    const byId = {
+      requestMethod: "post",
+      resource: "/v2/events/events-by-contract-id",
+      body: { contractId: "00ab", eventFormat: { verbose: false } },
+    } as const;
+    const answers: (() => unknown)[] = [
+      () => ({ created: {} }),
+      // The contract, not the endpoint: with a status, and as DA's client rejects (the body alone).
+      () => {
+        throw {
+          status: 404,
+          cantonError: { code: "CONTRACT_EVENTS_NOT_FOUND" },
+        };
+      },
+      () => {
+        throw { code: "CONTRACT_EVENTS_NOT_FOUND", grpcCodeValue: 5 };
+      },
+      // The endpoint.
+      () => {
+        throw { status: 404 };
+      },
+      () => {
+        throw "The requested resource could not be found.";
+      },
+      () => ({ created: {} }),
+    ];
+    const { ledgerApi, calls } = fakeTransport(() => answers.shift()?.());
+    const port = createBuiltInLedgerPort({ ledgerApi, userId: "u" });
+    const refusal = () =>
+      port.read(byId).catch((error: unknown) => {
+        const { status, cantonError } = error as {
+          status?: number;
+          cantonError?: { code: string };
+        };
+        return [status, cantonError?.code];
+      });
+    await expect(port.read(byId)).resolves.toEqual({ created: {} });
+    expect(await refusal()).toEqual([404, "CONTRACT_EVENTS_NOT_FOUND"]);
+    expect(await refusal()).toEqual([undefined, "CONTRACT_EVENTS_NOT_FOUND"]);
+    expect(await refusal()).toEqual([404, undefined]);
+    expect(await refusal()).toEqual([404, undefined]);
+    await expect(port.read(byId)).resolves.toEqual({ created: {} });
+    expect(calls).toHaveLength(6);
+    for (const call of calls) {
+      expect(call).toEqual({ params: byId, semantics: "read" });
+    }
   });
 
   it("answers the paged read 404 when the transport rejects with a bare body (DA's client: no status), without remembering it", async () => {

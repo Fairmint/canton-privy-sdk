@@ -510,6 +510,10 @@ await org.propose({
 - Transfers and burn requests keep 60 minutes after the approval window, else `INVALID_SIGNING_REQUEST`.
 - Accepts and rejects of an offer end 1 minute before the offer's own deadline, which the SDK reads from the ledger.
   `STATE_CONFLICT` when the offer is gone, `SIGNING_REQUEST_EXPIRED` when too little time is left.
+- That read asks for the one offer by its ID (`POST /v2/events/events-by-contract-id`), so it works however many offers
+  the party has. If your ledger client or gateway refuses that endpoint, the SDK looks in the party's active contracts
+  instead. The participant refuses to list more than its limit (200 by default), and the proposal then fails with
+  `TRANSPORT_FAILED`, not retryable: allow the endpoint.
 - A transaction proposal lives at most 24 hours (Canton's preparation tolerance). Party and signers proposals live at
   most 72 hours (Privy's intent expiry cap).
 
@@ -858,10 +862,11 @@ the rule as a rule update's or delete's `resource_id` and nothing as a rule crea
 among the policy's own (seen live on DevNet, 10 December 2026, `scripts/live-privy-checks.ts change-intents`).
 
 The SDK reads a rule intent as its policy's. The `policy` object and the URL must name the same policy. A rule update's
-or delete's `resource_id` must be the URL's rule, and only a rule create may have none. An executed rule create may also
-name the rule it made, if the intent's `policy` object lists it (not yet seen live; `rule-create-executed` reports it).
-Anything else is `PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule changes under their
-policy, and a listing that names another policy is still refused.
+or delete's `resource_id` must be the URL's rule, and only a rule create may have none. An executed rule create has none
+either (seen live, 10 and 15 December 2026, `scripts/live-privy-checks.ts rule-create-executed`). If one names the rule
+it made, the SDK accepts it only when the intent's `policy` object lists that rule. Anything else is
+`PRIVY_INVALID_RESPONSE`. So `listIntents` and `recoverChanges` find pending rule changes under their policy, and a
+listing that names another policy is still refused.
 
 A rule's new ID is not returned: read the policy.
 
@@ -910,7 +915,8 @@ The SDK enforces none of these. Put them in the server's `policy.organization.ac
 
 **One hook judges every kind of proposal**, so branch on `kind`. A hook that does not branch (for example
 `({ caller }) => isMember(caller)`) also lets every member propose and approve signers changes and wallet owner or
-policy changes, a single-signer `to` included. Return false for `signers` and `change` unless you mean it.
+policy changes, a single-signer `to` included. Return false for `signers` and `change` unless you mean it, and for any
+`kind` you do not name: a later version may ask about a new one.
 
 The hook is asked about:
 
@@ -958,7 +964,14 @@ const organization: CantonPrivyPolicy<Caller>["organization"] = {
       );
     }
     if (input.kind === "change") return isAdmin(input.caller.userId);
-    return isMember(input.account.partyId, input.caller.userId);
+    if (
+      input.kind === "transaction" ||
+      input.kind === "party" ||
+      input.kind === "message"
+    ) {
+      return isMember(input.account.partyId, input.caller.userId);
+    }
+    return false; // a kind this app does not know yet
   },
 }; // policy: { ..., organization }
 ```

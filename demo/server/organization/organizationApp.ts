@@ -30,6 +30,11 @@ export interface OrgAuth {
   readonly userId: string;
 }
 
+/** The kinds of proposal a member may act on. */
+const MEMBER_KINDS: ReadonlySet<
+  CantonPrivyOrganizationActorInput<unknown>["kind"]
+> = new Set(["transaction", "party", "signers", "change", "message"]);
+
 /** The app's background job that resumes proposals (on a schedule, or on Privy's `intent.executed` webhook). */
 export const RESUME_JOB: OrgAuth = { userId: "app:resume-job" };
 
@@ -156,7 +161,9 @@ export class OrganizationApp {
                 action === "resume"
               );
             }
-            return isMember(org, caller);
+            if (!isMember(org, caller)) return false;
+            // A later SDK version may ask about a new kind: refused until this app names it.
+            return MEMBER_KINDS.has(input.kind);
           },
         },
       },

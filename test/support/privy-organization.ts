@@ -469,7 +469,10 @@ export function createFakePrivyOrganization(input: {
             appliedChanges.push(change);
           }
         } else {
+          // As Privy: `processing` until the signature is there, never `executed` without it.
+          intent.status = "processing";
           intent.signatureHex = `0x${await signingKey.signHex(intent.hashHex.slice(2))}`;
+          intent.status = "executed";
         }
       }
       return view(intent);

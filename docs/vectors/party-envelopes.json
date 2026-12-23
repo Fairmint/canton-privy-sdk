@@ -1,0 +1,2058 @@
+{
+  "description": "Real requests to the built TypeScript server with onboarding on, and its exact answers: the participant is ledger-fixtures/parties.json, and the clock starts at the epoch and moves one second per step. participantRequests: the Ledger JSON API calls the server made for the step (it asks for the participant's UID once and keeps it, and keeps its party list for 30 seconds). Every signature is a real one by the throwaway test key carol, unless a note says otherwise.",
+  "url": "https://app.example/api/canton",
+  "exchanges": [
+    {
+      "name": "config",
+      "request": {
+        "method": "GET",
+        "headers": {
+          "authorization": "Bearer conformance-caller"
+        }
+      },
+      "participantRequests": [],
+      "response": {
+        "status": 200,
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "audience": "conformance.example",
+          "networkId": "canton:conformance",
+          "onboarding": true
+        }
+      }
+    },
+    {
+      "name": "findParty-not-found",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "findParty",
+          "account": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "partyHint": "carol-new"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/{party}",
+          "path": {
+            "party": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
+          },
+          "query": {}
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "exists": false
+          }
+        }
+      }
+    },
+    {
+      "name": "findParty-found",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "findParty",
+          "account": {
+            "partyId": "carol-existing::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "partyHint": "carol-existing"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/{party}",
+          "path": {
+            "party": "carol-existing::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
+          },
+          "query": {}
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "partyId": "carol-existing::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "exists": true
+          }
+        }
+      }
+    },
+    {
+      "name": "findParty-hosted-elsewhere",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "findParty",
+          "account": {
+            "partyId": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "partyHint": "carol-elsewhere"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/{party}",
+          "path": {
+            "party": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
+          },
+          "query": {}
+        }
+      ],
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32000,
+            "message": "The party exists but is not hosted on this participant.",
+            "data": {
+              "category": "not-allowed",
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "listParties",
+      "note": "carol-new does not exist yet, so its exact lookup adds nothing. mallory's party is in the participant's list, not in the answer.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "listParties",
+          "account": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "hints": ["carol-new"]
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties",
+          "query": {
+            "pageSize": 1000
+          }
+        },
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/{party}",
+          "path": {
+            "party": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
+          },
+          "query": {}
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "parties": [
+              {
+                "partyId": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+                "partyHint": "carol-elsewhere",
+                "hostedHere": false
+              },
+              {
+                "partyId": "carol-existing::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+                "partyHint": "carol-existing",
+                "hostedHere": true
+              }
+            ],
+            "complete": true
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-new",
+            "partyHint": "carol-new"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-new",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        },
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/participant-id"
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "protocol": "canton-privy-rpc",
+            "version": 1,
+            "audience": "conformance.example",
+            "operationId": "op_ILzs3zG2oa7wpA6K41w_Y_f4TFiwOhv0VUX3w1FXUAk",
+            "requestId": "onboard-carol-new",
+            "purpose": "external-party-topology",
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "payloadHex": "1220d30a0f583ce1733fd1515e1d757784ee9f038ae35db1f293e1088616289f9d9e",
+            "payloadBase64": "EiDTCg9YPOFzP9FRXh11d4TunwOK412x8pPhCIYWKJ+dng==",
+            "issuedAt": "2026-01-01T00:00:06.000Z",
+            "expiresAt": "2026-01-01T00:00:10.000Z",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1uZXciLCJvcGVyYXRpb25JZCI6Im9wX0lMenMzekcyb2E3d3BBNks0MXdfWV9mNFRGaXdPaHYwVlVYM3cxRlhVQWsiLCJwdXJwb3NlIjoiZXh0ZXJuYWwtcGFydHktdG9wb2xvZ3kiLCJwYXJ0eUlkIjoiY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUF5cE9zRndVWWNISFdlNFBIL3c3K2dRam83RVV3VjExM0pvZVRNOXZhdm53PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6IjEyMjBkMzBhMGY1ODNjZTE3MzNmZDE1MTVlMWQ3NTc3ODRlZTlmMDM4YWUzNWRiMWYyOTNlMTA4ODYxNjI4OWY5ZDllIiwicGF5bG9hZEJhc2U2NCI6IkVpRFRDZzlZUE9GelA5RlJYaDExZDRUdW53T0s0MTJ4OHBQaENJWVdLSitkbmc9PSIsImlzc3VlZEF0IjoiMjAyNi0wMS0wMVQwMDowMDowNi4wMDBaIiwiZXhwaXJlc0F0IjoiMjAyNi0wMS0wMVQwMDowMDoxMC4wMDBaIiwiY29udGV4dCI6eyJwYXJ0eUhpbnQiOiJjYXJvbC1uZXcifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkN2OEJDQUVRQVJyNEFVcjFBUXBQWTJGeWIyd3RibVYzT2pveE1qSXdNemxrTnpnM01tSTNaV1E0Tm1VM09UTXpaVEUyWm1Zd056TTVORGhqWWpVeE9EQTBZamhoT1dGaE5HTXdPV1ZqWkRjeFpUWm1OalJoWlRobFlqSTFaQkFCR21NS1hXTnZibVp2Y20xaGJtTmxMWEJoY25ScFkybHdZVzUwT2pveE1qSXdObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZaEFDR0FRaU93bzNFQVFhTERBcU1BVUdBeXRsY0FNaEFNcVRyQmNGR0hCeDFudUR4LzhPL29FSTZPeEZNRmRkZHlhSGt6UGIycjU4S2dNQkJRUXdBUkFCRUI4PSJdLCJwYXJ0eUhpbnQiOiJjYXJvbC1uZXcifX0.JuUI2JRW92MPXnoOL53dLcKsTd6iq5k858gJ35SRFwE",
+            "context": {
+              "partyHint": "carol-new"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "allocateParty-signature-by-other-key",
+      "note": "Signed by mallory's key, submitted under carol's account and key.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "allocateParty",
+          "account": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "operationId": "op_ILzs3zG2oa7wpA6K41w_Y_f4TFiwOhv0VUX3w1FXUAk",
+            "requestId": "onboard-carol-new",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1uZXciLCJvcGVyYXRpb25JZCI6Im9wX0lMenMzekcyb2E3d3BBNks0MXdfWV9mNFRGaXdPaHYwVlVYM3cxRlhVQWsiLCJwdXJwb3NlIjoiZXh0ZXJuYWwtcGFydHktdG9wb2xvZ3kiLCJwYXJ0eUlkIjoiY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUF5cE9zRndVWWNISFdlNFBIL3c3K2dRam83RVV3VjExM0pvZVRNOXZhdm53PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6IjEyMjBkMzBhMGY1ODNjZTE3MzNmZDE1MTVlMWQ3NTc3ODRlZTlmMDM4YWUzNWRiMWYyOTNlMTA4ODYxNjI4OWY5ZDllIiwicGF5bG9hZEJhc2U2NCI6IkVpRFRDZzlZUE9GelA5RlJYaDExZDRUdW53T0s0MTJ4OHBQaENJWVdLSitkbmc9PSIsImlzc3VlZEF0IjoiMjAyNi0wMS0wMVQwMDowMDowNi4wMDBaIiwiZXhwaXJlc0F0IjoiMjAyNi0wMS0wMVQwMDowMDoxMC4wMDBaIiwiY29udGV4dCI6eyJwYXJ0eUhpbnQiOiJjYXJvbC1uZXcifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkN2OEJDQUVRQVJyNEFVcjFBUXBQWTJGeWIyd3RibVYzT2pveE1qSXdNemxrTnpnM01tSTNaV1E0Tm1VM09UTXpaVEUyWm1Zd056TTVORGhqWWpVeE9EQTBZamhoT1dGaE5HTXdPV1ZqWkRjeFpUWm1OalJoWlRobFlqSTFaQkFCR21NS1hXTnZibVp2Y20xaGJtTmxMWEJoY25ScFkybHdZVzUwT2pveE1qSXdObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZaEFDR0FRaU93bzNFQVFhTERBcU1BVUdBeXRsY0FNaEFNcVRyQmNGR0hCeDFudUR4LzhPL29FSTZPeEZNRmRkZHlhSGt6UGIycjU4S2dNQkJRUXdBUkFCRUI4PSJdLCJwYXJ0eUhpbnQiOiJjYXJvbC1uZXcifX0.JuUI2JRW92MPXnoOL53dLcKsTd6iq5k858gJ35SRFwE",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "signatureBase64": "ZF/H85FHkbebUnWbgjI0aMZAYzrfwyfokyGaJ5mq1htHXUI2R5nAuuQlAztlwAICifMs5rmKJzpk7yHx+8G6Cg=="
+          }
+        }
+      },
+      "participantRequests": [],
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32602,
+            "message": "The signature does not cover the prepared operation.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "allocateParty-created",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "allocateParty",
+          "account": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "operationId": "op_ILzs3zG2oa7wpA6K41w_Y_f4TFiwOhv0VUX3w1FXUAk",
+            "requestId": "onboard-carol-new",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1uZXciLCJvcGVyYXRpb25JZCI6Im9wX0lMenMzekcyb2E3d3BBNks0MXdfWV9mNFRGaXdPaHYwVlVYM3cxRlhVQWsiLCJwdXJwb3NlIjoiZXh0ZXJuYWwtcGFydHktdG9wb2xvZ3kiLCJwYXJ0eUlkIjoiY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUF5cE9zRndVWWNISFdlNFBIL3c3K2dRam83RVV3VjExM0pvZVRNOXZhdm53PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6IjEyMjBkMzBhMGY1ODNjZTE3MzNmZDE1MTVlMWQ3NTc3ODRlZTlmMDM4YWUzNWRiMWYyOTNlMTA4ODYxNjI4OWY5ZDllIiwicGF5bG9hZEJhc2U2NCI6IkVpRFRDZzlZUE9GelA5RlJYaDExZDRUdW53T0s0MTJ4OHBQaENJWVdLSitkbmc9PSIsImlzc3VlZEF0IjoiMjAyNi0wMS0wMVQwMDowMDowNi4wMDBaIiwiZXhwaXJlc0F0IjoiMjAyNi0wMS0wMVQwMDowMDoxMC4wMDBaIiwiY29udGV4dCI6eyJwYXJ0eUhpbnQiOiJjYXJvbC1uZXcifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkN2OEJDQUVRQVJyNEFVcjFBUXBQWTJGeWIyd3RibVYzT2pveE1qSXdNemxrTnpnM01tSTNaV1E0Tm1VM09UTXpaVEUyWm1Zd056TTVORGhqWWpVeE9EQTBZamhoT1dGaE5HTXdPV1ZqWkRjeFpUWm1OalJoWlRobFlqSTFaQkFCR21NS1hXTnZibVp2Y20xaGJtTmxMWEJoY25ScFkybHdZVzUwT2pveE1qSXdObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZaEFDR0FRaU93bzNFQVFhTERBcU1BVUdBeXRsY0FNaEFNcVRyQmNGR0hCeDFudUR4LzhPL29FSTZPeEZNRmRkZHlhSGt6UGIycjU4S2dNQkJRUXdBUkFCRUI4PSJdLCJwYXJ0eUhpbnQiOiJjYXJvbC1uZXcifX0.JuUI2JRW92MPXnoOL53dLcKsTd6iq5k858gJ35SRFwE",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "signatureBase64": "lv7TMni5gMxEFy4Xs9I1FyRu+H8sFcG5A3v2uchFlTsmSd9zke8iapfPPkWxowlM3wGXeocnEF+qsnI5KdIKBQ=="
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/allocate",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "identityProviderId": "",
+            "onboardingTransactions": [
+              {
+                "transaction": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+              }
+            ],
+            "multiHashSignatures": [
+              {
+                "format": "SIGNATURE_FORMAT_RAW",
+                "signature": "lv7TMni5gMxEFy4Xs9I1FyRu+H8sFcG5A3v2uchFlTsmSd9zke8iapfPPkWxowlM3wGXeocnEF+qsnI5KdIKBQ==",
+                "signedBy": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+                "signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519"
+              }
+            ],
+            "userId": "conformance-backend"
+          }
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "operationId": "op_ILzs3zG2oa7wpA6K41w_Y_f4TFiwOhv0VUX3w1FXUAk",
+            "requestId": "onboard-carol-new",
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "outcome": "created",
+            "completedAt": "2026-01-01T00:00:08.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "allocateParty-already-existed",
+      "note": "The same signed submission again: an allocation is not claimed. The participant answers INVALID_ARGUMENT, and the lookup shows the party.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "allocateParty",
+          "account": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "operationId": "op_ILzs3zG2oa7wpA6K41w_Y_f4TFiwOhv0VUX3w1FXUAk",
+            "requestId": "onboard-carol-new",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1uZXciLCJvcGVyYXRpb25JZCI6Im9wX0lMenMzekcyb2E3d3BBNks0MXdfWV9mNFRGaXdPaHYwVlVYM3cxRlhVQWsiLCJwdXJwb3NlIjoiZXh0ZXJuYWwtcGFydHktdG9wb2xvZ3kiLCJwYXJ0eUlkIjoiY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUF5cE9zRndVWWNISFdlNFBIL3c3K2dRam83RVV3VjExM0pvZVRNOXZhdm53PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6IjEyMjBkMzBhMGY1ODNjZTE3MzNmZDE1MTVlMWQ3NTc3ODRlZTlmMDM4YWUzNWRiMWYyOTNlMTA4ODYxNjI4OWY5ZDllIiwicGF5bG9hZEJhc2U2NCI6IkVpRFRDZzlZUE9GelA5RlJYaDExZDRUdW53T0s0MTJ4OHBQaENJWVdLSitkbmc9PSIsImlzc3VlZEF0IjoiMjAyNi0wMS0wMVQwMDowMDowNi4wMDBaIiwiZXhwaXJlc0F0IjoiMjAyNi0wMS0wMVQwMDowMDoxMC4wMDBaIiwiY29udGV4dCI6eyJwYXJ0eUhpbnQiOiJjYXJvbC1uZXcifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkN2OEJDQUVRQVJyNEFVcjFBUXBQWTJGeWIyd3RibVYzT2pveE1qSXdNemxrTnpnM01tSTNaV1E0Tm1VM09UTXpaVEUyWm1Zd056TTVORGhqWWpVeE9EQTBZamhoT1dGaE5HTXdPV1ZqWkRjeFpUWm1OalJoWlRobFlqSTFaQkFCR21NS1hXTnZibVp2Y20xaGJtTmxMWEJoY25ScFkybHdZVzUwT2pveE1qSXdObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZaEFDR0FRaU93bzNFQVFhTERBcU1BVUdBeXRsY0FNaEFNcVRyQmNGR0hCeDFudUR4LzhPL29FSTZPeEZNRmRkZHlhSGt6UGIycjU4S2dNQkJRUXdBUkFCRUI4PSJdLCJwYXJ0eUhpbnQiOiJjYXJvbC1uZXcifX0.JuUI2JRW92MPXnoOL53dLcKsTd6iq5k858gJ35SRFwE",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "signatureBase64": "lv7TMni5gMxEFy4Xs9I1FyRu+H8sFcG5A3v2uchFlTsmSd9zke8iapfPPkWxowlM3wGXeocnEF+qsnI5KdIKBQ=="
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/allocate",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "identityProviderId": "",
+            "onboardingTransactions": [
+              {
+                "transaction": "Cv8BCAEQARr4AUr1AQpPY2Fyb2wtbmV3OjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+              }
+            ],
+            "multiHashSignatures": [
+              {
+                "format": "SIGNATURE_FORMAT_RAW",
+                "signature": "lv7TMni5gMxEFy4Xs9I1FyRu+H8sFcG5A3v2uchFlTsmSd9zke8iapfPPkWxowlM3wGXeocnEF+qsnI5KdIKBQ==",
+                "signedBy": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+                "signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519"
+              }
+            ],
+            "userId": "conformance-backend"
+          }
+        },
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/{party}",
+          "path": {
+            "party": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
+          },
+          "query": {}
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "operationId": "op_ILzs3zG2oa7wpA6K41w_Y_f4TFiwOhv0VUX3w1FXUAk",
+            "requestId": "onboard-carol-new",
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "outcome": "already-existed",
+            "completedAt": "2026-01-01T00:00:09.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "findParty-after-allocate",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "findParty",
+          "account": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "partyHint": "carol-new"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/{party}",
+          "path": {
+            "party": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
+          },
+          "query": {}
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "exists": true
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-lost",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-lost::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-lost",
+            "partyHint": "carol-lost"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-lost",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "protocol": "canton-privy-rpc",
+            "version": 1,
+            "audience": "conformance.example",
+            "operationId": "op_2QL2vX7rGmq3gV89pRELYPPB62v6K1dmIBw22EsECSo",
+            "requestId": "onboard-carol-lost",
+            "purpose": "external-party-topology",
+            "partyId": "carol-lost::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "payloadHex": "12201abc3e477f2aeef62c6f88fab4aced36020a9bff44a0c0d8186deee8772d18e5",
+            "payloadBase64": "EiAavD5Hfyru9ixviPq0rO02Agqb/0SgwNgYbe7ody0Y5Q==",
+            "issuedAt": "2026-01-01T00:00:11.000Z",
+            "expiresAt": "2026-01-01T00:00:15.000Z",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1sb3N0Iiwib3BlcmF0aW9uSWQiOiJvcF8yUUwydlg3ckdtcTNnVjg5cFJFTFlQUEI2MnY2SzFkbUlCdzIyRXNFQ1NvIiwicHVycG9zZSI6ImV4dGVybmFsLXBhcnR5LXRvcG9sb2d5IiwicGFydHlJZCI6ImNhcm9sLWxvc3Q6OjEyMjAzOWQ3ODcyYjdlZDg2ZTc5MzNlMTZmZjA3Mzk0OGNiNTE4MDRiOGE5YWE0YzA5ZWNkNzFlNmY2NGFlOGViMjVkIiwicHVibGljS2V5RGVyIjoiTUNvd0JRWURLMlZ3QXlFQXlwT3NGd1VZY0hIV2U0UEgvdzcrZ1FqbzdFVXdWMTEzSm9lVE05dmF2bnc9IiwicHVibGljS2V5RmluZ2VycHJpbnQiOiIxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInN5bmNocm9uaXplcklkIjoiZ2xvYmFsLWRvbWFpbjo6MTIyMDVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWEiLCJwYXlsb2FkSGV4IjoiMTIyMDFhYmMzZTQ3N2YyYWVlZjYyYzZmODhmYWI0YWNlZDM2MDIwYTliZmY0NGEwYzBkODE4NmRlZWU4NzcyZDE4ZTUiLCJwYXlsb2FkQmFzZTY0IjoiRWlBYXZENUhmeXJ1OWl4dmlQcTByTzAyQWdxYi8wU2d3TmdZYmU3b2R5MFk1UT09IiwiaXNzdWVkQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjExLjAwMFoiLCJleHBpcmVzQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjE1LjAwMFoiLCJjb250ZXh0Ijp7InBhcnR5SGludCI6ImNhcm9sLWxvc3QifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkNvQUNDQUVRQVJyNUFVcjJBUXBRWTJGeWIyd3RiRzl6ZERvNk1USXlNRE01WkRjNE56SmlOMlZrT0RabE56a3pNMlV4Tm1abU1EY3pPVFE0WTJJMU1UZ3dOR0k0WVRsaFlUUmpNRGxsWTJRM01XVTJaalkwWVdVNFpXSXlOV1FRQVJwakNsMWpiMjVtYjNKdFlXNWpaUzF3WVhKMGFXTnBjR0Z1ZERvNk1USXlNRFppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUlRQWhnRUlqc0tOeEFFR2l3d0tqQUZCZ01yWlhBRElRREtrNndYQlJod2NkWjdnOGYvRHY2QkNPanNSVEJYWFhjbWg1TXoyOXErZkNvREFRVUVNQUVRQVJBZiJdLCJwYXJ0eUhpbnQiOiJjYXJvbC1sb3N0In19.R5dnwyChKCFzjbnQFMaZSNXDyvEK2GVbct2DrQVMlOQ",
+            "context": {
+              "partyHint": "carol-lost"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "allocateParty-outcome-unknown",
+      "note": "The participant created the party, but its answer was lost.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "allocateParty",
+          "account": {
+            "partyId": "carol-lost::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "operationId": "op_2QL2vX7rGmq3gV89pRELYPPB62v6K1dmIBw22EsECSo",
+            "requestId": "onboard-carol-lost",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1sb3N0Iiwib3BlcmF0aW9uSWQiOiJvcF8yUUwydlg3ckdtcTNnVjg5cFJFTFlQUEI2MnY2SzFkbUlCdzIyRXNFQ1NvIiwicHVycG9zZSI6ImV4dGVybmFsLXBhcnR5LXRvcG9sb2d5IiwicGFydHlJZCI6ImNhcm9sLWxvc3Q6OjEyMjAzOWQ3ODcyYjdlZDg2ZTc5MzNlMTZmZjA3Mzk0OGNiNTE4MDRiOGE5YWE0YzA5ZWNkNzFlNmY2NGFlOGViMjVkIiwicHVibGljS2V5RGVyIjoiTUNvd0JRWURLMlZ3QXlFQXlwT3NGd1VZY0hIV2U0UEgvdzcrZ1FqbzdFVXdWMTEzSm9lVE05dmF2bnc9IiwicHVibGljS2V5RmluZ2VycHJpbnQiOiIxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInN5bmNocm9uaXplcklkIjoiZ2xvYmFsLWRvbWFpbjo6MTIyMDVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWEiLCJwYXlsb2FkSGV4IjoiMTIyMDFhYmMzZTQ3N2YyYWVlZjYyYzZmODhmYWI0YWNlZDM2MDIwYTliZmY0NGEwYzBkODE4NmRlZWU4NzcyZDE4ZTUiLCJwYXlsb2FkQmFzZTY0IjoiRWlBYXZENUhmeXJ1OWl4dmlQcTByTzAyQWdxYi8wU2d3TmdZYmU3b2R5MFk1UT09IiwiaXNzdWVkQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjExLjAwMFoiLCJleHBpcmVzQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjE1LjAwMFoiLCJjb250ZXh0Ijp7InBhcnR5SGludCI6ImNhcm9sLWxvc3QifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkNvQUNDQUVRQVJyNUFVcjJBUXBRWTJGeWIyd3RiRzl6ZERvNk1USXlNRE01WkRjNE56SmlOMlZrT0RabE56a3pNMlV4Tm1abU1EY3pPVFE0WTJJMU1UZ3dOR0k0WVRsaFlUUmpNRGxsWTJRM01XVTJaalkwWVdVNFpXSXlOV1FRQVJwakNsMWpiMjVtYjNKdFlXNWpaUzF3WVhKMGFXTnBjR0Z1ZERvNk1USXlNRFppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUlRQWhnRUlqc0tOeEFFR2l3d0tqQUZCZ01yWlhBRElRREtrNndYQlJod2NkWjdnOGYvRHY2QkNPanNSVEJYWFhjbWg1TXoyOXErZkNvREFRVUVNQUVRQVJBZiJdLCJwYXJ0eUhpbnQiOiJjYXJvbC1sb3N0In19.R5dnwyChKCFzjbnQFMaZSNXDyvEK2GVbct2DrQVMlOQ",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "signatureBase64": "ERMHCziqssZpMF/be7TFAYHIQW5eKgbvdHpQoA6kqlEy5NNQSMIlhzxguFF+3yDxohoCJMRCSePA2rVgruDNAw=="
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/allocate",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "identityProviderId": "",
+            "onboardingTransactions": [
+              {
+                "transaction": "CoACCAEQARr5AUr2AQpQY2Fyb2wtbG9zdDo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+              }
+            ],
+            "multiHashSignatures": [
+              {
+                "format": "SIGNATURE_FORMAT_RAW",
+                "signature": "ERMHCziqssZpMF/be7TFAYHIQW5eKgbvdHpQoA6kqlEy5NNQSMIlhzxguFF+3yDxohoCJMRCSePA2rVgruDNAw==",
+                "signedBy": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+                "signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519"
+              }
+            ],
+            "userId": "conformance-backend"
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32002,
+            "message": "The party allocation outcome is unknown.",
+            "data": {
+              "category": "unknown"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "allocateParty-after-outcome-unknown",
+      "note": "The same signed submission again learns the outcome.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "allocateParty",
+          "account": {
+            "partyId": "carol-lost::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "operationId": "op_2QL2vX7rGmq3gV89pRELYPPB62v6K1dmIBw22EsECSo",
+            "requestId": "onboard-carol-lost",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1sb3N0Iiwib3BlcmF0aW9uSWQiOiJvcF8yUUwydlg3ckdtcTNnVjg5cFJFTFlQUEI2MnY2SzFkbUlCdzIyRXNFQ1NvIiwicHVycG9zZSI6ImV4dGVybmFsLXBhcnR5LXRvcG9sb2d5IiwicGFydHlJZCI6ImNhcm9sLWxvc3Q6OjEyMjAzOWQ3ODcyYjdlZDg2ZTc5MzNlMTZmZjA3Mzk0OGNiNTE4MDRiOGE5YWE0YzA5ZWNkNzFlNmY2NGFlOGViMjVkIiwicHVibGljS2V5RGVyIjoiTUNvd0JRWURLMlZ3QXlFQXlwT3NGd1VZY0hIV2U0UEgvdzcrZ1FqbzdFVXdWMTEzSm9lVE05dmF2bnc9IiwicHVibGljS2V5RmluZ2VycHJpbnQiOiIxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInN5bmNocm9uaXplcklkIjoiZ2xvYmFsLWRvbWFpbjo6MTIyMDVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWEiLCJwYXlsb2FkSGV4IjoiMTIyMDFhYmMzZTQ3N2YyYWVlZjYyYzZmODhmYWI0YWNlZDM2MDIwYTliZmY0NGEwYzBkODE4NmRlZWU4NzcyZDE4ZTUiLCJwYXlsb2FkQmFzZTY0IjoiRWlBYXZENUhmeXJ1OWl4dmlQcTByTzAyQWdxYi8wU2d3TmdZYmU3b2R5MFk1UT09IiwiaXNzdWVkQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjExLjAwMFoiLCJleHBpcmVzQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjE1LjAwMFoiLCJjb250ZXh0Ijp7InBhcnR5SGludCI6ImNhcm9sLWxvc3QifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkNvQUNDQUVRQVJyNUFVcjJBUXBRWTJGeWIyd3RiRzl6ZERvNk1USXlNRE01WkRjNE56SmlOMlZrT0RabE56a3pNMlV4Tm1abU1EY3pPVFE0WTJJMU1UZ3dOR0k0WVRsaFlUUmpNRGxsWTJRM01XVTJaalkwWVdVNFpXSXlOV1FRQVJwakNsMWpiMjVtYjNKdFlXNWpaUzF3WVhKMGFXTnBjR0Z1ZERvNk1USXlNRFppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUlRQWhnRUlqc0tOeEFFR2l3d0tqQUZCZ01yWlhBRElRREtrNndYQlJod2NkWjdnOGYvRHY2QkNPanNSVEJYWFhjbWg1TXoyOXErZkNvREFRVUVNQUVRQVJBZiJdLCJwYXJ0eUhpbnQiOiJjYXJvbC1sb3N0In19.R5dnwyChKCFzjbnQFMaZSNXDyvEK2GVbct2DrQVMlOQ",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "signatureBase64": "ERMHCziqssZpMF/be7TFAYHIQW5eKgbvdHpQoA6kqlEy5NNQSMIlhzxguFF+3yDxohoCJMRCSePA2rVgruDNAw=="
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/allocate",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "identityProviderId": "",
+            "onboardingTransactions": [
+              {
+                "transaction": "CoACCAEQARr5AUr2AQpQY2Fyb2wtbG9zdDo6MTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQQARpjCl1jb25mb3JtYW5jZS1wYXJ0aWNpcGFudDo6MTIyMDZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmIQAhgEIjsKNxAEGiwwKjAFBgMrZXADIQDKk6wXBRhwcdZ7g8f/Dv6BCOjsRTBXXXcmh5Mz29q+fCoDAQUEMAEQARAf"
+              }
+            ],
+            "multiHashSignatures": [
+              {
+                "format": "SIGNATURE_FORMAT_RAW",
+                "signature": "ERMHCziqssZpMF/be7TFAYHIQW5eKgbvdHpQoA6kqlEy5NNQSMIlhzxguFF+3yDxohoCJMRCSePA2rVgruDNAw==",
+                "signedBy": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+                "signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519"
+              }
+            ],
+            "userId": "conformance-backend"
+          }
+        },
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/{party}",
+          "path": {
+            "party": "carol-lost::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
+          },
+          "query": {}
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "operationId": "op_2QL2vX7rGmq3gV89pRELYPPB62v6K1dmIBw22EsECSo",
+            "requestId": "onboard-carol-lost",
+            "partyId": "carol-lost::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "outcome": "already-existed",
+            "completedAt": "2026-01-01T00:00:13.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-hosted-elsewhere",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-elsewhere",
+            "partyHint": "carol-elsewhere"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-elsewhere",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "protocol": "canton-privy-rpc",
+            "version": 1,
+            "audience": "conformance.example",
+            "operationId": "op_8qPolSt83DOvhpU7fVau70G0HCGQP62Yuv9vf40_D_k",
+            "requestId": "onboard-carol-elsewhere",
+            "purpose": "external-party-topology",
+            "partyId": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "publicKeyFingerprint": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "payloadHex": "1220b667483b604f67e7481c6276eff197f9f30dafeae010daa9f97a10ccffb97cb6",
+            "payloadBase64": "EiC2Z0g7YE9n50gcYnbv8Zf58w2v6uAQ2qn5ehDM/7l8tg==",
+            "issuedAt": "2026-01-01T00:00:14.000Z",
+            "expiresAt": "2026-01-01T00:00:18.000Z",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1lbHNld2hlcmUiLCJvcGVyYXRpb25JZCI6Im9wXzhxUG9sU3Q4M0RPdmhwVTdmVmF1NzBHMEhDR1FQNjJZdXY5dmY0MF9EX2siLCJwdXJwb3NlIjoiZXh0ZXJuYWwtcGFydHktdG9wb2xvZ3kiLCJwYXJ0eUlkIjoiY2Fyb2wtZWxzZXdoZXJlOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUF5cE9zRndVWWNISFdlNFBIL3c3K2dRam83RVV3VjExM0pvZVRNOXZhdm53PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6IjEyMjBiNjY3NDgzYjYwNGY2N2U3NDgxYzYyNzZlZmYxOTdmOWYzMGRhZmVhZTAxMGRhYTlmOTdhMTBjY2ZmYjk3Y2I2IiwicGF5bG9hZEJhc2U2NCI6IkVpQzJaMGc3WUU5bjUwZ2NZbmJ2OFpmNTh3MnY2dUFRMnFuNWVoRE0vN2w4dGc9PSIsImlzc3VlZEF0IjoiMjAyNi0wMS0wMVQwMDowMDoxNC4wMDBaIiwiZXhwaXJlc0F0IjoiMjAyNi0wMS0wMVQwMDowMDoxOC4wMDBaIiwiY29udGV4dCI6eyJwYXJ0eUhpbnQiOiJjYXJvbC1lbHNld2hlcmUifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkNvVUNDQUVRQVJyK0FVcjdBUXBWWTJGeWIyd3RaV3h6Wlhkb1pYSmxPam94TWpJd016bGtOemczTW1JM1pXUTRObVUzT1RNelpURTJabVl3TnpNNU5EaGpZalV4T0RBMFlqaGhPV0ZoTkdNd09XVmpaRGN4WlRabU5qUmhaVGhsWWpJMVpCQUJHbU1LWFdOdmJtWnZjbTFoYm1ObExYQmhjblJwWTJsd1lXNTBPam94TWpJd05tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMlloQUNHQVFpT3dvM0VBUWFMREFxTUFVR0F5dGxjQU1oQU1xVHJCY0ZHSEJ4MW51RHgvOE8vb0VJNk94Rk1GZGRkeWFIa3pQYjJyNThLZ01CQlFRd0FSQUJFQjg9Il0sInBhcnR5SGludCI6ImNhcm9sLWVsc2V3aGVyZSJ9fQ.W1IBWp5k8NpZSSSQl-PB3oiDQ1fxV6TAW-VpZ7BDnyM",
+            "context": {
+              "partyHint": "carol-elsewhere"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "allocateParty-hosted-elsewhere",
+      "note": "INVALID_ARGUMENT, but the party is not hosted here: not already-existed.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "allocateParty",
+          "account": {
+            "partyId": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "operationId": "op_8qPolSt83DOvhpU7fVau70G0HCGQP62Yuv9vf40_D_k",
+            "requestId": "onboard-carol-elsewhere",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoib25ib2FyZC1jYXJvbC1lbHNld2hlcmUiLCJvcGVyYXRpb25JZCI6Im9wXzhxUG9sU3Q4M0RPdmhwVTdmVmF1NzBHMEhDR1FQNjJZdXY5dmY0MF9EX2siLCJwdXJwb3NlIjoiZXh0ZXJuYWwtcGFydHktdG9wb2xvZ3kiLCJwYXJ0eUlkIjoiY2Fyb2wtZWxzZXdoZXJlOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZCIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUF5cE9zRndVWWNISFdlNFBIL3c3K2dRam83RVV3VjExM0pvZVRNOXZhdm53PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDM5ZDc4NzJiN2VkODZlNzkzM2UxNmZmMDczOTQ4Y2I1MTgwNGI4YTlhYTRjMDllY2Q3MWU2ZjY0YWU4ZWIyNWQiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6IjEyMjBiNjY3NDgzYjYwNGY2N2U3NDgxYzYyNzZlZmYxOTdmOWYzMGRhZmVhZTAxMGRhYTlmOTdhMTBjY2ZmYjk3Y2I2IiwicGF5bG9hZEJhc2U2NCI6IkVpQzJaMGc3WUU5bjUwZ2NZbmJ2OFpmNTh3MnY2dUFRMnFuNWVoRE0vN2w4dGc9PSIsImlzc3VlZEF0IjoiMjAyNi0wMS0wMVQwMDowMDoxNC4wMDBaIiwiZXhwaXJlc0F0IjoiMjAyNi0wMS0wMVQwMDowMDoxOC4wMDBaIiwiY29udGV4dCI6eyJwYXJ0eUhpbnQiOiJjYXJvbC1lbHNld2hlcmUifX0sInN0YXRlIjp7InRvcG9sb2d5VHJhbnNhY3Rpb25zIjpbIkNvVUNDQUVRQVJyK0FVcjdBUXBWWTJGeWIyd3RaV3h6Wlhkb1pYSmxPam94TWpJd016bGtOemczTW1JM1pXUTRObVUzT1RNelpURTJabVl3TnpNNU5EaGpZalV4T0RBMFlqaGhPV0ZoTkdNd09XVmpaRGN4WlRabU5qUmhaVGhsWWpJMVpCQUJHbU1LWFdOdmJtWnZjbTFoYm1ObExYQmhjblJwWTJsd1lXNTBPam94TWpJd05tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMllqWmlObUkyWWpaaU5tSTJZalppTm1JMlloQUNHQVFpT3dvM0VBUWFMREFxTUFVR0F5dGxjQU1oQU1xVHJCY0ZHSEJ4MW51RHgvOE8vb0VJNk94Rk1GZGRkeWFIa3pQYjJyNThLZ01CQlFRd0FSQUJFQjg9Il0sInBhcnR5SGludCI6ImNhcm9sLWVsc2V3aGVyZSJ9fQ.W1IBWp5k8NpZSSSQl-PB3oiDQ1fxV6TAW-VpZ7BDnyM",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+            "signatureBase64": "iWBTqREPh2eT4e/7muGh5NwYEUdVhzD+6M+kEm+WRxha0QGbIZNYIhMNKfVxQaCqsRZGxpeYbhFn6YEoQ4+OCA=="
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/allocate",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "identityProviderId": "",
+            "onboardingTransactions": [
+              {
+                "transaction": "CoUCCAEQARr+AUr7AQpVY2Fyb2wtZWxzZXdoZXJlOjoxMjIwMzlkNzg3MmI3ZWQ4NmU3OTMzZTE2ZmYwNzM5NDhjYjUxODA0YjhhOWFhNGMwOWVjZDcxZTZmNjRhZThlYjI1ZBABGmMKXWNvbmZvcm1hbmNlLXBhcnRpY2lwYW50OjoxMjIwNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YjZiNmI2YhACGAQiOwo3EAQaLDAqMAUGAytlcAMhAMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58KgMBBQQwARABEB8="
+              }
+            ],
+            "multiHashSignatures": [
+              {
+                "format": "SIGNATURE_FORMAT_RAW",
+                "signature": "iWBTqREPh2eT4e/7muGh5NwYEUdVhzD+6M+kEm+WRxha0QGbIZNYIhMNKfVxQaCqsRZGxpeYbhFn6YEoQ4+OCA==",
+                "signedBy": "122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+                "signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519"
+              }
+            ],
+            "userId": "conformance-backend"
+          }
+        },
+        {
+          "requestMethod": "get",
+          "resource": "/v2/parties/{party}",
+          "path": {
+            "party": "carol-elsewhere::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d"
+          },
+          "query": {}
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32002,
+            "message": "The party allocation outcome is unknown.",
+            "data": {
+              "category": "invalid-command",
+              "cantonErrorId": "INVALID_ARGUMENT",
+              "status": 400
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-other-host",
+      "note": "Substituted topology: hosted on another participant.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-other-host::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-other-host",
+            "partyHint": "carol-other-host"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-other-host",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-extra-host",
+      "note": "Substituted topology: a second host was added.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-extra-host::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-extra-host",
+            "partyHint": "carol-extra-host"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-extra-host",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-submission",
+      "note": "Substituted topology: the participant gave itself SUBMISSION, so it could act without the party's key.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-submission::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-submission",
+            "partyHint": "carol-submission"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-submission",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-not-active",
+      "note": "The host is ONBOARDING, not ACTIVE.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-not-active::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-not-active",
+            "partyHint": "carol-not-active"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-not-active",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-threshold",
+      "note": "Two confirmations are needed, with one host.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-threshold::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-threshold",
+            "partyHint": "carol-threshold"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-threshold",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-other-party",
+      "note": "The mapping is another party's.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-other-party::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-other-party",
+            "partyHint": "carol-other-party"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-other-party",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-other-key",
+      "note": "Wrong key: the party would sign with mallory's key.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-other-key::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-other-key",
+            "partyHint": "carol-other-key"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-other-key",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-extra-key",
+      "note": "Wrong key: mallory's key was added to carol's.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-extra-key::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-extra-key",
+            "partyHint": "carol-extra-key"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-extra-key",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-key-usage",
+      "note": "The key lacks the NAMESPACE usage.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-key-usage::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-key-usage",
+            "partyHint": "carol-key-usage"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-key-usage",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-remove",
+      "note": "The operation is REMOVE.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-remove::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-remove",
+            "partyHint": "carol-remove"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-remove",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-serial",
+      "note": "The serial is 2: a change of an existing mapping.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-serial::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-serial",
+            "partyHint": "carol-serial"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-serial",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-two-transactions",
+      "note": "More than one transaction: carol's own, and a namespace delegation to mallory's key.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-two-transactions::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-two-transactions",
+            "partyHint": "carol-two-transactions"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-two-transactions",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-unhashed-transaction",
+      "note": "Two transactions, carol's own twice in different versions, with the multi-hash of the first alone.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-unhashed-transaction::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-unhashed-transaction",
+            "partyHint": "carol-unhashed-transaction"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-unhashed-transaction",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-legacy",
+      "note": "The three transactions Canton 3.3 and earlier generate, all of them carol's.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-legacy::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-legacy",
+            "partyHint": "carol-legacy"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-legacy",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-other-mapping",
+      "note": "One transaction, but a namespace delegation, not a PartyToParticipant.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-other-mapping::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-other-mapping",
+            "partyHint": "carol-other-mapping"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-other-mapping",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-wrong-hash",
+      "note": "The multi-hash is that of another topology.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-wrong-hash::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-wrong-hash",
+            "partyHint": "carol-wrong-hash"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-wrong-hash",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-proto-version",
+      "note": "The wrapper names proto version 32.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-proto-version::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-proto-version",
+            "partyHint": "carol-proto-version"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-proto-version",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-unknown-field",
+      "note": "Encoding: the transaction has a field 15 the format does not have.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-unknown-field::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-unknown-field",
+            "partyHint": "carol-unknown-field"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-unknown-field",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-field-order",
+      "note": "Encoding: serial (field 2) is written before operation (field 1).",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-field-order::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-field-order",
+            "partyHint": "carol-field-order"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-field-order",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-repeated-field",
+      "note": "Encoding: operation (field 1) is written twice.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-repeated-field::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-repeated-field",
+            "partyHint": "carol-repeated-field"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-repeated-field",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-long-varint",
+      "note": "Encoding: operation is the two-byte varint 81 00 instead of 01.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-long-varint::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-long-varint",
+            "partyHint": "carol-long-varint"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-long-varint",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-refused-carol-base64",
+      "note": "Encoding: the base64 text has no padding.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-base64::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-base64",
+            "partyHint": "carol-base64"
+          }
+        }
+      },
+      "participantRequests": [
+        {
+          "requestMethod": "post",
+          "resource": "/v2/parties/external/generate-topology",
+          "body": {
+            "synchronizer": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "partyHint": "carol-base64",
+            "publicKey": {
+              "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              "keyData": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519"
+            },
+            "localParticipantObservationOnly": false,
+            "confirmationThreshold": 0
+          }
+        }
+      ],
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The party topology could not be verified against the request; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-hint-mismatch",
+      "note": "partyHint is not the hint of the account's party.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "carol-new::122039d7872b7ed86e7933e16ff073948cb51804b8a9aa4c09ecd71e6f64ae8eb25d",
+            "publicKeyDer": "MCowBQYDK2VwAyEAypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          "params": {
+            "requestId": "onboard-carol-new",
+            "partyHint": "carol-v30"
+          }
+        }
+      },
+      "participantRequests": [],
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32602,
+            "message": "partyHint must be the account's party hint.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -435,28 +435,18 @@ describe("a sweep", () => {
     store.save(approved);
     const offerCid =
       "00d100000000000000000000000000000000000000000000000000000000000000";
-    env.ledger.read.mockImplementation(async (input) =>
-      input.requestMethod === "get"
-        ? { offset: 5 }
-        : [
-            {
-              contractEntry: {
-                JsActiveContract: {
-                  createdEvent: {
-                    contractId: offerCid,
-                    createArgument: {
-                      mint: {
-                        executeBefore: new Date(
-                          env.now() + 48 * HOUR,
-                        ).toISOString(),
-                      },
-                    },
-                  },
-                },
-              },
+    env.ledger.read.mockResolvedValue({
+      created: {
+        createdEvent: {
+          contractId: offerCid,
+          createArgument: {
+            mint: {
+              executeBefore: new Date(env.now() + 48 * HOUR).toISOString(),
             },
-          ],
-    );
+          },
+        },
+      },
+    });
     const accept: Cip103Command = {
       ExerciseCommand: {
         templateId:
