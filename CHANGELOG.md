@@ -8,6 +8,9 @@ developing the SDK; an integrator can skip them.
 
 ### Since 0.6.0
 
+- **An organization with more than 200 offers can accept and reject them again** through `propose({ action })`. The SDK
+  now reads the one offer by its ID (`POST /v2/events/events-by-contract-id`): allow that path in
+  [your gateway or ledger port](docs/ledger-clients.md#ledger-api-paths).
 - Internal: `api/` holds the declaration of every exported name, not only the name, so `npm run api:check` fails when a
   signature, an option or a union changes.
 - The wire spec says [how version 1 grows](docs/wire-spec.md#how-version-1-grows): clients ignore configuration fields

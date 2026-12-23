@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { CantonLedgerApi } from "@fairmint/canton-privy-sdk/server";
 
+import { MAX_PENDING_READ, readPendingTransfers } from "../active-contracts.js";
 import { MAX_NOTES_READ, readActiveNotes } from "../notes.js";
 
 const PARTY = "alice::1220aa";
@@ -105,5 +106,33 @@ describe("readActiveNotes", () => {
     });
     await assert.rejects(readActiveNotes(ledgerApi, PARTY), /boom/u);
     assert.equal(resources.includes("/v2/state/active-contracts"), false);
+  });
+});
+
+describe("readPendingTransfers", () => {
+  it("still lists a party's transfers when it has more than the participant lists at once", async () => {
+    const { ledgerApi, resources, bodies } = fakeLedger((resource) => {
+      // The unpaged list DA's wallet-sdk reads is refused above the participant's limit.
+      if (resource === "/v2/state/active-contracts") {
+        throw Object.assign(new Error("too large"), { status: 413 });
+      }
+      return {
+        activeContracts: [entry(1), { contractEntry: { JsEmpty: {} } }],
+        nextPageToken: "token",
+      };
+    });
+    assert.deepEqual(await readPendingTransfers(ledgerApi, PARTY), [
+      { contractId: "00cid1" },
+    ]);
+    assert.deepEqual(resources, [
+      "/v2/state/ledger-end",
+      "/v2/state/active-contracts-page",
+    ]);
+    const sent = bodies[1] as { maxPageSize: number; eventFormat: unknown };
+    assert.equal(sent.maxPageSize, MAX_PENDING_READ);
+    assert.match(
+      JSON.stringify(sent.eventFormat),
+      /alice::1220aa.*TransferInstructionV1:TransferInstruction/u,
+    );
   });
 });

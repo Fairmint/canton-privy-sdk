@@ -56,6 +56,8 @@ MainNet mistakes cost real funds. These apply on DevNet too.
       [one party per user](integration-guide.md#one-party-per-user).
 - [ ] **Many parties.** If the participant knows more than 10,000 parties, raise `partyListing` or pass each user's
       stored party ([how](integration-guide.md#a-participant-with-many-parties)).
+- [ ] **A gateway in front of the participant.** If it allows paths one by one, allow [every path the server
+      calls](ledger-clients.md#ledger-api-paths).
 - [ ] **Deadlines.** Set `timeoutMs` in the page and a deadline on the ledger client. Neither has one by default
       ([deadlines](integration-guide.md#deadlines)).
 - [ ] **Secret rotation.** Practise it once on DevNet: `previousSecrets` keeps operations in flight valid

@@ -72,16 +72,16 @@ These options, plus one of the two ways to [reach the participant](#reaching-the
 | `identityProviderId` | `string`                         | `""`, the participant's own       | Set it when the participant keeps your user under its own identity provider.                                                            |
 | `partyListing`       | `CantonPrivyPartyListingOptions` | see [partyListing](#partylisting) | Bounds of the party search. Raise them for a participant with many parties. Refused with `parties`, `false` included.                   |
 | `parties`            | `CantonPartyPort \| false`       | the built-in party port           | `false` turns party creation and search off. Your own port replaces the built-in one.                                                   |
-| `ledger`             | `CantonLedgerPort`               | the built-in ledger port          | Your own port for prepare, execute and reads.                                                                                           |
+| `ledger`             | `CantonLedgerPort`               | the built-in ledger port          | Your own port for prepare, execute and reads ([what it must serve](ledger-clients.md#your-own-ports)).                                  |
 
 **Through your own ledger port**, with none of the options above but these two:
 
 <!-- options: CantonPrivyServerLedgerPortOptions -->
 
-| Option    | Type                       | Default                     | What it does, and when to change it         |
-| --------- | -------------------------- | --------------------------- | ------------------------------------------- |
-| `ledger`  | `CantonLedgerPort`         | required                    | Your port for prepare, execute and reads.   |
-| `parties` | `CantonPartyPort \| false` | none: party creation is off | Your port for creating and finding parties. |
+| Option    | Type                       | Default                     | What it does, and when to change it                                                                |
+| --------- | -------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------- |
+| `ledger`  | `CantonLedgerPort`         | required                    | Your port for prepare, execute and reads ([what it must serve](ledger-clients.md#your-own-ports)). |
+| `parties` | `CantonPartyPort \| false` | none: party creation is off | Your port for creating and finding parties.                                                        |
 
 ### partyListing
 
