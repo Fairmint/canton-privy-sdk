@@ -1,5 +1,5 @@
 {
-  "description": "Real requests to the built TypeScript server (fixture ledger, clock at the epoch plus one second per step) and its exact answers. Party ops are not offered by this server (onboarding: false); their params and results are in docs/wire-spec.md.",
+  "description": "Real requests to the built TypeScript server (fixture ledger, clock at the epoch plus one second per step) and its exact answers. Party ops are not offered by this server (onboarding: false); party-envelopes.json has them.",
   "url": "https://app.example/api/canton",
   "exchanges": [
     {

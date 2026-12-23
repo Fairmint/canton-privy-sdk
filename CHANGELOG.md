@@ -8,6 +8,12 @@ developing the SDK; an integrator can skip them.
 
 ### Since 0.6.0
 
+- **Creating parties from another language:** the [wire specification](docs/wire-spec.md#party-topology-checks) now
+  says how to decode, check and hash a party's topology, with vectors, conformance checks and a Python example.
+- Docs: [the prompts](docs/signing-boundary.md#accepting-a-transfer) for accepting a transfer and creating a party. Always
+  pass `knownContracts`: without them an accept shows only the offer's contract ID.
+- Docs: the tested Splice version, who pays for hosting and traffic on MainNet, and how a DevNet reviewer reads a party's
+  allocation.
 - **An organization with more than 200 offers can accept and reject them again** through `propose({ action })`. The SDK
   now reads the one offer by its ID (`POST /v2/events/events-by-contract-id`): allow that path in
   [your gateway or ledger port](docs/ledger-clients.md#ledger-api-paths).

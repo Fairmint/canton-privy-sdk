@@ -7,7 +7,7 @@
  * 1. onboards an external party of a fresh key and hint (`prepareParty`, the topology multi-hash signed RAW by the local
  *    key, `allocateParty` → `created`), then sends the same signed allocation again (the participant's 400
  *    `INVALID_ARGUMENT`, its rewritten `EXTERNAL_PARTY_ALREADY_EXISTS`, confirmed by the party port's lookup →
- *    `already-existed`; read from Canton's source, not yet seen on a LocalNet run);
+ *    `already-existed`);
  * 2. finds the topology update that hosted the party (scripts/topology-update.ts, from the ledger end read before the
  *    allocation) and reads it back by id (`/v2/updates/update-by-id`);
  * 3. reads the party's connected synchronizers;
