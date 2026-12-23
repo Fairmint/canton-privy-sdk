@@ -10,7 +10,7 @@ wallet kinds you need:
 4. [Policy-managed server wallet](#policy-managed-server-wallet): your server's policy approves; no user in the loop.
 5. [Organization approvals](#organization-approvals): several people approve through a Privy key quorum.
 
-[Recipes](#recipes) covers party limits, deadlines, secret rotation and more. Every option and its default is in
+[Recipes](#recipes) covers party limits, deadlines, secret rotation and more. Options and their defaults are in
 [configuration.md](configuration.md). New to Canton or Privy terms: [concepts.md](concepts.md).
 
 ## Before you start

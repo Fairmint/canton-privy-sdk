@@ -14,6 +14,7 @@ developing the SDK; an integrator can skip them.
   they do not know, and the conformance check accepts them.
 - [Versioning](docs/versioning.md#what-the-10-api-covers) says which unions may gain members in a minor release. **Check
   your `policy.organization.actor`:** the documented example now refuses a `kind` it does not name.
+- Privy setup shows how a user [withdraws a delegated signer](docs/privy-setup.md#delegated-wallets).
 
 ### Upgrading from 0.5.x
 

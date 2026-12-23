@@ -1,7 +1,8 @@
 # Configuration
 
-Every option of the server, the Privy request check, the hooks and the browser functions: its type, its default and when
-to change it. Start from the [integration guide](integration-guide.md); a working setup needs only the options marked
+The options of the server, the Privy request check, the hooks and the browser functions listed below: each one's type,
+its default and when to change it. For any other exported function, read the comments on its options type, which ship
+with the package. Start from the [integration guide](integration-guide.md); a working setup needs only the options marked
 `required`. A value outside its bounds is refused with `INVALID_SIGNING_REQUEST` when the object is created.
 
 - Server (`/server`): [the server](#createcantonprivyserver), [the participant](#reaching-the-participant),

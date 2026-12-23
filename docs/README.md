@@ -29,7 +29,7 @@ Then pick the page for your task.
 
 | Page                                | What it covers                                                                                      |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------- |
-| [Configuration](configuration.md)   | Every server and browser option: defaults, limits and what to raise together.                       |
+| [Configuration](configuration.md)   | The options of the server, the hooks and the main browser functions: defaults and limits.           |
 | [Wire spec](wire-spec.md)           | `canton-privy-rpc` v1: every request, response, token and rule a backend implements.                |
 | [Errors](errors.md)                 | Every error code with its outcome, category, wire code and retry rule.                              |
 | [Replay stores](replay-stores.md)   | Claim-once storage for several server instances, when to set `shared: true`, and its contract test. |
