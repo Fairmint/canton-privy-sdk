@@ -304,6 +304,45 @@ describe.each(CASES)("a %s offer's deadline (%s refusals)", (kind, style) => {
 });
 
 describe("an offer's deadline", () => {
+  it("may be retried after a failure that can pass, also when the party has too many offers to list", async () => {
+    for (const [thrown, retryable] of [
+      [new TypeError("fetch failed"), true],
+      [refusal("status", 500, { code: "INTERNAL", errorCategory: 4 }), true],
+      [refusal("bare body", 500, { code: "INTERNAL", errorCategory: 4 }), true],
+      [refusal("status", 501, undefined), false],
+      [refusal("status", 403, undefined), false],
+      [
+        refusal("status", 400, {
+          code: "DEPRECATED_API_DISABLED",
+          errorCategory: 9,
+        }),
+        false,
+      ],
+    ] as const) {
+      const { port } = participant(crowd("mint"), "status", {
+        [BY_ID]: () => {
+          throw thrown;
+        },
+      });
+      await expect(deadlineOf(port, "mint")).rejects.toMatchObject({
+        code: "TRANSPORT_FAILED",
+        outcome: "not-submitted",
+        retryable,
+      });
+    }
+    const { port } = participant(crowd("mint"));
+    const own = {
+      read: async (input: Parameters<typeof port.read>[0]) => {
+        if (input.resource === BY_ID) throw { code: 4200 };
+        return port.read(input);
+      },
+    };
+    await expect(deadlineOf(own, "mint")).rejects.toMatchObject({
+      code: "TRANSPORT_FAILED",
+      retryable: false,
+    });
+  });
+
   it("is refused when the participant could not compute the offer's view", async () => {
     for (const kind of ["transfer v1", "transfer v2"] as const) {
       const { port } = participant([offerOf(kind, { viewFailed: true })]);

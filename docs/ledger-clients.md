@@ -119,21 +119,25 @@ execute through any other client.
 
 If a gateway in front of your participant allows paths one by one, allow these:
 
-| Path                                             | When the server calls it                                                                                           |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `POST /v2/interactive-submission/prepare`        | Every transaction                                                                                                  |
-| `POST /v2/interactive-submission/executeAndWait` | Every transaction                                                                                                  |
-| `POST /v2/commands/completions`                  | After the participant refuses an execute as a duplicate                                                            |
-| `GET /v2/state/ledger-end`                       | Before every execute, for reads through the provider, and when a user creates a preapproval                        |
-| `GET /v2/state/connected-synchronizers`          | When you set no `synchronizerId`                                                                                   |
-| `POST /v2/state/active-contracts-page`           | Paged reads through the provider (Canton 3.5 does not serve it as `POST`)                                          |
-| `POST /v2/state/active-contracts`                | The unpaged read through the provider, when a user creates a preapproval, and an offer that is not found by its ID |
-| `POST /v2/events/events-by-contract-id`          | When an organization accepts or rejects a transfer or mint offer: reads that offer's deadline                      |
-| `POST /v2/updates`                               | Reads through the provider                                                                                         |
-| `GET /v2/parties`, `GET /v2/parties/{party}`     | Finding or creating a party                                                                                        |
-| `GET /v2/parties/participant-id`                 | Creating a party                                                                                                   |
-| `POST /v2/parties/external/generate-topology`    | Creating a party                                                                                                   |
-| `POST /v2/parties/external/allocate`             | Creating a party                                                                                                   |
+| Path                                             | When the server calls it                                                                                       |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `POST /v2/interactive-submission/prepare`        | Every transaction                                                                                              |
+| `POST /v2/interactive-submission/executeAndWait` | Every transaction                                                                                              |
+| `POST /v2/commands/completions`                  | After the participant refuses an execute as a duplicate                                                        |
+| `GET /v2/state/ledger-end`                       | Before every execute, for reads through the provider, and before each `active-contracts` read below            |
+| `GET /v2/state/connected-synchronizers`          | When you set no `synchronizerId`                                                                               |
+| `POST /v2/state/active-contracts-page`           | Paged reads through the provider (Canton 3.5 does not serve it as `POST`)                                      |
+| `POST /v2/state/active-contracts`                | The unpaged read through the provider, when a preapproval is created, and an offer that is not found by its ID |
+| `POST /v2/events/events-by-contract-id`          | When an organization accepts or rejects a transfer or mint offer: reads that offer's deadline                  |
+| `POST /v2/updates`                               | Reads through the provider                                                                                     |
+| `GET /v2/parties`, `GET /v2/parties/{party}`     | Finding or creating a party                                                                                    |
+| `GET /v2/parties/participant-id`                 | Creating a party                                                                                               |
+| `POST /v2/parties/external/generate-topology`    | Creating a party                                                                                               |
+| `POST /v2/parties/external/allocate`             | Creating a party                                                                                               |
+
+Canton 3.8 deprecates `POST /v2/events/events-by-contract-id` and still serves it. On a participant that no longer
+serves it, the SDK looks for the offer in `POST /v2/state/active-contracts`, which the participant refuses above its
+list limit (200 by default).
 
 ### Retries
 

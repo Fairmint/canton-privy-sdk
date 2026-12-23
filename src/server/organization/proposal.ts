@@ -13,6 +13,7 @@ import {
   type Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
+import { CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
 import type {
   CantonInstrumentId,
   CantonTokenActionRequest,
@@ -572,8 +573,9 @@ const LIST_LIMIT_REACHED = "JSON_API_MAXIMUM_LIST_ELEMENTS_NUMBER_REACHED";
  *
  * It reads the one contract by its ID, so the number of offers the party has does not matter. It looks in the party's
  * unpaged list instead when the participant has no create event of that ID (a contract that reached it by reassignment
- * or party replication is active without one) and when the read was refused for good (not served, or unknown to a port
- * of the app's own). An overloaded or unavailable participant is not asked twice.
+ * or party replication is active without one) and when the read failed any other way (not served, or unknown to a port
+ * of the app's own). A participant that says it is overloaded or unavailable is not asked twice. Canton 3.8 deprecates
+ * the by-ID endpoint: where it is gone, only the list is left, with its limit.
  *
  * An archived offer, or one that neither read finds, is `STATE_CONFLICT`. A failed read, another contract's answer or
  * an offer without a readable view refuses. Nothing was proposed in any of them.
@@ -679,6 +681,7 @@ export async function readOfferDeadline(
   }
 
   const { refusal } = byId;
+  const refused = classifyLedgerFailure(refusal);
   const readList = async (
     input: Parameters<CantonLedgerPort["read"]>[0],
   ): Promise<unknown> => {
@@ -690,17 +693,22 @@ export async function readOfferDeadline(
         throw failed(cause);
       }
       // Too many offers to look through. The participant's own "not found" then stands.
-      if (
-        classifyLedgerFailure(refusal).cantonErrorId ===
-        CONTRACT_EVENTS_NOT_FOUND
-      ) {
+      if (refused.cantonErrorId === CONTRACT_EVENTS_NOT_FOUND) {
         throw notActive(refusal);
       }
       throw new CantonPrivyError(
         "TRANSPORT_FAILED",
         "transport",
-        `The ledger port refused /v2/events/events-by-contract-id for the ${offer}, and the party has more offers than the participant lists (http-list-max-elements-limit); nothing was proposed.`,
-        { outcome: "not-submitted", cause: refusal },
+        `The ${offer} could not be read by its ID (/v2/events/events-by-contract-id), and the party has more offers than the participant lists (http-list-max-elements-limit); nothing was proposed.`,
+        {
+          outcome: "not-submitted",
+          // A lost connection or an internal error may pass; an endpoint that is not served does not start to be.
+          retryable:
+            refused.category === "unknown" &&
+            refused.status !== 501 &&
+            !(isRecord(refusal) && refusal["code"] === CODES.unsupportedMethod),
+          cause: refusal,
+        },
       );
     }
   };
