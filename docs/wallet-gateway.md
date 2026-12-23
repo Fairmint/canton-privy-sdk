@@ -8,8 +8,10 @@ run a Gateway and want Privy to hold its keys. If you run your own backend inste
 **Status:** the driver is prepared in this repository
 ([`integrations/wallet-gateway-privy-driver`](../integrations/wallet-gateway-privy-driver)) as the package
 `@canton-network/core-signing-privy` for canton-network/wallet. It is not in a released Wallet Gateway, and no upstream
-pull request is open yet. The Gateway loads only the providers it ships, so no Gateway can use the driver until it is
-merged and released upstream.
+pull request is open yet. The Gateway loads only the providers it ships. Until the driver is released upstream, build
+the Gateway yourself: [`examples/wallet-gateway-privy`](../examples/wallet-gateway-privy) has a script for it, config
+files for LocalNet and DevNet, and a page that sends transactions. It was tested with stand-ins for Privy and the
+ledger, not on LocalNet or DevNet.
 
 ## How it works
 
@@ -47,7 +49,8 @@ Errors are the SDK's codes (see [Errors](errors.md)) with their safe message, ne
 
 ## Run a Wallet Gateway with the Privy driver
 
-These steps need a Wallet Gateway release that includes the driver.
+These steps need a Wallet Gateway with the driver.
+[`examples/wallet-gateway-privy`](../examples/wallet-gateway-privy) builds one and does steps 2 and 3 for you.
 
 1. Create a Privy app, and an authorization key (P-256) in the Privy dashboard ([Privy setup](privy-setup.md)).
 2. Create the keys' Privy policy, owned by the authorization key. It allows signing and always denies key export:
@@ -92,9 +95,9 @@ const { policyId } = await createPrivyCantonPolicy({
 4. Put the secrets in the Gateway's environment, never in the config file: `PRIVY_APP_SECRET` and
    `PRIVY_AUTHORIZATION_KEY` (base64 PKCS#8, as the dashboard gives it). `appSecretEnv` and `authorizationKeyEnv`
    rename them.
-5. Start the Gateway: `npx @canton-network/wallet-gateway-remote -c ./config.json`. A missing value, or one the driver
-   refuses (a malformed participant ID or authorization key), leaves the provider unregistered, with a warning at
-   startup.
+5. Start the Gateway: `node wallet-gateway/remote/dist/index.js -c ./config.json` in the canton-network/wallet folder
+   you built. A missing value, or one the driver refuses (a malformed participant ID or authorization key), leaves the
+   provider unregistered, with a warning at startup.
 
 ## Limits
 

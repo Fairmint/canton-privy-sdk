@@ -33,6 +33,8 @@ The patch goes stale when upstream changes the same lines, so regenerate it on u
    `docs/wallet-gateway/configuration/schema.md`. Commit that file.
 5. Write the result back here: the patch without `pnpm-lock.yaml` and `core/signing-privy`, and the commit in
    `UPSTREAM_COMMIT`.
+6. Run `gateway:build` and `gateway:check` of the [example](../../examples/wallet-gateway-privy/README.md). They build
+   and drive the Gateway from the files here.
 
 The `overrides` that the patch adds to `pnpm-workspace.yaml` are needed by the Gateway's `dev` script. That script sets
 the `@canton-network/source` export condition. The published `@canton-network/core-ledger-proto` and
