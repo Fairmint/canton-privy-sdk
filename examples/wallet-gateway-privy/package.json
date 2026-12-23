@@ -7,7 +7,7 @@
   "scripts": {
     "build": "npm run typecheck && vite build",
     "dev": "vite",
-    "gateway": "node .gateway/wallet-gateway/remote/dist/index.js -c config.json",
+    "gateway": "node --env-file=.env .gateway/wallet-gateway/remote/dist/index.js -c config.json",
     "gateway:build": "bash scripts/build-gateway.sh",
     "gateway:check": "vitest run --config vitest.config.ts",
     "gateway:config": "tsx --env-file-if-exists=.env scripts/write-config.ts",
