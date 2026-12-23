@@ -4,7 +4,7 @@ How errors look, how to branch on them, and every code. Every SDK function but a
 `CantonPrivyError`. A provider's `request` rejects with `CantonProviderError`, whose `code` is a CIP-0103 number. Both
 carry the same typed `outcome` and `category`, so an app can branch the same way on either.
 
-The codes, categories and outcomes are frozen for 1.0: each list only grows, a new value goes at the end, and none is
+The codes, categories, outcomes and phases are frozen for 1.0: each list only grows, a new value goes at the end, and none is
 renamed or removed. The tables below are generated from the built package (`CANTON_PRIVY_ERROR_CODES`,
 `CIP103_ERROR_CODES`) by `npm run docs:vectors`; `npm run docs:vectors:check` fails when a code has no row. The same
 data is in [`vectors/error-codes.json`](vectors/error-codes.json) and
@@ -25,6 +25,9 @@ Because the lists grow, keep a default branch wherever you branch on one, and tr
 - `category`: why it failed, a bounded value to branch on: `invalid-input`, `not-allowed`, `user-rejected`, `aborted`,
   `identity`, `integrity`, `expired`, `conflict`, `invalid-command`, `ledger-rejected`, `duplicate`, `rate-limited`,
   `timeout`, `unavailable`, `schema`, `unknown`.
+- `phase` (on a `CantonPrivyError`): where the operation failed, for logs. Branch on `outcome` and `category` instead.
+  One of `input`, `identity`, `browser-sign`, `state`, `authorization-key`, `wallet`, `policy`, `raw-sign`, `verify`,
+  `transport`, `backend`.
 - `rpcCode`: on a `CantonPrivyError` that wraps a backend failure, the backend's CIP-0103 code.
 - `retryable`: true when retrying the same call may succeed. A wrapped backend failure is retryable when its category
   is `rate-limited`, `timeout` or `unavailable`; the browser transport's own failure (`TRANSPORT_FAILED`) only when

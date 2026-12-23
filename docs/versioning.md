@@ -31,7 +31,7 @@ These are frozen for 1.x. They may grow; nothing in them is renamed or removed w
   app, keeps working with a newer 1.x server while the server's options stay the same. When you turn on an option that
   changes what the browser is asked to sign, deploy the pages first
   ([how version 1 grows](wire-spec.md#how-version-1-grows)).
-- **Error codes, categories and outcomes** ([errors.md](errors.md)). Each list only grows; a new value goes at the end.
+- **Error codes, categories, outcomes and phases** ([errors.md](errors.md)). Each list only grows; a new value goes at the end.
 - **Wallet kinds** (`CantonPrivyWalletKind`: `user`, `server`, `delegated`). An organization's wallet is a `server`
   wallet whose owner is a key quorum.
 - **Unions the SDK returns or passes to your hooks** (intent, ticket, status, action and event kinds). A minor release

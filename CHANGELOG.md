@@ -15,6 +15,7 @@ developing the SDK; an integrator can skip them.
 - [Versioning](docs/versioning.md#what-the-10-api-covers) says which unions may gain members in a minor release. **Check
   your `policy.organization.actor`:** the documented example now refuses a `kind` it does not name.
 - Privy setup shows how a user [withdraws a delegated signer](docs/privy-setup.md#delegated-wallets).
+- [Errors](docs/errors.md#reading-an-error) documents `phase`: frozen like the codes, and meant for logs.
 
 ### Upgrading from 0.5.x
 

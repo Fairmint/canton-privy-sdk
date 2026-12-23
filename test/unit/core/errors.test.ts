@@ -17,11 +17,11 @@ import {
 } from "../../../src/core/rpc-errors.js";
 
 describe("error codes, phases, categories and outcomes", () => {
-  it("lists every code once, the reserved ones included", () => {
+  it("lists every code once", () => {
     expect(new Set(CANTON_PRIVY_ERROR_CODES).size).toBe(
       CANTON_PRIVY_ERROR_CODES.length,
     );
-    for (const reserved of [
+    for (const code of [
       "PRIVY_POLICY_DENIED",
       "PRIVY_MFA_REQUIRED",
       "PRIVY_MFA_FAILED",
@@ -36,7 +36,7 @@ describe("error codes, phases, categories and outcomes", () => {
       "UNSUPPORTED_TRANSACTION",
       "MANAGED_POLICY_DENIED",
     ] as const) {
-      expect(CANTON_PRIVY_ERROR_CODES).toContain(reserved);
+      expect(CANTON_PRIVY_ERROR_CODES).toContain(code);
     }
     expect(CANTON_PRIVY_ERROR_PHASES).toContain("backend");
     expect(CANTON_PRIVY_ERROR_OUTCOMES).toEqual([
