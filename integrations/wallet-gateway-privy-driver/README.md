@@ -28,7 +28,9 @@ The patch goes stale when upstream changes the same lines, so regenerate it on u
 2. Run `pnpm generate:all`, then `pnpm nx affected -t build`.
 3. Run the checks of upstream's `.github/workflows/build.yml`: `pnpm script:cleancoding`, `pnpm script:check-catalog`,
    `pnpm knip`, `pnpm nx sync:check`, `pnpm nx conformance:check`, `pnpm oxfmt --check`, `pnpm docs:sync check` and
-   `pnpm nx affected -t typecheck lint test`. The tests need Playwright's Chromium.
+   `pnpm nx affected -t typecheck lint test`. The tests need Playwright's Chromium. Then run
+   `pnpm nx affected -t migrations:check-lock test:migrations`. The migration tests need Docker, and have not been run
+   with this patch.
 4. Run `pnpm docs:update-wg-config`, then `pnpm oxfmt`. The first exits 1 when it changed
    `docs/wallet-gateway/configuration/schema.md`. Commit that file.
 5. Write the result back here: the patch without `pnpm-lock.yaml` and `core/signing-privy`, and the commit in
