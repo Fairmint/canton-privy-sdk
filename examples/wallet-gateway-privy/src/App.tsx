@@ -16,6 +16,7 @@ import {
   tapSubmission,
   transferSubmission,
 } from "./gateway";
+import { messageOf } from "./outcome";
 
 export function App() {
   const [wallets, setWallets] = useState<readonly Wallet[] | null>(null);
@@ -32,8 +33,7 @@ export function App() {
     try {
       line = `${label}: ${await run()}`;
     } catch (error) {
-      // wallet-sdk and dapp-sdk also throw plain objects.
-      line = `${label} failed: ${error instanceof Error ? error.message : JSON.stringify(error)}`;
+      line = `${label} failed: ${messageOf(error)}`;
     }
     setLog((lines) => [...lines, line]);
     setBusy(false);

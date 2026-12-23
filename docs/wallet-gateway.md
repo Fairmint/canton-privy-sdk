@@ -106,8 +106,11 @@ const { policyId } = await createPrivyCantonPolicy({
 - **Single replica, memory only.** Signed transactions are kept in the Gateway process: up to 1,000 per user, for the
   1,000 most recently active users. After a restart, on another replica, or once a user's history is evicted, the
   Gateway can no longer execute a transaction that was signed but not executed, and it refuses to sign it a second time.
-  The dApp submits the command again, and the user approves the new transaction. A transaction not signed yet, or already
-  executed, is not affected. Run a single Gateway replica.
+  A transaction not signed yet, or already executed, is not affected. Run a single Gateway replica.
+- **After a restart, check the ledger before you submit again.** A transaction the Gateway shows as `signed` may already
+  have been sent: it stays `signed` when the ledger did not confirm. Look for its command ID or its effect on the ledger.
+  Submit the command again, for the user to approve, only once you know that it did not execute and no longer can.
+  Otherwise a payment can be made twice.
 - **No messages.** `signMessage` is refused, and `privy` is not in the Gateway's message-signing providers.
 - **One hashing scheme.** As of upstream `6eb1dc11`, the Gateway's `hashingScheme.version` is V2 or V3, default V3
   (`wallet-gateway/remote/src/config/Config.ts`, `src/init.ts`). The driver signs under its `hashingSchemeVersion`

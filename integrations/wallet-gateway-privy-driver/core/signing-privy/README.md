@@ -125,8 +125,10 @@ reports a warning at startup.
 - Signed transactions are kept in memory. After a Wallet Gateway restart, on another replica, or once the user's
   history is evicted (more than 1,000 users since the user's last request), `getTransaction` does not find a
   transaction signed before. The Wallet Gateway then cannot execute a transaction that was signed but not executed,
-  and it refuses to sign it a second time. The dApp submits the command again, and the user approves the new
-  transaction. A transaction not signed yet, or already executed, is not affected.
+  and it refuses to sign it a second time. A transaction not signed yet, or already executed, is not affected. A
+  transaction shown as `signed` may already have been sent, because it stays `signed` when the ledger did not confirm.
+  Check the ledger first. Submit the command again only once you know that it did not execute and no longer can, or a
+  payment can be made twice.
 - Privy lists wallets by owner, not by user, and every user's key has the same owner: the
   authorization key. `getKeys` and `getTransactions`
   by public key therefore read every user's keys and slow as the total number of keys grows. `signTransaction` by

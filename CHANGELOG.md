@@ -11,7 +11,7 @@ developing the SDK; an integrator can skip them.
 - The Wallet Gateway driver's wiring patch applies to canton-network/wallet `6eb1dc11` and uses this SDK's 0.6 line. It
   now has the Gateway's config schema docs, and tests in the Gateway's transaction and wallet allocation suites.
 - `docs/wallet-gateway.md`: a transaction that was signed but not executed before a Gateway restart cannot be signed
-  again. The dApp submits the command again.
+  again. It may already have been sent, so check the ledger before you submit the command again.
 - New example `examples/wallet-gateway-privy`: a script that builds a Wallet Gateway with the Privy driver, its config,
   and a page that sends transactions through it. Not yet run on a real ledger.
 

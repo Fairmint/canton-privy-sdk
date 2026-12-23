@@ -94,8 +94,8 @@ To check your build without a ledger or Privy, run `npm run gateway:check`.
 
 Follow the LocalNet steps, with these differences:
 
-- In `.env`, delete `LEDGER_USER_ID` and `LEDGER_SHARED_SECRET`, and set the DevNet values. Set `VITE_REGISTRY_URL` and
-  `VITE_SCAN_URL` to your registry and Scan, without a path.
+- In `.env`, delete `LEDGER_USER_ID` and `LEDGER_SHARED_SECRET`, and set the DevNet values. Set `VITE_REGISTRY_URL` to the
+  registry with its base path (Scan's `https://<scan host>/api/scan`), and `VITE_SCAN_URL` to Scan without a path.
 - Skip step 1, and write the config with `npm run gateway:config -- devnet`.
 - In step 5, you log in at your identity provider.
 
@@ -105,8 +105,9 @@ Keep the update IDs from the page's log: they are the proof of a DevNet run. Thi
 
 - A CC transfer to a party without a transfer preapproval is an offer. The receiver must accept it, which this page
   cannot do.
-- The page waits five minutes for each approval. After that it logs the outcome as unknown, not as failed: you can still
-  approve the transaction in the Gateway, so check **Activities** there before you send again.
+- The page waits five minutes for each approval. After that, or after any error that is not a definite refusal, it logs
+  the outcome as unknown: the Gateway may still execute the transaction, so check **Activities** there before you send
+  again.
 - The Gateway allows this page's origin only (`allowedOrigins` in `config/`). Port 5173 is fixed for that reason.
 - Vite's dev server proxies the registry and Scan, and removes the user's token from those requests. If you host the
   page elsewhere, do the same there.
