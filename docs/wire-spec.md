@@ -53,11 +53,14 @@ new field is sent only where the other side accepts it:
 
 - **Configuration (`GET`):** a backend may add fields. A client MUST ignore the ones it does not know.
 - **Requests:** a client sends a new field or operation only when the backend's configuration announces it. An older
-  backend refuses it (`-32600`, `-32601` or `-32602`, nothing submitted).
+  backend refuses it (`-32600`, `-32601` or `-32602`, or `4100` for a field of `account`) and submits nothing.
 - **Answers to a `POST`:** a backend adds a field to a prepared operation, a receipt or a party list only when its
   operator turned on an option for it, as for [`hosting`](#party-hosting). Deploy the pages that know the field before
   you turn the option on. An older page refuses a prepared operation with an unknown field before it asks the user to
   sign. It also refuses such a receipt, but by then the party may exist.
+- **A new value of an existing field** follows the same rules. An older page refuses, for example, a receipt with an
+  `outcome` it does not know. New error codes and categories need no option: a client reads the ones it does not know as
+  the [error rules](#responses-and-errors) say.
 
 An older 1.x page therefore keeps working with a newer 1.x backend whose options did not change.
 

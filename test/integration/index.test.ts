@@ -1106,14 +1106,18 @@ describe("user onboarding", () => {
     expect(partyLedger.generateTopology).not.toHaveBeenCalled();
   });
 
-  it("rejects a receipt for another operation", async () => {
+  it.each([
+    ["for another operation", { requestId: "other" }],
+    ["with a field it does not know", { later: "field" }],
+    ["with an outcome it does not know", { outcome: "later" }],
+  ])("rejects a receipt %s", async (_name, change) => {
     const { onboard } = await userSetup({
       client: (inner) => ({
         async call(op, account, params, callOptions) {
           const result = await inner.call(op, account, params, callOptions);
           return (
             op === "allocateParty"
-              ? { ...(result as Record<string, unknown>), requestId: "other" }
+              ? { ...(result as Record<string, unknown>), ...change }
               : result
           ) as never;
         },

@@ -49,16 +49,16 @@ the playground.
 
 From 1.0.0. Until then, see [Before 1.0](#before-10).
 
-| Change                                                                                                                                                       | Version |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| A bug fix, or a stricter check that refuses something already documented as refused                                                                          | Patch   |
-| A new export, option, error code, wire field added [as the wire spec allows](wire-spec.md#how-version-1-grows), or supported Canton, Splice or Privy version | Minor   |
-| A removed or renamed export, a new required option, a changed default that alters what is signed or allowed                                                  | Major   |
-| A new member of a union the SDK returns or passes to a hook, or a new field on an object it returns                                                          | Minor   |
-| A new optional member of an interface the app implements                                                                                                     | Minor   |
-| A new required member of an interface the app implements                                                                                                     | Major   |
-| A new wire protocol version a v1 backend cannot serve                                                                                                        | Major   |
-| Dropping a Canton, Splice, Privy or Node version that 1.x supports                                                                                           | Major   |
+| Change                                                                                                                                                                | Version |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| A bug fix, or a stricter check that refuses something already documented as refused                                                                                   | Patch   |
+| A new export, option, error code, wire field or value added [as the wire spec allows](wire-spec.md#how-version-1-grows), or supported Canton, Splice or Privy version | Minor   |
+| A removed or renamed export, a new required option, a changed default that alters what is signed or allowed                                                           | Major   |
+| A new member of a union the SDK returns or passes to a hook, or a new field on an object it returns                                                                   | Minor   |
+| A new optional member of an interface the app implements                                                                                                              | Minor   |
+| A new required member of an interface the app implements                                                                                                              | Major   |
+| A new wire protocol version a v1 backend cannot serve                                                                                                                 | Major   |
+| Dropping a Canton, Splice, Privy or Node version that 1.x supports                                                                                                    | Major   |
 
 There are no deprecated aliases. When a name changes in a major version, the old name is removed and the
 [changelog](../CHANGELOG.md) says what to use instead.
