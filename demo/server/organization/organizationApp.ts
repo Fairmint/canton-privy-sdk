@@ -31,8 +31,9 @@ export interface OrgAuth {
 }
 
 /** The kinds of proposal a member may act on. */
-const MEMBER_KINDS: ReadonlySet<CantonPrivyOrganizationActorInput["kind"]> =
-  new Set(["transaction", "party", "signers", "change", "message"]);
+const MEMBER_KINDS: ReadonlySet<
+  CantonPrivyOrganizationActorInput<unknown>["kind"]
+> = new Set(["transaction", "party", "signers", "change", "message"]);
 
 /** The app's background job that resumes proposals (on a schedule, or on Privy's `intent.executed` webhook). */
 export const RESUME_JOB: OrgAuth = { userId: "app:resume-job" };
