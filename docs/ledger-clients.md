@@ -1,54 +1,92 @@
 # Ledger clients
 
-How the SDK server reaches your participant's Ledger JSON API, and what a custom client must do. Read it when you pick
-or write a client. The SDK depends on no Canton client library: you pass any client as `ledgerApi`, an object with one
-`request` method. Your app keeps its own client for everything else (reads, registry calls, building commands).
+How your server reaches the participant's Ledger JSON API. The SDK depends on no Canton client: you pass one as
+`ledgerApi`, an object with one `request` method. Your app keeps its own client for everything else, such as reads and
+building commands.
+
+| Client                                | Choose it when                                     |
+| ------------------------------------- | -------------------------------------------------- |
+| [`wallet-sdk`](#canton-wallet-sdk)    | You want Canton's official client. The docs use it |
+| [Built-in `fetch`](#built-in-fetch)   | You want no other dependency, or your own `fetch`  |
+| [`canton-node-sdk`](#canton-node-sdk) | Your backend already uses it                       |
+| [Your own port](#your-own-ports)      | Your participant is behind something of your own   |
+
+## Choosing a client
+
+### Canton wallet-sdk
+
+`LedgerProvider` is a `ledgerApi` as it is. `AuthTokenProvider` fetches the participant user's token and renews it:
 
 <!-- docs-typecheck: prelude
-import type { CantonLedgerApi, CantonPrivyPolicy } from "@fairmint/canton-privy-sdk/server";
-declare const ledgerApi: CantonLedgerApi;
-declare const audience: string;
-declare const secret: string;
-declare const policy: CantonPrivyPolicy<{ subject: string }>;
--->
+declare const env: Record<"LEDGER_API_URL" | "LEDGER_OIDC_CONFIG_URL" | "LEDGER_CLIENT_ID" | "LEDGER_CLIENT_SECRET" | "LEDGER_AUDIENCE", string>; -->
 
 ```ts
-import { createCantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
+import { AuthTokenProvider } from "@canton-network/core-wallet-auth";
+import { LedgerProvider } from "@canton-network/wallet-sdk";
 
-const server = await createCantonPrivyServer({
-  ledgerApi, // one of the clients below
-  userId: "app-backend", // the participant user that prepares and executes
-  audience,
-  networkId: "canton:devnet",
-  secret, // openssl rand -hex 32; the same on every instance
-  policy,
+// createCantonPrivyServer({ ledgerApi, userId, ... })
+const ledgerApi = new LedgerProvider({
+  baseUrl: env.LEDGER_API_URL,
+  accessTokenProvider: new AuthTokenProvider({
+    method: "client_credentials",
+    configUrl: env.LEDGER_OIDC_CONFIG_URL,
+    credentials: {
+      clientId: env.LEDGER_CLIENT_ID,
+      clientSecret: env.LEDGER_CLIENT_SECRET,
+      audience: env.LEDGER_AUDIENCE,
+      scope: undefined,
+    },
+  }),
 });
 ```
 
-## The clients
+- For a LocalNet that accepts shared-secret tokens, use `method: "self_signed"`
+  ([`env.ts`](../examples/devnet-reference/env.ts) shows each method).
+- It has no deadline setting, and it retries only errors shaped like Canton's own.
+- **Let the SDK send the execute.** `wallet-sdk`'s own `sdk.ledger.execute` (1.9.0) always sends hashing scheme V2 and an
+  empty deduplication period, which drops the [replay guard](#retries).
 
-There is no default transport: you always give the URL and token. The options take one of two shapes. The compiler
-refuses any other, and the server checks the same at runtime.
+### Built-in fetch
+
+`createLedgerApiFetch` (`/server`) adds no dependency. It asks `token` for each request, so cache the token. It never
+retries.
+
+<!-- docs-typecheck: prelude
+declare function token(): Promise<string>; -->
+
+```ts
+import { createLedgerApiFetch } from "@fairmint/canton-privy-sdk/server";
+
+const ledgerApi = createLedgerApiFetch({
+  url: process.env.LEDGER_API_URL!,
+  token, // your function: the participant user's access token
+});
+```
+
+### canton-node-sdk
+
+`@fairmint/canton-node-sdk` needs a small adapter over its `LedgerJsonApiClient`: copy
+[`node-sdk-transport.ts`](../examples/devnet-reference/node-sdk-transport.ts), which is written for 0.0.329.
+
+[`examples/devnet-reference`](../examples/devnet-reference/README.md) runs one backend with either `wallet-sdk` or
+node-sdk. CI checks that the two servers differ only in the `ledgerApi` line.
+
+<details>
+<summary><b>What goes with <code>ledgerApi</code></b></summary>
+
+You always give the URL and token: there is no default. The server's options take one of two shapes, checked by the
+compiler and at runtime:
 
 - **`ledgerApi` and `userId`** (`identityProviderId` is optional, default `""`). The server builds its ledger and party
-  ports over the transport. You may replace one of them, `ledger` or `parties` (`parties: false` turns onboarding off),
-  but not both, or `ledgerApi` would serve nothing. To search a large participant for parties, raise
-  [`partyListing`](configuration.md#partylisting) before you write a party port of your own.
-- **Your own `ledger` (a `CantonLedgerPort`)**, with no `ledgerApi`, `userId` or `identityProviderId`. Onboarding is
-  offered only with a party port in `parties`.
+  ports over the client. You may replace one of them, `ledger` or `parties` (`parties: false` turns onboarding off), but
+  not both. To search a large participant for parties, raise [`partyListing`](configuration.md#partylisting) before you
+  write a party port of your own.
+- **Your own `ledger` (a `CantonLedgerPort`)**, with none of those three. Onboarding is offered only with a party port in
+  `parties`.
 
-| Client                                             | How you pass it                                                                                               | Notes                                                                                                                                                                                                                                                       |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Built-in fetch transport                           | `ledgerApi: createLedgerApiFetch({ url, token })` (`/server`)                                                 | A minimal `fetch` transport, no client library. `token` returns the participant user's bearer token per request. It never retries.                                                                                                                          |
-| DA `LedgerProvider` (`@canton-network/wallet-sdk`) | `ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider })`                                             | Assigns as it is (`test/types/ledger-clients.types.test.ts`). It rejects with the bare Canton error body and no HTTP status; the SDK classifies that body. It retries gRPC-shaped errors only.                                                              |
-| canton-node-sdk (`@fairmint/canton-node-sdk`)      | A 20-line adapter over `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`)              | Version 0.0.329, the one the example pins, also has a `LedgerJsonApiClient.request` of this shape. It typechecks as `ledgerApi: client`, but this repository has not run it against a participant. The adapter lives in the example, never in this package. |
-| Your own port                                      | `ledger: myLedgerPort` (a `CantonLedgerPort`), and `parties: myPartyPort` or `parties: false` (no onboarding) | Replaces the built-in ports. Follow the port contract below.                                                                                                                                                                                                |
+</details>
 
-`examples/devnet-reference` runs one backend with either DA's `LedgerProvider` or the node-sdk adapter
-(`LEDGER_CLIENT=wallet-sdk|node-sdk`). CI checks that the two `createCantonPrivyServer` calls differ only in the
-`ledgerApi` line.
-
-### Deadlines
+## Deadlines
 
 No request to the participant has a deadline by default, except two reads of the built-in party port: the participant's
 ID (10 seconds) and the party listing (`partyListing.timeoutMs`). With the built-in transport, add one through `fetch`:
@@ -76,10 +114,16 @@ const ledgerApi = createLedgerApiFetch({
 ```
 
 It covers every request, `executeAndWait` and `allocate` included. One of those that runs out ends as [outcome
-unknown](integration-guide.md#when-the-outcome-is-unknown), so keep the deadline well above your participant's usual
+unknown](outcomes.md), so keep the deadline well above your participant's usual
 time. `token` is outside it: give the token request its own.
 
-### When the access token fails
+## When the access token fails
+
+Before an execute, the server reads the ledger end. If the built-in client can get no valid token for that read, nothing is
+sent, and the operation cannot be used again: prepare a new one.
+
+<details>
+<summary><b>What the caller gets</b></summary>
 
 Before an execute, the built-in ledger port reads the ledger end. When the built-in transport cannot get a valid token
 for that read, the port does not send the execute. Nothing was sent by this call, and the answer depends on the
@@ -95,7 +139,7 @@ this one before a restart, executed the operation earlier.
 
 The operation's replay claim is spent either way: sending the same signed operation again answers `-32002`. After
 `submitted: false`, prepare a new operation and ask the user to approve again. After `-32002`,
-[look the outcome up](integration-guide.md#when-the-outcome-is-unknown) first.
+[look the outcome up](outcomes.md) first.
 
 An organization's proposal ends the same way: with `submitted: false`, `status`, `approve` and `resumeByIntent` answer
 `{ state: "failed", code: "BACKEND_REFUSED" }`. Store it and propose again.
@@ -103,6 +147,8 @@ An organization's proposal ends the same way: with `submitted: false`, `status`,
 When the token fails only on the execute itself, the answer stays outcome unknown. A transport may retry, so an earlier
 attempt may have reached the participant. An allocation request whose token fails is outcome unknown too, and so is an
 execute through any other client.
+
+</details>
 
 ## The transport contract
 
@@ -117,8 +163,7 @@ execute through any other client.
 
 ### Ledger API paths
 
-If a gateway in front of your participant allows paths one by one, allow these. A minor release may add one
-([versioning](versioning.md#what-the-10-api-covers)); its changelog entry says so.
+If a gateway in front of your participant allows paths one by one, allow these. Check the list again when you upgrade.
 
 | Path                                             | When the server calls it                                                                                       |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
@@ -154,7 +199,7 @@ A transport may retry reads and prepares freely. It may also retry an execute, b
 
 The SDK itself never sends an execute again. A port of your own should do the same lookup or throw the duplicate. This
 covers one execute sent twice. For a payment your app wants to send again, see
-[When the outcome is unknown](integration-guide.md#when-the-outcome-is-unknown).
+[When the outcome is unknown](outcomes.md).
 
 ### Your own ports
 
@@ -197,10 +242,6 @@ Whichever client carries it, the server builds every prepare and execute itself:
 - On execute, the deduplication period above and the party's Ed25519 signature (`SIGNATURE_FORMAT_RAW`).
 - The prepared-transaction hash is recomputed from the transaction with `@fairmint/canton-protocol/transaction`, never
   taken from the participant's answer.
-
-Do not route the execute through wallet-sdk's `sdk.ledger.execute`: in wallet-sdk 1.9.0 it always sends hashing scheme
-V2 and an empty deduplication period (`{ Empty: {} }`), which drops the replay guard above. Pass the `LedgerProvider`
-as `ledgerApi` instead, and let the SDK send the execute.
 
 ## Building an organization action
 

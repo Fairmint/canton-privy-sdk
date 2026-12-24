@@ -1,0 +1,49 @@
+# canton-privy-sdk
+
+> TypeScript SDK that lets Canton parties sign with Privy wallets. The user (or your server, or a group) approves, Privy signs, and your backend checks and submits the transaction to your Canton participant. Works with Canton's official `@canton-network/dapp-sdk` in the page and `@canton-network/wallet-sdk` on the server. npm package: `@fairmint/canton-privy-sdk`.
+
+Never resend a payment whose outcome is unknown (code -32002): look it up first. Import `@canton-network/dapp-sdk` with `await import(...)`, because it needs a browser.
+
+## Start
+
+- [Agent guide](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/AGENTS.md): steps, which entry to import, rules, common failures
+- [README and Quickstart](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/README.md): a whole Next.js app, from install to a first signed transaction
+- [Concepts](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/concepts.md): which wallet to use, and the Canton and Privy words
+- [Integration guide](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/integration-guide.md): backend on any framework, user wallets, server wallets, organizations
+- [Privy setup](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/privy-setup.md): dashboard settings, keys, policies, key quorums, webhooks
+
+## Build
+
+- [CIP-0103 and dapp-sdk](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/cip-0103.md): use the provider with dapp-sdk, alone or in its wallet picker
+- [Ledger clients](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/ledger-clients.md): wallet-sdk, fetch or node-sdk as the server's ledger client
+- [Token standard](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/token-standard.md): what users may sign, rules and prompts for your own Daml choices, testing a policy
+- [Organizations](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/organizations.md): wallets that need several approvals
+- [Outcomes](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/outcomes.md): handle errors, and never pay twice
+- [Production settings](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/production.md): limits, deadlines, secret rotation, several participants
+- [Replay stores](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/replay-stores.md): shared storage for several server instances
+- [MainNet checklist](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/mainnet-checklist.md): what changes from DevNet
+- [DevNet funding](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/devnet-funding.md): test Canton Coin
+
+## Reference
+
+- [Configuration](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/configuration.md): every option and default
+- [Errors](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/errors.md): every error code, its outcome and retry rule
+- [Supported versions](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/supported-versions.md): Canton, Splice, Privy and Node versions, bundle sizes
+- [Signing boundary](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/signing-boundary.md): what is trusted, checked and shown before a signature
+- [Wire spec](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/wire-spec.md): the browser-to-backend protocol, for another language
+- [Recovery](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/recovery.md): lost logins, leaked keys, departed members
+- [Versioning](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/versioning.md): what a version number means, and where fixes go
+
+## Examples
+
+- [Index](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/README.md): every example and what it needs
+- [dapp-sdk page](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/dapp-sdk-browser/README.md): Privy as a wallet in dapp-sdk's picker
+- [React page](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/react-user-wallet/README.md): the smallest user wallet
+- [Backend](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/devnet-reference/README.md): a complete backend for LocalNet or DevNet, with wallet-sdk
+- [Server wallet](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/wallet-sdk-server-wallet/README.md): a Privy server wallet as wallet-sdk's signer
+
+## Optional
+
+- [Wallet Gateway](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/wallet-gateway.md): keep a Wallet Gateway's keys in Privy
+- [Contributing](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/CONTRIBUTING.md): change the SDK itself
+- [Changelog](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/CHANGELOG.md): every release (long)

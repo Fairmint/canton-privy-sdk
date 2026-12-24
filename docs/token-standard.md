@@ -12,15 +12,24 @@ It covers `src/core/token-actions.ts`, `src/internal/rules.ts` and `src/internal
 reader and CNTN builders of `@fairmint/canton-protocol/token-standard`. Where this page and the code disagree, the code
 wins. For what the backend checks around the policy, see [Signing boundary](signing-boundary.md).
 
+```mermaid
+flowchart LR
+    C["A user's<br/>commands"] --> R{"Does a rule allow<br/>every command?"}
+    R -->|no| X["Refused:<br/>nothing prepared"]
+    R -->|yes| D{"Are the disclosed<br/>contracts expected?"}
+    D -->|no| X
+    D -->|yes| P["Prepared, and shown<br/>to the user"]
+```
+
 ## Actions
 
-Each action (`CantonTokenAction`, frozen) is one choice, read back from a CIP-0103 command by
+Each action (`CantonTokenAction`) is one choice, read back from a CIP-0103 command by
 `parseCantonTokenCommand` (canton-protocol's reader, re-exported from the root entry). Its V1 rule is
 `TOKEN_WALLET_ACTIONS[action]` (`./server`): the template or interface, the choice, and an argument check that accepts
 the shape `@fairmint/canton-node-sdk`'s wallet builds, acting for the caller's own party. The four CIP-56 transfer
-actions also match the shape DA's wallet SDK builds, and have a V2 rule (the V2 interface, the same checks adapted to
+actions also match the shape `@canton-network/wallet-sdk` builds, and have a V2 rule (the V2 interface, the same checks adapted to
 V2's accounts and `actors`) in `tokenStandardPack.rules` next to the V1 one. The other actions are DA Utility Registry
-and Amulet choices, which DA's wallet SDK does not build.
+and Amulet choices, which wallet-sdk does not build.
 
 | Action               | Template or interface (choice)                                | The rule also checks                                                                                                  | Disclosed |
 | -------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------- |
@@ -71,7 +80,7 @@ alone, so it does not pin the package.
 
 ## Packs and defaults
 
-A `CantonRulePack` (`./server`) is a named, frozen list of actions with their published rules
+A `CantonRulePack` (`./server`) is a named list of actions with their published rules
 (`{ name, actions, rules }`): each action's V1 rule (`TOKEN_WALLET_ACTIONS[action]`), then its V2 rule when it has
 one. `allowChoices(tokenStandardPack.rules)` allows V1 and V2 transfers.
 `allowChoices(Object.values(TOKEN_WALLET_ACTIONS))` stays V1 only.
@@ -104,7 +113,7 @@ tokenStandardPolicy({
 });
 ```
 
-No pack allows the DevNet tap (`AmuletRules_DevNet_Tap`), and none is planned. An app that taps on DevNet adds its own
+No pack allows the DevNet tap (`AmuletRules_DevNet_Tap`). An app that taps on DevNet adds its own
 explicit rule, as the DevNet reference does ([devnet-funding.md](devnet-funding.md)).
 
 ## Allocations
@@ -216,15 +225,12 @@ tokenStandardPolicy({
 });
 ```
 
-The hook replaces the default check rather than running after it, by design. Only a replacing hook can drop a contract
-from the caller's list or swap it for one fetched on the server. A default that always ran first would refuse those
-lists before the hook saw them. The hook gets the defaults so it can keep the default check in one call
-(`defaults.accepts`) or extend `defaults.expected` instead of rebuilding the lists. Replacing costs no safety:
-disclosure grants no authority (a disclosed contract is only read, or acted on through its own signatories' choices),
-and the participant authenticates each `createdEventBlob` against its contract ID (see
-[Signing boundary](signing-boundary.md#disclosed-contracts)).
+The hook replaces the default check so that it can drop or swap contracts the default would refuse. That costs no safety:
+disclosure grants no authority, and the participant authenticates each `createdEventBlob` against its contract ID
+([Signing boundary](signing-boundary.md#disclosed-contracts)).
 
-### What DevNet's choice contexts name
+<details>
+<summary><b>What DevNet's registries disclosed when last checked</b></summary>
 
 Read from DevNet ledger updates on 1 Dec 2026. The ledger does not record a submission's disclosed-contract list, but
 each token-standard choice records the choice context it was given, and the registry discloses the contracts that
@@ -241,6 +247,8 @@ context names.
 - **Outside the choice context.** The factory or offer contract a choice runs on (`AllocationFactory`,
   `TransferPreapproval`, `ExternalPartyAmuletRules`) and holdings the party cannot see are disclosed outside it, so
   this check cannot confirm them. The lists keep them.
+
+</details>
 
 ## App rules
 
@@ -380,14 +388,15 @@ other invisible characters, as canton-protocol's `hasInvisibleCharacters` matche
 faithfully. The length limits keep a prompt bounded and renderable. A prompt that breaks any of
 these rules is not used, not partly: the SDK's own description applies, else the raw JSON.
 
-**What the SDK adds and guarantees.** After the app's lines it adds the `Template` line itself, for an exercise also the
+**What the SDK adds.** After the app's lines it adds the `Template` line itself, for an exercise also the
 `Choice` and `Contract` lines, and every line it adds to any prompt (external calls, disclosed contracts, the
 synchronizer, the package preference, the party and the expiry). Whatever describes the command, it shows every value
 losslessly. Hidden characters, look-alike and right-to-left characters, leading or trailing spaces, runs of spaces,
 unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a `Warning` line, and nothing is trimmed or cut.
 `details` opens with an `Action` line.
 
-**The SDK's own descriptions** show:
+<details>
+<summary><b>What the SDK's own descriptions show</b></summary>
 
 - **Token actions:** the amount, instrument and admin, the full counterparty, and the memo or burn reference. A V2
   command also shows each account's provider and ID (`Default account` for the owner's default, any other ID quoted)
@@ -408,6 +417,8 @@ unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a `Warni
   these, and by default then needs the instrument admin and every executor to settle it, and every executor to cancel
   it. V2 has no such key (its settlement names its `executors`, and Splice's `isValidSettlementInfoV2` refuses the key
   in a V2 settlement's metadata), so there it is shown as any other entry.
+
+</details>
 
 ## Testing your policy
 
@@ -529,10 +540,10 @@ Registry actions need the registry's choice context and disclosed contracts. Fet
 so this SDK has no registry client. Use a library that builds the command from the registry's answer, and pass the
 result on as it is:
 
+- **`@canton-network/wallet-sdk`**: its token-standard helpers, such as `sdk.token.v1.transfer.create(...)`, answer
+  `[command, disclosedContracts]`.
 - **`@fairmint/canton-node-sdk`**: `wallet.prepare(...)` answers `{ commands, disclosedContracts }` for transfers,
   offers and the CNTN actions ([example](organizations.md#building-the-command)).
-- **DA's `@canton-network/wallet-sdk`**: its token-standard helpers, such as `sdk.token.transfer.create(...)`, answer
-  `[command, disclosedContracts]`.
 
 The DA Utility Registry's own actions use DA's endpoints, for example
 `POST /api/utilities/v0/registry/mint/v0/offer/{cid}/choice-contexts/accept` and

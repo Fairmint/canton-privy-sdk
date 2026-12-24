@@ -7,6 +7,22 @@ reaches the ledger. Read it to judge the trust model or to see what a refusal me
 The model is a hostile browser: the page, its scripts and the transport can send anything. The backend
 (`createCantonPrivyServer`) and the app's participant are trusted. Privy holds the key and signs the bytes it is given.
 
+```mermaid
+flowchart LR
+    subgraph U["Not trusted"]
+        B["The page, its scripts<br/>and the network"]
+    end
+    subgraph T["Trusted"]
+        S["Your backend<br/><i>authenticates, applies your policy,<br/>recomputes the hash, checks the signature</i>"]
+        P["Your participant<br/><i>prepares and executes</i>"]
+    end
+    V["Privy<br/><i>holds the key, signs the bytes it is given</i>"]
+    B -->|"command, then signature"| S
+    S -->|"operation, hash, binding token"| B
+    S <--> P
+    B <-->|"sign this hash"| V
+```
+
 - **User path.** The browser signs through Privy's `signRawHash` (`src/browser/user-seam.ts`), so a hostile page can
   get the party's signature over any bytes, including a hash or multi-hash it chose. The backend does not bound what
   is signed. It bounds what is prepared and executed through it: the binding token, the recomputed hash and the
@@ -45,7 +61,7 @@ Everything in the `prepare` column is checked before an operation is issued, so 
 the transaction are checked again before the replay claim, so a submission refused there does not use the operation up.
 A command policy that refuses at `execute` does: the operation is claimed first, which closes it in that replay store
 for good. Unless the answer carries `submitted: false`, an earlier send may have executed it, so [look the outcome
-up](integration-guide.md#when-the-outcome-is-unknown) before you prepare it again. An organization's operation stays
+up](outcomes.md) before you prepare it again. An organization's operation stays
 unclaimed when its policy refuses.
 
 | Check                 | At `prepare`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | At `execute`                                                                                                                                                                             |
@@ -91,7 +107,7 @@ Through the backend, a signature does not authorize:
 - acting as another party: `actAs` is exactly the party, and the party's namespace is its key's fingerprint;
 - a second execution: the replay store and the ledger's deduplication accept it once. This covers one prepared
   operation. Preparing the same `commandId` again gives another transaction and another operation, which needs its own
-  signature and can execute too ([when the outcome is unknown](integration-guide.md#when-the-outcome-is-unknown));
+  signature and can execute too ([when the outcome is unknown](outcomes.md));
 - anything after the expiry: the binding token bounds it, and under V3 or V4 the synchronizer refuses it after
   `maxRecordTime`;
 - authority over a disclosed contract (see below);
@@ -136,7 +152,7 @@ On the user path the app's dialog is the only consent: Privy's `signRawHash` sho
 `describeCantonPrivySigningIntent`, which `createCantonPrivyConfirmQueue` and `useConfirmQueue` call for every
 transaction.
 
-Below is the whole prompt for a Canton Coin transfer as DA's wallet-sdk 1.7.0 builds it (`token.v1.transfer.create` with
+Below is the whole prompt for a Canton Coin transfer as `@canton-network/wallet-sdk` 1.7.0 builds it (`token.v1.transfer.create` with
 the instrument `Amulet`, Scan as its registry): `alice` sends 25.0 to `bob` with the memo `dinner`, and the backend gave
 the operation five minutes. It is the fixture `v1.transfer.amulet` in
 `test/fixtures/token-standard/da-wallet-sdk-1.7.0.json`, built by wallet-sdk's own code with a canned Scan answer; every

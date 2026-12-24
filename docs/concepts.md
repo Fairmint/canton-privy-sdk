@@ -5,17 +5,29 @@ its [glossary](https://docs.canton.network/overview/understand/glossary).
 
 ## Which wallet do I need?
 
-Start from who approves a signature. One app can use several kinds behind one server.
+Start from who approves a signature.
 
-| You want                                                                  | Wallet kind                     | Who approves each signature               | Setup beyond a user's login                             | Start at                                                           |
-| ------------------------------------------------------------------------- | ------------------------------- | ----------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------ |
-| Each user holds and approves their own assets                             | **User wallet**                 | The user, in your page's dialog           | None                                                    | [Flow 1](../README.md#flow-1-a-user-wallet)                        |
-| Your server acts with no person involved: a treasury, a bot, a payout job | **Server wallet**               | Your code (the wallet's `policy`)         | An authorization key and a Privy policy                 | [Server wallet](integration-guide.md#policy-managed-server-wallet) |
-| Your server acts for a user who agreed to it once                         | **Delegated wallet**            | Your code, on the user's own wallet       | The same, and the user's grant                          | [Delegated wallets](privy-setup.md#delegated-wallets)              |
-| Several people approve together: 2 of 3 directors                         | **Organization wallet**         | m of n members, each in their own browser | A key quorum, a Privy policy and a durable replay store | [Organizations](organizations.md)                                  |
-| Users bring a Canton wallet they already have                             | **None: use a CIP-0103 wallet** | That wallet                               | This SDK is not involved                                | [CIP-0103](cip-0103.md)                                            |
+```mermaid
+flowchart TD
+    Q1{"Who approves<br/>each signature?"}
+    Q1 -->|"The user"| Q2{"Do they already have<br/>a Canton wallet?"}
+    Q2 -->|No, they log in with Privy| U["<b>User wallet</b>"]
+    Q2 -->|Yes| X["Their own CIP-0103 wallet:<br/>not this SDK"]
+    Q1 -->|"My code"| Q3{"Whose assets?"}
+    Q3 -->|"The app's own"| S["<b>Server wallet</b>"]
+    Q3 -->|"A user's, who<br/>agreed to it once"| D["<b>Delegated wallet</b>"]
+    Q1 -->|"Several people"| O["<b>Organization wallet</b>"]
+```
 
-If the user loses their Privy login, or your key leaks, what survives depends on the kind: read
+| Wallet           | What it takes beyond a login                            | Start at                                                              |
+| ---------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
+| **User**         | Nothing                                                 | [Quickstart](../README.md#quickstart)                                 |
+| **Server**       | An authorization key and a Privy policy                 | [Server wallet](integration-guide.md#policy-managed-server-wallet)    |
+| **Delegated**    | The same, and the user's grant                          | [Delegated wallets](privy-setup.md#delegated-wallets)                 |
+| **Organization** | A key quorum, a Privy policy and a durable replay store | [Organization approvals](integration-guide.md#organization-approvals) |
+| Their own        | This SDK is not involved                                | [CIP-0103](cip-0103.md)                                               |
+
+One app can use several kinds behind one server. What survives a lost login or a leaked key depends on the kind: read
 [Recovery](recovery.md) before you choose.
 
 ## Canton
@@ -51,7 +63,7 @@ If the user loses their Privy login, or your key leaks, what survives depends on
   **provider** speaks it, so dApp code written for one CIP-0103 wallet works with it.
 - **Registry**: the service of a token's issuer. It answers the **choice context**: the extra data and disclosed
   contracts a token command needs.
-- **CNTN**: in this SDK, the DA Utility Registry, Digital Asset's app for issuing tokens, and its actions: mint offers,
+- **DA Utility Registry**: Digital Asset's (DA's) app for issuing tokens. **CNTN** in this SDK's names means that registry and its actions: mint offers,
   burn requests and transfer pre-approvals. It appears in names such as `cntnRegistryPack`. The list
   `CNTN_TOKEN_ACTIONS` also holds the four CIP-56 transfer actions; `cntnRegistryPack` does not
   ([token standard](token-standard.md#packs-and-defaults)).

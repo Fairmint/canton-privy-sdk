@@ -139,14 +139,40 @@ function writeProject(entries) {
       2,
     )}\n`,
   );
-  // DA's wallet-sdk is not a devDependency. Its `LedgerProvider` comes from `@canton-network/core-provider-ledger`,
-  // which is one, so this shim lets the docs import it as apps do.
+  // Canton's wallet-sdk and dapp-sdk are not devDependencies. `LedgerProvider` comes from
+  // `@canton-network/core-provider-ledger`, which is one, and dapp-sdk's clients are typed here with the packages its
+  // own declarations use, so the docs import both as apps do.
   mkdirSync(join(OUT, "shims"), { recursive: true });
   writeFileSync(
     join(OUT, "shims", "canton-network-wallet-sdk.d.ts"),
     [
       'declare module "@canton-network/wallet-sdk" {',
       '  export { LedgerProvider } from "@canton-network/core-provider-ledger";',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(OUT, "shims", "canton-network-dapp-sdk.d.ts"),
+    [
+      'declare module "@canton-network/dapp-sdk" {',
+      '  import type { ProviderAdapter } from "@canton-network/core-wallet-discovery";',
+      '  import type { RpcTypes } from "@canton-network/core-wallet-dapp-rpc-client";',
+      '  type Params<M extends keyof RpcTypes> = RpcTypes[M]["params"];',
+      '  type Result<M extends keyof RpcTypes> = Promise<RpcTypes[M]["result"]>;',
+      "  class Client {",
+      '    prepareExecuteAndWait(params: Params<"prepareExecuteAndWait">): Result<"prepareExecuteAndWait">;',
+      '    ledgerApi(params: Params<"ledgerApi">): Result<"ledgerApi">;',
+      "  }",
+      "  export class DappClient extends Client {",
+      '    constructor(provider: ReturnType<ProviderAdapter["provider"]>);',
+      '    onTxChanged(listener: (event: RpcTypes["txChanged"]["result"]) => void): void;',
+      '    connect(): Result<"connect">;',
+      "  }",
+      "  export class DappSDK extends Client {",
+      "    init(options?: { additionalAdapters?: ProviderAdapter[] }): Promise<void>;",
+      '    connect(): Result<"connect">;',
+      "  }",
       "}",
       "",
     ].join("\n"),

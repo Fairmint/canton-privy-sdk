@@ -1,6 +1,6 @@
 # Wallet Gateway with Privy keys
 
-Build DA's Wallet Gateway with the [Privy driver](../../integrations/wallet-gateway-privy-driver), run it on your
+Build Canton's Wallet Gateway with the [Privy driver](../../integrations/wallet-gateway-privy-driver), run it on your
 machine, and send transactions to it from a small web page. How the driver works and its limits:
 [Wallet Gateway](../../docs/wallet-gateway.md).
 

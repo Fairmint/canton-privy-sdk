@@ -55,8 +55,7 @@ examples/daml/build.sh   # writes examples/daml/.daml/dist/canton-privy-note-0.1
 
 The build is reproducible: the same source gives the same package id, and `build.sh` (in CI too) fails when it differs
 from `package-id`. Changing `daml/Note.daml` (comments included) changes the package id, so update `package-id` in the
-same change. As DA's package-management guidance advises, CI builds the DAR and keeps it as an artifact, and
-counterparties can rebuild it from source and compare its package id.
+same change. CI keeps the DAR as an artifact, and counterparties can rebuild it from source and compare its package id.
 
 ## Upload
 

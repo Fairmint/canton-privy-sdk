@@ -1,66 +1,45 @@
-# canton-privy-sdk documentation
+# Documentation
 
-The package's public documentation. The [README](../README.md) takes you from install to a first signed transaction.
-Then pick the page for your task.
+New here? Do the [Quickstart](../README.md#quickstart), then come back for the page you need.
 
-## Start here
+```mermaid
+flowchart LR
+    A["<b>Learn</b><br/>Concepts"] --> B["<b>Build</b><br/>Quickstart,<br/>Integration guide"]
+    B --> C["<b>Decide</b><br/>What users may sign,<br/>what they see"]
+    C --> D["<b>Harden</b><br/>Outcomes,<br/>Production settings"]
+    D --> E["<b>Launch</b><br/>MainNet checklist"]
+```
 
-| Page                                        | Read it when                                                                                                        |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [Concepts](concepts.md)                     | You are new to Canton or Privy, or you choose between a user, server and organization wallet.                       |
-| [Integration guide](integration-guide.md)   | You build the integration: the backend on any framework, the page, server wallets, organizations, unknown outcomes. |
-| [Privy setup](privy-setup.md)               | You configure Privy: dashboard settings, keys, policies, key quorums, webhooks.                                     |
-| [Ledger clients](ledger-clients.md)         | You choose how your server reaches the participant's Ledger API.                                                    |
-| [Supported versions](supported-versions.md) | You check which Canton, Splice, Privy and Node versions work.                                                       |
-| [MainNet checklist](mainnet-checklist.md)   | You move a working DevNet integration to MainNet.                                                                   |
+## I want to…
 
-## Wallets and approvals
+| Task                                               | Page                                                                       |
+| -------------------------------------------------- | -------------------------------------------------------------------------- |
+| Learn the words, or choose a kind of wallet        | [Concepts](concepts.md)                                                    |
+| Build the server and the page                      | [Integration guide](integration-guide.md)                                  |
+| Set up the Privy dashboard, keys and policies      | [Privy setup](privy-setup.md)                                              |
+| Use Canton's dapp-sdk, or offer several wallets    | [CIP-0103 and dapp-sdk](cip-0103.md)                                       |
+| Connect wallet-sdk or another client to my server  | [Ledger clients](ledger-clients.md)                                        |
+| Allow my own Daml choices, or another token        | [Token standard](token-standard.md)                                        |
+| Have several people approve each transaction       | [Organizations](organizations.md)                                          |
+| Handle an error, and never pay twice               | [Outcomes](outcomes.md)                                                    |
+| Run several instances, set limits, rotate a secret | [Production settings](production.md), [Replay stores](replay-stores.md)    |
+| Get test Canton Coin                               | [DevNet funding](devnet-funding.md)                                        |
+| Go live                                            | [MainNet checklist](mainnet-checklist.md)                                  |
+| Handle a lost login, a leaked key or a leaver      | [Recovery](recovery.md)                                                    |
+| Review the security model                          | [Signing boundary](signing-boundary.md), [Security policy](../SECURITY.md) |
+| Hold a Wallet Gateway's keys in Privy              | [Wallet Gateway](wallet-gateway.md)                                        |
+| Write the backend in another language              | [Wire spec](wire-spec.md), [test vectors](vectors/)                        |
 
-| Page                                    | What it covers                                                                                                   |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| [Signing boundary](signing-boundary.md) | What the browser may hold and propose, what the backend checks, what a signature authorizes, what the user sees. |
-| [Token standard](token-standard.md)     | Token actions, other token registries, rules for your own Daml choices, and how to test a policy.                |
-| [Organizations](organizations.md)       | Wallets owned by a Privy key quorum: approvals, signer changes, your own templates, messages, webhook and sweep. |
-| [Recovery](recovery.md)                 | What to do when a login, a signer or a key is lost, a key leaks, or an approved change was not adopted.          |
-| [CIP-0103](cip-0103.md)                 | This SDK next to CIP-0103 wallets and the Wallet Gateway: when to use which.                                     |
-| [Wallet Gateway](wallet-gateway.md)     | The Privy signing driver for the Wallet Gateway. Not in a Gateway release yet.                                   |
+## Reference
 
-## Server side
+| Page                                        | What it lists                                               |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| [Configuration](configuration.md)           | Every option, its default and when to change it             |
+| [Errors](errors.md)                         | Every error code, its outcome and whether to retry          |
+| [Supported versions](supported-versions.md) | Canton, Splice, Privy and Node versions, and bundle sizes   |
+| [Public API](../api/)                       | Every exported name and its declaration, one file per entry |
+| [Versioning](versioning.md)                 | What a version number means, and where fixes go             |
+| [Changelog](../CHANGELOG.md)                | What changed in each release                                |
 
-| Page                                | What it covers                                                                                      |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------- |
-| [Configuration](configuration.md)   | The options of the server, the hooks and the main browser functions: defaults and limits.           |
-| [Wire spec](wire-spec.md)           | `canton-privy-rpc` v1: every request, response, token and rule a backend implements.                |
-| [Errors](errors.md)                 | Every error code with its outcome, category, wire code and retry rule.                              |
-| [Replay stores](replay-stores.md)   | Claim-once storage for several server instances, when to set `shared: true`, and its contract test. |
-| [DevNet funding](devnet-funding.md) | How to get Canton Coin on DevNet for a test party.                                                  |
-| [Vectors](vectors/)                 | JSON test vectors generated from the test suite. See its README for licensing.                      |
-
-## Project
-
-| Page                               | What it covers                                                          |
-| ---------------------------------- | ----------------------------------------------------------------------- |
-| [Versioning](versioning.md)        | Semver rules, the Privy-break rule, fixes and upgrades, who to contact. |
-| [Security policy](../SECURITY.md)  | How to report a vulnerability.                                          |
-| [Contributing](../CONTRIBUTING.md) | Setup, checks and rules for a change.                                   |
-| [Changelog](../CHANGELOG.md)       | What changed in each release.                                           |
-
-## Examples
-
-The TypeScript examples are in [`examples/`](../examples/), and CI typechecks each one. The examples in this repository
-build the SDK from source. In your own app, install the published package.
-
-| Example                                                             | What it shows                                                                      |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| [`react-user-wallet`](../examples/react-user-wallet/)               | A user wallet in React with `useCantonPrivy` and `useConfirmQueue`.                |
-| [`devnet-reference`](../examples/devnet-reference/)                 | The DevNet reference backend, wired to DA's `LedgerProvider` or node-sdk.          |
-| [`wallet-sdk-server-wallet`](../examples/wallet-sdk-server-wallet/) | A server wallet with `@canton-network/wallet-sdk`.                                 |
-| [`outcome-lookup`](../examples/outcome-lookup/)                     | Never pay twice: record each payment before it is signed, and look its outcome up. |
-| [`daml`](../examples/daml/)                                         | A small Daml package, and the rules that let a wallet sign its commands.           |
-| [`organization-approvals`](../examples/organization-approvals/)     | An organization: the backend proposes, each member checks and approves.            |
-| [`dapp-sdk-browser`](../examples/dapp-sdk-browser/)                 | The SDK's provider behind `@canton-network/dapp-sdk`.                              |
-| [`wallet-gateway-privy`](../examples/wallet-gateway-privy/)         | A Wallet Gateway built with the Privy driver, and a page that uses it.             |
-| [`conformance-python`](../examples/conformance-python/)             | A Python server written from the wire spec, which passes the runner.               |
-
-The [playground](../demo/) is a simulation over an in-memory participant, not evidence of a live integration. The
-[live checks](../CONTRIBUTING.md#live-checks) run against Privy and a LocalNet participant.
+Runnable code is in [`examples/`](../examples/README.md). For a coding agent, start at [`AGENTS.md`](../AGENTS.md) or
+[`llms.txt`](../llms.txt).

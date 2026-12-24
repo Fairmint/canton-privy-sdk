@@ -11,7 +11,7 @@ keys are never reused there (see the [MainNet checklist](mainnet-checklist.md)).
 Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet_Tap`, which creates CC for a receiver.
 `examples/devnet-reference` uses it as its "receive CC" step:
 
-1. The backend builds the command with DA's wallet-sdk: `sdk.amulet.tap(partyId, amount)` returns
+1. The backend builds the command with `@canton-network/wallet-sdk`: `sdk.amulet.tap(partyId, amount)` returns
    `[command, disclosedContracts]`. It reads `AmuletRules` and the open mining round from Scan (`SCAN_API_URL`). It
    signs and submits nothing.
 2. The page submits it through its CIP-0103 provider (`prepareExecuteAndWait`). The user approves it, and the user's
@@ -49,8 +49,7 @@ Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet
 
 Status: built and typechecked against wallet-sdk 1.9.0. On LocalNet, `npm run smoke:localnet` (the opt-in
 `devnet-reference-localnet` CI job) builds this tap and submits it through the server's `prepare` and `execute` on both
-wirings, signed by a local key instead of a Privy wallet. It passed on both with wallet-sdk 1.7.0 (CI run
-46712740124, 1 December 2026).
+wirings, signed by a local key instead of a Privy wallet. It passed on both.
 
 ### 2. The validator's wallet, then a transfer (unverified here)
 

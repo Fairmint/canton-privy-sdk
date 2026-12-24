@@ -6,7 +6,24 @@ checklist; the sections below explain each item.
 Versions: `@privy-io/node` 0.42.0 or later on the server (webhook verification, intent listing,
 `formatRequestForAuthorizationSignature` for approvals by signature) and `@privy-io/react-auth` 3.51.4 or later in the
 browser.
-The peer ranges in `package.json` are the supported versions.
+The peer ranges in `package.json` say which versions install ([tested versions](supported-versions.md#privy)).
+
+**On this page:** [checklist](#checklist) · [verify a request](#verifying-a-users-request) ·
+[secret and authorization key](#the-app-secret-and-the-authorization-key) · [policies](#policies) ·
+[key quorums](#key-quorums) · [webhooks](#webhooks) · [server wallets](#server-wallets) ·
+[delegated wallets](#delegated-wallets)
+
+## What each wallet needs
+
+| In Privy                                                          | User | Server | Delegated | Organization |
+| ----------------------------------------------------------------- | :--: | :----: | :-------: | :----------: |
+| App ID and app secret                                             |  ✓   |   ✓    |     ✓     |      ✓       |
+| Login, allowed origins, identity tokens                           |  ✓   |        |     ✓     |      ✓       |
+| `canton` embedded wallets on                                      |  ✓   |        |     ✓     |              |
+| An [authorization key](#the-app-secret-and-the-authorization-key) |      |   ✓    |     ✓     |      ✓       |
+| A [`canton` policy](#policies)                                    |      |   ✓    |     ✓     |      ✓       |
+| A [key quorum](#key-quorums)                                      |      |        |     ✓     |      ✓       |
+| A [webhook](#webhooks)                                            |      |        |           |   optional   |
 
 ## Checklist
 

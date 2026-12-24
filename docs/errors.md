@@ -4,13 +4,12 @@ How errors look, how to branch on them, and every code. Every SDK function but a
 `CantonPrivyError`. A provider's `request` rejects with `CantonProviderError`, whose `code` is a CIP-0103 number. Both
 carry the same typed `outcome` and `category`, so an app can branch the same way on either.
 
-The codes, categories, outcomes and phases are frozen for 1.0: each list only grows, a new value goes at the end, and none is
-renamed or removed. The tables below are generated from the built package (`CANTON_PRIVY_ERROR_CODES`,
+The tables below are generated from the built package (`CANTON_PRIVY_ERROR_CODES`,
 `CIP103_ERROR_CODES`) by `npm run docs:vectors`; `npm run docs:vectors:check` fails when a code has no row. The same
 data is in [`vectors/error-codes.json`](vectors/error-codes.json) and
 [`vectors/rpc-codes.json`](vectors/rpc-codes.json).
 
-Because the lists grow, keep a default branch wherever you branch on one, and treat an outcome you do not know as
+The lists grow, so keep a default branch wherever you branch on one, and treat an outcome you do not know as
 `unknown`.
 
 ## Reading an error
@@ -19,7 +18,7 @@ Because the lists grow, keep a default branch wherever you branch on one, and tr
   - `not-submitted`: this call submitted nothing. Preparing again is safe, unless an earlier send of the same payment is
     still `unknown`.
   - `unknown`: the ledger may have executed it. Never resubmit automatically;
-    [look the outcome up](integration-guide.md#when-the-outcome-is-unknown).
+    [look the outcome up](outcomes.md#never-pay-twice).
   - `rejected`: the ledger refused this submission, and it did not execute. An earlier send of the same payment that is
     still `unknown` may be the cause: it spent the contracts. Look that one up first.
 - `category`: why it failed, a bounded value to branch on: `invalid-input`, `not-allowed`, `user-rejected`, `aborted`,
@@ -42,7 +41,7 @@ Because the lists grow, keep a default branch wherever you branch on one, and tr
 server wallet's policy denial is not the user.
 
 What to do next, by `outcome`, is in the integration guide's
-[Handling outcomes](integration-guide.md#handling-outcomes).
+[Handling outcomes](outcomes.md#handling-an-error).
 
 ## Errors from a provider
 

@@ -1,6 +1,6 @@
-# Server wallet for DA's wallet SDK
+# Server wallet for wallet-sdk
 
-A script that uses a Privy server wallet as the external signer of
+A script that uses a Privy server wallet as the external signer of Canton's official
 [`@canton-network/wallet-sdk`](https://www.npmjs.com/package/@canton-network/wallet-sdk) 1.9.0. There is no backend
 route and no user. wallet-sdk builds and submits, Privy signs, and this SDK checks what is signed. It:
 

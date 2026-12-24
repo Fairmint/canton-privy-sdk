@@ -102,8 +102,7 @@ pull request against `main`.
   ([what counts](docs/versioning.md#what-each-version-number-means)). A comment never changes `api/`. A new version of
   `@fairmint/canton-protocol` can, in `api/canton-protocol.api.md`. Types from Privy and other packages are listed by
   name only, so a change inside them does not show.
-- **No aliases or shims.** An exported name, option or wire field is renamed or removed only in a major version, and
-  then outright. Internal code can change at any time.
+- **No aliases or shims.** Rename or remove a name outright. Internal code can change at any time.
 - **Document what you export.** Give an exported type, option or method one true sentence in TSDoc, with its default and
   unit, unless the name already says it. Examples in `docs/` must compile, and none may resubmit after an unknown
   outcome or trust a party ID the client sent.
@@ -124,9 +123,11 @@ pull request against `main`.
 - **No real Canton network in CI or the playground.** The playground simulates Canton and this repository's checks run
   on LocalNet. Nothing here reaches DevNet, TestNet or MainNet; those are networks an integrator points the SDK, or an
   example, at with their own validator. End-to-end DevNet runs belong to the apps that use the SDK.
-- **Dependencies.** Adding a runtime dependency needs a maintainer's agreement. Dev dependencies are exact versions.
+- **Dependencies.** Ask before you add a runtime dependency. Dev dependencies are exact versions.
 
 ## Live checks
+
+Maintainers run these. A contribution from a fork does not need them.
 
 The unit and integration tests never touch the network. The live checks run the SDK against a real Privy app and a
 Canton LocalNet, in this repository's own CI. You can test a change live without a pull request in an app that uses the
@@ -157,7 +158,8 @@ Each command's header (`test/live/support.ts`, `scripts/live-privy-user-checks.m
 - To test a branch before it merges, a maintainer pushes it to this repository and starts the workflow on it (Actions,
   CI, "Run workflow"). Anyone can run the command locally against their own dev app.
 
-### Secrets
+<details>
+<summary><b>Secrets</b></summary>
 
 They live in the `live-checks` GitHub environment (Settings, Environments), which holds nothing else:
 `PRIVY_APP_SECRET`, `PRIVY_AUTHORIZATION_KEY`, `PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP` and, optionally,
@@ -167,7 +169,10 @@ uses the environment, and pull requests from forks never get secrets.
 `live-privy-browser` also checks that a user outside a quorum is refused. That account comes only from
 `PRIVY_TEST_OUTSIDER_EMAIL` and `PRIVY_TEST_OUTSIDER_OTP` (both together); without them the check is skipped.
 
-### Pregenerate the test Canton wallet
+</details>
+
+<details>
+<summary><b>Pregenerate the test Canton wallet</b></summary>
 
 `live-privy-user` requires the test member to have a `canton` embedded wallet and never creates it. Run
 `npm run live:pregenerate-wallet` once to create it, then run CI.
@@ -181,7 +186,10 @@ uses the environment, and pull requests from forks never get secrets.
   Organization `canton` wallets linked to the member are ignored.
 - It prints the app id, user id, wallet id and Canton address (the party fingerprint) only.
 
-### Owner checks
+</details>
+
+<details>
+<summary><b>Owner checks</b></summary>
 
 `node scripts/live-privy-checks.ts` (Node 24, after `npm run build`) is the `live-privy-owner` job. With no check
 named it runs all but the two `window-*` checks; that pair needs a day between its two runs, so run it locally.
@@ -191,7 +199,10 @@ named it runs all but the two `window-*` checks; that pair needs a day between i
 - It exits 1 when a check does not complete or a regression check prints `FAILED`.
 - The open questions are reported in the job's output (artifact `live-privy-owner`), never failed.
 
-### LocalNet
+</details>
+
+<details>
+<summary><b>LocalNet</b></summary>
 
 The Canton checks run on LocalNet: the reference backend's smoke (`npm run smoke:localnet` in
 [`examples/devnet-reference`](examples/devnet-reference), the opt-in `devnet-reference-localnet` job in `ci.yml`) and
@@ -213,6 +224,8 @@ npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
 It shows, at minute scale, what the SDK's 24-hour lifetime cap assumes of a network's tolerance (Splice's default is 24
 hours). It says nothing about the tolerance a given network runs.
 
+</details>
+
 ### Rules for live checks
 
 - Every resource gets a run-id name, and every account an `example.com` email. Privy cannot delete what they create.
@@ -222,6 +235,11 @@ hours). It says nothing about the tolerance a given network runs.
   `PrivyClient` call through `privyCall` (`test/live/support.ts`), which rethrows with the status and code only.
 - A live fact a check relies on (a status Privy answers, a body it needs) also gets a test against the fake Privy in
   `test/support`, so the default run catches a regression.
+
+## Documentation
+
+Documentation has one home per fact: link to it instead of repeating it. `llms.txt` and `docs/README.md` list every page, so
+add a new one to both.
 
 ## Changelog
 

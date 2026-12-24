@@ -16,7 +16,7 @@ interface CantonPrivyReplayStore {
 
 A claim covers one prepared operation, not a payment. Preparing the same `commandId` again gives a new operation, which
 no earlier claim refuses. Before you send a payment again, follow
-[When the outcome is unknown](integration-guide.md#when-the-outcome-is-unknown).
+[When the outcome is unknown](outcomes.md).
 
 **`claim`** answers exactly `true` the first time an operation ID is claimed, and exactly `false` every time after.
 
