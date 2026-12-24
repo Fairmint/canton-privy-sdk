@@ -85,8 +85,8 @@ pull request against `main`.
 
 - **What runs:** every job of `ci.yml` but the live and LocalNet ones, and both jobs of `privy-compat.yml`. They use a
   read-only token and no secrets, so they answer the same for a fork as for a branch of this repository.
-- **What must be green:** all of them, except "Wallet Gateway driver (not required)". GitHub does not block the merge
-  yet, so the reviewer checks this: every merge publishes.
+- **What must be green:** all of them, except "Wallet Gateway driver (not required)". GitHub blocks the merge until they
+  are, because every merge publishes.
 - **Nothing started?** GitHub can hold the workflows of a first contribution until a maintainer approves the run. Ask in
   the pull request.
 - **`latest` (Privy compatibility) is red and you did not touch that code?** It tests against the newest Privy releases,
