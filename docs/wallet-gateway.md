@@ -10,8 +10,8 @@ run a Gateway and want Privy to hold its keys. If you run your own backend inste
 `@canton-network/core-signing-privy` for canton-network/wallet. It is not in a released Wallet Gateway, and no upstream
 pull request is open yet. The Gateway loads only the providers it ships. Until the driver is released upstream, build
 the Gateway yourself: [`examples/wallet-gateway-privy`](../examples/wallet-gateway-privy) has a script for it, config
-files for LocalNet and DevNet, and a page that sends transactions. It was tested with stand-ins for Privy and the
-ledger, not on LocalNet or DevNet.
+files for LocalNet and DevNet, and a page that sends transactions. A script has run it on DevNet with a
+real Privy app and participant ([what was tested](../examples/wallet-gateway-privy/README.md#what-was-tested)).
 
 ## How it works
 
