@@ -1,14 +1,13 @@
 # Supported versions
 
-The Canton, Splice, Privy and runtime versions this package works with. Read it before you pick versions or
-size a bundle. "Tested" means the test suite runs against that exact version; a range wider than the tested versions
+The Canton, Splice, Privy and runtime versions the latest release works with. Read it before you pick versions or
+size a bundle. It describes today's release and can change with any later one. "Tested" means the test suite runs against that exact version; a range wider than the tested versions
 is stated as such.
 
 The [Privy compatibility workflow](../.github/workflows/privy-compat.yml) runs the whole suite against the latest
-`@privy-io/node`, `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing` every Monday and on
-every pull request. A peer range widens only after it passes; the newer versions in the "Tested" column passed it
-(React 18.3.1 passed the `react-18` job on 10 December 2026). How we handle a Privy release that breaks signing:
-[versioning.md](versioning.md#privy-changes).
+`@privy-io/node`, `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing` weekly and on
+every pull request. What happens when a Privy
+release breaks signing: [Versioning](versioning.md#privy-changes).
 
 ## Canton
 
@@ -24,21 +23,21 @@ every pull request. A peer range widens only after it passes; the newer versions
 
 ### Protocol version
 
-- **The SDK supports what MainNet runs.** MainNet's Global Synchronizer runs protocol version 36 (its physical
+- **MainNet's** Global Synchronizer runs protocol version 36 (its physical
   synchronizer id ends in `::36-7`) and moves to 37 at a scheduled upgrade. DevNet runs 37.
 - **V3 is the default.** It needs protocol version 35 or later, so every current Canton Network synchronizer supports
   it. The operation's expiry is signed as `maxRecordTime`, and the ledger enforces it.
 - **V2 stays accepted** for an older synchronizer (Canton 3.4, protocol version 34): pass
   `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"`. Canton 3.4 is not a tested target.
-- **DA's wallet SDK gets V2.** Its prepare names no scheme, so a participant answers under V2, Canton's default. A
+- **`@canton-network/wallet-sdk` gets V2.** Its prepare names no scheme, so a participant answers under V2, Canton's default. A
   standalone signer's `submit` therefore expects V2 unless its `hashingSchemeVersion` names another.
 
 ### V4 and external calls
 
-- **V4 needs protocol version 36 or later.** DA's V4 vector without external calls comes from a Canton 3.6.4
+- **V4 needs protocol version 36 or later.** Digital Asset's V4 vector without external calls comes from a Canton 3.6.4
   participant on protocol version 36.
 - **External calls need a dev-protocol synchronizer for now.** `@canton-network/core-ledger-proto` 1.20.0 calls V4 a
-  "development-protocol-only hashing scheme", and DA's external-call vectors were captured with dev-version support.
+  "development-protocol-only hashing scheme", and Digital Asset's external-call vectors were captured with dev-version support.
   Production networks do not offer external calls yet; the package supports them ahead of that.
 - **The approval shows every external call.** Under V4 the backend reads each one from the transaction it hashed, and
   the approval shows it in full before anything is signed. The server's `externalCalls` option refuses all of them, or
@@ -75,7 +74,7 @@ characters) are in [wire-spec.md](wire-spec.md#verified-against-privy) and [priv
 **When npm refuses the install (`ERESOLVE`):**
 
 - **`@privy-io/node` and `@privy-io/react-auth` in one `package.json`, with npm 11.** They ask for different versions of
-  `@solana/kit`. Add the `overrides` entry from the [README](../README.md#install). Two separate packages, a server and a
+  `@solana/kit`. Add the `overrides` entry from the [README](../README.md#1-install). Two separate packages, a server and a
   page, do not need it.
 - **A Privy release newer than the peer range.** Install the newest version inside the range until it is widened.
 - Do not use `--legacy-peer-deps`: it also hides real conflicts.
@@ -84,11 +83,11 @@ characters) are in [wire-spec.md](wire-spec.md#verified-against-privy) and [priv
 
 The server reaches the participant through a transport the app supplies. See [ledger-clients.md](ledger-clients.md).
 
-| Client                                             | Version                                                                                                             |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Built-in `createLedgerApiFetch`                    | Any runtime with `fetch`                                                                                            |
-| DA `@canton-network/wallet-sdk` (`LedgerProvider`) | 1.9.0                                                                                                               |
-| `@fairmint/canton-node-sdk`                        | 0.0.329, through a small adapter over its `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`) |
+| Client                                          | Version                                                                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `@canton-network/wallet-sdk` (`LedgerProvider`) | 1.9.0                                                                                                               |
+| Built-in `createLedgerApiFetch`                 | Any runtime with `fetch`                                                                                            |
+| `@fairmint/canton-node-sdk`                     | 0.0.329, through a small adapter over its `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`) |
 
 ## Runtime
 

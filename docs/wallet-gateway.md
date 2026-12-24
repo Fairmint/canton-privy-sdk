@@ -15,6 +15,23 @@ ledger, not on LocalNet or DevNet.
 
 ## How it works
 
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant D as dApp (dapp-sdk)
+    participant G as Wallet Gateway + Privy driver
+    participant P as Privy
+    participant C as Canton participant
+    D->>G: prepareExecute
+    G->>C: prepare
+    G->>U: approve?
+    U-->>G: yes
+    G->>G: driver recomputes the hash
+    G->>P: sign it
+    G->>G: driver verifies the signature
+    G->>C: execute
+```
+
 The driver is a signing provider named `privy`, built on this SDK's `privySigningDriverMethods` (`/privy-node`).
 
 - **Keys.** Each Gateway user's key is a Privy `canton` wallet, owned by the Gateway's Privy authorization key and
@@ -116,8 +133,7 @@ const { policyId } = await createPrivyCantonPolicy({
   (`wallet-gateway/remote/src/config/Config.ts`, `src/init.ts`). The driver signs under its `hashingSchemeVersion`
   alone, V3 unless configured, so it signs no V2 transaction (no ledger-enforced expiry) unless set to.
 - **No content policy.** The driver's own policy allows every transaction it could check. The Gateway user's approval
-  is the decision, so a compromised Gateway can sign anything with its users' keys. This is the chosen default and an
-  accepted risk. Privy's policy limits methods and time, not content (see
+  is the decision, so a compromised Gateway can sign anything with its users' keys. Privy's policy limits methods and time, not content (see
   [Privy policies cannot read Canton transactions](privy-setup.md#privy-policies-cannot-read-canton-transactions)).
 - **Listing keys reads every key.** Every user's key is owned by the one authorization key, and Privy lists wallets by
   owner, not by user. Listing a user's keys (`getKeys`, `getTransactions` by public key) reads every page of the

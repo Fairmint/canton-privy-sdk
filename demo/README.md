@@ -22,7 +22,7 @@ npm --prefix demo test                # both SDK paths
 npm --prefix demo run build           # typecheck, the path check, and static build
 ```
 
-Open <http://127.0.0.1:5173/?sdk=node-sdk> or <http://127.0.0.1:5173/?sdk=wallet-sdk>, or use the switch in the header.
+Open <http://127.0.0.1:5173/?sdk=wallet-sdk> or <http://127.0.0.1:5173/?sdk=node-sdk>, or use the switch in the header.
 The hosted static build runs the same simulated backend inside the page, with both paths. Managed (server) wallets
 need the local server.
 
@@ -37,7 +37,7 @@ need the local server.
 - **The status button** (top right) opens the activity: recent results, the signer, the simulated ledger's contents,
   and Reset.
 
-The page uses [Mantine](https://mantine.dev) components with Fairmint's colors ([`src/theme.ts`](src/theme.ts)) and no custom CSS. Presentation is in
+The page uses [Mantine](https://mantine.dev) components and one theme file ([`src/theme.ts`](src/theme.ts)), with no custom CSS. Presentation is in
 [`src/components/`](src/components); logic is in the `src/*.ts` files and `integrations/`.
 
 ## Live Privy
@@ -91,15 +91,14 @@ alone: anyone can sign in from the hosted page, and those users' `canton` wallet
 
 ## Two SDK paths
 
-The token wallet exists twice, once per SDK, so you can pick the SDK you prefer and compare the code each makes a
-consumer write. Both paths have the same features, read the same simulated ledger (switching keeps your party and
+The token wallet exists twice, once per SDK, so you can compare the code each needs. Both paths have the same features, read the same simulated ledger (switching keeps your party and
 tokens), and submit every write through the same CIP-0103 provider, so the user approves each one in the app's dialog
 and Privy signs it.
 
 | Path                      | Code                                                  | Where it runs                                                                                                                                                                                   |
 | ------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| wallet-sdk `1.9.0`        | [`integrations/wallet-sdk/`](integrations/wallet-sdk) | The app server reads the participant and builds each command (`server.ts`, served by `routes.ts`); the page calls it (`client.ts`) and submits each command through the provider (`wallet.ts`). |
 | canton-node-sdk `0.0.329` | [`integrations/node-sdk/`](integrations/node-sdk)     | `createWallet` runs in the page, on the CIP-0103 provider (`wallet.ts`). The app server only mounts node-sdk's ownership challenger (`server.ts`).                                              |
-| DA wallet-sdk `1.9.0`     | [`integrations/wallet-sdk/`](integrations/wallet-sdk) | The app server reads the participant and builds each command (`server.ts`, served by `routes.ts`); the page calls it (`client.ts`) and submits each command through the provider (`wallet.ts`). |
 
 Each folder holds its whole path, page half and server half, so a consumer can copy one folder. Both implement
 [`integrations/tokenWallet.ts`](integrations/tokenWallet.ts) and call their SDK directly, with no adapter layer. The
@@ -108,10 +107,9 @@ shared code is SDK-neutral: the simulated participant, registry and Privy (`serv
 imports the other's files or SDK, and prints each path's code lines. Today: node-sdk 99 for a real app (228 with the
 static build's stand-in), wallet-sdk 504.
 
-[`COMPARISON.md`](COMPARISON.md) compares the two paths capability by capability, with line links, a verdict per
-dimension and recommendations for both SDKs (`npm run comparison:lines` recounts its ranges). In short: node-sdk has
-calls for mint offers, balances, offer direction and ownership proofs, and runs in the page; wallet-sdk has none of
-those and needs an app server between page and ledger.
+[`COMPARISON.md`](COMPARISON.md) shows the two side by side, capability by capability, with line links
+(`npm run comparison:lines` recounts its ranges). In short: start with wallet-sdk, Canton's official SDK. node-sdk adds
+calls for mint offers, balances and ownership proofs, and runs in the page.
 
 Notes from the tests (`integrations/**/*.test.ts`; every shared check runs once per path, each through its own HTTP
 routes on the local server's API):

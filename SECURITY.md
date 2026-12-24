@@ -11,20 +11,20 @@ Report it privately with GitHub's private vulnerability reporting:
 Include what you found, the version, and steps or a test that reproduce it. Do not include real keys, tokens or
 party data.
 
-## What to expect
+## What happens next
 
-- We acknowledge your report within 3 business days.
-- We give you an assessment (accepted, needs more information, or not a vulnerability) within 10 business days.
-- We fix accepted reports as fast as the risk calls for, and publish a GitHub security advisory with the fix. We credit
-  you unless you ask us not to.
-
+We look into every report. When we accept one, we fix it in the latest release and publish a GitHub security advisory.
 Please give us a reasonable time to fix a problem before you disclose it.
 
-## Supported versions
+## Supported version
 
-We fix security problems in the latest release only, with no backports. To get a fix, upgrade
-([versioning](docs/versioning.md#fixes-and-upgrades)). The Canton, Privy and Node versions the package is tested with
-are in [`docs/supported-versions.md`](docs/supported-versions.md).
+The latest release. Earlier versions are not patched: to get a fix, upgrade
+([versioning](docs/versioning.md#fixes-and-upgrades)). The Canton, Privy and Node versions it is tested with are in
+[Supported versions](docs/supported-versions.md).
+
+## Audits
+
+No outside party has audited this package.
 
 ## Scope
 

@@ -8,7 +8,7 @@ participant's Ledger JSON API through one of two clients. The wirings differ in 
 (`scripts/check-wirings.mjs` fails CI otherwise):
 
 ```ts
-// LEDGER_CLIENT=wallet-sdk (default): DA's @canton-network/wallet-sdk 1.9.0, passed as it is
+// LEDGER_CLIENT=wallet-sdk (default): @canton-network/wallet-sdk 1.9.0, passed as it is
 ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider }),
 
 // LEDGER_CLIENT=node-sdk: @fairmint/canton-node-sdk 0.0.329's LedgerJsonApiClient
@@ -19,6 +19,9 @@ Everything else in `server.ts` is the same for both: user ID, audience, network,
 and the policy. `nodeSdkLedgerApi` (`node-sdk-transport.ts`) is a 20-line adapter kept in this example, never in the
 SDK. canton-node-sdk 0.0.329 has a `LedgerJsonApiClient.request` of the same shape. The adapter stays until that is
 tested here.
+
+**On this page:** [what the page does](#what-the-page-does) · [environment](#environment) · [run it](#run-it) ·
+[LocalNet](#localnet) · [DevNet](#devnet) · [record evidence of a run](#evidence)
 
 ## What the page does
 
@@ -125,7 +128,7 @@ npm install --package-lock=false
 cd examples/devnet-reference
 npm install --package-lock=false
 
-# Terminal 1: the backend (DA's wiring; LEDGER_CLIENT=node-sdk for the other)
+# Terminal 1: the backend (wallet-sdk; LEDGER_CLIENT=node-sdk for the other)
 npm start
 # Terminal 2: the page on http://localhost:5173 (Vite proxies /api to the backend)
 npm run dev:page
@@ -138,18 +141,29 @@ npm run dev:page
 LocalNet is Canton Network Quickstart in Docker, owned by `@fairmint/canton-dev-tools`:
 
 ```bash
-npx --yes @fairmint/canton-dev-tools@0.2.1 start       # first run ~10-15 min
+export CANTON_LOCALNET_AUTH_MODE=shared-secret
+npx --yes @fairmint/canton-dev-tools@0.2.1 start       # the first run takes 10 to 15 minutes
 npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
+
+# LocalNet's own public defaults
 export NETWORK_ID=canton:localnet LEDGER_API_URL=http://localhost:3975
-# Scan and the registry by host name (canton-dev-tools adds scan.localhost to /etc/hosts; plain localhost:4000 is the SV UI)
+export LEDGER_USER_ID=ledger-api-user LEDGER_SHARED_SECRET=unsafe LEDGER_AUDIENCE=https://canton.network.global
+# By host name: canton-dev-tools adds scan.localhost to /etc/hosts. Plain localhost:4000 is another UI.
 export SCAN_API_URL=http://scan.localhost:4000/api/scan REGISTRY_URL=http://scan.localhost:4000
-# Shared-secret mode (CANTON_LOCALNET_AUTH_MODE=shared-secret): LEDGER_SHARED_SECRET and LEDGER_USER_ID.
-# OAuth2 mode (the default): LEDGER_OIDC_CONFIG_URL=http://localhost:8082/realms/AppProvider/.well-known/openid-configuration,
-# LEDGER_CLIENT_ID=app-provider-validator, LEDGER_CLIENT_SECRET (cn-quickstart's LocalNet default), LEDGER_USER_ID.
+export BINDING_SECRET=$(openssl rand -hex 32)
+# The smoke test needs no Privy app. For the page, set your real app's ID and secret.
+export PRIVY_APP_ID=localnet-smoke PRIVY_APP_SECRET=localnet-smoke
+
 npm run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar   # once (Non-CC example)
 npm run smoke:localnet                                  # both wirings, against the participant
 npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
 ```
+
+This is the environment CI uses. For LocalNet's OAuth2 mode, set the `LEDGER_OIDC_CONFIG_URL` trio instead of the shared
+secret: `http://localhost:8082/realms/AppProvider/.well-known/openid-configuration` and client `app-provider-validator`.
+
+<details>
+<summary><b>What the smoke test checks, step by step</b></summary>
 
 `npm run smoke:localnet` builds the server as `server.ts` builds it and drives it in process (`server.call`, so the
 policy applies) on both wirings. A fresh
@@ -186,6 +200,8 @@ it in the opt-in `devnet-reference-localnet` job (manual dispatch, or a push to 
 keeps its output as the `devnet-reference-localnet-smoke` artifact. The page's own signing (Privy login, approval
 dialog, the wallet's signature) needs a Privy user and runs in the page.
 
+</details>
+
 ### DevNet
 
 1. Set the DevNet variables above and upload the Note DAR ([Non-CC example](#non-cc-example)).
@@ -211,6 +227,9 @@ npm run evidence -- --log page-log-wallet-sdk.txt --log page-log-node-sdk.txt --
 # or row by row:
 npm run evidence -- --row step=cc-send,walletKind=user,wiring=wallet-sdk,partyId=<party>,updateId=<update id>
 ```
+
+<details>
+<summary><b>What the recorder checks and writes</b></summary>
 
 `scripts/record-evidence.ts` never signs or submits. It looks each update up on the ledger through the row's own wiring
 (`/v2/updates/update-by-id`, as the row's party), each party on the participant (`/v2/parties/{party}`) with the
@@ -242,6 +261,8 @@ up to the ledger end (at most 50 pages of 100). It starts at the row's `allocate
 allocation, when known; for example `--row step=party-allocation,...,allocatedAfter=<offset>`), else at the
 participant's pruning offset. A party row is confirmed only with that update, and a party-allocation row counts only
 with outcome `created`.
+
+</details>
 
 ### Check a run as an outside reviewer
 

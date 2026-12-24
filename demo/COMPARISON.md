@@ -1,8 +1,8 @@
-# canton-node-sdk and DA wallet-sdk, as a consumer writes them
+# wallet-sdk and canton-node-sdk, side by side
 
 This compares the consumer code of the playground's two token-wallet paths: what a developer writes
-to get the same features from `@fairmint/canton-node-sdk` `0.0.329` and from DA's
-`@canton-network/wallet-sdk` `1.9.0`. Both implement
+to get the same features from Canton's official `@canton-network/wallet-sdk` `1.9.0` and from
+`@fairmint/canton-node-sdk` `0.0.329`. Both implement
 [`integrations/tokenWallet.ts`](integrations/tokenWallet.ts), read the same simulated ledger and
 submit through the same CIP-0103 provider. Each path's folder holds all of its code, page half and
 app server half, HTTP routes and client included; the shared simulation and page (`server/`, `src/`)
@@ -15,28 +15,22 @@ the code moves, rerun both and update the links and numbers. The playground is a
 nothing about either SDK's behavior on a live network, and the costs that only the simulation causes
 are listed apart ([Simulation-only costs](#simulation-only-costs)).
 
-## Summary
+## Which one to use
 
-| Dimension                   | node-sdk                                                      | wallet-sdk                                                                            | Cleaner            |
-| --------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------ |
-| Code lines, whole path      | 99 (228 with the static build's stand-in)                     | 504                                                                                   | node-sdk           |
-| Hand-written ledger details | none                                                          | template id, choice name, choice context, ExtraArgs, memo key, trust check            | node-sdk           |
-| Casts in path code          | 0 (2 in the static build's stand-in)                          | 3, all at untyped JSON: raw ACS `createArgument`, the registry's choice context, HTTP | node-sdk           |
-| Runs in the page            | yes                                                           | no: `SDK.create` reads `/v2/authenticated-user`, which a dApp provider does not serve | node-sdk           |
-| App server routes           | 2, the SDK's own handlers (`handleChallenge`, `handleVerify`) | 4, written by hand with their body checks, and a client for them                      | node-sdk           |
-| Command transparency        | commands are hidden in the SDK                                | every command is a typed value the app can inspect                                    | wallet-sdk         |
-| Typed ledger reads          | typed state, per token (`walletTokens`)                       | typed `pending` and `utxos`; untyped raw ACS                                          | node-sdk           |
-| Errors                      | `WalletSubmitError` with `outcome`                            | plain errors; provider errors raw                                                     | node-sdk           |
-| Test seams                  | `registry.fetch`, the ownership client's `fetch`              | `ledgerProvider` for the ledger; registry calls use the global `fetch`                | node-sdk, narrowly |
-| Browser-safe verifier       | n/a for a real app: verification belongs on the server        | n/a for a real app                                                                    | even               |
-| Maturity signal             | `0.0.x`; no stable release                                    | `1.x`, published by DA                                                                | wallet-sdk         |
+**Start with wallet-sdk.** It is Canton's official SDK, and the one this repository's guides lead with. Choose
+canton-node-sdk when its extra wallet features save you code you would otherwise write.
 
-**Overall: node-sdk lets this consumer write cleaner code.** The path is a fifth of the size, has no
-casts, hides every template id and choice context, runs where the user is, and ships both halves of
-the ownership check. The gap is mostly scope: wallet-sdk has no call for DA Utility Registry mint
-offers, balances, offer direction or ownership proofs, and cannot start on a dApp provider, so the
-consumer writes those and an HTTP layer between page and server. wallet-sdk is cleaner where it shows
-its work: every command is a typed value the app can check before anyone signs.
+|                              | wallet-sdk                                                           | canton-node-sdk                                 |
+| ---------------------------- | -------------------------------------------------------------------- | ----------------------------------------------- |
+| Published by                 | Digital Asset, `1.x`                                                 | Fairmint, `0.0.x`                               |
+| Runs in                      | Your app server, which reads the participant and builds commands     | The page, on the user's CIP-0103 provider       |
+| You see each command         | Yes: a typed value to check before anyone signs                      | Hidden in the SDK (`wallet.prepare` returns it) |
+| Transfers and answers        | Built in                                                             | Built in                                        |
+| Balance, offer direction     | You sum and split them                                               | Built in                                        |
+| Mint offers, ownership proof | You write them                                                       | Built in                                        |
+| Code in this playground      | 504 lines, about 180 of them the mint offers and the ownership proof | 99 lines (228 with the static build's stand-in) |
+
+The rest of this page shows the code behind each row.
 
 ## Capability by capability
 
@@ -145,7 +139,7 @@ on but does not re-export.
 **Concepts to learn.** node-sdk: a wallet, its state and tokens, a transfer plan, an ownership challenger. wallet-sdk:
 a participant user and its token, the synchronizer id, the token namespace (`v1.utxos`, `v1.transfer`, `find`), the
 ACS reader and its cached and raw forms, template ids, choice contexts, disclosed contracts, `ExtraArgs`, the CIP-56 reason key, Canton key
-fingerprints and DER keys. node-sdk asks for far less.
+fingerprints and DER keys.
 
 **Types.** The node-sdk path has no casts; its server's handlers validate the `unknown` proof and token. The wallet-sdk path has three, each at untyped JSON: `createArgument` (raw
 ACS), the choice-context answer, and the HTTP client's answer. Everything DA types is used as typed, and the routes
@@ -197,31 +191,3 @@ updates. The test
 `SDK.create({ ledgerProvider: provider })` failing at exactly that read. The token reads the path
 uses (`utxos.list`, `transfer.pending`) go through active-contracts, so a provider that answered
 `/v2/authenticated-user` (or an `SDK.create` that did not need it) would let the path run in the page.
-
-## Recommendations
-
-### For canton-node-sdk, where DA is cleaner
-
-1. **Expose built commands.** Let a consumer get the command and disclosed contracts of any action
-   before submit (as `planTransfer` does for kinds), so an app server can check exactly what will be
-   signed. DA's build-then-submit split is the cleaner model for audited apps.
-2. **Export `sameInstrument` from `wallets`**, so picking a token by instrument id needs no
-   hand-written comparison.
-3. **Normalize DA's empty reason to null.** A transfer offer's `memo` is `string | null`, but DA
-   writes the reason key as `""` without a memo, and that comes through as `""`.
-4. **Reach `1.0`.** A `0.0.301` version tells a consumer nothing about stability; DA's `1.x` does.
-
-### For DA wallet-sdk (to raise upstream, or wrap in our docs)
-
-1. **Let `SDK.create` run without a participant user over a dApp provider**, so a page can read and
-   build through its CIP-0103 provider without an app server.
-2. **Report the registry's transfer kind** from `transfer.create`.
-3. **Take a `fetch` option** on the registry (token-standard) client; the ledger already takes a
-   provider.
-4. **Add a balance call and split pending transfers** by direction.
-5. **Add an ownership proof** (prove and verify), or a documented message format.
-6. **Type the raw ACS reader** by template, and return typed errors with an outcome.
-7. **Re-export the CIP-0103 types** (`Provider`, `DappLedgerRpc`, `PrepareExecuteParams`) from
-   `wallet-sdk`, so a consumer does not add three packages for them.
-8. DA Utility Registry mint offers are DA's own registry; a call for them belongs in an SDK DA
-   ships.

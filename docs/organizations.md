@@ -6,7 +6,38 @@ at Privy. Read this page to run one. For the dashboard side (key quorums, polici
 [Privy setup](privy-setup.md).
 
 `server.organization(spec)` binds an organization to your server. Every method throws only `CantonPrivyError`.
-Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown.
+Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown. A complete backend and member page:
+[`examples/organization-approvals`](../examples/organization-approvals/README.md).
+
+**On this page:** [limits](#limits) · [lifecycle](#lifecycle) · [approvals](#approvals) ·
+[token actions](#token-actions-over-client-built-submissions) · [your own templates](#raw-transactions) ·
+[webhooks and the sweep](#webhooks-and-the-sweep) · [signers changes](#signers-changes) ·
+[wallet and policy changes](#wallet-and-policy-changes) · [messages](#messages) ·
+[policies you decide](#policies-the-app-decides) · [over HTTP](#an-organization-backend-over-http)
+
+```mermaid
+sequenceDiagram
+    actor A as Member A
+    actor B as Member B
+    participant S as Your server
+    participant P as Privy
+    participant C as Canton participant
+    A->>S: propose a transaction
+    S->>C: prepare
+    S->>P: open an intent over its hash
+    A->>P: read the intent
+    A->>S: signed approval
+    S->>P: relay it (1 of 2)
+    B->>P: read the intent
+    B->>S: signed approval
+    S->>P: relay it (2 of 2)
+    P-->>S: the wallet's signature
+    S->>S: check who approved, and the signature
+    S->>C: execute
+```
+
+Above, a 2-of-3 organization. Nobody's approval alone reaches the ledger, and each member checks what they sign against
+Privy rather than your server.
 
 ## Limits
 
@@ -22,7 +53,7 @@ Terminal states (`rejected`, `expired`, `failed`) are returned, not thrown.
 - `approve` signs with one key only, the app's own. The holder of another key in the quorum
   [approves at Privy](#approving-with-another-quorum-key).
 - An organization's party is hosted on your server's participant alone, unless the server sets
-  [`partyHosting`](integration-guide.md#parties-on-several-participants).
+  [`partyHosting`](production.md#parties-on-several-participants).
 - Privy caps a proposal's window at 72 hours, and Canton caps a transaction's at 24.
 
 ## Keep the wallet out of personal flows
@@ -428,27 +459,11 @@ have `policy.account` mark the organization's party, so it refuses that party's 
 
 ### Building the command
 
-Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.329). The playground runs this and every
-other organization token action, the read-only provider included
-([`demo/integrations/node-sdk/organizationWallet.ts`](../demo/integrations/node-sdk/organizationWallet.ts)):
+**A transfer or a transfer answer.** `@canton-network/wallet-sdk` builds it: pass what
+`sdk.token.v1.transfer.create(...)`, `.accept(...)` or `.reject(...)` returns, `[command, disclosedContracts]`, as
+`{ commands: [command], disclosedContracts }` ([code](ledger-clients.md#building-an-organization-action)).
 
-<!-- docs-typecheck: skip canton-node-sdk is not a dependency of this package -->
-
-```ts
-// @fairmint/canton-node-sdk: `provider` reads as the organization's party; prepare never signs or submits.
-const wallet = createWallet({ provider, partyId, network: "devnet" });
-const submission = await wallet.prepare({
-  type: "acceptMintOffer",
-  mintOfferCid,
-});
-const ticket = await org.propose({
-  kind: "transaction",
-  action: { type: "mintOffer.accept", contractId: mintOfferCid },
-  submission, // { commands: [command], disclosedContracts }
-});
-```
-
-DA's wallet SDK has no Utility Registry builder. Use `buildCntnRegistryCommand` (root entry, browser-safe; every CNTN
+**A mint offer, burn or preapproval of the DA Utility Registry.** wallet-sdk has no builder for these. Use `buildCntnRegistryCommand` (root entry, browser-safe; every CNTN
 action, [tested against node-sdk's builders](token-standard.md#fetching-a-registrys-choice-context)). It does no I/O:
 the app passes the registry's choice-context answer, which carries the disclosed contracts.
 
@@ -481,8 +496,31 @@ const ticket = await org.propose({
   clock. Splice refuses a transfer whose `requestedAt` is over 24 hours old, so stamp it when you build, just before
   you propose.
 - A command the SDK's reader would refuse is `INVALID_SIGNING_REQUEST` at build time.
-- Transfers from DA's wallet SDK pass `sdk.token.transfer.create(...)`'s `[command, disclosedContracts]` as
-  `{ commands: [command], disclosedContracts }`.
+
+<details>
+<summary><b>With canton-node-sdk</b></summary>
+
+`wallet.prepare` (0.0.329) builds any of these actions, and never signs or submits. The playground runs this and every
+other organization token action, the read-only provider included
+([`demo/integrations/node-sdk/organizationWallet.ts`](../demo/integrations/node-sdk/organizationWallet.ts)):
+
+<!-- docs-typecheck: skip canton-node-sdk is not a dependency of this package -->
+
+```ts
+// @fairmint/canton-node-sdk: `provider` reads as the organization's party; prepare never signs or submits.
+const wallet = createWallet({ provider, partyId, network: "devnet" });
+const submission = await wallet.prepare({
+  type: "acceptMintOffer",
+  mintOfferCid,
+});
+const ticket = await org.propose({
+  kind: "transaction",
+  action: { type: "mintOffer.accept", contractId: mintOfferCid },
+  submission, // { commands: [command], disclosedContracts }
+});
+```
+
+</details>
 
 ### Deadlines
 
@@ -703,13 +741,13 @@ ticket. When a change is `executed`, it also stores, in the same database transa
 
 Four cases to expect:
 
-- A party hosted on [several participants](integration-guide.md#parties-on-several-participants) rejects with
+- A party hosted on [several participants](production.md#parties-on-several-participants) rejects with
   `safeContext.partyPending` `true` in the run that submits it, then answers `claimed` until the other hosts accept.
   Keep its ticket and call `status()` yourself if they may take more than 72 hours after the intent expires:
   `listIntents` no longer returns it then.
 - A transaction that keeps answering `claimed` was executed or closed by another call, which may still be running or may
   have stopped before it stored the answer. Read the row you recorded when you proposed it
-  ([how](integration-guide.md#when-the-outcome-is-unknown)). Propose it again only when that row is gone: "not found"
+  ([how](outcomes.md)). Propose it again only when that row is gone: "not found"
   before the expiry is not final, and a new proposal has a new command ID, so the ledger cannot refuse it as a duplicate.
 - When two changes executed before either was adopted, one ticket may answer `WALLET_OWNERSHIP_MISMATCH` until the
   other is adopted. Keep it open: the next run adopts it.

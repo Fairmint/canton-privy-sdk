@@ -11,7 +11,7 @@ keys are never reused there (see the [MainNet checklist](mainnet-checklist.md)).
 Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet_Tap`, which creates CC for a receiver.
 `examples/devnet-reference` uses it as its "receive CC" step:
 
-1. The backend builds the command with DA's wallet-sdk: `sdk.amulet.tap(partyId, amount)` returns
+1. The backend builds the command with `@canton-network/wallet-sdk`: `sdk.amulet.tap(partyId, amount)` returns
    `[command, disclosedContracts]`. It reads `AmuletRules` and the open mining round from Scan (`SCAN_API_URL`). It
    signs and submits nothing.
 2. The page submits it through its CIP-0103 provider (`prepareExecuteAndWait`). The user approves it, and the user's
@@ -27,6 +27,10 @@ Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet
    const devnetTapRule: CantonRule = {
      templateId: "#splice-amulet:Splice.AmuletRules:AmuletRules",
      choice: "AmuletRules_DevNet_Tap",
+     disclosed: [
+       "#splice-amulet:Splice.AmuletRules:AmuletRules",
+       "#splice-amulet:Splice.Round:OpenMiningRound",
+     ],
      allows: ({ account, argument }) => {
        if (typeof argument !== "object" || argument === null) return false;
        const tap = argument as Record<string, unknown>;
@@ -44,13 +48,39 @@ Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet
    Never add this rule to a MainNet deployment. The choice does not exist on MainNet's `AmuletRules`; the rule only
    widens what the policy allows.
 
-4. The tap names the template by package name (`#splice-amulet:...`), not by the package ID Scan answers, because the
-   policy matches package-name references only. The participant resolves it to the vetted version.
+4. Adjust what `sdk.amulet.tap` returns before you submit it, or the policy refuses it. Name the template by package name
+   (Scan answers a package ID), and keep only the two contracts the rule expects
+   ([`commands.ts`](../examples/devnet-reference/commands.ts)):
+
+   <!-- docs-typecheck: prelude
+   import type { Cip103Command, Cip103DisclosedContract } from "@fairmint/canton-privy-sdk";
+   declare const sdk: { amulet: { tap(partyId: string, amount: string): Promise<[Extract<Cip103Command, { ExerciseCommand: unknown }>, Cip103DisclosedContract[]]> } };
+   declare const partyId: string; -->
+
+   ```ts
+   const [command, disclosed] = await sdk.amulet.tap(partyId, "100");
+   const needed = [
+     "Splice.AmuletRules:AmuletRules",
+     "Splice.Round:OpenMiningRound",
+   ];
+   const params = {
+     commands: [
+       {
+         ExerciseCommand: {
+           ...command.ExerciseCommand,
+           templateId: "#splice-amulet:Splice.AmuletRules:AmuletRules",
+         },
+       },
+     ],
+     disclosedContracts: disclosed.filter(({ templateId }) =>
+       needed.some((name) => templateId?.endsWith(`:${name}`)),
+     ),
+   };
+   ```
 
 Status: built and typechecked against wallet-sdk 1.9.0. On LocalNet, `npm run smoke:localnet` (the opt-in
 `devnet-reference-localnet` CI job) builds this tap and submits it through the server's `prepare` and `execute` on both
-wirings, signed by a local key instead of a Privy wallet. It passed on both with wallet-sdk 1.7.0 (CI run
-46712740124, 1 December 2026).
+wirings, signed by a local key instead of a Privy wallet. It passed on both.
 
 ### 2. The validator's wallet, then a transfer (unverified here)
 

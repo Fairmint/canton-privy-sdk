@@ -1,16 +1,16 @@
 # Changelog
 
-Newest first. From 1.0.0, only a major version can break an integration ([versioning](docs/versioning.md)). Before it, any
-release could: read every section between your version and the one you upgrade to. `Internal` entries are about
+Newest first. Since 1.0.0 the package follows [semantic versioning](docs/versioning.md). Before it, any release could
+break an integration: read every section between your version and the one you upgrade to. `Internal` entries are about
 developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
 ### Changed
 
-- **Fairmint maintains the latest release for longer.** This lasts until 12 months after teams outside Fairmint are
-  confirmed to run the SDK on MainNet, and at least until 12 months after 1.0
-  ([versioning](docs/versioning.md#fixes-and-upgrades)). There is no code change.
+- **The support statement is simpler.** Fixes go into the latest release only, as before. [Versioning](docs/versioning.md)
+  and [SECURITY.md](SECURITY.md) no longer state maintenance dates, response times or lists of what a major version is
+  reserved for. There is no code change.
 
 ## 1.0.1 - 2026-12-24
 

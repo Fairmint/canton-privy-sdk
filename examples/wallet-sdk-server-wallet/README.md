@@ -1,6 +1,6 @@
-# Server wallet for DA's wallet SDK
+# Server wallet for wallet-sdk
 
-A script that uses a Privy server wallet as the external signer of
+A script that uses a Privy server wallet as the external signer of Canton's official
 [`@canton-network/wallet-sdk`](https://www.npmjs.com/package/@canton-network/wallet-sdk) 1.9.0. There is no backend
 route and no user. wallet-sdk builds and submits, Privy signs, and this SDK checks what is signed. It:
 
@@ -11,6 +11,10 @@ route and no user. wallet-sdk builds and submits, Privy signs, and this SDK chec
 Before every signature the signer recomputes the hash from the bytes, reads the command from them and asks `policy` in
 `index.ts`. That policy allows this party's onboarding, and one transfer of at most 10 Amulet to `RECIPIENT`. Everything
 else is refused.
+
+> [!IMPORTANT]
+> wallet-sdk prepares under hashing scheme V2, which signs no expiry, so the ledger does not stop a late submission. For
+> payouts, prefer `server.serverWallet(...).provider()`, which uses V3.
 
 Use this when you already have a wallet-sdk backend. For a wallet behind the SDK's own server and policy, use
 `server.serverWallet` ([integration guide](../../docs/integration-guide.md#policy-managed-server-wallet)).
