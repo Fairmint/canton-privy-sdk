@@ -1,6 +1,6 @@
 /**
- * A Privy server wallet as DA's wallet SDK's external signer: onboard the wallet's party and transfer a token, every
- * signature approved by the app's policy and verified against the wallet's key. Runs on LocalNet (cn-quickstart) or
+ * A Privy server wallet as DA's wallet SDK's external signer: onboard the wallet's party, accept the Amulet offered to
+ * it and transfer some of it, every signature approved by the app's policy and verified against the wallet's key. Runs on LocalNet (cn-quickstart) or
  * DevNet with the environment below; prints the party and the update ID.
  *
  *   PRIVY_APP_ID, PRIVY_APP_SECRET, PRIVY_AUTHORIZATION_KEY (the app's P-256 key, PKCS#8 base64),
@@ -27,8 +27,8 @@ const MAX_AMOUNT = 10;
 
 /**
  * The app's policy, deny by default: it signs its own party's onboarding, and a transaction only when its one command
- * (read from the prepared transaction, never from the caller) is a transfer of at most MAX_AMOUNT Amulet from the
- * signer's party to RECIPIENT.
+ * (read from the prepared transaction, never from the caller) accepts a transfer offered to the party, or is a transfer
+ * of at most MAX_AMOUNT Amulet from the party to RECIPIENT.
  */
 const policy: CantonPrivySignerPolicy = {
   id: "example-treasury-v1",
@@ -39,6 +39,10 @@ const policy: CantonPrivySignerPolicy = {
     }
     if (intent.kind === "transaction" && intent.commands.length === 1) {
       const command = parseCantonTokenCommand(intent.commands[0]);
+      // Receiving only. A treasury that must refuse some senders or tokens checks the offer here first.
+      if (command?.action === "transfer.accept") {
+        return { allow: true, decisionId: `tx:${intent.commandId}` };
+      }
       if (
         command?.action === "transfer" &&
         command.sender === intent.partyId &&
@@ -87,8 +91,24 @@ const party = await draft.execute(
 );
 console.log("party", party.partyId);
 
+// Accept: a transfer to a party with no preapproval is an offer, and its Amulet is not the party's until accepted.
+for (const offer of await sdk.token.v1.transfer.pending(party.partyId)) {
+  const { receiver, instrumentId } = offer.interfaceViewValue.transfer;
+  if (receiver !== party.partyId || instrumentId.id !== "Amulet") continue;
+  const [accept, disclosed] = await sdk.token.v1.transfer.accept({
+    transferInstructionCid: offer.contractId,
+    registryUrl,
+  });
+  const accepted = await signer.submit(sdk, {
+    partyId: party.partyId,
+    commands: [accept],
+    disclosedContracts: disclosed,
+  });
+  console.log("accepted", accepted.updateId);
+}
+
 // Transfer: DA's wallet SDK builds the command, the signer checks the prepared transaction and signs it.
-const [command, disclosedContracts] = await sdk.token.transfer.create({
+const [command, disclosedContracts] = await sdk.token.v1.transfer.create({
   sender: party.partyId,
   recipient,
   amount: "10",

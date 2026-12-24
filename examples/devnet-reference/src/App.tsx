@@ -5,9 +5,12 @@
  * each signature the wallet made during the step (the bytes signed and Privy's signature), so a reviewer can check the
  * key against the party ID and the signatures against the key without ledger access.
  *
+ * Commands go through Canton's dapp-sdk: a `DappClient` over the wallet's CIP-0103 provider.
+ *
  * It uses the browser entry's functions directly, not `useCantonPrivy` from `/react`: the page allocates and drives two
  * parties of one key (sender and receiver), while the hook's session holds one.
  */
+import { DappClient } from "@canton-network/dapp-sdk";
 import {
   getIdentityToken,
   useIdentityToken,
@@ -26,7 +29,6 @@ import {
   userWallet,
   type CantonPrivyConfirmRequest,
   type CantonPrivyUserWallet,
-  type Cip103Provider,
 } from "@fairmint/canton-privy-sdk/browser";
 import {
   CantonPrivyError,
@@ -278,8 +280,8 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
   const [editCid, setEditCid] = useState("");
   const [log, setLog] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(false);
-  const providers = useRef(new Map<string, Promise<Cip103Provider>>());
-  useEffect(() => providers.current.clear(), [wallet, transport]);
+  const clients = useRef(new Map<string, Promise<DappClient>>());
+  useEffect(() => clients.current.clear(), [wallet, transport]);
 
   const append = useCallback(
     (line: string) => setLog((lines) => [...lines, line]),
@@ -303,25 +305,26 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
     [append, config.wiring, publicKey],
   );
 
-  /** The party's CIP-0103 provider (one per party), connected. */
-  const providerFor = useCallback(
-    (partyId: string): Promise<Cip103Provider> => {
+  /** dapp-sdk's client over the party's CIP-0103 provider (one per party), connected. */
+  const clientFor = useCallback(
+    (partyId: string): Promise<DappClient> => {
       if (!wallet) throw new Error("No Privy canton wallet yet.");
-      let provider = providers.current.get(partyId);
-      if (!provider) {
-        provider = createCantonPrivyProvider({
+      let client = clients.current.get(partyId);
+      if (!client) {
+        client = createCantonPrivyProvider({
           wallet,
           audience: config.audience,
           partyId,
           networkId: config.networkId,
           transport,
-        }).then(async (created) => {
-          await created.request({ method: "connect" });
-          return created;
+        }).then(async (provider) => {
+          const dapp = new DappClient(provider);
+          await dapp.connect();
+          return dapp;
         });
-        providers.current.set(partyId, provider);
+        clients.current.set(partyId, client);
       }
-      return provider;
+      return client;
     },
     [wallet, transport, config.audience, config.networkId],
   );
@@ -329,20 +332,14 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
   /** Submits a built command as `partyId`: backend prepare, the user's approval, Privy's signature, backend execute. */
   const submit = useCallback(
     async (partyId: string, built: BuiltCommand): Promise<string> => {
-      const provider = await providerFor(partyId);
-      const result = (await provider.request({
-        method: "prepareExecuteAndWait",
-        params: {
-          commands: built.commands,
-          disclosedContracts: built.disclosedContracts,
-        },
-      })) as { tx?: { payload?: { updateId?: unknown } } };
-      const updateId = result.tx?.payload?.updateId;
-      if (typeof updateId !== "string")
-        throw new Error("The provider returned no update id.");
-      return updateId;
+      const dapp = await clientFor(partyId);
+      const { tx } = await dapp.prepareExecuteAndWait({
+        commands: built.commands,
+        disclosedContracts: built.disclosedContracts,
+      });
+      return tx.payload.updateId;
     },
-    [providerFor],
+    [clientFor],
   );
 
   const run = useCallback(

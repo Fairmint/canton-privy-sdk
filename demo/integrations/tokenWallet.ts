@@ -7,7 +7,7 @@ import type { OwnershipVerdict } from "../server/ownershipChallenges.js";
 export type { OwnershipVerdict };
 
 export type SdkId = "node-sdk" | "wallet-sdk";
-export const SDK_IDS: readonly SdkId[] = ["node-sdk", "wallet-sdk"];
+export const SDK_IDS: readonly SdkId[] = ["wallet-sdk", "node-sdk"];
 export const SDK_LABELS: Readonly<Record<SdkId, string>> = {
   "node-sdk": "canton-node-sdk",
   "wallet-sdk": "DA wallet-sdk",

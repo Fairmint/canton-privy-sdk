@@ -170,7 +170,11 @@ export function buildRollbackTransaction(partyId: string) {
 }
 
 /** DA's wallet SDK's `ledger`, structurally: prepares `prepared`, records the signature it executes with. */
-export function fakeWalletSdk(prepared: CantonWalletSdkPrepareResponse): {
+export function fakeWalletSdk(
+  prepared: CantonWalletSdkPrepareResponse,
+  /** What the execute rejects with, instead of answering an update ID. */
+  executeFailure?: unknown,
+): {
   readonly sdk: WalletSdkLike;
   readonly prepares: CantonWalletSdkPrepareOptions[];
   readonly executed: { signature: string; partyId: string }[];
@@ -190,6 +194,7 @@ export function fakeWalletSdk(prepared: CantonWalletSdkPrepareResponse): {
           return {
             async execute({ partyId }) {
               executed.push({ signature, partyId });
+              if (executeFailure !== undefined) throw executeFailure;
               return { updateId: "update-1" };
             },
           };

@@ -602,6 +602,90 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
     expect(wallet.prepares).toHaveLength(1);
   });
 
+  it.each([
+    // What DA's LedgerProvider rejects with: the participant's JSON error body.
+    [
+      "a final verdict",
+      {
+        code: "LOCAL_VERDICT_LOCKED_CONTRACTS",
+        cause: "contention",
+        errorCategory: 2,
+        grpcCodeValue: 10,
+        context: { definite_answer: "true" },
+      },
+      "LEDGER_REJECTED",
+      "rejected",
+    ],
+    [
+      "a contract that is gone",
+      {
+        code: "CONTRACT_NOT_FOUND",
+        cause: "not found",
+        errorCategory: 11,
+        grpcCodeValue: 5,
+      },
+      "LEDGER_REJECTED",
+      "rejected",
+    ],
+    [
+      "a duplicate: an earlier copy may have executed",
+      {
+        code: "DUPLICATE_COMMAND",
+        cause: "duplicate",
+        errorCategory: 10,
+        grpcCodeValue: 6,
+      },
+      "LEDGER_OUTCOME_UNKNOWN",
+      "unknown",
+    ],
+    [
+      "a refusal Canton says is not definite",
+      {
+        code: "CONTRACT_NOT_FOUND",
+        cause: "not found",
+        errorCategory: 11,
+        definiteAnswer: false,
+      },
+      "LEDGER_OUTCOME_UNKNOWN",
+      "unknown",
+    ],
+    [
+      "a lost answer",
+      new TypeError("fetch failed"),
+      "LEDGER_OUTCOME_UNKNOWN",
+      "unknown",
+    ],
+  ])(
+    "says whether a failed execute may have run: %s",
+    async (_name, failure, code, outcome) => {
+      const s = await setup();
+      const signer = await keySigner(s);
+      const tx = await buildPreparedTransaction({
+        partyId: s.key.partyId,
+        commandId: "cmd-1",
+      });
+      const wallet = fakeWalletSdk(
+        {
+          preparedTransaction: tx.preparedTransaction,
+          preparedTransactionHash: Buffer.from(
+            fromHex(tx.preparedTransactionHashHex),
+          ).toString("base64"),
+          hashingSchemeVersion: tx.hashingSchemeVersion,
+        },
+        failure,
+      );
+      const error: unknown = await signer
+        .submit(wallet.sdk, {
+          partyId: s.key.partyId,
+          commands: [{ ExerciseCommand: {} }],
+        })
+        .catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(CantonPrivyError);
+      expect(error).toMatchObject({ code, outcome, cause: failure });
+      expect(wallet.executed).toHaveLength(1);
+    },
+  );
+
   it("signs a submission only under the hashing scheme it expects, never the answer's", async () => {
     const s = await setup();
     const signer = await keySigner(s);

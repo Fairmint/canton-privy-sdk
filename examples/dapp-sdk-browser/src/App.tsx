@@ -1,40 +1,64 @@
 import {
   DappSDK,
-  type PrepareExecuteAndWaitResult,
   type PrepareExecuteParams,
+  type StatusEvent,
 } from "@canton-network/dapp-sdk";
 import {
+  isCantonPrivyUserRejection,
+  type CantonProviderError,
+} from "@fairmint/canton-privy-sdk";
+import {
+  connectCantonPrivy,
   createCantonPrivyConfirmQueue,
-  createCantonPrivyFetchTransport,
   createCantonPrivyProviderAdapter,
   createCantonPrivySession,
   type CantonPrivyConfirmRequest,
 } from "@fairmint/canton-privy-sdk/browser";
-import { useIdentityToken, usePrivy } from "@privy-io/react-auth";
+import { getIdentityToken, usePrivy } from "@privy-io/react-auth";
 import {
   useCreateWallet,
   useSignRawHash,
 } from "@privy-io/react-auth/extended-chains";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { loadBackendContext } from "./config";
+/**
+ * `?picker` opens dapp-sdk's wallet picker, for an app that offers other wallets too. Without it, Privy is the only wallet
+ * and `connect()` goes straight to it: the picker is a separate window, and would cover this page's approval dialog.
+ */
+const PICKER = new URLSearchParams(window.location.search).has("picker");
 
-// examples/daml's Note, which the reference backend's policy allows for the caller's own party (replace the owner).
-const SAMPLE = JSON.stringify(
-  {
-    commands: [
-      {
-        CreateCommand: {
-          templateId: "#canton-privy-note:Note:Note",
-          createArguments: { owner: "<your party id>", text: "hello" },
+/** examples/daml's Note, which the reference backend's policy allows for the caller's own party. */
+const sample = (owner: string) =>
+  JSON.stringify(
+    {
+      commands: [
+        {
+          CreateCommand: {
+            templateId: "#canton-privy-note:Note:Note",
+            createArguments: { owner, text: "hello" },
+          },
         },
-      },
-    ],
-    disclosedContracts: [],
-  },
-  null,
-  2,
-);
+      ],
+      disclosedContracts: [],
+    },
+    null,
+    2,
+  );
+
+/** What a failure means for the user. dapp-sdk passes the provider's errors on as they are. */
+function explain(error: unknown): string {
+  if (isCantonPrivyUserRejection(error)) return "declined, nothing was sent";
+  const { message, outcome } = error as CantonProviderError;
+  switch (outcome) {
+    case "unknown":
+      // Sending it again could execute it twice: look the outcome up first (docs/integration-guide.md).
+      return `${message} It may have executed: look it up before you send it again.`;
+    case "rejected":
+      return `${message} It did not execute.`;
+    default:
+      return message;
+  }
+}
 
 /** The submission the user typed: `commands` and optional `disclosedContracts`, as dapp-sdk takes them. */
 type DisclosedContracts = NonNullable<
@@ -91,48 +115,44 @@ function ConfirmDialog(props: {
   );
 }
 
-interface Page {
-  readonly queue: ReturnType<typeof createCantonPrivyConfirmQueue>;
-  readonly session: ReturnType<typeof createCantonPrivySession>;
-  readonly adapter: ReturnType<typeof createCantonPrivyProviderAdapter>;
-  readonly sdk: DappSDK;
-  /** The Privy identity token the backend reads from `privy-id-token`. */
-  readonly tokenRef: { current: string | null };
-  /** Whether `sdk.init` has run for this page. */
-  readonly initialized: { current: boolean };
-}
+type AccessToken = () => Promise<string | null>;
 
-function createPage(): Page {
+function createPage() {
   const queue = createCantonPrivyConfirmQueue();
-  const tokenRef: { current: string | null } = { current: null };
+  /** Privy's `getAccessToken`, which the page sets on every render. */
+  const accessToken: { current: AccessToken } = { current: async () => null };
+  const backend = connectCantonPrivy({
+    // Same-origin: Vite proxies `/api` to the backend (vite.config.ts).
+    url: "/api/canton",
+    // Both of Privy's tokens, as `verifyPrivyRequest` reads them.
+    getHeaders: async (): Promise<Record<string, string>> => {
+      const [access, identity] = await Promise.all([
+        accessToken.current(),
+        getIdentityToken(),
+      ]);
+      return {
+        ...(access ? { authorization: `Bearer ${access}` } : {}),
+        ...(identity ? { "privy-id-token": identity } : {}),
+      };
+    },
+  });
   const session = createCantonPrivySession({
-    transport: ({ signal }) =>
-      createCantonPrivyFetchTransport({
-        // Same-origin: Vite proxies `/api` to the backend (vite.config.ts).
-        url: "/api/canton",
-        signal,
-        getHeaders: async (): Promise<Record<string, string>> => {
-          const token = tokenRef.current;
-          return token ? { "privy-id-token": token } : {};
-        },
-      }),
-    // The backend's facts, as it answers them, so the page binds to the audience and network it verifies.
-    loadContext: loadBackendContext,
+    transport: () => backend.transport,
+    // The audience and network the backend verifies.
+    loadContext: (signal) => backend.config({ signal }),
     confirm: queue.confirm,
   });
-  const adapter = createCantonPrivyProviderAdapter({
-    session,
-    name: "Privy",
-  });
+  const adapter = createCantonPrivyProviderAdapter({ session, name: "Privy" });
   return {
     queue,
     session,
-    adapter,
+    accessToken,
     sdk: new DappSDK(),
-    tokenRef,
-    initialized: { current: false },
+    // `defaultAdapters` replaces dapp-sdk's own list of wallets.
+    options: { defaultAdapters: [adapter], skipPicker: !PICKER },
   };
 }
+type Page = ReturnType<typeof createPage>;
 
 export function App() {
   // Created in an effect and disposed by its cleanup, so StrictMode's replayed effects (and a remount) get a live
@@ -148,12 +168,11 @@ export function App() {
 
 function Wallet(props: { readonly page: Page }) {
   const { page } = props;
-  const { ready, authenticated, user, login, logout } = usePrivy();
-  // examples/devnet-reference reads the Privy identity token (the user's linked wallets) from `privy-id-token`.
-  const { identityToken } = useIdentityToken();
+  const { ready, authenticated, user, login, logout, getAccessToken } =
+    usePrivy();
   const { signRawHash } = useSignRawHash();
   const { createWallet } = useCreateWallet();
-  page.tokenRef.current = identityToken;
+  page.accessToken.current = getAccessToken;
 
   useEffect(() => {
     page.session.update({
@@ -170,18 +189,45 @@ function Wallet(props: { readonly page: Page }) {
     page.queue.getSnapshot,
   );
   const [log, setLog] = useState<string[]>([]);
-  const [submission, setSubmission] = useState(SAMPLE);
+  const [partyId, setPartyId] = useState<string | null>(null);
+  const [submission, setSubmission] = useState("");
   const [busy, setBusy] = useState(false);
   const append = (line: string) => setLog((lines) => [...lines, line]);
+
+  /** The connected account's party, from dapp-sdk; the sample command names it as the owner. */
+  const showAccount = async () => {
+    const [account] = await page.sdk.listAccounts();
+    setPartyId(account?.partyId ?? null);
+    if (account) setSubmission(sample(account.partyId));
+  };
+
+  // A returning user's connection is restored here, with no prompt. A logout, or another user, ends it.
+  useEffect(() => {
+    if (!ready || !authenticated) return;
+    let current = true;
+    const onStatus = ({ connection }: StatusEvent) => {
+      if (!connection.isConnected) setPartyId(null);
+    };
+    void (async () => {
+      await page.sdk.init(page.options);
+      await page.sdk.onStatusChanged(onStatus);
+      if (current && (await page.sdk.isConnected()).isConnected) {
+        await showAccount();
+      }
+    })().catch((error: unknown) => append(`restore: ${explain(error)}`));
+    return () => {
+      current = false;
+      setPartyId(null);
+      void page.sdk.removeOnStatusChanged(onStatus);
+    };
+  }, [page, ready, authenticated, user?.id]);
 
   const step = async (label: string, run: () => Promise<string>) => {
     setBusy(true);
     try {
       append(`${label}: ${await run()}`);
     } catch (error) {
-      append(
-        `${label} failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      append(`${label}: ${explain(error)}`);
     } finally {
       setBusy(false);
     }
@@ -189,29 +235,18 @@ function Wallet(props: { readonly page: Page }) {
 
   const connect = () =>
     step("connect", async () => {
-      if (!page.initialized.current) {
-        // Only the Privy wallet in dapp-sdk's picker (no default gateways).
-        await page.sdk.init({
-          defaultAdapters: [],
-          additionalAdapters: [page.adapter],
-        });
-        page.initialized.current = true;
-      }
-      const connection = await page.sdk.connect();
-      const accounts = await page.sdk.listAccounts();
-      return `${connection.isConnected ? "connected" : "not connected"} as ${accounts.map((a) => a.partyId).join(", ")}`;
+      await page.sdk.connect(page.options);
+      await showAccount();
+      return "connected";
     });
 
   const submit = () =>
     step("prepareExecuteAndWait", async () => {
-      const { commands, disclosedContracts } = readSubmission(submission);
-      const result: PrepareExecuteAndWaitResult =
-        await page.sdk.prepareExecuteAndWait({
-          commands,
-          ...(disclosedContracts === undefined ? {} : { disclosedContracts }),
-        });
+      const { tx } = await page.sdk.prepareExecuteAndWait(
+        readSubmission(submission),
+      );
       // The update id is what examples/devnet-reference's evidence script confirms on the ledger.
-      return JSON.stringify(result.tx);
+      return JSON.stringify(tx);
     });
 
   return (
@@ -227,9 +262,13 @@ function Wallet(props: { readonly page: Page }) {
             Logged in as {user?.email?.address ?? user?.id}.{" "}
             <button onClick={() => void logout()}>Log out</button>
           </p>
-          <button disabled={busy} onClick={() => void connect()}>
-            Connect with dapp-sdk
-          </button>
+          {partyId === null ? (
+            <button disabled={busy} onClick={() => void connect()}>
+              Connect with dapp-sdk
+            </button>
+          ) : (
+            <p style={{ overflowWrap: "anywhere" }}>Party: {partyId}</p>
+          )}
           <h2>Submission</h2>
           <textarea
             aria-label="commands and disclosed contracts (JSON)"
@@ -239,7 +278,10 @@ function Wallet(props: { readonly page: Page }) {
             onChange={(event) => setSubmission(event.target.value)}
           />
           <p>
-            <button disabled={busy} onClick={() => void submit()}>
+            <button
+              disabled={busy || partyId === null}
+              onClick={() => void submit()}
+            >
               sdk.prepareExecuteAndWait
             </button>
           </p>

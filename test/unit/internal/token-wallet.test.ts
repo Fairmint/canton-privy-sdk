@@ -1098,7 +1098,7 @@ describe("backend defaults", () => {
       /Unreadable active-contracts response/u,
     );
 
-    // A plain refusal has no cause.
+    // A command its rule refused, one no rule names, and one that names a package ID: onError gets which.
     if (reads) ledger.read.mockImplementation(reads);
     await backend.handle(
       envelope("prepare", key, {
@@ -1108,7 +1108,35 @@ describe("backend defaults", () => {
       { type: "session" },
     );
     expect(events[2]).toMatchObject({ code: -32000 });
-    expect(events[2]).not.toHaveProperty("cause");
+    expect(String(events[2]?.cause)).toMatch(
+      /The rule for ExerciseCommand of .+ refused its arguments/u,
+    );
+    const create = (templateId: string) =>
+      backend.handle(
+        envelope("prepare", key, {
+          commandId: "cmd-4",
+          commands: [
+            {
+              CreateCommand: {
+                templateId,
+                createArguments: { owner: "private-value" },
+              },
+            },
+          ],
+        }),
+        { type: "session" },
+      );
+    const answer = await create("#app:Main:Note");
+    expect(String(events[3]?.cause)).toMatch(
+      /No rule matches CreateCommand of "#app:Main:Note"/u,
+    );
+    await create(`${"ab".repeat(32)}:Main:Note`);
+    expect(String(events[4]?.cause)).toMatch(/not package IDs/u);
+    // The caller is told none of it, and no argument is logged.
+    expect(JSON.stringify(answer)).not.toMatch(/rule/iu);
+    expect(events.map(({ cause }) => String(cause)).join()).not.toContain(
+      "private-value",
+    );
   });
 
   it("uses the token-wallet policy when authorizeCommand is left out", async () => {

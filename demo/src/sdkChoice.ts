@@ -2,10 +2,10 @@ import { useCallback, useState } from "react";
 
 import { SDK_IDS, type SdkId } from "../integrations/tokenWallet.js";
 
-/** The SDK path in `?sdk=`, or `node-sdk`. */
+/** The SDK path in `?sdk=`, or `wallet-sdk`, Canton's own. */
 export function readSdkChoice(search: string = window.location.search): SdkId {
   const value = new URLSearchParams(search).get("sdk");
-  return SDK_IDS.find((sdk) => sdk === value) ?? "node-sdk";
+  return SDK_IDS.find((sdk) => sdk === value) ?? "wallet-sdk";
 }
 
 /** The URL of this page on another SDK path. */

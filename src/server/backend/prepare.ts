@@ -631,7 +631,7 @@ export async function assertCommandAllowed<TAuth>(
     });
     if (refusal) {
       const refused = refusal(backend);
-      // The default policy's failed coverage read stays the refusal's cause, for `onError`.
+      // The SDK's own policies say why they refused, for `onError` only.
       const cause = cantonPrivyPolicyRefusalCause(input);
       if (cause !== undefined && !ctx.causes.has(refused)) {
         ctx.causes.set(refused, cause);
@@ -647,7 +647,7 @@ export async function assertCommandAllowed<TAuth>(
         ...backend,
         ...(reason !== undefined ? { reason } : {}),
       },
-      // The default policy's reason when it refused for lack of an answer (a failed coverage read).
+      // The SDK's own policies say why they refused, for `onError` only.
       cantonPrivyPolicyRefusalCause(input),
     );
   }

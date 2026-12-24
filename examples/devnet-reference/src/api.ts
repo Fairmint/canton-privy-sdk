@@ -1,5 +1,7 @@
 /** The page's calls to server.ts besides `/api/canton` (which the SDK's fetch transport makes). */
 
+import type { PrepareExecuteParams } from "@canton-network/dapp-sdk";
+
 export interface ReferenceConfig {
   readonly networkId: string;
   readonly audience: string;
@@ -7,11 +9,10 @@ export interface ReferenceConfig {
   readonly wiring: "wallet-sdk" | "node-sdk";
 }
 
-/** A command built by the server (wallet-sdk), as CIP-0103 `prepareExecuteAndWait` takes it. */
-export interface BuiltCommand {
-  readonly commands: readonly [Record<string, unknown>];
-  readonly disclosedContracts: readonly Record<string, unknown>[];
-}
+/** A command built by the server (wallet-sdk), as dapp-sdk's `prepareExecuteAndWait` takes it. */
+export type BuiltCommand = Required<
+  Pick<PrepareExecuteParams, "commands" | "disclosedContracts">
+>;
 
 export async function loadConfig(): Promise<ReferenceConfig> {
   const response = await fetch("/api/config");
