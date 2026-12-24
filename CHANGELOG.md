@@ -8,7 +8,7 @@ developing the SDK; an integrator can skip them.
 
 Nothing yet.
 
-## 1.0.0
+## 1.0.0 - 2026-12-24
 
 The first stable release. From here on, [semantic versioning](docs/versioning.md) applies: only a major version may break
 an integration. One method changed since 0.6.2. If you come from an earlier version, read each section between yours and
