@@ -16,22 +16,22 @@
     "test": "tsx --test scripts/*.test.ts"
   },
   "dependencies": {
-    "@canton-network/core-wallet-auth": "2.4.0",
-    "@canton-network/wallet-sdk": "1.7.0",
-    "@fairmint/canton-node-sdk": "0.0.316",
-    "@fairmint/canton-protocol": "0.8.1",
-    "@privy-io/node": "0.42.0",
-    "@privy-io/react-auth": "3.52.1",
+    "@canton-network/core-wallet-auth": "2.9.0",
+    "@canton-network/wallet-sdk": "1.9.0",
+    "@fairmint/canton-node-sdk": "0.0.329",
+    "@fairmint/canton-protocol": "0.8.2",
+    "@privy-io/node": "0.43.0",
+    "@privy-io/react-auth": "3.54.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
-    "@types/react": "19.3.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "tsx": "4.23.15",
-    "typescript": "7.0.2",
-    "vite": "8.3.8"
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "vite": "8.4.5"
   },
   "engines": {
     "node": ">=22.12.0"

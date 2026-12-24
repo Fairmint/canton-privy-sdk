@@ -8,16 +8,16 @@ participant's Ledger JSON API through one of two clients. The wirings differ in 
 (`scripts/check-wirings.mjs` fails CI otherwise):
 
 ```ts
-// LEDGER_CLIENT=wallet-sdk (default): DA's @canton-network/wallet-sdk 1.7.0, passed as it is
+// LEDGER_CLIENT=wallet-sdk (default): DA's @canton-network/wallet-sdk 1.9.0, passed as it is
 ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider }),
 
-// LEDGER_CLIENT=node-sdk: @fairmint/canton-node-sdk 0.0.316's LedgerJsonApiClient
+// LEDGER_CLIENT=node-sdk: @fairmint/canton-node-sdk 0.0.329's LedgerJsonApiClient
 ledgerApi: nodeSdkLedgerApi(client),
 ```
 
 Everything else in `server.ts` is the same for both: user ID, audience, network, binding secret, Privy authentication
 and the policy. `nodeSdkLedgerApi` (`node-sdk-transport.ts`) is a 20-line adapter kept in this example, never in the
-SDK. canton-node-sdk 0.0.316 has a `LedgerJsonApiClient.request` of the same shape. The adapter stays until that is
+SDK. canton-node-sdk 0.0.329 has a `LedgerJsonApiClient.request` of the same shape. The adapter stays until that is
 tested here.
 
 ## What the page does

@@ -1,8 +1,8 @@
 # canton-node-sdk and DA wallet-sdk, as a consumer writes them
 
 This compares the consumer code of the playground's two token-wallet paths: what a developer writes
-to get the same features from `@fairmint/canton-node-sdk` `0.0.301` and from DA's
-`@canton-network/wallet-sdk` `1.7.0`. Both implement
+to get the same features from `@fairmint/canton-node-sdk` `0.0.329` and from DA's
+`@canton-network/wallet-sdk` `1.9.0`. Both implement
 [`integrations/tokenWallet.ts`](integrations/tokenWallet.ts), read the same simulated ledger and
 submit through the same CIP-0103 provider. Each path's folder holds all of its code, page half and
 app server half, HTTP routes and client included; the shared simulation and page (`server/`, `src/`)

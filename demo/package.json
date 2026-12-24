@@ -21,30 +21,30 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.test.json --noEmit && node scripts/check-integrations.mjs"
   },
   "dependencies": {
-    "@canton-network/core-ledger-proto": "1.19.0",
-    "@canton-network/core-provider-dapp": "1.18.0",
-    "@canton-network/core-signing-lib": "1.18.0",
-    "@canton-network/core-splice-provider": "1.18.0",
-    "@canton-network/core-tx-hashing": "2.0.0",
-    "@canton-network/core-wallet-dapp-rpc-client": "1.18.0",
-    "@canton-network/wallet-sdk": "1.7.0",
-    "@fairmint/canton-node-sdk": "0.0.316",
-    "@fairmint/canton-protocol": "0.8.1",
-    "@mantine/core": "9.8.1",
-    "@mantine/hooks": "9.8.1",
-    "@privy-io/react-auth": "3.52.1",
+    "@canton-network/core-ledger-proto": "1.21.0",
+    "@canton-network/core-provider-dapp": "1.22.0",
+    "@canton-network/core-signing-lib": "1.21.0",
+    "@canton-network/core-splice-provider": "1.22.0",
+    "@canton-network/core-tx-hashing": "2.2.0",
+    "@canton-network/core-wallet-dapp-rpc-client": "1.22.0",
+    "@canton-network/wallet-sdk": "1.9.0",
+    "@fairmint/canton-node-sdk": "0.0.329",
+    "@fairmint/canton-protocol": "0.8.2",
+    "@mantine/core": "9.9.1",
+    "@mantine/hooks": "9.9.1",
+    "@privy-io/react-auth": "3.54.0",
     "decimal.js": "10.6.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
-    "@types/react": "19.3.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "tsx": "4.23.15",
-    "typescript": "7.0.2",
-    "vite": "8.3.8",
-    "vitest": "5.1.0"
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=22.12.0"

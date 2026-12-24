@@ -1,5 +1,5 @@
 /**
- * The wallet-sdk path, app server half: DA's wallet-sdk (`@canton-network/wallet-sdk` 1.7.0) reads the party's tokens
+ * The wallet-sdk path, app server half: DA's wallet-sdk (`@canton-network/wallet-sdk` 1.9.0) reads the party's tokens
  * and builds each command, and never signs or submits. The page submits every command through its own CIP-0103
  * provider (`wallet.ts`), so the user's Privy wallet signs it after the user approved it.
  *

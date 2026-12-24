@@ -1,7 +1,7 @@
 # dapp-sdk with the Privy wallet
 
 A Vite page that connects DA's [`@canton-network/dapp-sdk`](https://www.npmjs.com/package/@canton-network/dapp-sdk)
-1.10.0 with the user's Privy `canton` embedded wallet as a dapp-sdk wallet:
+1.14.0 with the user's Privy `canton` embedded wallet as a dapp-sdk wallet:
 
 ```ts
 const adapter = createCantonPrivyProviderAdapter({ session, name: "Privy" });

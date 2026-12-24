@@ -428,7 +428,7 @@ have `policy.account` mark the organization's party, so it refuses that party's 
 
 ### Building the command
 
-Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.316). The playground runs this and every
+Accepting a CNTN mint offer with node-sdk (`wallet.prepare`, node-sdk 0.0.329). The playground runs this and every
 other organization token action, the read-only provider included
 ([`demo/integrations/node-sdk/organizationWallet.ts`](../demo/integrations/node-sdk/organizationWallet.ts)):
 

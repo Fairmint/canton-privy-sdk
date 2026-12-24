@@ -1,7 +1,7 @@
 # Server wallet for DA's wallet SDK
 
 A script that uses a Privy server wallet as the external signer of
-[`@canton-network/wallet-sdk`](https://www.npmjs.com/package/@canton-network/wallet-sdk) 1.7.0. There is no backend
+[`@canton-network/wallet-sdk`](https://www.npmjs.com/package/@canton-network/wallet-sdk) 1.9.0. There is no backend
 route and no user. wallet-sdk builds and submits, Privy signs, and this SDK checks what is signed. It:
 
 1. finds or creates the Privy `canton` wallet `example/treasury` (`createPrivyCantonSigner`);
