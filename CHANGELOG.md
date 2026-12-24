@@ -6,6 +6,14 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
+### Changed
+
+- **Fairmint maintains the latest release for longer.** This lasts until 12 months after teams outside Fairmint are
+  confirmed to run the SDK on MainNet, and at least until 12 months after 1.0
+  ([versioning](docs/versioning.md#fixes-and-upgrades)). There is no code change.
+
+## 1.0.1 - 2026-12-24
+
 ### Internal
 
 - Built on `@fairmint/canton-protocol` 0.8.2 and TypeScript 7.1.2, and tested with `@privy-io/node` 0.43.0,
