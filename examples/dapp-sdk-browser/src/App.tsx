@@ -12,9 +12,14 @@ import {
   createCantonPrivyConfirmQueue,
   createCantonPrivyProviderAdapter,
   createCantonPrivySession,
+  createPrivyIdentityTokenReader,
   type CantonPrivyConfirmRequest,
 } from "@fairmint/canton-privy-sdk/browser";
-import { getIdentityToken, usePrivy } from "@privy-io/react-auth";
+import {
+  getIdentityToken,
+  useIdentityToken,
+  usePrivy,
+} from "@privy-io/react-auth";
 import {
   useCreateWallet,
   useSignRawHash,
@@ -115,20 +120,36 @@ function ConfirmDialog(props: {
   );
 }
 
-type AccessToken = () => Promise<string | null>;
+/** What Privy's hooks answered on the last render, for the session's callbacks. */
+interface Privy {
+  readonly getAccessToken: () => Promise<string | null>;
+  readonly identityToken: string | null;
+  readonly userId: string | null;
+}
 
 function createPage() {
   const queue = createCantonPrivyConfirmQueue();
-  /** Privy's `getAccessToken`, which the page sets on every render. */
-  const accessToken: { current: AccessToken } = { current: async () => null };
+  const privy: { current: Privy } = {
+    current: {
+      getAccessToken: async () => null,
+      identityToken: null,
+      userId: null,
+    },
+  };
+  // `getIdentityToken` fetches the user from Privy each time, and Privy soon answers 429: the hook's token comes first.
+  const identityToken = createPrivyIdentityTokenReader({
+    current: () => privy.current.identityToken,
+    fetch: getIdentityToken,
+    userId: () => privy.current.userId,
+  });
   const backend = connectCantonPrivy({
     // Same-origin: Vite proxies `/api` to the backend (vite.config.ts).
     url: "/api/canton",
     // Both of Privy's tokens, as `verifyPrivyRequest` reads them.
     getHeaders: async (): Promise<Record<string, string>> => {
       const [access, identity] = await Promise.all([
-        accessToken.current(),
-        getIdentityToken(),
+        privy.current.getAccessToken(),
+        identityToken(),
       ]);
       return {
         ...(access ? { authorization: `Bearer ${access}` } : {}),
@@ -141,12 +162,13 @@ function createPage() {
     // The audience and network the backend verifies.
     loadContext: (signal) => backend.config({ signal }),
     confirm: queue.confirm,
+    identityTokenReader: identityToken,
   });
   const adapter = createCantonPrivyProviderAdapter({ session, name: "Privy" });
   return {
     queue,
     session,
-    accessToken,
+    privy,
     sdk: new DappSDK(),
     // `defaultAdapters` replaces dapp-sdk's own list of wallets.
     options: { defaultAdapters: [adapter], skipPicker: !PICKER },
@@ -172,7 +194,12 @@ function Wallet(props: { readonly page: Page }) {
     usePrivy();
   const { signRawHash } = useSignRawHash();
   const { createWallet } = useCreateWallet();
-  page.accessToken.current = getAccessToken;
+  const { identityToken } = useIdentityToken();
+  page.privy.current = {
+    getAccessToken,
+    identityToken,
+    userId: user?.id ?? null,
+  };
 
   useEffect(() => {
     page.session.update({

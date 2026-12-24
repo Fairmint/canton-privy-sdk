@@ -43,7 +43,8 @@ dialog.
    ([Non-CC example](#non-cc-example)).
 
 In both wirings the server builds the CC commands with wallet-sdk (`/api/build/*`: reads and registry calls only, for
-the caller's own parties) and the page submits them through its CIP-0103 provider. `LEDGER_CLIENT` changes only the
+the caller's own parties) and the page submits them with a dapp-sdk `DappClient`
+over its CIP-0103 provider. `LEDGER_CLIENT` changes only the
 transport the Privy server prepares and executes through. The page builds the Note commands itself
 (`src/note-commands.ts`); `/api/build/notes` reads the party's active notes, so the edit names a live contract.
 

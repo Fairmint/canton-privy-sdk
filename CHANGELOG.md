@@ -10,7 +10,17 @@ developing the SDK; an integrator can skip them.
 
 - **The support statement is simpler.** Fixes go into the latest release only, as before. [Versioning](docs/versioning.md)
   and [SECURITY.md](SECURITY.md) no longer state maintenance dates, response times or lists of what a major version is
-  reserved for. There is no code change.
+  reserved for.
+- **`signer.submit` tells a rejection from an unknown outcome.** When the ledger rejects the transaction, for example
+  because another one spent the same holding, `createPrivyCantonSigner(...).submit` throws `LEDGER_REJECTED` with outcome
+  `rejected`. It used to throw `LEDGER_OUTCOME_UNKNOWN` for every failure of the execute step. A failure that does not
+  prove a rejection is still `unknown`.
+- **`onError` says why a command was refused.** For "Command not allowed.", the event's cause now names the reason: no
+  rule for the template or choice, a package ID where the rule has a package name, or a rule that said no. The caller
+  still gets only the refusal, and no command argument is logged.
+- **The examples lead with Canton's official SDKs.** `react-user-wallet`, `dapp-sdk-browser` and `devnet-reference`
+  submit through `@canton-network/dapp-sdk`, and `wallet-sdk-server-wallet` accepts waiting transfers before it pays.
+- `AGENTS.md`, the guide for coding agents, is in the npm package.
 
 ## 1.0.1 - 2026-12-24
 

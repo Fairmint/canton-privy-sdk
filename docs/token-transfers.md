@@ -141,20 +141,27 @@ refuses a transfer from any party but the caller's.
 ## 2. The page
 
 ```ts
-import { getAccessToken, getIdentityToken } from "@privy-io/react-auth";
+import { getAccessToken } from "@privy-io/react-auth";
 import type {
   Cip103Command,
   Cip103DisclosedContract,
 } from "@fairmint/canton-privy-sdk";
 import type { Cip103Provider } from "@fairmint/canton-privy-sdk/browser";
 
-async function tokens<T>(partyId: string, action: object): Promise<T> {
+/** `useIdentityToken().identityToken`, read where you render. */
+type IdentityToken = string | null;
+
+async function tokens<T>(
+  identityToken: IdentityToken,
+  partyId: string,
+  action: object,
+): Promise<T> {
   const response = await fetch("/api/tokens", {
     method: "POST",
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${await getAccessToken()}`,
-      "privy-id-token": (await getIdentityToken()) ?? "",
+      "privy-id-token": identityToken ?? "",
     },
     body: JSON.stringify({ partyId, action }),
   });
@@ -163,15 +170,16 @@ async function tokens<T>(partyId: string, action: object): Promise<T> {
 }
 
 /** Balance and open transfers. */
-export const readWallet = (partyId: string) =>
+export const readWallet = (identityToken: IdentityToken, partyId: string) =>
   tokens<{
     holdings: { instrument: { admin: string; id: string }; amount: string }[];
     transfers: { transferId: string; incoming: boolean; amount: string }[];
-  }>(partyId, { type: "wallet" });
+  }>(identityToken, partyId, { type: "wallet" });
 
 /** Sends, accepts, rejects or withdraws. The user approves it in your dialog. */
 export async function submit(
   provider: Cip103Provider, // from useCantonPrivy
+  identityToken: IdentityToken,
   partyId: string, // snapshot.partyId
   commandId: string, // your stored ID for this payment or answer
   action: object, // { type: "send", recipient, amount } or { type: "accept", transferId }
@@ -179,7 +187,7 @@ export async function submit(
   const built = await tokens<{
     commands: Cip103Command[];
     disclosedContracts: Cip103DisclosedContract[];
-  }>(partyId, action);
+  }>(identityToken, partyId, action);
   const { DappClient } = await import("@canton-network/dapp-sdk");
   return new DappClient(provider).prepareExecuteAndWait({
     commandId,
@@ -190,6 +198,8 @@ export async function submit(
 
 ## Good to know
 
+- **Read the identity token from Privy's `useIdentityToken` hook,** not with `getIdentityToken()` on each request. That
+  function fetches the user from Privy every time, and Privy soon answers 429.
 - **A transfer is usually an offer.** It completes when the receiver accepts, unless they set up a preapproval. Until
   then the sender can `withdraw` it.
 - **A balance is a sum.** Add the amounts of one instrument (`admin` and `id` together) with a decimal library, never as

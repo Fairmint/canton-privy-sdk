@@ -6,11 +6,12 @@ route and no user. wallet-sdk builds and submits, Privy signs, and this SDK chec
 
 1. finds or creates the Privy `canton` wallet `example/treasury` (`createPrivyCantonSigner`);
 2. onboards its party, with the hint `treasury`;
-3. transfers 10 Amulet (Canton Coin) to `RECIPIENT`, and prints the update ID.
+3. accepts the Amulet (Canton Coin) transfers that wait for the party;
+4. transfers 10 Amulet to `RECIPIENT`, and prints the update ID.
 
 Before every signature the signer recomputes the hash from the bytes, reads the command from them and asks `policy` in
-`index.ts`. That policy allows this party's onboarding, and one transfer of at most 10 Amulet to `RECIPIENT`. Everything
-else is refused.
+`index.ts`. That policy allows this party's onboarding, accepting a transfer to it, and one transfer of at most 10 Amulet to
+`RECIPIENT`. Everything else is refused.
 
 > [!IMPORTANT]
 > wallet-sdk prepares under hashing scheme V2, which signs no expiry, so the ledger does not stop a late submission. For
@@ -44,6 +45,6 @@ npm --prefix examples/wallet-sdk-server-wallet start   # builds the SDK first
 
 - **The transfer needs Canton Coin.** A new party holds none, so the first run creates the party and then fails at the
   transfer. Send Canton Coin to the party it printed ([DevNet funding](../../docs/devnet-funding.md)), then run it again:
-  the wallet is found, not created.
-- **A run that failed after `submit`** may have executed. Look the transfer up before you run it again: every run is a new
-  transfer.
+  the wallet is found, not created, and the transfer you sent is accepted first.
+- **A run that failed after `submit`:** read the error's `outcome`. With `rejected`, nothing executed and you can run it
+  again. With `unknown`, it may have executed: look the transfer up first, because every run is a new transfer.

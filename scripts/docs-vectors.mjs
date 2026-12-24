@@ -1127,7 +1127,7 @@ const sdkCodes = CANTON_PRIVY_ERROR_CODES.map((code) => {
 });
 json("docs/vectors/error-codes.json", {
   description:
-    "Every CantonPrivyError code (frozen for 1.0; append-only): its default outcome and category (and, for a code whose throw sites set them per call, outcomePerCall and categoryPerCall saying how), the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
+    "Every CantonPrivyError code (append-only): its default outcome and category (and, for a code whose throw sites set them per call, outcomePerCall and categoryPerCall saying how), the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
   codes: sdkCodes,
 });
 
