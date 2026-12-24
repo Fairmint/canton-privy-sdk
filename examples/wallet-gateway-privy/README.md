@@ -12,14 +12,15 @@ machine, and send transactions to it from a small web page. How the driver works
 
 ## What was tested
 
-- **Tested with stand-ins, not with a real ledger or Privy:** the Gateway that the script builds, with a config the
+- **Tested once on DevNet, with a real Privy app and participant (1.0.0):** a script used the page and the Gateway's
+  windows to create two parties, get test CC, send CC, and create and edit a `Note`. The ledger confirmed every step.
+  The login page was a stand-in, and nobody accepted the CC offer.
+- **Tested with stand-ins for Privy and the ledger:** the Gateway that the script builds, with a config the
   script wrote from the LocalNet template. `npm run gateway:check` creates a party, then prepares, signs and executes a
   transaction through the Gateway's APIs. The stand-ins check every signature.
 - **Tested once by script in Chromium, with the same stand-ins and a stand-in registry and Scan:** the page and the
   Gateway's own login, party and approval pages, for all four buttons.
-- **Only started:** the Gateway with the DevNet template. It loaded the network and the login server's address. Nobody
-  logged in.
-- **Not tested:** a real Privy app, a LocalNet participant, and DevNet. No update ID from a public network exists yet.
+- **Not tested:** a LocalNet participant, and a real login server on DevNet.
 
 CI typechecks this example. It does not build the Gateway.
 
