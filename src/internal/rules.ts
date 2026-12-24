@@ -794,9 +794,11 @@ function unmatchedCommand(
   );
 }
 
-/** A name for a log line: quoted, and cut to a readable length. */
+/** A name for a log line: quoted, and cut to a readable length. The caller's value may be any JSON, so it never throws. */
 function quoted(value: unknown): string {
-  return JSON.stringify(String(value).slice(0, 300));
+  return typeof value === "string"
+    ? JSON.stringify(value.slice(0, 300))
+    : "(not a string)";
 }
 
 /** Adds the templates the rules that allowed a command expect disclosed. */

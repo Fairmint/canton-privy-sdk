@@ -237,10 +237,14 @@ function Wallet(props: { readonly page: Page }) {
     };
     void (async () => {
       await page.sdk.init(page.options);
+      if (!current) return;
       await page.sdk.onStatusChanged(onStatus);
-      if (current && (await page.sdk.isConnected()).isConnected) {
-        await showAccount();
+      if (!current) {
+        await page.sdk.removeOnStatusChanged(onStatus);
+        return;
       }
+      const { isConnected } = await page.sdk.isConnected();
+      if (current && isConnected) await showAccount();
     })().catch((error: unknown) => append(`restore: ${explain(error)}`));
     return () => {
       current = false;

@@ -1111,7 +1111,7 @@ describe("backend defaults", () => {
     expect(String(events[2]?.cause)).toMatch(
       /The rule for ExerciseCommand of .+ refused its arguments/u,
     );
-    const create = (templateId: string) =>
+    const create = (templateId: unknown) =>
       backend.handle(
         envelope("prepare", key, {
           commandId: "cmd-4",
@@ -1132,6 +1132,12 @@ describe("backend defaults", () => {
     );
     await create(`${"ab".repeat(32)}:Main:Note`);
     expect(String(events[4]?.cause)).toMatch(/not package IDs/u);
+    // A template ID can be any JSON: naming it never fails.
+    await expect(create({ toString: null })).resolves.toMatchObject({
+      status: 400,
+      body: { error: { code: -32000, message: "Command not allowed." } },
+    });
+    expect(String(events[5]?.cause)).toMatch(/\(not a string\)/u);
     // The caller is told none of it, and no argument is logged.
     expect(JSON.stringify(answer)).not.toMatch(/rule/iu);
     expect(events.map(({ cause }) => String(cause)).join()).not.toContain(
