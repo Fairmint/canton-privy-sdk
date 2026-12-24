@@ -43,25 +43,25 @@ MainNet mistakes cost real funds. These apply on DevNet too.
 - [ ] **Exact version.** Install with `npm install --save-exact`, and read the changelog before each upgrade
       ([versioning.md](versioning.md)).
 - [ ] **Unknown outcomes.** Record every prepared payment, run the lookup job, and send again only as
-      [the guide](integration-guide.md#when-the-outcome-is-unknown) says. Getting this wrong pays twice.
+      [the guide](outcomes.md) says. Getting this wrong pays twice.
 - [ ] **Several instances.** Pass a shared, durable `replayStore` (a unique-key row, or Redis `SET NX` without expiry)
       with `isClaimed`, and a shared `limits.limiter`. The in-memory ones work for one process only
       ([replay-stores.md](replay-stores.md)). Set `shared: true` only on a store that meets [its
       conditions](replay-stores.md#when-to-set-shared-true).
 - [ ] **Rate limits.** Every `execute` and party allocation costs traffic. The defaults are 120 reads and 10
       transactions a minute per caller: set `limits.readsPerMinute` and `limits.writesPerMinute` for your app
-      ([how they count](integration-guide.md#rate-limits)). They do not cover `GET` or callers who fail to
+      ([how they count](production.md#rate-limits)). They do not cover `GET` or callers who fail to
       authenticate, so put an IP or edge limit in front.
 - [ ] **Who may create parties.** `policy.party.allow` allows every caller who may write. Limit it, for example to
-      [one party per user](integration-guide.md#one-party-per-user).
+      [one party per user](production.md#one-party-per-user).
 - [ ] **Many parties.** If the participant knows more than 10,000 parties, raise `partyListing` or pass each user's
-      stored party ([how](integration-guide.md#a-participant-with-many-parties)).
+      stored party ([how](production.md#a-participant-with-many-parties)).
 - [ ] **A gateway in front of the participant.** If it allows paths one by one, allow [every path the server
       calls](ledger-clients.md#ledger-api-paths).
 - [ ] **Deadlines.** Set `timeoutMs` in the page and a deadline on the ledger client. Neither has one by default
-      ([deadlines](integration-guide.md#deadlines)).
+      ([deadlines](production.md#deadlines)).
 - [ ] **Secret rotation.** Practise it once on DevNet: `previousSecrets` keeps operations in flight valid
-      ([steps](integration-guide.md#rotate-the-binding-secret)). Drop a leaked secret at once.
+      ([steps](production.md#rotate-the-binding-secret)). Drop a leaked secret at once.
 - [ ] **Identity.** `authenticate` reads the caller from your session headers (for example `verifyPrivyRequest`),
       never from the request body. The caller's `subject` is a stable user ID, never a token.
 - [ ] **Privy's verification key.** Give the `PrivyClient` your app's `jwtVerificationKey`. Without it each process
@@ -95,7 +95,7 @@ MainNet mistakes cost real funds. These apply on DevNet too.
 - [ ] **Other hosts, if you set `partyHosting`.** The SDK has not been tested on a live network with several hosts: run
       the whole path on DevNet first. Agree with each operator how and when they accept a party. Choose the threshold
       on purpose: at 1, any confirming host can confirm for the party alone; at the number of confirming hosts, one that
-      is offline stops the party ([how it works](integration-guide.md#parties-on-several-participants)).
+      is offline stops the party ([how it works](production.md#parties-on-several-participants)).
 - [ ] **Hosting costs.** You know who pays for hosting and for traffic ([who pays](#traffic)).
 - [ ] **Traffic is funded and monitored.** See [Traffic](#traffic).
 - [ ] **Deduplication.** Keep the participant's maximum deduplication duration (Canton's default is 7 days) above the

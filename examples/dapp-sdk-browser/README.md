@@ -1,7 +1,7 @@
 # dapp-sdk with the Privy wallet
 
-A Vite page that connects DA's [`@canton-network/dapp-sdk`](https://www.npmjs.com/package/@canton-network/dapp-sdk)
-1.14.0 with the user's Privy `canton` embedded wallet as a dapp-sdk wallet:
+A Vite page that connects Canton's official [`@canton-network/dapp-sdk`](https://www.npmjs.com/package/@canton-network/dapp-sdk)
+1.14.0 with the user's Privy `canton` embedded wallet as one of its wallets:
 
 ```ts
 const adapter = createCantonPrivyProviderAdapter({ session, name: "Privy" });
@@ -9,6 +9,9 @@ await sdk.init({ additionalAdapters: [adapter] });
 await sdk.connect(); // dapp-sdk's picker lists "Privy"
 await sdk.prepareExecuteAndWait({ commands: [command], disclosedContracts });
 ```
+
+It has been typechecked and not yet run end to end with a Privy login. If Privy is your only wallet, you need no picker:
+[pass the provider to a `DappClient`](../../docs/cip-0103.md#one-wallet).
 
 The user logs in with Privy (`@privy-io/react-auth`) and dapp-sdk connects through the adapter. Every signature is
 approved in the page's own dialog (`createCantonPrivyConfirmQueue`), because Privy shows no approval for a raw-hash

@@ -139,14 +139,58 @@ function writeProject(entries) {
       2,
     )}\n`,
   );
-  // DA's wallet-sdk is not a devDependency. Its `LedgerProvider` comes from `@canton-network/core-provider-ledger`,
-  // which is one, so this shim lets the docs import it as apps do.
+  // Canton's wallet-sdk and dapp-sdk are not devDependencies. `LedgerProvider` comes from
+  // `@canton-network/core-provider-ledger`, which is one, and dapp-sdk's clients are typed here with the packages its
+  // own declarations use, so the docs import both as apps do.
   mkdirSync(join(OUT, "shims"), { recursive: true });
   writeFileSync(
     join(OUT, "shims", "canton-network-wallet-sdk.d.ts"),
     [
       'declare module "@canton-network/wallet-sdk" {',
       '  export { LedgerProvider } from "@canton-network/core-provider-ledger";',
+      '  import type { TokenProviderConfig } from "@canton-network/core-wallet-auth";',
+      "  type Prepared = [Record<string, unknown>, Record<string, unknown>[]];",
+      "  type Instrument = { admin: string; id: string };",
+      "  type View<T> = { contractId: string; interfaceViewValue: T };",
+      "  type Answer = { transferInstructionCid: string; registryUrl: string };",
+      "  interface TokenV1 {",
+      "    utxos: { list(params: { partyId: string; includeLocked?: boolean; continueUntilCompletion?: boolean }): Promise<View<{ instrumentId: Instrument; amount: string }>[]> };",
+      "    transfer: {",
+      "      pending(partyId: string): Promise<View<{ transfer: { sender: string; receiver: string; amount: string; instrumentId: Instrument } }>[]>;",
+      "      create(params: { sender: string; recipient: string; amount: string; instrumentId: string; registryUrl: string; memo?: string }): Promise<Prepared>;",
+      "      accept(params: Answer): Promise<Prepared>;",
+      "      reject(params: Answer): Promise<Prepared>;",
+      "      withdraw(params: Answer): Promise<Prepared>;",
+      "    };",
+      "  }",
+      "  export class SDK {",
+      '    static create(options: { ledgerClientUrl: string; auth: TokenProviderConfig; token: { registries: string[]; auth: TokenProviderConfig; registryAuth: "none" } }): Promise<{ token: { v1: TokenV1 } }>;',
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(OUT, "shims", "canton-network-dapp-sdk.d.ts"),
+    [
+      'declare module "@canton-network/dapp-sdk" {',
+      '  import type { ProviderAdapter } from "@canton-network/core-wallet-discovery";',
+      '  import type { RpcTypes } from "@canton-network/core-wallet-dapp-rpc-client";',
+      '  type Params<M extends keyof RpcTypes> = RpcTypes[M]["params"];',
+      '  type Result<M extends keyof RpcTypes> = Promise<RpcTypes[M]["result"]>;',
+      "  class Client {",
+      '    prepareExecuteAndWait(params: Params<"prepareExecuteAndWait">): Result<"prepareExecuteAndWait">;',
+      '    ledgerApi(params: Params<"ledgerApi">): Result<"ledgerApi">;',
+      "  }",
+      "  export class DappClient extends Client {",
+      '    constructor(provider: ReturnType<ProviderAdapter["provider"]>);',
+      '    onTxChanged(listener: (event: RpcTypes["txChanged"]["result"]) => void): void;',
+      '    connect(): Result<"connect">;',
+      "  }",
+      "  export class DappSDK extends Client {",
+      "    init(options?: { defaultAdapters?: ProviderAdapter[]; additionalAdapters?: ProviderAdapter[]; skipPicker?: boolean }): Promise<void>;",
+      '    connect(): Result<"connect">;',
+      "  }",
       "}",
       "",
     ].join("\n"),

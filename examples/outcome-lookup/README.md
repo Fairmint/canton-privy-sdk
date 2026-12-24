@@ -2,7 +2,7 @@
 
 An execute whose answer was lost may have moved the money. This example keeps one row per payment, saved before anyone
 can sign, and asks the ledger what became of it. Why, and what each row allows:
-[When the outcome is unknown](../../docs/integration-guide.md#when-the-outcome-is-unknown).
+[When the outcome is unknown](../../docs/outcomes.md).
 
 - [`attempts.ts`](attempts.ts): `recordAttempt` before a signature, `recordPrepared` for the SDK's route, `settleAttempt`
   for a job, and `findOutcome`, the lookup itself.
