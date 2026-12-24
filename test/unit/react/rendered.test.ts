@@ -326,6 +326,46 @@ describe.each(cases)("$name rendered (StrictMode: $strict)", (testCase) => {
     await root.unmount();
   });
 
+  it("never restores the previous user's provider to a child's effect", async () => {
+    const alice = await createEd25519Key();
+    const bob = await createEd25519Key();
+    const fetch = await backend();
+    const seen = { result: null as Result | null };
+    const parties: (string | undefined)[] = [];
+    const Child = (props: {
+      readonly user: string;
+      readonly session: Result["session"];
+    }) => {
+      const { user, session } = props;
+      useEffect(() => {
+        if (user !== "did:privy:bob") return;
+        void session.restore().then(async (provider) => {
+          const account = await provider?.request({
+            method: "getPrimaryAccount",
+          });
+          parties.push(account?.partyId);
+        });
+      }, [user, session]);
+      return null;
+    };
+    const App = (_props: { readonly tick: number }) => {
+      const result = entry.useCantonPrivy({ url, fetch, confirm });
+      seen.result = result;
+      return createElement(Child, {
+        user: privy.user!.id,
+        session: result.session,
+      });
+    };
+    logIn("did:privy:alice", alice);
+    const root = await mount(App, { tick: 0 }, { strict });
+    await act(async () => seen.result!.connect());
+    logIn("did:privy:bob", bob);
+    await root.render({ tick: 1 });
+    await settle(() => parties.length > 0);
+    expect(parties).not.toContain(`wallet::${alice.fingerprint}`);
+    await root.unmount();
+  });
+
   it("gives each call its own session", async () => {
     const key = await createEd25519Key();
     logIn("did:privy:alice", key);

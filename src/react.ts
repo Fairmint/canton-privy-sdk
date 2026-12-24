@@ -16,3 +16,4 @@ export type {
   UseCantonPrivyResult,
   UseConfirmQueueResult,
 } from "./browser/session/hooks.js";
+export type { CantonPrivyAdapterSession } from "./browser/provider-adapter.js";

@@ -20,6 +20,7 @@ flowchart LR
 | Use Canton's dapp-sdk, or offer several wallets    | [CIP-0103 and dapp-sdk](cip-0103.md)                                       |
 | Show balances, send and accept tokens              | [Send and receive tokens](token-transfers.md)                              |
 | Connect wallet-sdk or another client to my server  | [Ledger clients](ledger-clients.md)                                        |
+| See which official Canton SDKs it works with       | [Supported versions](supported-versions.md#cantons-official-sdks)          |
 | Allow my own Daml choices, or another token        | [Token standard](token-standard.md)                                        |
 | Have several people approve each transaction       | [Organizations](organizations.md)                                          |
 | Handle an error, and never pay twice               | [Outcomes](outcomes.md)                                                    |

@@ -8,7 +8,8 @@ SDK to an app. Changing the SDK itself? Read [CONTRIBUTING.md](CONTRIBUTING.md).
 1. Pick the wallet: [which wallet do I need?](docs/concepts.md#which-wallet-do-i-need) The common case is a **user wallet**.
 2. Copy the [Quickstart](README.md#quickstart). It is a whole Next.js app: install command, server route, page. For another
    framework, change only the route ([mounting the route](docs/integration-guide.md#mounting-the-route)).
-3. Use Canton's official SDKs around it: `@canton-network/dapp-sdk` in the page and `@canton-network/wallet-sdk` on the server.
+3. Use Canton's official SDKs around it: `@canton-network/dapp-sdk` in the page ([or its React hooks](docs/cip-0103.md#with-dapp-sdk-react))
+   and `@canton-network/wallet-sdk` on the server.
 4. Ask your user for what you cannot create: a Privy app (ID and secret, with **"Return user data in an identity token"**
    on), a participant's Ledger JSON API URL, and a participant user with its credentials. Never invent one.
 5. Check it: typecheck, build, then sign one transaction on LocalNet or DevNet.

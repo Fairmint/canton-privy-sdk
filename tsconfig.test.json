@@ -16,5 +16,7 @@
     "test/**/*.ts",
     "examples/daml/**/*.ts",
     "vitest.config.ts"
-  ]
+  ],
+  // Needs the bindings its generate.sh makes, which typechecks it.
+  "exclude": ["examples/daml/bindings"]
 }

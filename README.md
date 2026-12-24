@@ -294,6 +294,8 @@ checklist](docs/mainnet-checklist.md) covers going live. A complete Vite app is 
 
 - **Another ledger client** changes only the `ledgerApi` line: the built-in `createLedgerApiFetch`, with no extra
   dependency, or [`canton-node-sdk`](docs/ledger-clients.md#canton-node-sdk).
+- **`dapp-sdk`'s React hooks** (`@canton-network/dapp-sdk-react`): pass them the hook's
+  [`session`](docs/cip-0103.md#with-dapp-sdk-react).
 - **Several wallets in one app:** offer Privy [in `dapp-sdk`'s wallet picker](docs/cip-0103.md#in-dapp-sdks-wallet-picker).
 - **No `dapp-sdk`:** `provider.request({ method: "prepareExecuteAndWait", params: { commands } })` does the same.
 - **[Express, Fastify, Hono or `node:http`](docs/integration-guide.md#mounting-the-route)**, or [a page on another

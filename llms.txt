@@ -14,9 +14,9 @@ Never resend a payment whose outcome is unknown (code -32002): look it up first.
 
 ## Build
 
-- [CIP-0103 and dapp-sdk](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/cip-0103.md): use the provider with dapp-sdk, alone or in its wallet picker
+- [CIP-0103 and dapp-sdk](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/cip-0103.md): use the provider with dapp-sdk or dapp-sdk-react, alone or in the wallet picker
 - [Send and receive tokens](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/token-transfers.md): balances, transfers, accept and reject with wallet-sdk
-- [Ledger clients](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/ledger-clients.md): wallet-sdk, fetch or node-sdk as the server's ledger client
+- [Ledger clients](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/ledger-clients.md): wallet-sdk, fetch or node-sdk as the server's ledger client, and commands from Canton's TypeScript or Java bindings
 - [Token standard](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/token-standard.md): what users may sign, rules and prompts for your own Daml choices, testing a policy
 - [Organizations](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/organizations.md): wallets that need several approvals
 - [Outcomes](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/outcomes.md): handle errors, and never pay twice
@@ -29,7 +29,7 @@ Never resend a payment whose outcome is unknown (code -32002): look it up first.
 
 - [Configuration](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/configuration.md): every option and default
 - [Errors](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/errors.md): every error code, its outcome and retry rule
-- [Supported versions](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/supported-versions.md): Canton, Splice, Privy and Node versions, bundle sizes
+- [Supported versions](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/supported-versions.md): Canton's official SDKs, and the Canton, Splice, Privy and Node versions, bundle sizes
 - [Signing boundary](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/signing-boundary.md): what is trusted, checked and shown before a signature
 - [Wire spec](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/wire-spec.md): the browser-to-backend protocol, for another language
 - [Recovery](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/recovery.md): lost logins, leaked keys, departed members
@@ -39,6 +39,7 @@ Never resend a payment whose outcome is unknown (code -32002): look it up first.
 
 - [Index](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/README.md): every example and what it needs
 - [dapp-sdk page](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/dapp-sdk-browser/README.md): Privy as a wallet in dapp-sdk's picker
+- [dapp-sdk-react page](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/dapp-sdk-react/README.md): Canton's React hooks with the Privy wallet
 - [React page](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/react-user-wallet/README.md): the smallest user wallet
 - [Backend](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/devnet-reference/README.md): a complete backend for LocalNet or DevNet, with wallet-sdk
 - [Server wallet](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/examples/wallet-sdk-server-wallet/README.md): a Privy server wallet as wallet-sdk's signer

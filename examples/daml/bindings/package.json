@@ -1,0 +1,23 @@
+{
+  "name": "canton-privy-sdk-typed-commands",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Note commands built with Canton's generated TypeScript and Java bindings.",
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@daml.js/canton-privy-note-0.1.0": "file:.generated/typescript/canton-privy-note-0.1.0",
+    "@daml/types": "3.4.11"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

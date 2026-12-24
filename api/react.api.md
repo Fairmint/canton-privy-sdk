@@ -7,14 +7,19 @@
 - `useCantonPrivy` (function)
 - `useConfirmQueue` (function)
 
-## Type exports (6)
+## Type exports (7)
 
+- `CantonPrivyAdapterSession`
 - `CantonPrivyApprovalRequest`
 - `CantonPrivyHookOnboardOptions`
 - `CantonPrivySnapshot`
 - `UseCantonPrivyOptions`
 - `UseCantonPrivyResult`
 - `UseConfirmQueueResult`
+
+## Exports declared in another file (1)
+
+- `CantonPrivyAdapterSession`: [browser](browser.api.md)
 
 ## Declarations (8)
 
@@ -51,6 +56,7 @@ interface UseCantonPrivyResult {
   onboard(options?: CantonPrivyHookOnboardOptions): Promise<void>;
   readonly provider: Cip103Provider | null;
   readonly error: CantonPrivyError | null;
+  readonly session: CantonPrivyAdapterSession;
 }
 
 interface UseConfirmQueueResult {

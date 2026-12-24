@@ -87,6 +87,30 @@ compiler and at runtime:
 
 </details>
 
+## Commands from generated code
+
+Canton's code generators turn your Daml package into TypeScript or Java types, so a wrong field or choice name fails to
+compile. What they build goes to the wallet as it is: `prepareExecuteAndWait` takes it from the page's own code, or from
+your backend's answer.
+
+<!-- docs-typecheck: skip needs the bindings generated from the example DAR -->
+
+```ts
+// `dpm codegen-js` made this module from the DAR.
+import { Note } from "@daml.js/canton-privy-note-0.1.0/lib/Note/module.js";
+
+const command = {
+  CreateCommand: {
+    templateId: Note.templateId,
+    createArguments: Note.encode({ owner: partyId, text: "Hello" }),
+  },
+};
+await dapp.prepareExecuteAndWait({ commands: [command] });
+```
+
+[`examples/daml/bindings`](../examples/daml/bindings/README.md) does this in TypeScript and in Java. CI builds and checks
+both. The server still needs [a rule](token-standard.md#app-rules) for each of your choices.
+
 ## Deadlines
 
 No request to the participant has a deadline by default, except two reads of the built-in party port: the participant's

@@ -420,9 +420,17 @@ jobs:
           examples/daml/build.sh
           npm --prefix examples/devnet-reference run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
 
+      # Smoke step 8 only: without the bindings the other steps still run.
+      - name: Generate the example's TypeScript and Java bindings
+        continue-on-error: true
+        run: examples/daml/bindings/generate.sh
+
       - name: Reference flow against LocalNet, both wirings
         # Party allocation (and the repeated allocation), its topology update id, the party's synchronizers, a tap
-        # signed by a local key through prepare and execute, the duplicate executes, and a Note created and edited.
+        # signed by a local key through prepare and execute, the duplicate executes, and a Note created and edited, by
+        # hand and with commands from Canton's TypeScript and Java code generators.
+        env:
+          TYPED_COMMANDS: "1"
         run: |
           set -o pipefail
           npm --prefix examples/devnet-reference run smoke:localnet 2>&1 | tee localnet-smoke.log
@@ -538,6 +546,20 @@ jobs:
 
       - name: Build and check the package id
         run: examples/daml/build.sh
+
+      - name: Install pinned npm release client
+        # Outside the checkout: npm 10 refuses to run where devEngines asks for npm 11.
+        working-directory: ${{ runner.temp }}
+        run: npm install --global npm@11.21.3
+
+      # The example's types come from src.
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Commands from Canton's TypeScript and Java code generators
+        run: |
+          examples/daml/bindings/generate.sh
+          npm --prefix examples/daml/bindings run check
 
       - name: Upload the DAR
         uses: actions/upload-artifact@v6
