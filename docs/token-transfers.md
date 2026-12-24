@@ -63,7 +63,11 @@ const walletSdk = () =>
     throw error;
   }));
 
-const authenticate = verifyPrivyRequest({ client: privy });
+// Without personalWalletsOnly, a member of an organization could read the organization's holdings here.
+const authenticate = verifyPrivyRequest({
+  client: privy,
+  personalWalletsOnly: true,
+});
 
 type Action =
   | { type: "wallet" }
@@ -77,7 +81,7 @@ export async function POST(request: Request): Promise<Response> {
     partyId: string;
     action: Action;
   };
-  // A party ID ends in its key's fingerprint, and Privy says which keys are the caller's.
+  // A party ID ends in its key's fingerprint, and Privy says which keys are the caller's own.
   const owned = caller.identity.cantonWallets.some(({ address }) =>
     partyId.endsWith(`::${address}`),
   );
