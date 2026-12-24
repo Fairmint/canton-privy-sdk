@@ -80,6 +80,7 @@ export function useCantonPrivyWith(
     onboard: actions.onboard,
     provider: state.snapshot.provider,
     error: state.error,
+    session: actions.session,
   };
 }
 

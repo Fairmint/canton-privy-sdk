@@ -8,8 +8,9 @@
 - `useCantonPrivy` (function)
 - `useConfirmQueue` (function)
 
-## Type exports (7)
+## Type exports (8)
 
+- `CantonPrivyAdapterSession`
 - `CantonPrivyApprovalRequest`
 - `CantonPrivyExpoCryptoStatus`
 - `CantonPrivyHookOnboardOptions`
@@ -18,8 +19,9 @@
 - `UseCantonPrivyResult`
 - `UseConfirmQueueResult`
 
-## Exports declared in another file (6)
+## Exports declared in another file (7)
 
+- `CantonPrivyAdapterSession`: [browser](browser.api.md)
 - `CantonPrivyApprovalRequest`: [react](react.api.md)
 - `CantonPrivyHookOnboardOptions`: [react](react.api.md)
 - `CantonPrivySnapshot`: [react](react.api.md)

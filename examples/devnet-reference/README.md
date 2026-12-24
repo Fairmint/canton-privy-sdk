@@ -195,6 +195,8 @@ Per wiring it:
    was lost is found on the ledger, and the next payment under its command ID is refused. Two signed transactions of one
    command ID execute once. One that was never sent is `unknown` until a checkpoint passes its expiry, then
    `not-executed`, and is then paid once.
+8. With `TYPED_COMMANDS=1`, creates and edits a `Note` with commands from Canton's generated TypeScript bindings, then
+   from its Java ones. Run [`examples/daml/bindings/generate.sh`](../daml/bindings/README.md) first. CI does both.
 
 It prints each step's party, update IDs and offsets (never a token or a key) and exits non-zero on any failure. CI runs
 it in the opt-in `devnet-reference-localnet` job (manual dispatch, or a push to a pull request labelled `localnet`) and

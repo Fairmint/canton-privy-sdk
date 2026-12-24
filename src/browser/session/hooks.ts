@@ -35,12 +35,14 @@ import type {
   CantonPrivyAppConfirm,
   PrivyCantonBrowserWallet,
 } from "../user-wallet.js";
+import type { CantonPrivyAdapterSession } from "../provider-adapter.js";
 import { sessionFailure } from "./connect.js";
 import { createCantonPrivySession } from "./create.js";
 import { EMPTY_WALLETS, readUserId } from "./helpers.js";
 import type {
   CantonPrivyHookState,
   CantonPrivySession,
+  CantonPrivySessionConnectOptions,
   CantonPrivySessionSnapshot,
 } from "./types.js";
 
@@ -201,6 +203,12 @@ export interface UseCantonPrivyResult {
   readonly provider: Cip103Provider | null;
   /** The last failure of `connect`, `onboard` or the session's own steps, or null. */
   readonly error: CantonPrivyError | null;
+  /**
+   * This hook's session for `createCantonPrivyProviderAdapter` (`/browser`), which makes the wallet one of Canton's
+   * `dapp-sdk` or `dapp-sdk-react`. The same object at every render. Its `connect` rejects with the failure, which is
+   * then not in `error`. Its `dispose` does nothing: the hook owns the session.
+   */
+  readonly session: CantonPrivyAdapterSession;
 }
 
 /**
@@ -238,6 +246,8 @@ export interface PrivyHookInputs {
 export interface CantonPrivyHookActions {
   connect(): Promise<void>;
   onboard(options?: CantonPrivyHookOnboardOptions): Promise<void>;
+  /** The hooks' `session`: `connect` and `restore` wait for the controller too. */
+  readonly session: CantonPrivyAdapterSession;
   /** Makes `controller` the one calls run on, starts the calls waiting for it, and returns the detach. */
   attach(controller: CantonPrivyHookController): () => void;
 }
@@ -246,11 +256,11 @@ export interface CantonPrivyHookActions {
 export function createCantonPrivyHookActions(): CantonPrivyHookActions {
   let current: CantonPrivyHookController | null = null;
   let waiting: ((controller: CantonPrivyHookController) => void)[] = [];
-  const dispatch = (
-    call: (controller: CantonPrivyHookController) => Promise<void>,
-  ): Promise<void> => {
+  const dispatch = <T>(
+    call: (controller: CantonPrivyHookController) => Promise<T>,
+  ): Promise<T> => {
     if (current) return call(current);
-    return new Promise<void>((resolve) => {
+    return new Promise<T>((resolve) => {
       waiting.push((controller) => resolve(call(controller)));
     });
   };
@@ -258,6 +268,12 @@ export function createCantonPrivyHookActions(): CantonPrivyHookActions {
     connect: () => dispatch((controller) => controller.connect()),
     onboard: (onboardOptions) =>
       dispatch((controller) => controller.onboard(onboardOptions)),
+    session: Object.freeze({
+      connect: (connectOptions?: CantonPrivySessionConnectOptions) =>
+        dispatch((controller) => controller.connectSession(connectOptions)),
+      restore: () => dispatch((controller) => controller.session.restore()),
+      dispose: () => {},
+    }),
     attach(controller) {
       current = controller;
       const queued = waiting;
@@ -282,6 +298,10 @@ export interface CantonPrivyHookController {
   };
   connect(): Promise<void>;
   onboard(options?: CantonPrivyHookOnboardOptions): Promise<void>;
+  /** The session's own `connect` for the latest render's user: resolves the provider, and rejects with the failure. */
+  connectSession(
+    options?: CantonPrivySessionConnectOptions,
+  ): Promise<Cip103Provider>;
   dispose(): void;
 }
 
@@ -525,11 +545,11 @@ export function createCantonPrivyHookController(
   // click supersedes the first login) must not overwrite the newer call's outcome.
   let latestRun = 0;
   // The latest render's user asks: an effect that connects may run before the one that hands the session that render.
-  const connectNow = async (connectOptions?: {
-    readonly partyHint?: string;
-  }) => {
+  const connectNow = async (
+    connectOptions?: CantonPrivySessionConnectOptions,
+  ): Promise<Cip103Provider> => {
     session.update(hookSessionState(options(), inputs()));
-    await session.connect(connectOptions);
+    return session.connect(connectOptions);
   };
   const run = async (action: () => Promise<unknown>) => {
     const id = ++latestRun;
@@ -568,6 +588,7 @@ export function createCantonPrivyHookController(
             : { partyHint: onboardOptions.partyHint },
         ),
       ),
+    connectSession: connectNow,
     dispose() {
       unsubscribe();
       session.dispose();

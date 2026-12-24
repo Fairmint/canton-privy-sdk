@@ -203,6 +203,9 @@ session; the other options are read at each use, so they may be written inline.
 | `storageKey`              | `string`                         | `canton-privy`                        | The prefix of that entry.                                                                                                                                                             |
 | `fetch`                   | `typeof fetch`                   | the global `fetch`                    | For tests or a wrapper.                                                                                                                                                               |
 
+Besides `provider`, `connect` and the state, it returns `session`, for Canton's `dapp-sdk`
+([with dapp-sdk-react](cip-0103.md#with-dapp-sdk-react), [in the wallet picker](cip-0103.md#in-dapp-sdks-wallet-picker)).
+
 ## connectCantonPrivy
 
 The same flow without React: `connectCantonPrivy(options)` returns `config`, `listParties`, `onboard` and `connect`.

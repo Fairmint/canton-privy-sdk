@@ -26,15 +26,19 @@
  * 7. never pays twice (examples/outcome-lookup, a Note standing in for the payment): an execute whose answer was lost is
  *    found on the ledger and its payment refused after; two signed transactions of one command ID execute once; one that
  *    was never sent is `unknown` until a checkpoint passes its signed expiry, then `not-executed`, and is paid once.
+ * 8. with `TYPED_COMMANDS=1` (after examples/daml/bindings/generate.sh): creates and edits a Note with commands built by
+ *    Canton's generated TypeScript bindings, then by its generated Java bindings.
  *
  * It prints each step's ids and offsets (never a token or a key) and exits non-zero on any failure. A step the later
- * ones need stops the wiring's run; the others (1b, 2b, 5a, 5b, 6, 7) are reported and the run goes on.
+ * ones need stops the wiring's run; the others (1b, 2b, 5a, 5b, 6, 7, 8) are reported and the run goes on.
  *
  *   npm run smoke:localnet               # both wirings
  *   npm run smoke:localnet -- node-sdk   # one wiring
  */
+import { execFileSync } from "node:child_process";
 import { randomUUID, webcrypto } from "node:crypto";
 import { argv, exit } from "node:process";
+import { fileURLToPath } from "node:url";
 
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
@@ -344,6 +348,16 @@ function memoryAttempts(): AttemptStore {
   };
 }
 
+/** A Note command as examples/daml/bindings prints it, built by the generated `typescript` or `java` bindings. */
+function typedCommand(language: string, ...args: string[]): Cip103Command {
+  const script = fileURLToPath(
+    new URL("../../daml/bindings/print.sh", import.meta.url),
+  );
+  return JSON.parse(
+    execFileSync(script, [language, ...args], { encoding: "utf8" }),
+  ) as Cip103Command;
+}
+
 /** server.ts's `createCantonPrivyServer` options over another transport (steps 5 and 7), or with another `ttlMs`. */
 function referenceServerOver(
   env: ReferenceEnv,
@@ -638,6 +652,15 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
     );
   });
 
+  const submitNote = async (command: Cip103Command) => {
+    const prepared = await rpc(server, caller, "prepare", account, {
+      commandId: randomUUID(),
+      commands: [command],
+      disclosedContracts: [],
+    });
+    return rpc(server, caller, "execute", account, await key.sign(prepared));
+  };
+
   // 6. The non-CC example: a Note created by the party, then Note_Edit on it, both signed RAW by the local key.
   await check("6 Note create and Note_Edit", async () => {
     if (!(await noteDarUploaded(ledgerApi))) {
@@ -645,14 +668,6 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
         "the participant does not list the canton-privy-note package: upload its DAR first (npm run note:upload, README.md).",
       );
     }
-    const submitNote = async (command: Cip103Command) => {
-      const prepared = await rpc(server, caller, "prepare", account, {
-        commandId: randomUUID(),
-        commands: [command],
-        disclosedContracts: [],
-      });
-      return rpc(server, caller, "execute", account, await key.sign(prepared));
-    };
     // The policy's own-party check, before the ledger: a Note owned by another party is never prepared. The command
     // differs from the create below only in its owner, so a plain policy denial (category not-allowed, no backendCode:
     // allowChoices denies with no code, and DISCLOSED_CONTRACT_REFUSED carries one) is the owner rule's.
@@ -843,6 +858,31 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
       `7c never sent: unknown before its expiry, not-executed ${String(waited)} s after it, then paid once.`,
     );
   });
+
+  // 8. The same commands, built by the bindings Canton's code generators make from the DAR.
+  for (const language of process.env["TYPED_COMMANDS"] === "1"
+    ? ["typescript", "java"]
+    : []) {
+    await check(`8 generated ${language} bindings`, async () => {
+      const text = `${language} ${randomUUID().slice(0, 8)}`;
+      const created = await submitNote(
+        typedCommand(language, "create", partyId, text),
+      );
+      const { notes } = await readActiveNotes(ledgerApi, partyId);
+      const note = notes.find((active) => active.text === text);
+      if (note === undefined) fail("the created note is not active.");
+      const edited = await submitNote(
+        typedCommand(language, "edit", note.contractId, `${text} (edited)`),
+      );
+      const { notes: after } = await readActiveNotes(ledgerApi, partyId);
+      if (!after.some((active) => active.text === `${text} (edited)`)) {
+        fail("the edited note is not active.");
+      }
+      log(
+        `8 ${language} bindings: Note created (update ${created.updateId}) and edited (update ${edited.updateId}).`,
+      );
+    });
+  }
   return problems;
 }
 

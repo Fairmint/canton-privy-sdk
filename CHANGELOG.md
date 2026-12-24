@@ -6,6 +6,16 @@ developing the SDK; an integrator can skip them.
 
 ## Unreleased
 
+### Added
+
+- **Canton's React hooks work with the Privy wallet.** `useCantonPrivy` returns `session`. Give it to
+  `createCantonPrivyProviderAdapter`, and `@canton-network/dapp-sdk-react`
+  [connects and submits with it](docs/cip-0103.md#with-dapp-sdk-react).
+  [`examples/dapp-sdk-react`](examples/dapp-sdk-react/README.md) is a whole page.
+- **An example of typed commands.** [`examples/daml/bindings`](examples/daml/bindings/README.md) builds them with Canton's
+  official TypeScript and Java code generators. [Supported versions](docs/supported-versions.md#cantons-official-sdks)
+  lists every official Canton SDK the package is checked with.
+
 ### Changed
 
 - **The support statement is simpler.** Fixes go into the latest release only, as before. [Versioning](docs/versioning.md)

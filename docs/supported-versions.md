@@ -79,6 +79,20 @@ characters) are in [wire-spec.md](wire-spec.md#verified-against-privy) and [priv
 - **A Privy release newer than the peer range.** Install the newest version inside the range until it is widened.
 - Do not use `--legacy-peer-deps`: it also hides real conflicts.
 
+## Canton's official SDKs
+
+The ones an app uses to connect a wallet, reach the ledger or build commands:
+
+| Package                                                             | Tested                                                                                    | What it is for                             | How it is checked                                                                                                   |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `@canton-network/dapp-sdk`                                          | 1.14.0                                                                                    | Connects a page to a wallet                | A test in CI, and [`dapp-sdk-browser`](../examples/dapp-sdk-browser/README.md), run by hand with a real Privy login |
+| `@canton-network/dapp-sdk-react`                                    | 1.13.1 (React 19)                                                                         | The same, as React hooks                   | A test in CI, and [`dapp-sdk-react`](../examples/dapp-sdk-react/README.md), run by hand with a real Privy login     |
+| `@canton-network/wallet-sdk`                                        | 1.9.0                                                                                     | The server's ledger client, and tokens     | [`devnet-reference`](../examples/devnet-reference/README.md) on LocalNet, on request in CI                          |
+| Wallet Gateway (`@canton-network/wallet-gateway-remote`)            | Upstream commit [`6eb1dc11`](../integrations/wallet-gateway-privy-driver/UPSTREAM_COMMIT) | Runs wallets for other apps                | [`wallet-gateway-privy`](../examples/wallet-gateway-privy/README.md), a driver that keeps its keys in Privy         |
+| TypeScript and Java bindings (`dpm codegen-js`, `dpm codegen-java`) | Daml SDK 3.4.11                                                                           | Typed commands for your own Daml contracts | [`daml/bindings`](../examples/daml/bindings/README.md): compared in CI, and signed and executed on LocalNet         |
+
+`@daml/ledger` and `@daml/react` are clients of Canton 2's JSON API, so they do not work with a Canton 3 participant.
+
 ## Ledger clients
 
 The server reaches the participant through a transport the app supplies. See [ledger-clients.md](ledger-clients.md).
@@ -113,17 +127,17 @@ imports no `@canton-network` package itself.
 ### Bundle size
 
 Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown
-1.5.1, gzip level 9, canton-protocol 0.8.1, measured with the CIP-56 V2 rules, `allocationPack` and their
+1.5.1, gzip level 9, canton-protocol 0.8.2, measured with the CIP-56 V2 rules, `allocationPack` and their
 descriptions):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
-| `.` (root)    | 42.1 kB  | none                                    |
-| `/browser`    | 133.8 kB | about 46 kB                             |
-| `/server`     | 182.4 kB | about 53 kB                             |
-| `/privy-node` | 125.6 kB | about 52 kB                             |
-| `/react`      | 77.6 kB  | none                                    |
-| `/expo`       | 77.9 kB  | none                                    |
+| `.` (root)    | 42.5 kB  | none                                    |
+| `/browser`    | 137.9 kB | about 46 kB                             |
+| `/server`     | 186.3 kB | about 53 kB                             |
+| `/privy-node` | 127.5 kB | about 52 kB                             |
+| `/react`      | 78.9 kB  | none                                    |
+| `/expo`       | 79.2 kB  | none                                    |
 
 The prepared-transaction stack (core-tx-hashing and core-ledger-proto) loads on three entries:
 

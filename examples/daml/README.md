@@ -11,6 +11,7 @@ tokens. Concepts: [`docs/token-standard.md`](../../docs/token-standard.md#descri
 | `note-policy.ts` | The `allowChoices` rules, with `allows`, `describe` and `disclosed: []`                                                                   |
 | `package-id`     | The DAR's main package id, `133bc832cb285d7bb32abf867caa692a77b4bb98bdd16da178895d8720aef550`                                             |
 | `build.sh`       | Builds the DAR with `dpm`, prints its path and package id, and fails if the id differs from `package-id`                                  |
+| `bindings/`      | The same commands, typed by Canton's TypeScript and Java code generators ([README](bindings/README.md))                                   |
 | `upload.mjs`     | Uploads the DAR to a participant's Ledger JSON API                                                                                        |
 
 The rules are tested in `test/unit/examples/note.test.ts` (part of `npm test`). This directory is not published with

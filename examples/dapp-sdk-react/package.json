@@ -1,0 +1,28 @@
+{
+  "name": "canton-privy-example-dapp-sdk-react",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@canton-network/dapp-sdk": "1.14.0",
+    "@canton-network/dapp-sdk-react": "1.13.1",
+    "@fairmint/canton-privy-sdk": "file:../..",
+    "@privy-io/react-auth": "3.54.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.5"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
