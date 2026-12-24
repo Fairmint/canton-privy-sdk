@@ -8,8 +8,11 @@ developing the SDK; an integrator can skip them.
 
 ### Changed
 
-- **Fairmint maintains the latest release for longer.** The 12 months now count from the SDK's first confirmed MainNet use
-  outside Fairmint, not from 1.0 ([versioning](docs/versioning.md#fixes-and-upgrades)). There is no code change.
+- **Fairmint maintains the latest release for longer.** This lasts until 12 months after teams outside Fairmint are
+  confirmed to run the SDK on MainNet, and at least until 12 months after 1.0
+  ([versioning](docs/versioning.md#fixes-and-upgrades)). There is no code change.
+
+## 1.0.1 - 2026-12-24
 
 ### Internal
 
