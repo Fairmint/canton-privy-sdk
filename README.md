@@ -175,7 +175,10 @@ it](examples/daml/README.md#upload) to your participant, or use a template of yo
 ```tsx
 // app/canton.tsx: wrap your layout in <Providers>, and put <NoteButton /> on any page inside it
 "use client";
-import { isCantonPrivyUserRejection } from "@fairmint/canton-privy-sdk";
+import {
+  CantonProviderError,
+  isCantonPrivyUserRejection,
+} from "@fairmint/canton-privy-sdk";
 import {
   useCantonPrivy,
   useConfirmQueue,
@@ -224,6 +227,7 @@ function ApprovalDialog() {
 export function NoteButton() {
   const canton = useContext(Canton);
   const [message, setMessage] = useState("");
+  const [unknown, setUnknown] = useState(false);
   if (!canton) return null;
   const { provider, snapshot, connect, error } = canton;
 
@@ -254,12 +258,17 @@ export function NoteButton() {
       setMessage(`Executed: ${tx.payload.updateId}`);
     } catch (cause) {
       if (isCantonPrivyUserRejection(cause)) return; // the user said no
+      // It may have executed: no second try until you have looked it up (docs/outcomes.md).
+      if (cause instanceof CantonProviderError && cause.outcome === "unknown")
+        setUnknown(true);
       setMessage((cause as Error).message);
     }
   };
   return (
     <>
-      <button onClick={() => void createNote()}>Create a note</button>
+      <button disabled={unknown} onClick={() => void createNote()}>
+        Create a note
+      </button>
       <p>{message}</p>
     </>
   );

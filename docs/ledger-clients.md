@@ -43,8 +43,9 @@ const ledgerApi = new LedgerProvider({
 - For a LocalNet that accepts shared-secret tokens, use `method: "self_signed"`
   ([`env.ts`](../examples/devnet-reference/env.ts) shows each method).
 - It has no deadline setting, and it retries only errors shaped like Canton's own.
-- **Let the SDK send the execute.** `wallet-sdk`'s own `sdk.ledger.execute` (1.9.0) always sends hashing scheme V2 and an
-  empty deduplication period, which drops the [replay guard](#retries).
+- **Never call wallet-sdk's own `sdk.ledger.execute`** for these transactions. In 1.9.0 it always sends hashing scheme V2 and
+  an empty deduplication period, which drops the [replay guard](#retries). `createCantonPrivyServer` sends the execute
+  through this `ledgerApi` itself.
 
 ### Built-in fetch
 
