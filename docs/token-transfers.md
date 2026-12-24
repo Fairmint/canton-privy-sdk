@@ -211,5 +211,5 @@ export async function submit(
 - **Many holdings.** The participant caps one list (200 contracts by default). Pass `continueUntilCompletion: true` to
   `utxos.list` for a party with more.
 
-The code compiles against wallet-sdk 1.9.0 with TypeScript's `strict` on, which wallet-sdk's types need. CI does not run a token transfer on a ledger.
+The code compiles against wallet-sdk 1.9.0 with TypeScript's `strict` on, which wallet-sdk's types need. CI does not run a token transfer on a ledger. This page was run by hand on a LocalNet with a real Privy login: balance, accept, reject, send and withdraw. That run left out `personalWalletsOnly`.
 [`examples/devnet-reference`](../examples/devnet-reference/README.md) sends and accepts Canton Coin the same way.

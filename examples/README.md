@@ -33,7 +33,6 @@ flowchart LR
 ## What has been run
 
 CI typechecks every TypeScript example and runs the Python one against the conformance runner. On request it also runs
-`devnet-reference` and `outcome-lookup` against a LocalNet participant. `dapp-sdk-browser` has not been run end to end
-with a Privy login, and `wallet-gateway-privy` was run with stand-ins for Privy and the ledger.
+`devnet-reference` and `outcome-lookup` against a LocalNet participant. `dapp-sdk-browser`, `react-user-wallet` and `devnet-reference` were run by hand on a LocalNet with a real Privy login. `wallet-gateway-privy` was run with stand-ins for Privy and the ledger.
 
 No participant yet? The [playground](../demo/README.md) simulates one in the browser.
