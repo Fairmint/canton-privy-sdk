@@ -71,6 +71,7 @@ import {
   cantonPublicKeyFingerprint,
   decodeCantonPublicKey,
 } from "./keys.js";
+import { classifyLedgerFailure } from "./ledger-errors.js";
 import { confirmingHosts, readSignedHosting } from "./party-hosting.js";
 import { MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH } from "./party-topology.js";
 import { readPreparedCommands } from "./prepared-command.js";
@@ -188,7 +189,8 @@ export interface CantonPrivySigner extends CantonExternalSigner {
   ): Promise<{ readonly signatureBase64: string }>;
   /**
    * Prepares `options` with DA's wallet SDK, signs the answer (acting as exactly `options.partyId`, and the command and
-   * synchronizer IDs when given) and executes it. Resolves the update ID.
+   * synchronizer IDs when given) and executes it. Resolves the update ID. An execute the ledger definitely refused is
+   * `LEDGER_REJECTED` (it did not run); any other failed execute is `LEDGER_OUTCOME_UNKNOWN`: look it up first.
    */
   submit(
     sdk: WalletSdkLike,
@@ -1090,7 +1092,19 @@ export function createExternalSigner(
           .fromSignature(response, signature)
           .execute({ partyId: options.partyId });
       } catch (cause) {
-        // Submitted with a valid signature: the ledger may have executed it.
+        // Read as the server reads an execute: a refusal Canton says is definite did not run. Anything else, a duplicate
+        // included, may have.
+        const { category, cantonErrorId } = classifyLedgerFailure(cause);
+        if (category === "ledger-rejected" || category === "invalid-command") {
+          throw new CantonPrivyError(
+            "LEDGER_REJECTED",
+            "backend",
+            cantonErrorId !== undefined
+              ? `The ledger rejected the transaction (${cantonErrorId}).`
+              : "The ledger rejected the transaction.",
+            { cause },
+          );
+        }
         throw new CantonPrivyError(
           "LEDGER_OUTCOME_UNKNOWN",
           "backend",

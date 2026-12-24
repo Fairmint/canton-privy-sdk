@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@canton-network/core-wallet-auth": "2.9.0",
+    "@canton-network/dapp-sdk": "1.14.0",
     "@canton-network/wallet-sdk": "1.9.0",
     "@fairmint/canton-node-sdk": "0.0.329",
     "@fairmint/canton-protocol": "0.8.2",

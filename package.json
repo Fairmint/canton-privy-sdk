@@ -54,6 +54,7 @@
   "files": [
     "src",
     "dist",
+    "AGENTS.md",
     "CHANGELOG.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"

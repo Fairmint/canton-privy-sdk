@@ -1,6 +1,6 @@
 /**
  * Reads a ledger port's failure into a bounded, safe category for `error.data`, without its message (which may name
- * contracts or parties). Server only in practice; pure. Not a package entry point.
+ * contracts or parties). Pure. Not a package entry point.
  *
  * The decision is {@link classifyCantonLedgerPortError}, which reads a `CantonLedgerPortError` and nothing else: the
  * one function a shared classifier (canton-protocol's) replaces, by changing its import here.
@@ -12,7 +12,7 @@ import {
   type CantonLedgerPortError,
   isCantonLedgerPortError,
   toCantonLedgerPortError,
-} from "../server/ledger/transport.js";
+} from "./ledger-port-error.js";
 
 export interface LedgerFailureCause {
   readonly category: CantonPrivyErrorCategory;

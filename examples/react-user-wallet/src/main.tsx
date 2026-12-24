@@ -1,9 +1,10 @@
+import { DappClient } from "@canton-network/dapp-sdk";
 import {
   isCantonPrivyUserRejection,
   type CantonProviderError,
 } from "@fairmint/canton-privy-sdk";
 import { PrivyProvider } from "@privy-io/react-auth";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   useCantonPrivy,
   useConfirmQueue,
@@ -43,24 +44,27 @@ function Wallet() {
     url: CANTON_URL,
   });
 
+  // Canton's dapp-sdk over the user's wallet: the hook's provider is a CIP-0103 provider, which DappClient takes as it is.
+  const dapp = useMemo(
+    () => (provider ? new DappClient(provider) : null),
+    [provider],
+  );
+
   const [result, setResult] = useState("");
 
   // One transaction: the user approves it in the dialog, their Privy wallet signs it, the backend submits it.
   async function createNote() {
-    if (!provider) return;
+    if (!dapp) return;
     try {
-      const { tx } = await provider.request({
-        method: "prepareExecuteAndWait",
-        params: {
-          commands: [
-            {
-              CreateCommand: {
-                templateId: "#canton-privy-note:Note:Note",
-                createArguments: { owner: snapshot.partyId, text: "Hello" },
-              },
+      const { tx } = await dapp.prepareExecuteAndWait({
+        commands: [
+          {
+            CreateCommand: {
+              templateId: "#canton-privy-note:Note:Note",
+              createArguments: { owner: snapshot.partyId, text: "Hello" },
             },
-          ],
-        },
+          },
+        ],
       });
       setResult(`Executed: ${tx.payload.updateId}`);
     } catch (cause) {

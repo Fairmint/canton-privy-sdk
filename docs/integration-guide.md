@@ -514,15 +514,22 @@ import type { CantonPrivyUserWalletOptions as Options } from "@fairmint/canton-p
 declare const user: Options["user"], signRawHash: Options["signRawHash"];
 declare function getAccessToken(): Promise<string | null>;
 declare function getIdentityToken(): Promise<string | null>;
+declare function cachedIdentityToken(): string | null;
 declare function renderDialog(request: unknown): void; -->
 
 ```ts
 import {
   connectCantonPrivy,
   createCantonPrivyConfirmQueue,
+  createPrivyIdentityTokenReader,
   userWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 
+const identityToken = createPrivyIdentityTokenReader({
+  current: () => cachedIdentityToken(), // useIdentityToken().identityToken, or null
+  fetch: getIdentityToken,
+  userId: () => user?.id ?? null,
+});
 const queue = createCantonPrivyConfirmQueue();
 queue.subscribe(() => renderDialog(queue.getSnapshot())); // buttons call queue.settle(id, approved)
 
@@ -531,7 +538,7 @@ const canton = connectCantonPrivy({
   timeoutMs: 120_000,
   getHeaders: async () => ({
     authorization: `Bearer ${(await getAccessToken()) ?? ""}`,
-    "privy-id-token": (await getIdentityToken()) ?? "",
+    "privy-id-token": (await identityToken()) ?? "",
   }),
 });
 const wallet = userWallet({ user, signRawHash, confirm: queue.confirm });
@@ -541,6 +548,8 @@ const provider = await canton.connect(wallet, { partyId });
 
 - `user`, the tokens and `signRawHash` come from Privy: `user`, `getAccessToken` and `getIdentityToken` from
   `@privy-io/react-auth`, and `signRawHash` from `useSignRawHash()` in its `extended-chains` entry.
+- `getIdentityToken` fetches the user from Privy on every call, and Privy soon answers 429. The reader uses the cached
+  token when there is one. When the user changes, call `identityToken.userChanged(user?.id ?? null)`.
 - `userWallet` throws `NO_CANTON_WALLET` when the user has no `canton` wallet. Create one first with Privy's
   `createWallet({ chainType: "canton" })`.
 - `onboard` recovers the user's party, or creates one (one approval, one signature). `connect` signs nothing.

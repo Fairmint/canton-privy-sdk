@@ -23,6 +23,7 @@ npm --prefix demo run build           # typecheck, the path check, and static bu
 ```
 
 Open <http://127.0.0.1:5173/?sdk=wallet-sdk> or <http://127.0.0.1:5173/?sdk=node-sdk>, or use the switch in the header.
+It opens on wallet-sdk.
 The hosted static build runs the same simulated backend inside the page, with both paths. Managed (server) wallets
 need the local server.
 

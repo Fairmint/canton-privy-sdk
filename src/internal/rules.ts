@@ -722,7 +722,13 @@ export function allowChoices(
       const expected = new Set<string>();
       for (const command of input.commands) {
         const matched = match(ruleInput(input, command));
-        if (matched.length === 0) return DENY;
+        if (matched.length === 0) {
+          policyRefusalCauses.set(
+            input,
+            unmatchedCommand(rules, ruleInput(input, command)),
+          );
+          return DENY;
+        }
         expectDisclosures(expected, matched);
       }
       return (
@@ -745,6 +751,54 @@ function ruleInput(
       ? { packageIdSelectionPreference: input.packageIdSelectionPreference }
       : {}),
   };
+}
+
+/**
+ * Why no rule allowed a command, for the server's `onError` only (the caller is told "Command not allowed."): it names
+ * the command's template and choice, never an argument.
+ */
+function unmatchedCommand(
+  rules: readonly CantonRule[],
+  { command, packageIdSelectionPreference }: RuleCheckInput,
+): Error {
+  if (
+    packageIdSelectionPreference !== undefined &&
+    packageIdSelectionPreference.length > 0
+  ) {
+    return new Error(
+      "The command policy refuses packageIdSelectionPreference.",
+    );
+  }
+  const parts = cip103CommandParts(command);
+  if (!parts) return new Error("The command policy cannot read the command.");
+  const { templateId, choice } = parts.body;
+  const create = parts.kind === "CreateCommand";
+  const what = `${parts.kind} of ${quoted(templateId)}${create ? "" : `, choice ${quoted(choice)}`}`;
+  if (typeof templateId === "string" && !templateId.startsWith("#")) {
+    return new Error(
+      `No rule matches ${what}: rules match package-name references (#package-name:Module:Entity), not package IDs.`,
+    );
+  }
+  const listed = rules.some(
+    (rule) =>
+      rule.templateId === templateId &&
+      (create
+        ? rule.create === true
+        : rule.choice === choice &&
+          (rule.kind ?? "ExerciseCommand") === parts.kind),
+  );
+  return new Error(
+    listed
+      ? `The rule for ${what} refused its arguments: its allows did not return true.`
+      : `No rule matches ${what}.`,
+  );
+}
+
+/** A name for a log line: quoted, and cut to a readable length. The caller's value may be any JSON, so it never throws. */
+function quoted(value: unknown): string {
+  return typeof value === "string"
+    ? JSON.stringify(value.slice(0, 300))
+    : "(not a string)";
 }
 
 /** Adds the templates the rules that allowed a command expect disclosed. */
@@ -1057,11 +1111,12 @@ export function tokenStandardPolicy<TCaller = unknown>(
   }
   const burnAllowed = burnPolicyCheck(options.burn);
   const now = options.now ?? Date.now;
+  const rules = [
+    ...[...actions].flatMap((action) => rulesOf(action)),
+    ...(options.rules ?? []),
+  ];
   const match = ruleMatcher(
-    [
-      ...[...actions].flatMap((action) => rulesOf(action)),
-      ...(options.rules ?? []),
-    ],
+    rules,
     options.now ? { now: options.now } : {},
     options.disclosed,
   );
@@ -1073,9 +1128,19 @@ export function tokenStandardPolicy<TCaller = unknown>(
     command: Cip103Command,
   ): Promise<readonly CantonRule[] | null> => {
     const matched = match(ruleInput(input, command));
-    if (matched.length === 0) return null;
+    if (matched.length === 0) {
+      policyRefusalCauses.set(
+        input,
+        unmatchedCommand(rules, ruleInput(input, command)),
+      );
+      return null;
+    }
     const action = parseCantonTokenCommand(command);
     if (action?.action === "burn.request" && !burnAllowed(action, now())) {
+      policyRefusalCauses.set(
+        input,
+        new Error("The policy's burn option refused the burn request."),
+      );
       return null;
     }
     if (
@@ -1090,9 +1155,14 @@ export function tokenStandardPolicy<TCaller = unknown>(
       return null;
     }
     if (authorize === undefined) return matched;
-    return (await authorize({ ...input, command, action })) === true
-      ? matched
-      : null;
+    if ((await authorize({ ...input, command, action })) === true) {
+      return matched;
+    }
+    policyRefusalCauses.set(
+      input,
+      new Error("The policy's authorize did not return true."),
+    );
+    return null;
   };
   return Object.freeze({
     check: async (input: CantonPrivyCommandCheckInput<TCaller>) => {
@@ -1140,8 +1210,8 @@ function unreadable(reason: string): Error {
 }
 
 /**
- * Why the default policy refused a command it could not decide (a failed or unreadable coverage read), by the input it
- * was given, so the backend can hand it to `onError`. The policy still answers `false`.
+ * Why the SDK's own command policies refused a command, by the input they were given, so the backend can hand it to
+ * `onError`: what no rule matched, the option that refused it, or the read that failed. The caller never sees it.
  */
 const policyRefusalCauses = new WeakMap<object, unknown>();
 
