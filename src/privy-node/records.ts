@@ -264,7 +264,7 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
 }
 
 /**
- * The policy a `RULE` intent changes, which the record names as its resource. Privy answers (live on DevNet, 10 December
+ * The policy a `RULE` intent changes, which the record names as its resource. Privy answers (live on its dev app, 10 December
  * 2026) a `policy` object and a request URL `/v1/policies/{policy}/rules[/{rule}]`; both must name the same policy. Its
  * `resource_id` is the rule for an update or delete, which must be the URL's rule, and empty for a create (`POST` to
  * `.../rules`, no rule exists yet): only there may it be empty or absent. An executed create leaves it empty too (seen

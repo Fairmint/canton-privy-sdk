@@ -216,6 +216,16 @@ The same flow without React: `connectCantonPrivy(options)` returns `config`, `li
 | `timeoutMs`  | `number`        | no deadline        | As for [useCantonPrivy](#usecantonprivy).                                                          |
 | `fetch`      | `typeof fetch`  | the global `fetch` | For tests or a wrapper.                                                                            |
 
+`listParties(wallet, options)` answers `{ parties, complete, suggestedHint }`. With `complete: false` the participant's
+list was cut short: a party that is not listed may still exist, so do not offer to create one because the list is empty.
+
+<!-- options: CantonPrivyListPartiesOptions -->
+
+| Option     | Type          | Default  | What it does, and when to change it |
+| ---------- | ------------- | -------- | ----------------------------------- |
+| `hintBase` | `string`      | `wallet` | The start of `suggestedHint`.       |
+| `signal`   | `AbortSignal` | none     | Cancels it.                         |
+
 `onboard(wallet, options)`:
 
 <!-- options: CantonPrivyOnboardOptions -->

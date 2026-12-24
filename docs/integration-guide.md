@@ -589,7 +589,8 @@ const provider = await canton.connect(wallet, { partyId });
 
 #### React Native
 
-Use `/expo`: the same hooks over `@privy-io/expo`. Pass `storage: AsyncStorage` to remember the party. Once, at the
+Use `/expo`: the same hooks over `@privy-io/expo`. It is tested with simulated Privy hooks and a simulated crypto object,
+not on a device: run your flow on one first. Pass `storage: AsyncStorage` to remember the party. Once, at the
 top of the app's entry file, before anything signs or verifies:
 
 1. `TextEncoder` and `TextDecoder`: Hermes has them since React Native 0.74. On an older engine, load a polyfill such

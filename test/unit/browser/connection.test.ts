@@ -565,18 +565,19 @@ describe("connectCantonPrivy: the browser flow", () => {
       provider.request({ method: "getPrimaryAccount" }),
     ).resolves.toMatchObject({ partyId, networkId: NETWORK_ID });
 
-    const parties = await canton.listParties(wallet);
-    expect(parties).toEqual([
-      expect.objectContaining({
-        partyId,
-        partyHint: "alice",
-        hostedHere: true,
-        listed: true,
-        current: false,
-        stored: false,
-        blocker: null,
-      }),
-    ]);
+    await expect(
+      canton.listParties(wallet, { hintBase: "shop" }),
+    ).resolves.toEqual({
+      parties: [
+        expect.objectContaining({
+          partyId,
+          partyHint: "alice",
+          hostedHere: true,
+        }),
+      ],
+      complete: true,
+      suggestedHint: "shop",
+    });
     // The party exists: onboarding again recovers it with no approval.
     await expect(canton.onboard(wallet)).resolves.toMatchObject({
       partyId,

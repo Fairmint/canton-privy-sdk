@@ -1,6 +1,6 @@
 {
   "name": "@fairmint/canton-privy-sdk",
-  "version": "0.6.0",
+  "version": "1.0.0",
   "description": "Canton parties signed by Privy wallets: user, server and organization wallets as CIP-0103 providers",
   "keywords": [
     "canton",
@@ -84,11 +84,12 @@
     "smoke:package": "node scripts/smoke-package.mjs",
     "test": "vitest run && node --test scripts/prepare-release.test.mjs scripts/write-version.test.mjs scripts/compat-latest.test.mjs scripts/check-entry-boundaries.test.mjs scripts/docs-typecheck.test.mjs scripts/publish-workflow.test.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
-    "verify": "npm run format && npm run typecheck && npx vitest run --exclude 'test/live/**' && node --test scripts/prepare-release.test.mjs scripts/write-version.test.mjs scripts/compat-latest.test.mjs scripts/check-entry-boundaries.test.mjs scripts/docs-typecheck.test.mjs scripts/publish-workflow.test.mjs && npm run check:version && npm run api:check && npm run check:boundaries && npm run pack:check && npm run smoke:package && npm run docs:vectors:check && npm run docs:typecheck && npm run conformance:ts && npm run check:attw && npm run check:publint && npm run check:docs-dts && npm --prefix demo install --package-lock=false --silent && npm --prefix demo test && npm --prefix demo run build && npm run examples:typecheck && node examples/devnet-reference/scripts/check-wirings.mjs",
+    "verify": "npm run format && npm run typecheck && npx vitest run --exclude 'test/live/**' && node --test scripts/prepare-release.test.mjs scripts/write-version.test.mjs scripts/compat-latest.test.mjs scripts/check-entry-boundaries.test.mjs scripts/docs-typecheck.test.mjs scripts/publish-workflow.test.mjs && npm run check:version && npm run api:check && npm run check:api-version && npm run check:boundaries && npm run pack:check && npm run smoke:package && npm run docs:vectors:check && npm run docs:typecheck && npm run conformance:ts && npm run check:attw && npm run check:publint && npm run check:docs-dts && npm --prefix demo install --package-lock=false --silent && npm --prefix demo test && npm --prefix demo run build && npm run examples:typecheck && node examples/devnet-reference/scripts/check-wirings.mjs",
     "validate": "npm run format && npm run typecheck && npm run test",
     "check:attw": "npm run build && attw --pack . --profile esm-only",
     "check:publint": "npm run build && publint --strict",
     "check:docs-dts": "npm --prefix tools/docs-lint install --package-lock=false --silent && tools/docs-lint/node_modules/.bin/typedoc --options typedoc.json",
+    "check:api-version": "node scripts/prepare-release.mjs --check-api-version",
     "check:version": "node scripts/write-version.mjs --check",
     "check:gateway-driver": "npm --prefix integrations/wallet-gateway-privy-driver install --package-lock=false --silent && tsc -p integrations/wallet-gateway-privy-driver/tsconfig.json && vitest run --config integrations/wallet-gateway-privy-driver/vitest.config.ts",
     "prebuild": "node scripts/write-version.mjs"

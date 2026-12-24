@@ -20,10 +20,7 @@ import {
   toCantonPrivyError,
 } from "../core/rpc-errors.js";
 import { isRecord } from "../internal/cip103.js";
-import {
-  cantonPrivyPartyChoices,
-  type CantonPrivyPartyChoice,
-} from "../internal/party-choice.js";
+import type { CantonPrivyPartyDiscovery } from "../core/party.js";
 import type { Cip103Provider } from "../provider/core.js";
 import { throwIfAbortedBeforeDispatch } from "../provider/seam.js";
 import {
@@ -113,7 +110,7 @@ export interface CantonPrivyOnboardOptions {
 
 /** The options of {@link CantonPrivyConnection.connect}. */
 export interface CantonPrivyConnectOptions {
-  /** The party to sign as: what `onboard` answered, or a row of `listParties`. */
+  /** The party to sign as: what `onboard` answered, or the `partyId` of one of `listParties`' `parties`. */
   readonly partyId: string;
   /** An extra `signMessage` policy; every message the built-in checks accept is allowed by default. */
   readonly allowMessage?: (message: string) => boolean;
@@ -144,13 +141,15 @@ export interface CantonPrivyConnection {
    */
   config(options?: CantonPrivyConfigOptions): Promise<CantonPrivyServerConfig>;
   /**
-   * The key's parties on the server's participant, as rows to show ("found" parties). Read-only: no approval and no
-   * signature. Parties of the same key on other participants are not visible.
+   * The key's parties on the server's participant, and a free hint for a new one: {@link listCantonPrivyParties} over
+   * this connection. Read-only: no approval and no signature. With `complete: false` the participant's list was cut
+   * short, so a party that is not listed may still exist: do not read an empty list as "no party yet". Parties of the
+   * same key on other participants are not visible. `cantonPrivyPartyChoices` turns `parties` into rows to show.
    */
   listParties(
     wallet: CantonPrivyUserWallet,
     options?: CantonPrivyListPartiesOptions,
-  ): Promise<readonly CantonPrivyPartyChoice[]>;
+  ): Promise<CantonPrivyPartyDiscovery>;
   /**
    * Creates or recovers the wallet key's party. A party the participant already hosts is recovered with no approval
    * and no signature; a new one is allocated after the user approves its topology in the app's `confirm` dialog.
@@ -228,7 +227,7 @@ export function connectCantonPrivy(
       wallet: CantonPrivyUserWallet,
       listOptions: CantonPrivyListPartiesOptions = {},
     ) {
-      const discovery = await listCantonPrivyParties({
+      return listCantonPrivyParties({
         wallet,
         transport,
         ...(listOptions.hintBase !== undefined
@@ -236,12 +235,6 @@ export function connectCantonPrivy(
           : {}),
         ...(listOptions.signal ? { signal: listOptions.signal } : {}),
       });
-      return Object.freeze(
-        cantonPrivyPartyChoices({
-          parties: discovery.parties,
-          publicKeyFingerprint: wallet.privyWallet.address,
-        }),
-      );
     },
     async onboard(
       wallet: CantonPrivyUserWallet,

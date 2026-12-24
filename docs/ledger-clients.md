@@ -117,7 +117,8 @@ execute through any other client.
 
 ### Ledger API paths
 
-If a gateway in front of your participant allows paths one by one, allow these:
+If a gateway in front of your participant allows paths one by one, allow these. A minor release may add one
+([versioning](versioning.md#what-the-10-api-covers)); its changelog entry says so.
 
 | Path                                             | When the server calls it                                                                                       |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |

@@ -215,7 +215,6 @@ the SDK verifies the token locally (the adapter's `verifyUserJwt`; `utils().auth
 
 - A token that does not verify, or names another user, is `INVALID_SIGNING_REQUEST` (outcome `not-submitted`) and is
   never relayed.
-- An adapter without `verifyUserJwt` refuses every token approval.
 - Privy's answer must still show that the member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`).
 
 **Signature.** The signature comes from a short-lived session key Privy holds for the member and never exposes, so
@@ -859,7 +858,7 @@ ticket for (a propose call that failed after Privy created the intent). Store, r
 
 Privy answers a rule intent with a `policy` object and a request URL `/v1/policies/{policy}/rules[/{rule}]`. It names
 the rule as a rule update's or delete's `resource_id` and nothing as a rule create's. It lists a policy's rule intents
-among the policy's own (seen live on DevNet, 10 December 2026, `scripts/live-privy-checks.ts change-intents`).
+among the policy's own (seen live on Privy's dev app, 10 December 2026, `scripts/live-privy-checks.ts change-intents`).
 
 The SDK reads a rule intent as its policy's. The `policy` object and the URL must name the same policy. A rule update's
 or delete's `resource_id` must be the URL's rule, and only a rule create may have none. An executed rule create has none

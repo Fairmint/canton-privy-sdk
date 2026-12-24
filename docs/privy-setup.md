@@ -287,6 +287,8 @@ const quorum = await createPrivyKeyQuorum({
    `PrivyClient` as `webhookSigningSecret`.
 3. Run the sweep too: Privy sends no event when an intent expires
    ([Organizations](organizations.md#webhooks-and-the-sweep)).
+4. Send a test event and check that your route accepts it. The SDK's checks sign their own events: no delivery from Privy
+   has been tested yet.
 
 Rejecting an intent needs a JSON body, or Privy answers 415. `@privy-io/node` 0.42's `intents.reject` sends none, so use
 the SDK's `rejectIntent`, which sends `{}`.
