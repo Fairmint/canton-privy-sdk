@@ -18,6 +18,7 @@ flowchart LR
 | Build the server and the page                      | [Integration guide](integration-guide.md)                                  |
 | Set up the Privy dashboard, keys and policies      | [Privy setup](privy-setup.md)                                              |
 | Use Canton's dapp-sdk, or offer several wallets    | [CIP-0103 and dapp-sdk](cip-0103.md)                                       |
+| Show balances, send and accept tokens              | [Send and receive tokens](token-transfers.md)                              |
 | Connect wallet-sdk or another client to my server  | [Ledger clients](ledger-clients.md)                                        |
 | Allow my own Daml choices, or another token        | [Token standard](token-standard.md)                                        |
 | Have several people approve each transaction       | [Organizations](organizations.md)                                          |

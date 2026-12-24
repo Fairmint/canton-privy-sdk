@@ -15,6 +15,7 @@ Never resend a payment whose outcome is unknown (code -32002): look it up first.
 ## Build
 
 - [CIP-0103 and dapp-sdk](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/cip-0103.md): use the provider with dapp-sdk, alone or in its wallet picker
+- [Send and receive tokens](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/token-transfers.md): balances, transfers, accept and reject with wallet-sdk
 - [Ledger clients](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/ledger-clients.md): wallet-sdk, fetch or node-sdk as the server's ledger client
 - [Token standard](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/token-standard.md): what users may sign, rules and prompts for your own Daml choices, testing a policy
 - [Organizations](https://raw.githubusercontent.com/Fairmint/canton-privy-sdk/main/docs/organizations.md): wallets that need several approvals

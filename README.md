@@ -276,7 +276,7 @@ update ID.
 > **Before you move anything of value,** handle an unknown outcome. If a connection drops after the user signed, the
 > transaction may have executed, and sending it again can pay twice. [Outcomes](docs/outcomes.md) has the code.
 
-**Next:** the [integration guide](docs/integration-guide.md) covers every step in depth, and the [MainNet
+**Next:** [send and receive tokens](docs/token-transfers.md), with balances. The [integration guide](docs/integration-guide.md) covers every step in depth, and the [MainNet
 checklist](docs/mainnet-checklist.md) covers going live. A complete Vite app is in
 [`examples/react-user-wallet`](examples/react-user-wallet/README.md).
 
@@ -326,13 +326,16 @@ before you upgrade.
 ## Security
 
 - **Nothing is allowed by default.** A write needs `policy.writes` to answer exactly `true`, and a command needs a rule.
+- **You trust your own server and participant.** The signature covers what the participant prepared, and the SDK checks the
+  hash, the party and the times, not the transaction's effects. Set amount limits in your
+  [policy](docs/token-standard.md#app-rules).
 - **The server trusts no claim from the browser.** Identity comes from Privy's verified tokens, and the key must be a
   wallet of that user.
 - **A signature authorizes one transaction, once, for a short time:** 5 minutes by default.
 - **Every failure says whether it may have reached the ledger.** Branch on the error's `outcome`: `not-submitted`,
   `rejected` or `unknown` ([errors](docs/errors.md)).
 
-The full model is in [Signing boundary](docs/signing-boundary.md). Report a vulnerability [privately](SECURITY.md).
+There has been no outside security audit. The full model is in [Signing boundary](docs/signing-boundary.md). Report a vulnerability [privately](SECURITY.md).
 
 <details>
 <summary><b>What is tested, and what is not</b></summary>

@@ -22,6 +22,10 @@ The latest release. Earlier versions are not patched: to get a fix, upgrade
 ([versioning](docs/versioning.md#fixes-and-upgrades)). The Canton, Privy and Node versions it is tested with are in
 [Supported versions](docs/supported-versions.md).
 
+## Audits
+
+No outside party has audited this package.
+
 ## Scope
 
 In scope: this package's code, its wire protocol (`docs/wire-spec.md`), and how it handles Privy wallets, signatures and

@@ -592,7 +592,8 @@ const { tx } = await dapp.prepareExecuteAndWait({
 Build `transferCommand` with any builder:
 
 - **`@canton-network/wallet-sdk`**, on your server: `sdk.token.v1.transfer.create(...)` and its siblings return
-  `[command, disclosedContracts]`. It reads the participant with its own user, which a page has no access to.
+  `[command, disclosedContracts]`. It reads the participant with its own user, which a page has no access to. The route
+  and the page code: [Send and receive tokens](token-transfers.md).
 - **`buildCntnRegistryCommand`** (root entry, browser-safe, no I/O), for the DA Utility Registry's mint offers, burns and
   preapprovals, over the registry's [choice context](token-standard.md#fetching-a-registrys-choice-context).
 - **canton-node-sdk**'s token wallet, which runs in the page over this provider.
@@ -673,10 +674,27 @@ import type { CantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
 import type { CantonPrivySigningIntent, Cip103Command } from "@fairmint/canton-privy-sdk";
 type Caller = PrivyVerifiedCaller | { readonly subject: "treasury-job"; readonly publicKeyDer: string };
 declare function cantonServer(): Promise<CantonPrivyServer<Caller>>;
-declare const payoutId: string, payout: Cip103Command;
-declare function isTreasuryPayout(intent: CantonPrivySigningIntent): boolean; -->
+declare const payoutId: string, payout: Cip103Command, payees: ReadonlySet<string>; -->
 
 ```ts
+import { parseCantonTokenCommand } from "@fairmint/canton-privy-sdk";
+
+/** The money check: one transfer of Canton Coin, from this wallet, to a known payee, up to a limit. */
+function isTreasuryPayout(intent: CantonPrivySigningIntent): boolean {
+  if (intent.kind !== "transaction" || intent.commands.length !== 1)
+    return false;
+  const command = parseCantonTokenCommand(intent.commands[0]);
+  return (
+    command?.action === "transfer" &&
+    command.sender === intent.partyId &&
+    payees.has(command.receiver) && // your own list of party IDs
+    command.instrumentId.id === "Amulet" &&
+    command.instrumentId.admin === process.env.AMULET_ADMIN && // the network's DSO party
+    Number(command.amount) > 0 &&
+    Number(command.amount) <= 1000
+  );
+}
+
 const server = await cantonServer();
 const treasury = server.serverWallet({
   resourceKey: "treasury",
@@ -716,6 +734,8 @@ after a crash pays twice. Record it in `authorize`, and after any failure read i
   same key always finds the same wallet. You never derive the ID yourself.
 - The wallet's `policy` is asked with the same signing intent a user's dialog would show, before every signature, after
   the server's own `policy.commands`. It is deny by default.
+- **For `provider()`, the intent holds the commands your code sent.** The participant is trusted to prepare a transaction
+  that does just that. `signer()` and organizations read the commands back from the prepared transaction instead.
 - The provider calls the server in process, so it passes the same prepare, verify and execute checks as a browser. Only
   `policy.writes` is not asked ([who is asked, in order](privy-setup.md#server-wallets)).
 - Your authorization key owns the Privy wallet. `privyPolicyIds` are exactly the Privy policies the wallet carries

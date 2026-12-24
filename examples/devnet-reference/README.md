@@ -141,18 +141,26 @@ npm run dev:page
 LocalNet is Canton Network Quickstart in Docker, owned by `@fairmint/canton-dev-tools`:
 
 ```bash
-npx --yes @fairmint/canton-dev-tools@0.2.1 start       # first run ~10-15 min
+export CANTON_LOCALNET_AUTH_MODE=shared-secret
+npx --yes @fairmint/canton-dev-tools@0.2.1 start       # the first run takes 10 to 15 minutes
 npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
+
+# LocalNet's own public defaults
 export NETWORK_ID=canton:localnet LEDGER_API_URL=http://localhost:3975
-# Scan and the registry by host name (canton-dev-tools adds scan.localhost to /etc/hosts; plain localhost:4000 is the SV UI)
+export LEDGER_USER_ID=ledger-api-user LEDGER_SHARED_SECRET=unsafe LEDGER_AUDIENCE=https://canton.network.global
+# By host name: canton-dev-tools adds scan.localhost to /etc/hosts. Plain localhost:4000 is another UI.
 export SCAN_API_URL=http://scan.localhost:4000/api/scan REGISTRY_URL=http://scan.localhost:4000
-# Shared-secret mode (CANTON_LOCALNET_AUTH_MODE=shared-secret): LEDGER_SHARED_SECRET and LEDGER_USER_ID.
-# OAuth2 mode (the default): LEDGER_OIDC_CONFIG_URL=http://localhost:8082/realms/AppProvider/.well-known/openid-configuration,
-# LEDGER_CLIENT_ID=app-provider-validator, LEDGER_CLIENT_SECRET (cn-quickstart's LocalNet default), LEDGER_USER_ID.
+export BINDING_SECRET=$(openssl rand -hex 32)
+# The smoke test needs no Privy app. For the page, set your real app's ID and secret.
+export PRIVY_APP_ID=localnet-smoke PRIVY_APP_SECRET=localnet-smoke
+
 npm run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar   # once (Non-CC example)
 npm run smoke:localnet                                  # both wirings, against the participant
 npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
 ```
+
+This is the environment CI uses. For LocalNet's OAuth2 mode, set the `LEDGER_OIDC_CONFIG_URL` trio instead of the shared
+secret: `http://localhost:8082/realms/AppProvider/.well-known/openid-configuration` and client `app-provider-validator`.
 
 <details>
 <summary><b>What the smoke test checks, step by step</b></summary>

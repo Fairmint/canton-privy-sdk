@@ -92,8 +92,9 @@ Privy sees a `canton` raw sign as a hash. A Privy policy can allow or deny the m
 cannot tell a transfer of 1 token from a transfer of everything. So the SDK's own hooks make the semantic check:
 
 - the server's `policy.commands` and `policy.organization.actor`;
-- each wallet's or signer's `policy.authorize(intent)`, asked before every raw sign with the intent the SDK read from
-  the prepared transaction itself.
+- each wallet's or signer's `policy.authorize(intent)`, asked before every raw sign. `signer()` and organizations read the
+  intent's commands back from the prepared transaction. A server wallet's `provider()` passes the commands your code sent,
+  and trusts your participant to have prepared them.
 
 Configure both. The Privy policy is the second lock: it holds when the app's code is wrong, and it stops key export.
 
