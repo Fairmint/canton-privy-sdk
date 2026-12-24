@@ -414,11 +414,16 @@ jobs:
         run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
 
       # The smoke's non-CC step needs examples/daml's package on the participant.
-      - name: Build and upload the example DAR, and generate its bindings
+      - name: Build and upload the example DAR
         continue-on-error: true
         run: |
-          examples/daml/bindings/generate.sh
+          examples/daml/build.sh
           npm --prefix examples/devnet-reference run note:upload -- ../daml/.daml/dist/canton-privy-note-0.1.0.dar
+
+      # Smoke step 8 only: without the bindings the other steps still run.
+      - name: Generate the example's TypeScript and Java bindings
+        continue-on-error: true
+        run: examples/daml/bindings/generate.sh
 
       - name: Reference flow against LocalNet, both wirings
         # Party allocation (and the repeated allocation), its topology update id, the party's synchronizers, a tap

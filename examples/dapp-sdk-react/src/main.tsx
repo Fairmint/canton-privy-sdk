@@ -1,3 +1,4 @@
+import { DappSDK } from "@canton-network/dapp-sdk";
 import {
   DappProvider,
   useAccounts,
@@ -23,11 +24,17 @@ function CantonWallet({ children }: { readonly children: ReactNode }) {
   const { session } = useCantonPrivy({
     url: import.meta.env.VITE_CANTON_URL ?? "/api/canton",
   });
+  // One per mount: dapp-sdk's shared default would keep the adapter of an earlier mount.
+  const [sdk] = useState(() => new DappSDK());
   const [options] = useState(() => ({
     defaultAdapters: [createCantonPrivyProviderAdapter({ session })],
     skipPicker: true,
   }));
-  return <DappProvider options={options}>{children}</DappProvider>;
+  return (
+    <DappProvider sdk={sdk} options={options}>
+      {children}
+    </DappProvider>
+  );
 }
 
 /** The approval dialog. Every line is shown in full: this dialog is the user's only consent. */
@@ -35,8 +42,8 @@ function ApprovalDialog() {
   const { current, approve, reject } = useConfirmQueue();
   if (!current) return null;
   return (
-    <dialog open key={current.id}>
-      <h2>{current.title}</h2>
+    <dialog open key={current.id} aria-labelledby="approval-title">
+      <h2 id="approval-title">{current.title}</h2>
       <dl>
         {current.lines.map(([label, value], i) => (
           <div key={i}>
@@ -65,6 +72,9 @@ function App() {
   const { primaryAccount } = useAccounts();
   const note = usePrepareExecuteAndWait();
   const failure = note.error ?? error;
+  // It may have executed: no second try until you have looked it up (docs/outcomes.md).
+  const unknown =
+    (note.error as CantonProviderError | undefined)?.outcome === "unknown";
 
   return (
     <main>
@@ -75,7 +85,7 @@ function App() {
             Party: {primaryAccount.partyId}
           </p>
           <button
-            disabled={note.isPending}
+            disabled={note.isPending || unknown}
             onClick={() =>
               note.mutate({
                 commands: [

@@ -271,7 +271,7 @@ export function createCantonPrivyHookActions(): CantonPrivyHookActions {
     session: Object.freeze({
       connect: (connectOptions?: CantonPrivySessionConnectOptions) =>
         dispatch((controller) => controller.connectSession(connectOptions)),
-      restore: () => dispatch((controller) => controller.session.restore()),
+      restore: () => dispatch((controller) => controller.restoreSession()),
       dispose: () => {},
     }),
     attach(controller) {
@@ -302,6 +302,8 @@ export interface CantonPrivyHookController {
   connectSession(
     options?: CantonPrivySessionConnectOptions,
   ): Promise<Cip103Provider>;
+  /** The session's own `restore` for the latest render's user. */
+  restoreSession(): Promise<Cip103Provider | null>;
   dispose(): void;
 }
 
@@ -589,6 +591,10 @@ export function createCantonPrivyHookController(
         ),
       ),
     connectSession: connectNow,
+    async restoreSession() {
+      session.update(hookSessionState(options(), inputs()));
+      return session.restore();
+    },
     dispose() {
       unsubscribe();
       session.dispose();

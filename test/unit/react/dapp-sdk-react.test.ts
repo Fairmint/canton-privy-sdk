@@ -108,13 +108,13 @@ describeOnReact19.each([false, true])(
         });
       const confirm = vi.fn<CantonPrivyAppConfirm>(async () => true);
 
-      const sdk = new DappSDK();
       function CantonWallet({ children }: { readonly children?: ReactNode }) {
         const { session } = useCantonPrivy({
           url: "https://app.example/api/canton",
           fetch,
           confirm,
         });
+        const [sdk] = useState(() => new DappSDK());
         const [options] = useState(() => ({
           defaultAdapters: [createCantonPrivyProviderAdapter({ session })],
           skipPicker: true,

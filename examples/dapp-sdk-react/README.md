@@ -6,11 +6,16 @@ Privy wallet as its only wallet. The wiring is one component in [`main.tsx`](src
 
 ```tsx
 const { session } = useCantonPrivy({ url: "/api/canton" });
+const [sdk] = useState(() => new DappSDK()); // one per mount
 const [options] = useState(() => ({
   defaultAdapters: [createCantonPrivyProviderAdapter({ session })],
   skipPicker: true,
 }));
-return <DappProvider options={options}>{children}</DappProvider>;
+return (
+  <DappProvider sdk={sdk} options={options}>
+    {children}
+  </DappProvider>
+);
 ```
 
 Below it, the page uses only `useConnection`, `useAccounts` and `usePrepareExecuteAndWait`, plus this SDK's approval
@@ -25,6 +30,7 @@ dialog: Privy shows none for a Canton signature.
 
    ```sh
    npm install --package-lock=false
+   npm run build
    npm --prefix examples/dapp-sdk-react install --package-lock=false
    npm --prefix examples/dapp-sdk-react run dev
    ```
