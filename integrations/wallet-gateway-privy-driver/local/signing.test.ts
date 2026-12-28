@@ -2,12 +2,15 @@
  * The driver's signing boundary, over a real `PrivyClient` and the SDK's fake Privy API (no network). Local only: it
  * uses this repository's test support, which upstream lacks.
  */
+import {
+  connection,
+  migrator,
+  StoreSql,
+} from "@canton-network/core-signing-store-sql";
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { describe, expect, test } from "vitest";
 
-import PrivySigningDriver, {
-  type PrivyConfig,
-} from "../core/signing-privy/src/index.ts";
+import PrivySigningDriver from "../core/signing-privy/src/index.ts";
 import {
   buildPreparedTransaction,
   createEd25519Key,
@@ -25,7 +28,7 @@ import { generatedTopology } from "../../../test/support/topology.ts";
 const base64OfHex = (hex: string): string =>
   Buffer.from(fromHex(hex)).toString("base64");
 
-async function setup(overrides: Partial<PrivyConfig> = {}) {
+async function setup() {
   const key = await createEd25519Key("alice");
   const api = createFakePrivyApi(key);
   const client = new PrivyClient({
@@ -37,24 +40,24 @@ async function setup(overrides: Partial<PrivyConfig> = {}) {
     logLevel: "off",
   });
   const app = await generateP256KeyPair();
-  const driverFor = (more: Partial<PrivyConfig> = {}) =>
-    new PrivySigningDriver(
-      {
-        appId: APP_ID,
-        appSecret: APP_SECRET,
-        authorizationKey: app.privateKey,
-        participantId: TEST_PARTICIPANT_UID,
-        privyPolicyIds: ["policy-1"],
-        ...overrides,
-        ...more,
-      },
-      { client },
-    );
-  const alice = driverFor().controller({ sub: "alice" });
+  const db = connection({ connection: { type: "memory" } });
+  await migrator(db).up();
+  const driver = new PrivySigningDriver(
+    {
+      appId: APP_ID,
+      appSecret: APP_SECRET,
+      authorizationKey: app.privateKey,
+      participantId: TEST_PARTICIPANT_UID,
+      privyPolicyIds: ["policy-1"],
+    },
+    new StoreSql(db),
+    client,
+  );
+  const alice = driver.controller({ sub: "alice" });
   const created = await alice.createKey({ name: "main" });
   if ("error" in created) throw new Error(created.error);
   const rawSigns = () => api.calls("POST", /\/raw_sign$/u).length;
-  return { api, key, alice, created, driverFor, rawSigns };
+  return { api, key, alice, created, driver, rawSigns };
 }
 
 describe("PrivySigningDriver signing boundary", () => {
@@ -73,11 +76,14 @@ describe("PrivySigningDriver signing boundary", () => {
       keyIdentifier: { id: s.created.id },
     });
 
-    expect(result).toEqual(expect.objectContaining({ error: "HASH_MISMATCH" }));
+    // V3 does not match, and a V3 transaction has no V2 hash to try.
+    expect(result).toEqual(
+      expect.objectContaining({ error: "UNSUPPORTED_TRANSACTION" }),
+    );
     expect(s.rawSigns()).toBe(0);
   });
 
-  test("signs V3 by default and refuses V2 unless the config pins it", async () => {
+  test("signs a V3 or a V2 transaction, and refuses another transaction's hash", async () => {
     const s = await setup();
     const v3 = await buildPreparedTransaction({
       partyId: s.key.partyId,
@@ -90,35 +96,22 @@ describe("PrivySigningDriver signing boundary", () => {
       commandId: "cmd-2",
       scheme: "HASHING_SCHEME_VERSION_V2",
     });
-    const sign = (
-      controller: typeof s.alice,
-      tx: typeof v2,
-      extraParams: Record<string, string> = {},
-    ) =>
-      controller.signTransaction({
+    const sign = (tx: typeof v2, hashHex: string) =>
+      s.alice.signTransaction({
         tx: tx.preparedTransaction,
-        txHash: base64OfHex(tx.preparedTransactionHashHex),
+        txHash: base64OfHex(hashHex),
         keyIdentifier: { id: s.created.id },
-        extraParams,
       });
 
-    expect(await sign(s.alice, v3)).toEqual(
-      expect.objectContaining({ status: "signed" }),
-    );
-    expect(await sign(s.alice, v2)).toEqual(
+    expect(await sign(v2, v3.preparedTransactionHashHex)).toEqual(
       expect.objectContaining({ error: "HASH_MISMATCH" }),
     );
-    expect(
-      await sign(s.alice, v2, {
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-      }),
-    ).toEqual(expect.objectContaining({ error: "HASH_MISMATCH" }));
-    const pinnedV2 = s
-      .driverFor({ hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2" })
-      .controller({ sub: "alice" });
-    expect(await sign(pinnedV2, v2)).toEqual(
-      expect.objectContaining({ status: "signed" }),
-    );
+    expect(s.rawSigns()).toBe(0);
+    for (const tx of [v3, v2]) {
+      expect(await sign(tx, tx.preparedTransactionHashHex)).toEqual(
+        expect.objectContaining({ status: "signed" }),
+      );
+    }
     expect(s.rawSigns()).toBe(2);
   });
 
@@ -150,7 +143,7 @@ describe("PrivySigningDriver signing boundary", () => {
 
   test("keeps subjects that one Privy user ID would merge apart", async () => {
     const s = await setup();
-    const other = s.driverFor().controller({ sub: "did:privy:alice" });
+    const other = s.driver.controller({ sub: "did:privy:alice" });
     const created = await other.createKey({ name: "main" });
     if ("error" in created) throw new Error(created.error);
     const externalIds = s.api
@@ -189,9 +182,7 @@ describe("PrivySigningDriver signing boundary", () => {
       keyIdentifier: { id: s.created.id },
     });
 
-    expect(result).toEqual(
-      expect.objectContaining({ error: "MANAGED_POLICY_DENIED" }),
-    );
+    expect(result).toEqual(expect.objectContaining({ error: "not_allowed" }));
     expect(s.rawSigns()).toBe(0);
   });
 });

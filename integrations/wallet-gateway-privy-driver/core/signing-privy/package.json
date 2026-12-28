@@ -1,6 +1,6 @@
 {
     "name": "@canton-network/core-signing-privy",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "description": "Wallet Gateway signing driver for Privy server wallets",
     "homepage": "https://github.com/canton-network/wallet/tree/main/core/signing-privy#readme",
     "bugs": {
@@ -38,10 +38,14 @@
     },
     "dependencies": {
         "@canton-network/core-signing-lib": "workspace:",
+        "@canton-network/core-signing-scheme": "workspace:",
         "@fairmint/canton-privy-sdk": "catalog:",
         "@privy-io/node": "catalog:"
     },
     "devDependencies": {
+        "@canton-network/core-ledger-proto": "workspace:",
+        "@canton-network/core-signing-store-sql": "workspace:",
+        "@canton-network/core-tx-hashing": "workspace:",
         "@types/node": "catalog:",
         "@vitest/coverage-v8": "catalog:",
         "tsdown": "catalog:",

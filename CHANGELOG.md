@@ -31,6 +31,11 @@ developing the SDK; an integrator can skip them.
 - **The examples lead with Canton's official SDKs.** `react-user-wallet`, `dapp-sdk-browser` and `devnet-reference`
   submit through `@canton-network/dapp-sdk`, and `wallet-sdk-server-wallet` accepts waiting transfers before it pays.
 - `AGENTS.md`, the guide for coding agents, is in the npm package.
+- **The Wallet Gateway driver keeps signatures in the Gateway's signing store.** They used to be in memory, and a restart
+  lost them. The driver is now proposed to Canton's Wallet Gateway in
+  [pull request 3272](https://github.com/canton-network/wallet/pull/3272). If you built a Gateway with the driver, its
+  config must name a `signingStore`, and the driver's `hashingSchemeVersion` setting is gone
+  ([Wallet Gateway](docs/wallet-gateway.md)).
 
 ## 1.0.1 - 2026-12-24
 

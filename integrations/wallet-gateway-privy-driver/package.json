@@ -1,9 +1,13 @@
 {
   "name": "wallet-gateway-privy-driver-check",
   "private": true,
-  "description": "Local check of core/signing-privy, the Wallet Gateway driver prepared for canton-network/wallet",
+  "description": "Local check of core/signing-privy, the Wallet Gateway driver proposed to canton-network/wallet",
   "type": "module",
   "dependencies": {
-    "@canton-network/core-signing-lib": "1.22.0"
+    "@canton-network/core-ledger-proto": "1.21.0",
+    "@canton-network/core-signing-lib": "1.22.0",
+    "@canton-network/core-signing-scheme": "1.2.0",
+    "@canton-network/core-signing-store-sql": "2.9.0",
+    "@canton-network/core-tx-hashing": "2.2.0"
   }
 }

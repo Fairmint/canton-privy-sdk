@@ -10,8 +10,7 @@
       "participantId": "${PARTICIPANT_ID}",
       "privyPolicyIds": ["${PRIVY_POLICY_ID}"],
       "appSecretEnv": "PRIVY_APP_SECRET",
-      "authorizationKeyEnv": "PRIVY_AUTHORIZATION_KEY",
-      "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V3"
+      "authorizationKeyEnv": "PRIVY_AUTHORIZATION_KEY"
     }
   },
   "hashingScheme": { "version": "HASHING_SCHEME_VERSION_V3" },

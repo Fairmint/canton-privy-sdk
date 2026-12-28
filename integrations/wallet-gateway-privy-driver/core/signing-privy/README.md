@@ -5,9 +5,7 @@ A Wallet Gateway signing driver for [Privy](https://www.privy.io/) server wallet
 holds them, and the Wallet Gateway only sees public keys and signatures.
 
 The driver is a thin wrapper over `privySigningDriverMethods`, from the `/privy-node` entry of
-[`@fairmint/canton-privy-sdk`](https://www.npmjs.com/package/@fairmint/canton-privy-sdk). That SDK's
-[Wallet Gateway page](https://github.com/Fairmint/canton-privy-sdk/blob/main/docs/wallet-gateway.md) is the full
-guide: how it works, setup and limits.
+[`@fairmint/canton-privy-sdk`](https://www.npmjs.com/package/@fairmint/canton-privy-sdk).
 
 ## Installation
 
@@ -32,8 +30,8 @@ const config: PrivyConfig = {
     privyPolicyIds: ['<Privy policy ID>'],
 }
 
-// Throws on a missing or malformed value (participant ID, authorization key)
-const driver = new PrivySigningDriver(config)
+// `store` is a `SigningDriverStore`. Throws on a malformed participant ID or authorization key.
+const driver = new PrivySigningDriver(config, store)
 ```
 
 The driver uses external parties (`PartyMode.EXTERNAL`): the Wallet Gateway takes the public key from `createKey`,
@@ -41,7 +39,7 @@ builds the party's topology transactions, has the driver sign their hash, and al
 
 It needs the user's `sub` claim, so each Wallet Gateway user reaches only their own keys. The `sub` may come from any
 identity provider, so the driver keys a user's wallets by the SHA-256 of the exact `sub`, never by the `sub` itself:
-`alice` and `did:privy:alice` are two users with separate keys. A blank `sub` gets an error from every method.
+`alice` and `did:privy:alice` are two users with separate keys.
 
 ### Features
 
@@ -50,39 +48,61 @@ identity provider, so the driver keys a user's wallets by the SHA-256 of the exa
       policies. Creating a key with the same name again for the same user returns the same key.
     - `getKeys`: lists the user's keys.
 - **Signing.**
-    - `signTransaction`: signs a prepared transaction or a party's topology transactions. It never signs the given
-      hash blind: it recomputes the hash from the transaction (under `hashingSchemeVersion`, V3 by default) or from the
-      topology transactions, and refuses a hash it cannot recompute. It signs a transaction only for the key's own
-      party, and a topology only for that party hosted on `participantId` alone. It verifies the signature before
-      returning it.
-    - `signMessage` is not supported: the driver returns an error without calling Privy.
-- **Transaction monitoring.** `getTransaction`, `getTransactions` and `subscribeTransactions`. A key signs at once, so
-  a transaction is `signed` on return. The driver keeps signed transactions in memory, per user: up to 1,000 per user,
-  for up to 1,000 users, least recently used evicted first.
-- **Configuration.** `getConfiguration` returns the provider, the party mode, `participantId` and the policy ID, never a
-  secret. `setConfiguration` changes nothing: the configuration is fixed when the driver is built.
+    - `signTransaction`: signs a prepared transaction (hashing scheme V2 or V3) or a party's topology transactions. It
+      never signs the given hash blind: it recomputes the hash and refuses one that does not match. It signs a
+      transaction only for the key's own party, and a topology only for that party hosted on `participantId` alone.
+      Keys sign at once, so the result is always `signed`.
+    - `signMessage` is not supported and returns a `not_allowed` error.
+- **Transaction monitoring.** `getTransaction`, `getTransactions` and `subscribeTransactions` read the user's signed
+  transactions from the signing store. `getTransactions` looks at the user's 100 most recent ones.
+- **Configuration.** `getConfiguration` returns no secret. `setConfiguration` changes nothing: the configuration is
+  fixed when the driver is built.
 
 ## Configuration
 
 The driver accepts a `PrivyConfig` object:
 
-| Property               | Type       | Description                                                                                                                         |
-| :--------------------- | :--------- | :---------------------------------------------------------------------------------------------------------------------------------- |
-| `appId`                | `string`   | Privy app ID.                                                                                                                       |
-| `appSecret`            | `string`   | Privy app secret.                                                                                                                   |
-| `authorizationKey`     | `string`   | Authorization private key, base64 PKCS#8 P-256. It owns every key the driver makes.                                                 |
-| `participantId`        | `string`   | The participant that hosts the parties.                                                                                             |
-| `privyPolicyIds`       | `string[]` | Privy policy IDs that every key gets, and every key it signs with must carry.                                                       |
-| `hashingSchemeVersion` | `string`   | Optional. `HASHING_SCHEME_VERSION_V3` (default) or `HASHING_SCHEME_VERSION_V2`. Match the Wallet Gateway's `hashingScheme.version`. |
+| Property           | Type       | Description                                                                         |
+| :----------------- | :--------- | :---------------------------------------------------------------------------------- |
+| `appId`            | `string`   | Privy app ID.                                                                       |
+| `appSecret`        | `string`   | Privy app secret.                                                                   |
+| `authorizationKey` | `string`   | Authorization private key, base64 PKCS#8 P-256. It owns every key the driver makes. |
+| `participantId`    | `string`   | The participant that hosts the parties.                                             |
+| `privyPolicyIds`   | `string[]` | Privy policy IDs that every key gets, and every key it signs with must carry.       |
 
 ### Privy setup
 
 1. Create a Privy app and note its app ID and app secret.
 2. Create an authorization key (P-256) in the Privy dashboard. Its private key goes in the Wallet Gateway's
    environment, never in the config file.
-3. Create a Privy policy for `canton` wallets, owned by the authorization key, that allows raw signing and denies
-   `exportPrivateKey`, and note its ID. `createPrivyCantonPolicy` from `@fairmint/canton-privy-sdk/privy-node` creates
-   one. Privy enforces it on every signature.
+3. Create a Privy policy for `canton` wallets, owned by the authorization key, and note its ID. Run this once, for
+   example as `policy.mts`. The policy allows signing and denies `exportPrivateKey`, and Privy enforces it on every
+   signature.
+
+```typescript
+import {
+    createPrivyCantonPolicy,
+    privyNodeAuthorizationKey,
+} from '@fairmint/canton-privy-sdk/privy-node'
+import { PrivyClient } from '@privy-io/node'
+
+const client = new PrivyClient({
+    appId: process.env.PRIVY_APP_ID!,
+    appSecret: process.env.PRIVY_APP_SECRET!,
+})
+const { publicKeyDer } = await privyNodeAuthorizationKey({
+    keyRef: 'wallet-gateway',
+    privateKey: process.env.PRIVY_AUTHORIZATION_KEY!,
+})
+const { policyId } = await createPrivyCantonPolicy({
+    client,
+    name: 'wallet-gateway',
+    owner: { publicKeyDer },
+})
+console.log(policyId)
+```
+
+Back up the authorization key: without it, no existing party can sign.
 
 ### Wallet Gateway Configuration
 
@@ -96,12 +116,12 @@ provider in:
   secret. Defaults to `PRIVY_APP_SECRET`.
 - `signingProviders.privy.authorizationKeyEnv`: Name of the environment variable that holds the
   authorization private key. Defaults to `PRIVY_AUTHORIZATION_KEY`.
-- `signingProviders.privy.hashingSchemeVersion`: The only hashing scheme the driver signs under.
-  Set it to the Wallet Gateway's `hashingScheme.version`. Defaults to `HASHING_SCHEME_VERSION_V3`.
+- `signingStore`: The database that keeps the signatures, which the Wallet Gateway reads back to execute. Required.
+  It never holds a private key of this provider.
 
-Secret values stay in those environment variables, never in the config file. If a value is missing, or the driver
-refuses it (a malformed participant ID or authorization key), the Wallet Gateway does not register the provider and
-reports a warning at startup.
+Secret values stay in those environment variables, never in the config file. If a secret or `signingStore` is
+missing, or the driver refuses the participant ID or the authorization key, the Wallet Gateway does not register the
+provider and reports a warning at startup.
 
 ```json
 {
@@ -113,29 +133,32 @@ reports a warning at startup.
             "appSecretEnv": "PRIVY_APP_SECRET",
             "authorizationKeyEnv": "PRIVY_AUTHORIZATION_KEY"
         }
+    },
+    "signingStore": {
+        "connection": {
+            "type": "sqlite",
+            "database": "signingStore.sqlite"
+        }
     }
 }
 ```
 
 ## Limits
 
-- The Wallet Gateway user approves each transaction in the Wallet Gateway. The driver adds its own checks (the hash,
-  the party, the participant) and Privy enforces its policies. It does not judge what a transaction does.
-- One driver serves one participant. A party on another participant cannot be created with it.
-- Signed transactions are kept in memory. After a Wallet Gateway restart, on another replica, or once the user's
-  history is evicted (more than 1,000 users since the user's last request), `getTransaction` does not find a
-  transaction signed before. The Wallet Gateway then cannot execute a transaction that was signed but not executed,
-  and it refuses to sign it a second time. A transaction not signed yet, or already executed, is not affected. A
-  transaction shown as `signed` may already have been sent, because it stays `signed` when the ledger did not confirm.
-  Check the ledger first. Submit the command again only once you know that it did not execute and no longer can, or a
-  payment can be made twice.
-- Privy lists wallets by owner, not by user, and every user's key has the same owner: the
-  authorization key. `getKeys` and `getTransactions`
-  by public key therefore read every user's keys and slow as the total number of keys grows. `signTransaction` by
-  public key looks the key up by its address.
-- Hashing scheme V4 is not used: the Wallet Gateway configures V2 or V3.
-- Errors carry the Canton Privy error code (for example `PRIVY_POLICY_DENIED`) and a safe message, never Privy's
-  response body or a secret.
+- The Wallet Gateway decides what is signed: the user approves each transaction, except those sent with an API key,
+  which are signed without approval. The driver checks the hash, the party and the participant,
+  and Privy enforces its policies. Neither judges what a transaction does.
+- One driver serves one participant, even if the Wallet Gateway serves several networks. A party on another participant
+  cannot be created with it.
+- A key keeps the policies and the authorization key it was created with. After either changes in the configuration,
+  the driver refuses to sign with existing keys. To replace the authorization key,
+  [move the wallets and the policy to the new one](https://github.com/Fairmint/canton-privy-sdk/blob/main/docs/privy-setup.md#rotate-the-secrets)
+  in Privy first, while you still hold the old one.
+- A key name, which is the party hint of a new wallet, has at most 64 letters, digits, spaces or `_ . : -`.
+- A key signs only for the party whose namespace is that key. It cannot sign as a delegated key of another party.
+- A transaction with more than 32 root actions, or longer than 1,048,576 base64 characters, is refused.
+- Privy lists wallets by owner, and the authorization key owns every user's keys. `getKeys` therefore reads all of them
+  and slows as their number grows. Signing looks up the one key by its address.
 
 ## License
 

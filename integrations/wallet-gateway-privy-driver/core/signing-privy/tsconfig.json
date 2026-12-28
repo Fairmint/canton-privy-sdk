@@ -6,7 +6,19 @@
     "include": ["src"],
     "references": [
         {
+            "path": "../signing-scheme"
+        },
+        {
             "path": "../signing-lib"
+        },
+        {
+            "path": "../tx-hashing"
+        },
+        {
+            "path": "../signing-store-sql"
+        },
+        {
+            "path": "../ledger-proto"
         }
     ]
 }
