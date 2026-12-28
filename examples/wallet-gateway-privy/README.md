@@ -12,7 +12,7 @@ machine, and send transactions to it from a small web page. How the driver works
 
 ## What was tested
 
-- **Tested once on DevNet, with a real Privy app and participant (1.0.0):** a script used the page and the Gateway's
+- **Tested once on DevNet, with a real Privy app and participant (1.1.0):** a script used the page and the Gateway's
   windows to create two parties, get test CC, send CC, and create and edit a `Note`. The ledger confirmed every step.
   The login page was a stand-in, and nobody accepted the CC offer.
 - **Tested with stand-ins for Privy and the ledger:** the Gateway that the script builds, with a config the

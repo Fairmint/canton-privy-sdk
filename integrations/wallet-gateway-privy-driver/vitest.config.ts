@@ -24,5 +24,7 @@ export default defineConfig({
   test: {
     include: ["core/signing-privy/src/**/*.test.ts", "local/**/*.test.ts"],
     globals: false,
+    // The signing store logs each migration.
+    silent: "passed-only",
   },
 });
